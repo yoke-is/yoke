@@ -9,6 +9,7 @@ use std::time::Duration;
 use tauri::Url;
 
 const NOT_OPENED: &str = "Yoke couldn't open that page. Try again.";
+const NOT_LISTED: &str = "Yoke couldn't check your pages. Try again.";
 
 /// A page that is up.
 #[derive(Debug, PartialEq, Serialize)]
@@ -17,8 +18,6 @@ pub struct Page {
     pub id: String,
     /// What the server knows it by, for [`address`].
     pub name: String,
-    /// The words its address starts with, when it has any.
-    pub label: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,17 +40,15 @@ struct Grant {
 
 /// The pages that `jwt`'s person has up, in the server's order.
 pub fn list(base: &str, jwt: &str) -> Result<Vec<Page>, String> {
-    let listed: Listed = asked(request("GET", base, "/api/deploys", jwt).call())?;
+    let listed: Listed = asked(request("GET", base, "/api/deploys", jwt).call(), |_| {
+        NOT_LISTED
+    })?;
     Ok((listed.previews.into_iter())
         .filter(|p| p.state == "live")
         .filter_map(|p| {
             let url = Url::parse(&p.url?).ok()?;
-            let (label, name) = named(&url)?;
-            Some(Page {
-                id: p.id,
-                name: name.into(),
-                label: label.map(String::from),
-            })
+            let name = named(&url)?.into();
+            Some(Page { id: p.id, name })
         })
         .collect())
 }
@@ -62,11 +59,18 @@ pub fn address(base: &str, jwt: &str, name: &str) -> Result<String, String> {
         return Err(NOT_OPENED.into());
     }
     let path = format!("/api/preview-grants/{name}");
-    let grant: Grant = asked(request("POST", base, &path, jwt).call())?;
+    let grant: Grant = asked(
+        request("POST", base, &path, jwt).call(),
+        |status| match status {
+            402 => "This page is paused. Resume it from Yoke on your Mac.",
+            403 | 404 => "This page isn't up any more.",
+            _ => NOT_OPENED,
+        },
+    )?;
     let token = grant.token.split_once('.');
     let hex = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     let mut url = Url::parse(&grant.url).map_err(|_| NOT_OPENED)?;
-    if !token.is_some_and(|(a, b)| hex(a) && hex(b)) || named(&url).map(|(_, n)| n) != Some(name) {
+    if !token.is_some_and(|(a, b)| hex(a) && hex(b)) || named(&url) != Some(name) {
         return Err(NOT_OPENED.into());
     }
     url.set_path("/__yoke/access");
@@ -81,19 +85,16 @@ fn is_name(name: &str) -> bool {
     })
 }
 
-/// The words and the name in a page's address: `https://shop-stats--ydp-….` or `https://ydp-….`.
-fn named(url: &Url) -> Option<(Option<&str>, &str)> {
+/// The name in a page's address: `https://<from its id>--ydp-….` or `https://ydp-….`.
+fn named(url: &Url) -> Option<&str> {
     if url.scheme() != "https" {
         return None;
     }
     let first = url.host_str()?.split('.').next()?;
-    let (label, rest) = match first.split_once("--") {
-        Some((label, rest)) => (Some(label), rest),
-        None => (None, first),
-    };
+    let rest = first.split_once("--").map_or(first, |(_, rest)| rest);
     // Yoke's test server puts words of its own after the name.
     let name = rest.get(..24).filter(|n| is_name(n))?;
-    (rest.len() == 24 || rest[24..].starts_with('-')).then_some((label, name))
+    (rest.len() == 24 || rest[24..].starts_with('-')).then_some(name)
 }
 
 fn request(method: &str, base: &str, path: &str, jwt: &str) -> ureq::Request {
@@ -108,18 +109,17 @@ fn request(method: &str, base: &str, path: &str, jwt: &str) -> ureq::Request {
 
 fn asked<T: serde::de::DeserializeOwned>(
     answer: Result<ureq::Response, ureq::Error>,
+    refused: impl Fn(u16) -> &'static str,
 ) -> Result<T, String> {
     match answer {
         Ok(r) if r.status() == 200 => {
-            serde_json::from_reader(r.into_reader().take(256 * 1024)).map_err(|_| NOT_OPENED.into())
+            serde_json::from_reader(r.into_reader().take(256 * 1024)).map_err(|_| refused(200).into())
         }
-        Ok(_) => Err(NOT_OPENED.into()),
+        Ok(r) => Err(refused(r.status()).into()),
         Err(ureq::Error::Status(status, _)) => Err(match status {
             401 => "Yoke didn't accept your sign-in. In Settings, sign out, log in again, then try again.",
-            402 => "This page is paused. Resume it from Yoke on your Mac.",
-            403 | 404 => "This page isn't up any more.",
             429 => "Too many tries. Wait a minute, then try again.",
-            _ => NOT_OPENED,
+            _ => refused(status),
         }
         .into()),
         Err(ureq::Error::Transport(_)) => {
@@ -142,7 +142,7 @@ mod tests {
             let previews = [
                 page(
                     "p-1.shop",
-                    &format!("https://shop-stats--{NAME}.pages.example/"),
+                    &format!("https://p-1-shop--{NAME}.pages.example/"),
                     "live",
                 ),
                 page("p-2", &format!("https://{NAME}.team.workers.dev"), "live"),
@@ -159,18 +159,13 @@ mod tests {
             ];
             (200, serde_json::json!({ "previews": previews }).to_string())
         });
-        let page = |id: &str, label: Option<&str>| Page {
+        let page = |id: &str| Page {
             id: id.into(),
             name: NAME.into(),
-            label: label.map(String::from),
         };
         assert_eq!(
             list(&base, "at-1").unwrap(),
-            [
-                page("p-1.shop", Some("shop-stats")),
-                page("p-2", None),
-                page("p-3", Some("a"))
-            ]
+            [page("p-1.shop"), page("p-2"), page("p-3")]
         );
         let asked = server.join().unwrap();
         assert_eq!(asked[0].0, "GET /api/deploys HTTP/1.1");
@@ -211,6 +206,18 @@ mod tests {
                 address("http://127.0.0.1:9", "at-1", bad).unwrap_err(),
                 "Yoke couldn't open that page. Try again."
             );
+        }
+    }
+
+    #[test]
+    fn a_list_that_cant_be_read_says_so_and_never_that_there_are_none() {
+        for (status, body) in [(404, "zqxv"), (502, "zqxv"), (200, "zqxv"), (200, "{}")] {
+            let (base, server) = fake(1, move |_, _| (status, body.into()));
+            assert_eq!(
+                list(&base, "at-1").unwrap_err(),
+                "Yoke couldn't check your pages. Try again."
+            );
+            server.join().unwrap();
         }
     }
 

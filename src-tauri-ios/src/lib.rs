@@ -359,7 +359,7 @@ async fn own_pages(session: tauri::State<'_, Session>) -> Result<Vec<pages::Page
     blocking(move || pages::list(auth::SIGN_IN_RELAY, &jwt)).await
 }
 
-/// Opens the page `name` in Safari, signed in.
+/// Opens the page `name` in the person's browser, signed in.
 #[tauri::command]
 async fn open_page(
     name: String,
@@ -371,7 +371,7 @@ async fn open_page(
         let address = pages::address(auth::SIGN_IN_RELAY, &jwt, &name)?;
         app.web_auth()
             .open(&address)
-            .map_err(|_| "Safari didn't open. Try again.".into())
+            .map_err(|_| "Your browser didn't open. Try again.".into())
     })
     .await
 }

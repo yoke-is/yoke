@@ -1,4 +1,5 @@
-// The person's own hosted pages, listed under their projects. A tap opens one in Safari, signed in.
+// The person's own hosted pages, listed under their projects. A tap opens one in
+// their browser, signed in.
 
 import { button, h } from "../dom";
 import { failure } from "./accountLogic";
@@ -9,12 +10,11 @@ export interface Page {
   /** Its project's id, with a named product's own part after a dot. */
   id: string;
   name: string;
-  label: string | null;
 }
 
 export interface PagesDeps {
   list(): Promise<Page[]>;
-  /** Open the page in Safari; rejects with the words to show. */
+  /** Open the page in the browser; rejects with the words to show. */
   open(name: string): Promise<unknown>;
   changed(): void;
 }
@@ -27,11 +27,16 @@ export interface Pages {
   view(projects: Project[] | null): HTMLElement | null;
 }
 
-/** What a page is called: its project's name on the Mac, or the words its address starts with. */
-export function pageTitle(p: Page, projects: Project[] | null): string {
-  const words = p.label?.replace(/-+/g, " ").trim();
-  const own = p.id.includes(".") ? undefined : projects?.find((x) => x.id === p.id)?.name;
-  return own ?? (words ? words[0].toUpperCase() + words.slice(1) : "Page");
+/** What each of `pages` is called, and the project a named one is in. The names come from the Mac; a
+ *  page it hasn't named goes by a number, so no two rows read the same. */
+export function pageRows(pages: Page[], projects: Project[] | null): { page: Page; title: string; of: string | null }[] {
+  let unnamed = 0;
+  return pages.map((page) => {
+    const project = projects?.find((p) => p.id === page.id.split(".")[0]);
+    if (project?.id === page.id) return { page, title: project.name, of: null };
+    const name = project?.pages?.find((p) => p.id === page.id)?.name;
+    return { page, title: name ?? `Page ${++unnamed}`, of: project?.name ?? null };
+  });
 }
 
 export function createPages(d: PagesDeps): Pages {
@@ -39,6 +44,10 @@ export function createPages(d: PagesDeps): Pages {
   /** Whose they are. */
   let of: string | null = null;
   let looked = false;
+  /** Why the list couldn't be read, while there is none to show. */
+  let unread: string | null = null;
+  /** The newest read of the list: an earlier one's answer is ignored. */
+  let read = 0;
   /** Bumped when a list or an opening stops counting. */
   let turn = 0;
   let opening: string | null = null;
@@ -72,35 +81,51 @@ export function createPages(d: PagesDeps): Pages {
         of = account;
         pages = [];
         opening = null;
+        unread = null;
         leave();
       }
       if (!account || looked) return;
       looked = true;
-      const at = turn;
+      const mine = ++read;
       d.list().then(
         (all) => {
-          if (at !== turn) return;
+          if (mine !== read) return;
           pages = all;
+          unread = null;
           d.changed();
         },
-        // What was listed before stays: opening one says what is wrong.
-        () => {},
+        (e) => {
+          if (mine !== read) return;
+          unread = failure(e, "Yoke couldn't check your pages. Try again.");
+          console.error("your pages:", unread);
+          d.changed();
+        },
       );
     },
     leave,
     view(projects) {
-      if (!pages.length) return null;
+      if (!pages.length && !unread) return null;
+      const title = h("h2", { id: "pages-title" }, "Your pages");
+      if (!pages.length) {
+        const again = button("Try again", () => {
+          looked = false;
+          unread = null;
+          d.changed();
+        }, "action");
+        return h("section", { class: "pages" }, title, h("p", { class: "error", role: "alert" }, unread), again);
+      }
       return h(
         "section",
         { class: "pages" },
-        h("h2", { id: "pages-title" }, "Your pages"),
-        h("p", { class: "hint" }, "They open in Safari."),
+        title,
+        h("p", { class: "hint" }, "They open in your browser."),
         error ? h("p", { class: "error", role: "alert" }, error) : null,
         h(
           "ul",
           { class: "rows", "aria-labelledby": "pages-title" },
-          ...pages.map((p) => {
-            const row = button([h("span", { class: "row-title" }, pageTitle(p, projects)), opening === p.name ? h("span", { class: "row-detail" }, "Opening…") : null], () => void open(p.name), "row-open");
+          ...pageRows(pages, projects).map(({ page, title, of }) => {
+            const detail = opening === page.name ? "Opening…" : of;
+            const row = button([h("span", { class: "row-title" }, title), detail ? h("span", { class: "row-detail" }, detail) : null], () => void open(page.name), "row-open");
             (row as HTMLButtonElement).disabled = opening !== null;
             return h("li", {}, row);
           }),
