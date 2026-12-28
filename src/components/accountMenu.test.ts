@@ -97,9 +97,9 @@ describe("account menu", () => {
     try {
       draw().querySelector<HTMLButtonElement>(".account-more")!.click();
       usage.view = { available: false };
-      expect(labels(draw())).toEqual([]);
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return"]);
       usage.view = { available: true };
-      expect(labels(draw())).toEqual(["Anonymous usage"]);
+      expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Anonymous usage"]);
       press(draw(), "Anonymous usage");
       expect(usage.openUsage).toHaveBeenCalledOnce();
       expect(draw().querySelector(".account-menu")).toBeNull();
