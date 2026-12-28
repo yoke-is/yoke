@@ -1,0 +1,53 @@
+name: Pinned downloads health
+
+# Daily: fails if a file Yoke downloads by a pinned SHA-256 (the speech models, the Knightwatch CLI, the
+# sources of the tmux it ships) is changed, missing or doesn't answer. New installs would fail on it, and
+# nobody with the file already on their Mac would notice. Needs no secret.
+# A red run opens one issue here (or adds to the open one); the next green run closes it.
+on:
+  schedule:
+    - cron: "37 15 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: pinned-downloads-health
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  TITLE: "Pinned downloads health: a file Yoke downloads has changed or is gone"
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  check:
+    name: Every pinned download is still the pinned file
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check
+        run: node scripts/ci/pinned-downloads.mjs
+      - name: Tell someone it is red
+        if: failure()
+        env:
+          BODY: >-
+            A file Yoke downloads by a pinned SHA-256 is no longer the pinned file, or its address didn't
+            answer. If it changed, every new install that needs it fails until a release carries the fix.
+            The run's Check step names the address and the code that pins it. If the address only didn't
+            answer, run this workflow again. If the file changed, look at what the publisher changed before
+            pinning it, and prefer an address that can't change, such as one that names a commit. This
+            issue closes at the next check that passes.
+        run: bash scripts/ci/health-notice.sh red
+      - name: Close the issue once it passes
+        if: success()
+        run: bash scripts/ci/health-notice.sh green
