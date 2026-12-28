@@ -33,7 +33,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -89,7 +89,8 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
 import { currentInbox, openInboxFor, openTaskAsk } from "./inboxView";
-import { needsNamed, openAsksIn } from "../taskAsks";
+import { needsYouTasks } from "./needsYouTasks";
+import { openAsksIn } from "../taskAsks";
 import type { InboxItem } from "../inboxLogic";
 import { agentNamesFrom, firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
@@ -744,7 +745,7 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const waiting = threadWaits(t, due);
   const ask = askIn(t.turns, asks);
   // The task the question is about, whose card says what it needs. A guest can't read its comments.
-  const named = ask && !isGuestIn(p.id) ? needsNamed(p.id, ask.text) : [];
+  const named = ask && !isGuestIn(p.id) ? needsYouTasks(p.id).filter((id) => namesBead(stripMarkers(ask.text), id)) : [];
   const task = named.length === 1 ? named[0] : null;
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;

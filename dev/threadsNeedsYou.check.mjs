@@ -15,7 +15,7 @@ const sent = (id, minutes, text, more = {}) => ({ type: 'sent', id, at: Date.now
 const answer = (id, minutes, text) => ({ type: 'reply', id, at: Date.now() - minutes * 60_000, file: `${id}-${minutes}.md`, seq: null, is_final: true, text });
 const quote = (id) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `reply|${id}|x`, from: 'AD', text: 'x' })}\n[End quoted Yoke message]`;
 const sam = { id: 'm0', name: 'Sam', role: 'guest' };
-const long = Array.from({ length: 14 }, (_, i) => [sent(`s${i}`, 30 - i, `Detail ${i}`, { author: sam, context: quote('t') }), answer(`s${i}`, 29.5 - i, `Noted, detail ${i}.`)]).flat();
+const long = Array.from({ length: 14 }, (_, i) => [sent(`s${i}`, 1.5 - i / 10, `Detail ${i}`, { author: sam, context: quote('t') }), answer(`s${i}`, 1.45 - i / 10, `Noted, detail ${i}.`)]).flat();
 
 for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
   const name = `${engine.name()}-${width}`;
@@ -28,8 +28,9 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     // The mark needs the task list, and what it asks about must have been seen needing them.
     await page.waitForFunction(async (id) => (await import('/src/chat.ts')).chat.beadNeedsYou.get(id)?.has('yoke-7k2.7'), ID);
-    // Recorded now: the sample chat's own later messages from the person would answer the question.
-    const events = [sent('t', 40, 'How is the board coming?'), answer('t', 35, `<!-- yoke:needs-answer -->\n${ASK}`), ...long];
+    // Its times are from the last two minutes, since a question from before Yoke saw the task need them
+    // goes on waiting. Recorded now: the sample chat's own later messages from the person would answer the question.
+    const events = [sent('t', 1.7, 'How is the board coming?'), answer('t', 1.6, `<!-- yoke:needs-answer -->\n${ASK}`), ...long];
     await page.evaluate(async ([id, events]) => {
       const { call } = await import('/src/app.ts');
       for (const event of events) await call('chat_record', { id, event });
@@ -58,6 +59,8 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
     if (out) await page.screenshot({ path: `${out}/card-${name}.png` });
     await page.evaluate(async (id) => {
       const { noteBeads, notedBeads } = await import('/src/chat.ts');
+      // A poll that still finds it needing them, then one that doesn't.
+      noteBeads(id, [...notedBeads(id)]);
       noteBeads(id, notedBeads(id).map((b) => b.id === 'yoke-7k2.7' ? { ...b, labels: [] } : b));
       const app = await import('/src/app.ts');
       app.setMode({ kind: 'view' });

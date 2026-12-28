@@ -166,7 +166,7 @@ let memo: { from: string; inbox: Inbox } | null = null;
 export function currentInbox(now = Date.now()): Inbox {
   const threads = savedThreads();
   const own = ownProjects().filter((p) => !isRemoteAgent(p));
-  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), over: (e: { at: number; text: string }) => taskAskOver(p.id, e) }));
+  const projects = own.map((p) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), over: (e: ChatEvent) => taskAskOver(p.id, e) }));
   // What the chat's rail marks blue: the viewer's handles there and the mentions they opened.
   const handles = own.map(ownHandles);
   const selves = own.map(selfHandles);

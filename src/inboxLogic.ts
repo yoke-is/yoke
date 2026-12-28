@@ -39,7 +39,7 @@ export interface InboxProject {
   /** The agents the viewer can write to there (see `waitingAsks`). */
   reachable: ReadonlySet<string>;
   /** Whether a question there is over, though nobody answered it in the chat (see `taskAskOver`). */
-  over?: (e: { at: number; text: string }) => boolean;
+  over?: (e: ChatEvent) => boolean;
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was

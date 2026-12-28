@@ -2,7 +2,14 @@
  *  (the chat's poll, the Board's, Memory's) can be in flight at once, so a list that started
  *  earlier can land after one that started later; its number says it is the older one. */
 let last = 0;
+/** When the latest reads began, by number. */
+const began = new Map<number, number>();
 
 export function beadsRead(): number {
-  return ++last;
+  began.set(++last, Date.now());
+  began.delete(last - 100);
+  return last;
 }
+
+/** When read `read` began; 0, so it proves nothing, once that is forgotten. */
+export const beadsReadAt = (read: number): number => began.get(read) ?? 0;

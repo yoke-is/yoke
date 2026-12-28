@@ -5,7 +5,7 @@ import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
-import { beadsRead } from "./beadsReads";
+import { beadsRead, beadsReadAt } from "./beadsReads";
 import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -31,7 +31,7 @@ import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
-import { noteNeeds } from "./taskAsks";
+import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
@@ -215,6 +215,7 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  dropTaskAsks(p.id);
   // Which asks the new tracker's tasks cite isn't known until it is read.
   chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
@@ -285,7 +286,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   if (read < (newestRead.get(projectId) ?? 0)) return false;
   newestRead.set(projectId, read);
   const needs = new Set(beads.filter(needsYou).map((b) => b.id));
-  noteNeeds(projectId, needs);
+  noteNeeds(projectId, needs, beads.map((b) => b.id), beadsReadAt(read));
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);
