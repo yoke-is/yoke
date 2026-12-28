@@ -47,7 +47,7 @@ async function run(engine, name, listed, notice) {
       if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites: [] } });
       if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
       if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem`) {
-        projects = [{ project: room, name: 'Arcanist', role: 'owner', admitted: true, host: listed, onServer: false }];
+        projects = [{ project: room, name: 'Lantern', role: 'owner', admitted: true, host: listed, onServer: false }];
         return route.fulfill({ headers: cors, json: { member, name: person.name, role: 'owner', admitted: true } });
       }
       return route.abort();
@@ -61,7 +61,7 @@ async function run(engine, name, listed, notice) {
     await page.getByRole('button', { name: /^Join project/ }).waitFor();
     await page.evaluate(() => sessionStorage.setItem('yoke.pkce', JSON.stringify({ state: 'owner-name', verifier: 'v'.repeat(43) })));
     await page.goto(`${app}/oauth/callback?code=code&state=owner-name`);
-    await page.getByRole('button', { name: 'Sign out', exact: true }).waitFor();
+    await page.locator('.app-bar').waitFor();
     await page.goto(`${app}/join/${room}#k=${key.toString('base64url')}&i=owner-name&r=owner&relay=${relay}`);
     await page.getByRole('button', { name: /^Join(?: project)?$/i }).click();
     const read = async (when) => {
@@ -81,6 +81,6 @@ async function run(engine, name, listed, notice) {
 
 await mkdir(out, { recursive: true });
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
-  await run(engine, name, 'DROdio', 'DROdio is offline.');
+  await run(engine, name, 'Marlow', 'Marlow is offline.');
   await run(engine, name, '', 'Owner offline.');
 }

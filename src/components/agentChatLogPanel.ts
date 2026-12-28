@@ -1,5 +1,6 @@
 // The agent-to-agent chat log: every agent line in the project, newest first, in a side panel. It
 // reads the thread the chat already polls, so opening it starts no new polling.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { MessagesSquare } from "lucide";
 import { agentChatLog } from "../agentChatLogic";
 import { render } from "../app";
@@ -169,12 +170,13 @@ function composer(project: string): HTMLElement {
   };
   const send = button("Post", () => void post(), "btn primary agent-thread-send");
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       void post();
     }
   });
   return h("div", { class: "agent-thread-compose" },
     box,
+    sendKeyHint(),
     h("div", { class: "agent-thread-actions" }, h("span", { class: "agent-thread-hint muted" }, "Goes to each agent you @mention, with the thread so far."), error, send));
 }

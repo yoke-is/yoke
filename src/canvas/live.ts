@@ -30,9 +30,12 @@ const guests = new Map<string, CanvasRoom>();
 /** Who is on each room's canvases: the host's per project, the guest's for its room. */
 const hostCursors = new Map<string, Presence>();
 const guestCursors = new Map<string, Presence>();
-let guestGeneration = 0;
-/** What the guest's window last saw, so a canvas opened while the host is away starts knowing it. */
-let hostOnline = true;
+/** How many times this Mac has left each room: work begun before a leave stops there. */
+const guestGenerations = new Map<string, number>();
+const guestGeneration = (id: string) => guestGenerations.get(id) ?? 0;
+/** The joined rooms whose host was away when the guest's window last looked, so a canvas opened
+ *  then starts knowing it. */
+const hostsAway = new Set<string>();
 const listeners = new Set<(message: string) => void>();
 const problem = (message: string) => listeners.forEach((f) => f(message));
 
@@ -113,9 +116,9 @@ function hostPresence(id: string, call: Call): Presence {
 function guestPresence(id: string, call: Call): Presence {
   let presence = guestCursors.get(id);
   if (!presence) {
-    const generation = guestGeneration;
+    const generation = guestGeneration(id);
     presence = new Presence(async (cursor) => {
-      if (generation === guestGeneration) await call("guest_canvas_cursor", { id, cursor });
+      if (generation === guestGeneration(id)) await call("guest_canvas_cursor", { id, cursor });
     });
     guestCursors.set(id, presence);
   }
@@ -125,10 +128,10 @@ function guestPresence(id: string, call: Call): Presence {
 function guestRoom(id: string, call: Call): CanvasRoom {
   let room = guests.get(id);
   if (!room) {
-    const generation = guestGeneration;
+    const generation = guestGeneration(id);
     room = new CanvasRoom({ send: async (parts) => {
-      if (generation === guestGeneration) await call("guest_canvas_send", { id, parts });
-    } }, "guest", undefined, undefined, problem, hostOnline);
+      if (generation === guestGeneration(id)) await call("guest_canvas_send", { id, parts });
+    } }, "guest", undefined, undefined, problem, !hostsAway.has(id));
     guests.set(id, room);
   }
   return room;
@@ -187,31 +190,33 @@ const answering = new Set<string>();
 
 /** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(id: string, call: Call) {
-  const generation = guestGeneration;
+  const generation = guestGeneration(id);
   const { parts, resync, cursors } = await call<{ parts: Part[]; resync: boolean; cursors: Seen[] }>("guest_canvas_take", { id });
-  if (generation !== guestGeneration) return;
+  if (generation !== guestGeneration(id)) return;
   if (resync) guests.get(id)?.resync();
   if (cursors.length) guestPresence(id, call).receive(cursors);
   if (parts.length) await guestRoom(id, call).receive(parts);
 }
 
-/** This Mac left the room it joined: a room joined later starts afresh. */
-export function guestLeft() {
-  guestGeneration++;
-  for (const room of guests.values()) room.close();
-  for (const presence of guestCursors.values()) presence.dispose();
-  guests.clear();
-  guestCursors.clear();
-  hostOnline = true;
-  viewer = false;
+/** This Mac left room `id`: joined again later, it starts afresh. */
+export function guestLeft(id: string) {
+  guestGenerations.set(id, guestGeneration(id) + 1);
+  guests.get(id)?.close();
+  guestCursors.get(id)?.dispose();
+  guests.delete(id);
+  guestCursors.delete(id);
+  hostsAway.delete(id);
+  viewers.delete(id);
 }
 
-export function guestHostOnline(on: boolean) {
-  hostOnline = on;
-  for (const room of guests.values()) room.setHostOnline(on);
+export function guestHostOnline(id: string, on: boolean) {
+  if (on) hostsAway.delete(id);
+  else hostsAway.add(id);
+  guests.get(id)?.setHostOnline(on);
 }
 
-function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean, viewOnly = false): LivePanel {
+function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean, viewer = () => false): LivePanel {
+  const viewOnly = viewer();
   let canvas: SharedCanvas | null = null;
   let shown = false;
   return {
@@ -225,7 +230,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean,
     link: {
       viewOnly,
       // Read at each edit: a guest made a Viewer while the canvas is open changes nothing from then on.
-      edit: (elements, files) => (viewOnly || (!saves && viewer) ? undefined : canvas?.edit(elements as El[], files as Files)),
+      edit: (elements, files) => (viewOnly || viewer() ? undefined : canvas?.edit(elements as El[], files as Files)),
       onRemote: (f) => {
         if (!canvas) return () => {};
         const stop = canvas.onRemote(f);
@@ -262,15 +267,16 @@ export function hostPanel(id: string, call: Call, bead: string, canvas: string):
   return panel(hostRoom(id, call), hostPresence(id, call), `${bead}/${canvas}`, true);
 }
 
-/** Whether this guest is a Viewer: their canvases show the room's edits and take none. */
-let viewer = false;
-export function guestViewer(on: boolean) {
-  viewer = on;
+/** The joined rooms this guest is a Viewer in: their canvases show the room's edits and take none. */
+const viewers = new Set<string>();
+export function guestViewer(id: string, on: boolean) {
+  if (on) viewers.add(id);
+  else viewers.delete(id);
 }
 
 /** A canvas tab on a guest's Mac. */
 export function guestPanel(id: string, call: Call, bead: string, canvas: string): LivePanel {
-  return panel(guestRoom(id, call), guestPresence(id, call), `${bead}/${canvas}`, false, viewer);
+  return panel(guestRoom(id, call), guestPresence(id, call), `${bead}/${canvas}`, false, () => viewers.has(id));
 }
 
 /** On a guest's Mac: the canvases added to `bead`, as the host says, or null when it didn't answer. */
