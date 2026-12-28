@@ -2622,9 +2622,10 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ here=; [ \"${{PWD##*/}}\" != 'my tasks' ] || here='in tasks: '; case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"${{here}}ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+'where ') case '{broken}' in csv-*) echo \"$TRACKER\"; return;; esac; return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"${{here}}bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
+[ \"$1 $2\" = 'dolt push' ] && case '{broken}' in csv-*) return 1;; esac; \
 [ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
@@ -2632,6 +2633,24 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" },
             hang = hang()
         );
+        let tracker = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tracker.path().join("embeddeddolt/test")).unwrap();
+        std::fs::write(
+            tracker.path().join("metadata.json"),
+            r#"{"dolt_database":"test"}"#,
+        )
+        .unwrap();
+        let stubs = if let Some(owner) = broken.strip_prefix("csv-") {
+            let owner = match owner {
+                "empty" => "",
+                "self" => "nova",
+                "prefixed-self" => "imac-nova",
+                _ => "wren",
+            };
+            format!("{stubs}; dolt() {{ case $1 in sql) printf 'assignee\\n\"{owner}\"\\n';; fetch) return 0;; *) return 1;; esac; }}")
+        } else {
+            stubs
+        };
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(tops.path(), "0").unwrap();
@@ -2645,6 +2664,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", tops.path())
             .env("BD_LOG", log.path())
+            .env("TRACKER", tracker.path())
             .output()
             .unwrap();
         (
@@ -2656,6 +2676,42 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
     }
 
     const READY: &str = r#"[{"id":"x-1","priority":1,"title":"First"},{"id":"x-2","priority":1,"title":"Second one"},{"id":"x-3","priority":2,"title":"Third"}]"#;
+
+    #[test]
+    fn a_quoted_csv_owner_only_gives_up_a_claim_to_someone_else() {
+        for (owner, claimed) in [("empty", true), ("self", true), ("other", false)] {
+            let (code, out) = pull(READY, "", &format!("csv-{owner}"), false, false);
+            assert_eq!(code, 0, "{owner}: {out}");
+            assert_eq!(
+                out.contains("<ticket><nova><x-1: First (claimed from the work order)"),
+                claimed,
+                "{owner}: {out}"
+            );
+            if !claimed {
+                assert!(out.contains("went to wren first"), "{out}");
+            }
+        }
+        for owner in ["empty", "prefixed-self", "self", "other"] {
+            let (code, out) = pull_with_claims(
+                READY,
+                "",
+                &format!("csv-{owner}"),
+                false,
+                0,
+                Some("imac-\nHOME/my tasks\n"),
+            );
+            assert_eq!(code, 0, "{owner}: {out}");
+            assert_eq!(
+                out.contains("<ticket><nova><x-1: First (claimed from the work order)"),
+                matches!(owner, "empty" | "prefixed-self"),
+                "{owner}: {out}"
+            );
+            assert!(
+                out.contains("in tasks: bd --actor imac-nova update x-1 --claim"),
+                "{out}"
+            );
+        }
+    }
 
     #[test]
     fn a_cook_claims_its_own_next_task_in_work_order_and_queues_it_to_itself() {
