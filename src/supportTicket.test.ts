@@ -6,6 +6,7 @@ const stop = vi.hoisted(() => ({ running: true }));
 vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running }));
 const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
 vi.mock("./signin", () => signin);
+vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 
 const P = { id: "p1", name: "Site" } as never;
 const Q = { id: "p2", name: "Other" } as never;
@@ -244,6 +245,111 @@ describe("support ticket", () => {
     // It closes the panels that would cover the ticket.
     expect(makeRoom.mock.calls).toEqual([["p1"]]);
     t.resetTicket();
+  });
+
+  const SELECTION = {
+    context: ["[Selected in Yoke]", "Board: the user dragged a box over part of the Yoke window and is asking about what it covers.", "Each line below is one element under the box, as Yoke describes it (no screenshot):",
+      '{"kind":"region","text":"Save is greyed out"}', '{"kind":"agent","name":"zqxv","busy":true}', "[End of selection]"].join("\n"),
+    picture: "data:image/png;base64,aGk=",
+  };
+  const MESSAGE = ["About “Save is greyed out” and 1 more", "", "Board",
+    "kind: region, text: Save is greyed out", "kind: agent, name: zqxv, busy: true"].join("\n");
+
+  it("makes one bug ticket about a selection with its picture, at once, and later words answer in it", async () => {
+    const t = await import("./supportTicket");
+    const { bugReport } = await import("./help");
+    const room = vi.fn();
+    t.provideSelectionTicket(room);
+    const made = deferred<unknown>();
+    app.call.mockReturnValueOnce(made.promise);
+    bugReport()!(P, SELECTION);
+    expect(room).toHaveBeenCalledExactlyOnceWith("p1");
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledExactlyOnceWith("support_ticket_create", { message: MESSAGE, bug: true, picture: SELECTION.picture }));
+    // While it is out: another press on the button, another selection, and Create ticket.
+    expect(await t.sendSelection()).toBe(false);
+    bugReport()!(P, { ...SELECTION, picture: "data:image/png;base64,eA==" });
+    t.startTicket(P, "I need support for...");
+    expect(t.openTicket()?.selection?.picture).toBe(SELECTION.picture);
+    expect(app.call).toHaveBeenCalledTimes(1);
+    made.resolve(ticket([["user", MESSAGE]]));
+    await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(42));
+    expect(await t.sendSelection()).toBe(false);
+    app.call.mockResolvedValueOnce(ticket([["user", MESSAGE], ["user", "Since today"]]));
+    expect(await t.sendTicket("Since today")).toBe(true);
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_send", { number: 42, message: "Since today" });
+    expect(app.call).toHaveBeenCalledTimes(2);
+    expect(t.openTicket()?.selection?.dropped).toBe(false);
+    t.resetTicket();
+  });
+
+  it("sends a selection's ticket again after a failure, but never once yoke.is has it", async () => {
+    const t = await import("./supportTicket");
+    app.call.mockRejectedValueOnce({ kind: "support", message: "Yoke couldn't reach yoke.is." });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()).toMatchObject({ ticket: null, sending: false, error: "Yoke couldn't reach yoke.is." }));
+    expect(await t.sendTicket("a comment")).toBe(false);
+    app.call.mockRejectedValueOnce({ kind: "support-made", message: "Yoke made the ticket but couldn't save its link on this Mac." });
+    expect(await t.sendSelection()).toBe(false);
+    expect(t.openTicket()).toMatchObject({ error: "Yoke made the ticket but couldn't save its link on this Mac.", selection: { made: true } });
+    expect(await t.sendSelection()).toBe(false);
+    expect(app.call).toHaveBeenCalledTimes(2);
+    t.resetTicket();
+  });
+
+  it("waits for the sign-in with a selection, makes one ticket from two presses, and none once closed or stopped", async () => {
+    const t = await import("./supportTicket");
+    const waiting: (() => void)[] = [];
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.reportSelection(P, SELECTION);
+    void t.sendSelection();
+    expect([waiting.length, app.call.mock.calls.length]).toEqual([2, 0]);
+    app.call.mockResolvedValueOnce(ticket([["user", MESSAGE]]));
+    waiting[0]();
+    await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(42));
+    waiting[1]();
+    await new Promise((r) => setTimeout(r));
+    expect(app.call).toHaveBeenCalledTimes(1);
+    t.reportSelection(P, SELECTION);
+    t.closeTicket();
+    waiting[2]();
+    t.reportSelection(P, SELECTION);
+    stop.running = false;
+    waiting[3]();
+    await new Promise((r) => setTimeout(r));
+    expect(app.call).toHaveBeenCalledTimes(1);
+    expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    t.resetTicket();
+  });
+
+  it("says when the picture was left out: yoke.is had no room, or it couldn't be made small enough", async () => {
+    const t = await import("./supportTicket");
+    app.call.mockResolvedValueOnce({ ...ticket([["user", MESSAGE]]), picture_dropped: true });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()?.selection?.dropped).toBe(true));
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce(ticket([["user", MESSAGE]]));
+    // No canvas here, so a picture over the limit can't be redrawn.
+    t.reportSelection(P, { ...SELECTION, picture: "data:image/png;base64,".padEnd(410 * 1024, "A") });
+    await vi.waitFor(() => expect(t.openTicket()?.ticket).toBeTruthy());
+    expect(app.call).toHaveBeenCalledExactlyOnceWith("support_ticket_create", { message: MESSAGE, bug: true });
+    expect(t.openTicket()?.selection?.dropped).toBe(true);
+    t.resetTicket();
+  });
+
+  it("names a folder without the person's account on this Mac", async () => {
+    const { selectionMessage } = await import("./supportTicket");
+    expect(selectionMessage('[Selected in Yoke]\nBoard\n{"kind":"project","name":"Site","folder":"/Users/zqxv/agents/site"}\n[End of selection]'))
+      .toBe("About project Site\n\nBoard\nkind: project, name: Site, folder: ~/agents/site");
+  });
+
+  it("cuts a selection's words to what one message takes, never through a character", async () => {
+    const { selectionMessage } = await import("./supportTicket");
+    for (const pad of ["", "x"]) {
+      const m = selectionMessage(["[Selected in Yoke]", "Chat", JSON.stringify({ kind: "region", text: pad + "😀".repeat(5000) }), "[End of selection]"].join("\n"));
+      expect(m.length).toBeLessThanOrEqual(8000);
+      expect(m.length).toBeGreaterThan(7990);
+      expect(m).toMatch(/😀…$/u);
+    }
   });
 });
 

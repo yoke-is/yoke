@@ -1,10 +1,14 @@
 // A support ticket beside the chat: the person writes to Yoke's support from any project, and the
 // ticket made on yoke.is (its number, its link and both sides of its conversation) stays in a side
-// panel. Nothing is made until the first Send, so opening the panel and closing it costs nothing.
+// panel. Nothing is made until the first Send, so opening the panel and closing it costs nothing. A ticket
+// about a selected part of the window is sent by the press that asks for it, with its picture.
 import { call, render } from "./app";
-import { provideHelpOffer } from "./help";
+import { toast } from "./components/toast";
+import { describe, parseContextBlock } from "./drag/selection";
+import { provideBugReport, provideHelpOffer } from "./help";
 import type { Project, UiError } from "./logic";
 import { browserGuest } from "./platform";
+import { fitRoomImage } from "./roomImage";
 import { signedIn } from "./signin";
 import { connectionsRunning } from "./stopSignal";
 
@@ -21,6 +25,18 @@ export interface Ticket {
   url: string;
   status: string;
   messages: TicketMessage[];
+  /** On a ticket just made: yoke.is had no room for its picture and kept the rest. */
+  picture_dropped?: boolean;
+}
+
+/** The selected part of the window a ticket is about. */
+export interface TicketSelection {
+  message: string;
+  picture: string;
+  /** The ticket was made without the picture. */
+  dropped: boolean;
+  /** yoke.is has the ticket but this Mac couldn't keep its link: sending again would make a second one. */
+  made: boolean;
 }
 
 export interface OpenTicket {
@@ -38,7 +54,13 @@ export interface OpenTicket {
   sending: boolean;
   /** Counts the times a ticket was asked for here, so the panel notices one asked for while open. */
   asked: number;
+  selection: TicketSelection | null;
 }
+
+/** yoke.is's limit for a ticket's picture, as a data URL. */
+const PICTURE_MAX = 400 * 1024;
+/** yoke.is's limit for one message. */
+const MESSAGE_MAX = 8000;
 
 /** How often an open ticket is read again for support's answers. */
 export const TICKET_POLL_MS = 30_000;
@@ -50,7 +72,7 @@ let sends = 0;
 
 export const openTicket = () => open;
 
-const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" ? (e as UiError).message : other;
+const words = (e: unknown, other: string) => ["support", "support-made"].includes((e as UiError)?.kind) ? (e as UiError).message : other;
 /** The words for a ticket's own link no longer working, when that is what `e` says. */
 const deadLink = (e: unknown) => (e as UiError)?.kind === "support-link" ? (e as UiError).message : null;
 
@@ -58,14 +80,55 @@ const deadLink = (e: unknown) => (e as UiError)?.kind === "support-link" ? (e as
 export function startTicket(p: Project, prefill: string) {
   // One already open in this project stays, made or not: a Send may be waiting on a sign-in, and
   // the panel says what became of this press.
-  if (open?.project === p.id) {
+  if (open?.project === p.id && open.selection && !open.ticket) {
+    // About a selection and still on its way: it keeps the panel. One that didn't go gives it up.
+    if (open.sending) return render();
+  } else if (open?.project === p.id) {
     open.prefill = prefill;
     open.asked += 1;
     return render();
   }
   stopPolling();
-  open = { project: p.id, prefill, ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1 };
+  open = { project: p.id, prefill, ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1, selection: null };
   render();
+}
+
+/** The ticket's words for a selection's context block: what it is about, where, then each element under it. */
+export function selectionMessage(context: string): string {
+  const items = parseContextBlock(context);
+  const about = items.length ? `About ${describe(items[0])}${items.length > 1 ? ` and ${items.length - 1} more` : ""}` : "About a part of the window";
+  const each = items.map((c) => Object.entries(c).map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join(", "));
+  // A folder's path says who is signed in to this Mac, which support doesn't need.
+  const words = [about, "", (context.split("\n")[1] ?? "").replace(/: the user dragged .*$/, ""), ...each].join("\n").replace(/\/Users\/[^/\s,]+/g, "~");
+  // Never half of a character the limit falls inside.
+  return words.length > MESSAGE_MAX ? `${words.slice(0, MESSAGE_MAX - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : words;
+}
+
+/** Get support on a selected part of the window: opens the panel and makes the one ticket at once. */
+export function reportSelection(p: Project, s: { context: string; picture: string }) {
+  if (open?.sending) return toast("Your last message to support is still being sent. Try again in a moment.");
+  stopPolling();
+  open = { project: p.id, prefill: "", ticket: null, error: null, readError: null, linkDead: null, sending: false, asked: 1,
+    selection: { message: selectionMessage(s.context), picture: s.picture, dropped: false, made: false } };
+  render();
+  void sendSelection();
+}
+
+/** Makes the open selection's ticket, once: nothing while it is being made or after. */
+export function sendSelection(): Promise<boolean> {
+  const o = open;
+  const s = o?.selection;
+  if (!o || !s || o.ticket || o.sending || s.made || stopped(o)) return Promise.resolve(false);
+  return new Promise((done) => signedIn("Get support", () => void sendWith(o, async () => {
+    // A second press that waited on the same sign-in finds the ticket made.
+    if (o.ticket) return;
+    // A picture that can't be made small enough doesn't hold back the rest.
+    const picture = await fitRoomImage(s.picture, PICTURE_MAX).catch(() => null);
+    if (!connectionsRunning()) throw { kind: "support", message: STOPPED };
+    o.ticket = await call<Ticket>("support_ticket_create", { message: s.message, bug: true, ...(picture && { picture }) });
+    s.dropped = !picture || o.ticket.picture_dropped === true;
+    if (open === o) startPolling();
+  }).then(done)));
 }
 
 export function closeTicket() {
@@ -124,42 +187,48 @@ function stopped(o: OpenTicket): boolean {
   return true;
 }
 
+/** Runs one send for `o`, `sending` while it is out, and says in its panel why it failed. */
+async function sendWith(o: OpenTicket, send: () => Promise<void>): Promise<boolean> {
+  // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
+  // two), and a panel closed or a Stop pressed meanwhile sends nothing.
+  if (open !== o || o.sending || o.selection?.made || stopped(o)) return false;
+  o.sending = true;
+  o.error = null;
+  sends += 1;
+  render();
+  try {
+    await send();
+    o.readError = null;
+    o.linkDead = null;
+    return true;
+  } catch (e) {
+    o.error = words(e, "Yoke couldn't send that. Try again.");
+    o.linkDead = deadLink(e) ?? o.linkDead;
+    if (o.selection && (e as UiError)?.kind === "support-made") o.selection.made = true;
+    return false;
+  } finally {
+    o.sending = false;
+    render();
+  }
+}
+
 /** Sends `text`: the first Send makes the ticket, each later one answers in it. Resolves to whether
  *  it went, so the box keeps the words when it didn't. */
 export function sendTicket(text: string): Promise<boolean> {
   const o = open;
-  if (!o || o.sending || !text.trim()) return Promise.resolve(false);
+  if (!o || o.sending || !text.trim() || (o.selection && !o.ticket)) return Promise.resolve(false);
   if (stopped(o)) return Promise.resolve(false);
-  const go = async () => {
-    // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
-    // two), and a panel closed or a Stop pressed meanwhile sends nothing.
-    if (open !== o || o.sending || stopped(o)) return false;
-    o.sending = true;
-    o.error = null;
-    sends += 1;
-    render();
-    try {
-      if (o.ticket) {
-        const was = o.ticket;
-        // Null when the answer went but the ticket couldn't be read back: the next read has the rest.
-        o.ticket = await call<Ticket | null>("support_ticket_send", { number: was.number, message: text })
-          ?? { ...was, status: "awaiting_support", messages: [...was.messages, { role: "user", body: text.trim(), created_at: new Date().toISOString() }] };
-      } else {
-        o.ticket = await call<Ticket>("support_ticket_create", { message: text });
-        if (open === o) startPolling();
-      }
-      o.readError = null;
-      o.linkDead = null;
-      return true;
-    } catch (e) {
-      o.error = words(e, "Yoke couldn't send that. Try again.");
-      o.linkDead = deadLink(e) ?? o.linkDead;
-      return false;
-    } finally {
-      o.sending = false;
-      render();
+  const go = () => sendWith(o, async () => {
+    if (o.ticket) {
+      const was = o.ticket;
+      // Null when the answer went but the ticket couldn't be read back: the next read has the rest.
+      o.ticket = await call<Ticket | null>("support_ticket_send", { number: was.number, message: text })
+        ?? { ...was, status: "awaiting_support", messages: [...was.messages, { role: "user", body: text.trim(), created_at: new Date().toISOString() }] };
+    } else {
+      o.ticket = await call<Ticket>("support_ticket_create", { message: text });
+      if (open === o) startPolling();
     }
-  };
+  });
   // A ticket is the signed-in person's: the first one waits for a sign-in when there is none.
   if (o.ticket) return go();
   return new Promise((done) => signedIn("Create a ticket", () => void go().then(done)));
@@ -172,6 +241,15 @@ export function provideTicket(makeRoom: (project: string) => void) {
   provideHelpOffer("ticket", (p, prefill) => {
     makeRoom(p.id);
     startTicket(p, prefill);
+  });
+}
+
+/** Get support on a selected part of the window, for Yoke for Mac only, as Create ticket is. */
+export function provideSelectionTicket(makeRoom: (project: string) => void) {
+  if (browserGuest) return;
+  provideBugReport((p, s) => {
+    makeRoom(p.id);
+    reportSelection(p, s);
   });
 }
 

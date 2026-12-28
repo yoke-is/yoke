@@ -47,7 +47,7 @@ import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
 import { ticketPanel } from "./components/ticketPanel";
 import { roomForTicket } from "./components/ticketRoom";
-import { provideTicket } from "./supportTicket";
+import { provideSelectionTicket, provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
@@ -427,6 +427,7 @@ function start() {
   startPolling();
   startDmPolling();
   provideTicket(roomForTicket);
+  provideSelectionTicket(roomForTicket);
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
     offerSupportDm(clearForSupport);
