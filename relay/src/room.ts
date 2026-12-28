@@ -807,12 +807,12 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** The verified user behind a request's bearer token, if they are a current member of the room's org. */
-  private async caller(request: Request): Promise<{ user: string; person: Person } | Response> {
+  private async caller(request: Request, fresh = false): Promise<{ user: string; person: Person } | Response> {
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
     const token = await verifyToken(bearer, this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      const person = await this.person(token.user, token.issuer);
+      const person = await this.person(token.user, token.issuer, fresh);
       return person ? { user: token.user, person } : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -824,7 +824,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  goes by their username, which that list leaves out. When that can't be looked up they are told to
    *  try again, whatever their app can ask: let in now, they would stay without the name they have. */
   private async teamCaller(request: Request): Promise<{ user: string; person: Person } | Response> {
-    const caller = await this.caller(request);
+    // Coming in asks Clerk now, not the last answer.
+    const caller = await this.caller(request, true);
     if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
     try {
       const found = await profile(this.env, caller.user, caller.person.issuer);
