@@ -32,6 +32,8 @@
 #   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 3600)
 #   YOKE_SLOT_RETRY   seconds between tries for a slot (default 5: each try starts a few
 #                     processes per slot, which adds up when many wait)
+#   YOKE_SLOT_FIRST   when set, go ahead of everyone waiting (cargo-prune.py, which needs every slot
+#                     for a moment)
 #   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
 #                     machine to itself.
 #   YOKE_SLOT_LOAD    the load to go by instead of the machine's, for tests
@@ -126,7 +128,7 @@ acquire() {
   began=$(date +%s)
   deadline=$(( began + timeout ))
   # Without a place in the queue (its folder can't be made), it just tries for any free slot.
-  mkdir -p "$slots_dir/.waiting" 2>/dev/null && place="$slots_dir/.waiting/$began.$$"
+  mkdir -p "$slots_dir/.waiting" 2>/dev/null && place="$slots_dir/.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
   local said=""
   while :; do
     n=$all; if overloaded; then n=1; fi

@@ -323,7 +323,7 @@ server.serve_forever()
                 self.assertTrue((self.repo / "nested").exists())
                 # Ctrl-C reaches a terminal's whole process group, and the cleanup it starts needs the slot.
                 self.assertNotEqual(int((self.repo / "group").read_text()), os.getpgid(0))
-                self.assertEqual(list((self.repo / "slots").iterdir()), [])
+                self.assertEqual([p.name for p in (self.repo / "slots").rglob("*")], [".waiting"])
             finally:
                 if wrapper.poll() is None:
                     wrapper.kill()
