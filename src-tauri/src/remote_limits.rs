@@ -41,27 +41,30 @@ pub fn stamp(limits: &BTreeMap<String, Vec<Window>>, status: &mut serde_json::Va
     }
 }
 
-/// Prints `home FOLDER` for that Mac's usual Codex login, then for each one its `kitchen.json`
-/// names, each followed by the newest log line with that login's limits, if any; then
-/// `kitchen.json` and that file, which says whose folder each is. The limits are the login's, so
-/// any of its sessions will do. Every window is a week or shorter: an older log's have all reset.
-/// Only the end of a log is read, and of its lines only the token counts, which hold no messages.
-const CODEX: &str = r#"LC_ALL=C; export LC_ALL
-conf="${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json"
-{
+/// `codex_homes`: the folder of a Mac's usual Codex login, then of each its `kitchen.json` names.
+pub(crate) const CODEX_HOMES: &str = r#"codex_homes() {
   printf '%s\n' "${CODEX_HOME:-$HOME/.codex}"
-  grep -o '"codex_home": *"[^"]*"' "$conf" 2>/dev/null | sed 's/^"codex_home": *"//; s/"$//'
-} | while IFS= read -r home; do
+  grep -o '"codex_home": *"[^"]*"' "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json" 2>/dev/null |
+    sed 's/^"codex_home": *"//; s/"$//'
+}
+"#;
+
+/// After [`CODEX_HOMES`]: prints `home FOLDER` for each login, followed by the last line with its
+/// limits in each of the logs written to most recently, if any; then `kitchen.json` and that file,
+/// which says whose folder each is. The limits are the login's, so any of its sessions will do.
+/// Every window is a week or shorter: an older log's have all reset. Only the end of a log is read,
+/// and of its lines only the token counts, which hold no messages.
+const CODEX: &str = r#"LC_ALL=C; export LC_ALL
+codex_homes | while IFS= read -r home; do
   printf 'home %s\n' "$home"
   find "$home/sessions/" -type f -name 'rollout-*.jsonl' -mtime -8 -exec ls -t {} + 2>/dev/null |
     head -n 5 | while IFS= read -r log; do
-    line=$(tail -c 262144 "$log" | grep -F '"type":"token_count"' |
-      grep '"rate_limits":{.*"window_minutes":[0-9]' | tail -n 1)
-    [ -z "$line" ] || { printf '%s\n' "$line"; break; }
+    tail -c 262144 "$log" | grep -F '"type":"token_count"' |
+      grep '"rate_limits":{.*"window_minutes":[0-9]' | tail -n 1
   done
 done
 echo kitchen.json
-cat "$conf" 2>/dev/null || true
+cat "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json" 2>/dev/null || true
 "#;
 
 /// Each Codex agent of `p`, on another Mac, with its login's limits as last logged there. An agent
@@ -76,7 +79,7 @@ pub fn codex(b: &KitchenBridge, p: &Project) -> Result<BTreeMap<String, Meter>> 
     if agents.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let out = b.run_script(host, CODEX)?;
+    let out = b.run_script(host, &format!("{CODEX_HOMES}{CODEX}"))?;
     if !out.success() {
         return Err(BridgeError::Failed(format!(
             "reading Codex limits on {host}: {}",
@@ -92,7 +95,11 @@ pub fn codex(b: &KitchenBridge, p: &Project) -> Result<BTreeMap<String, Meter>> 
         if let Some(home) = line.strip_prefix("home ") {
             homes.push((home, None));
         } else if let Some((_, meter)) = homes.last_mut() {
-            *meter = logged_meter(line);
+            // Another session's log can be written to later and still hold an older count.
+            let logged = logged_meter(line);
+            if logged.as_ref().map(|m| m.as_of) > meter.as_ref().map(|m| m.as_of) {
+                *meter = logged;
+            }
         }
     }
     let of = |account: Option<&str>| {
@@ -156,7 +163,8 @@ mod tests {
         let config = json!({"accounts": {"claude": {"launcher": ["/x"]},
             "work": {"codex_home": work}, "new": {"codex_home": new}}});
         std::fs::write(mac.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
-        // A session begun days ago is still the one in use, and its last lines have no limits.
+        // A session begun days ago has the newest count, though its last lines hold none and
+        // another's log was written to since.
         let said = json!({"timestamp": "2026-12-28T19:00:00Z", "type": "response_item",
             "payload": {"type": "message", "content": count("2026-12-28T19:00:00Z", 99)}});
         let none = json!({"timestamp": "2026-12-28T19:00:01Z",
@@ -172,7 +180,7 @@ mod tests {
             &mac.join(".codex"),
             "2026/12/27",
             &[count("2026-12-27T10:00:00Z", 9)],
-            90_000,
+            30,
         );
         log(
             &work,

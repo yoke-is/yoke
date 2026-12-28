@@ -6265,8 +6265,9 @@ if [ "$host" = bare ]; then
   : >{home}/bare-asked; exit 0
 fi
 shift
-# A fake Mac keeps its kitchen under its own HOME, not the test runner's KITCHEN_HOME.
-unset KITCHEN_HOME
+# A fake Mac keeps its kitchen under its own HOME, not the test runner's KITCHEN_HOME,
+# and its Codex logins there too.
+unset KITCHEN_HOME CODEX_HOME
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
                     home = sh_quote(d.to_str().unwrap())
