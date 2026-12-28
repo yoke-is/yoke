@@ -15,8 +15,9 @@ import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
 /** `known`: the messages of the last draw, by id. `unseen`: those that came since below what the
- *  person has scrolled to, in order, which `more` offers to go to. */
-interface Drawn { known: Set<string>; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+ *  person has scrolled to, in order, which `more` offers to go to. `callOff` drops a
+ *  move to the end that waits for the person's scroll to be over. */
+interface Drawn { callOff?: () => void; known: Set<string>; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -46,9 +47,24 @@ function offerNew(d: Drawn) {
 }
 
 function goToNew(d: Drawn) {
+  stay(d);
   const first = rows(d.list).find((m) => idOf(m) === d.unseen[0]);
   if (first) d.list.scrollBy({ top: first.getBoundingClientRect().top - d.list.getBoundingClientRect().top - ABOVE_PX, behavior: "instant" });
   offerNew(d);
+}
+
+function stay(d: Drawn) {
+  d.callOff?.();
+  d.callOff = undefined;
+}
+
+/** Go to the end once the list is still, for a person who is still about where it was (`end`). */
+function follow(d: Drawn, end: number) {
+  d.callOff ??= whenStill(d.list, d.reading, () => {
+    d.callOff = undefined;
+    if (Math.abs(d.list.scrollTop - end) <= NEAR_END_PX) goTo(d);
+    offerNew(d);
+  });
 }
 
 /** Whether the person is scrolling `list` now, when a write to its position would stop their scroll. */
@@ -136,8 +152,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const { top, replies, notes, sum } = messages;
   const rest = [...replies, ...notes];
   const height = d.list.scrollHeight;
-  const end = height - d.list.clientHeight - NEAR_END_PX;
-  const atEnd = d.list.scrollTop >= end;
+  const end = height - d.list.clientHeight;
+  const atEnd = end - d.list.scrollTop <= NEAR_END_PX;
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
@@ -162,15 +178,12 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   open.show = undefined;
   queueMicrotask(() => {
     // By height, not by rows: an answer takes the place of the line that waited for it.
-    if (show || first) goTo(d, show);
-    else if (atEnd && d.list.scrollHeight > height) {
-      if (!d.reading()) goTo(d);
-      else whenStill(d.list, d.reading, () => {
-        if (d.list.scrollTop >= end) goTo(d);
-        offerNew(d);
-      });
+    if (!show && !first && atEnd && d.list.scrollHeight > height) follow(d, end);
+    if (show || first) {
+      stay(d);
+      goTo(d, show);
     }
-    offerNew(d);
+    if (!d.callOff) offerNew(d);
   });
   return d.panel;
 }

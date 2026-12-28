@@ -91,6 +91,11 @@ async function run(engine) {
     await panel.evaluate((panel) => {
       const list = panel.querySelector('.thread-list');
       window.__tops = [];
+      new MutationObserver((_, watch) => {
+        if (!list.querySelector('[data-msg="n4#0"]')) return;
+        window.__drawnAt = list.scrollTop;
+        watch.disconnect();
+      }).observe(list, { childList: true, subtree: true });
       const tick = () => { window.__tops.push(list.scrollTop); window.__frame = requestAnimationFrame(tick); };
       tick();
     });
@@ -107,6 +112,8 @@ async function run(engine) {
     await coming;
     await page.waitForTimeout(600);
     const tops = await page.evaluate(() => { cancelAnimationFrame(window.__frame); return window.__tops; });
+    const left = from - await page.evaluate(() => window.__drawnAt);
+    assert.ok(left > 0 && left <= 24, at(`the reply is drawn just after the scroll left the end (${left}px)`));
     const downs = tops.slice(1).filter((top, i) => top > tops[i] + 1).length;
     console.log(at(`scrolled ${from - tops.at(-1)}px of ${STEPS * STEP} up over ${tops.length} frames as a reply came; ${downs} frames went down`));
     assert.equal(downs, 0, at('no frame of the scroll goes back down'));

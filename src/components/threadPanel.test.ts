@@ -1150,7 +1150,6 @@ describe("the thread panel", () => {
       list.dispatchEvent(new Event("wheel"));
       await arrive(post(id, id === "f" ? 6 : 7));
       expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
-      expect(offer()).toBe("1 new reply");
       scrollTo(back ? end : end - 100);
       if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
       else {
@@ -1159,6 +1158,18 @@ describe("the thread panel", () => {
       }
       expect(offer()).toBe(back ? null : "1 new reply");
     }
+  });
+
+  it("leaves a reader who went down into the new replies where they are", async () => {
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    await arrive(post("f", 6), post("g", 7), post("h", 8));
+    scrollTo(end + 60);
+    await new Promise((done) => setTimeout(done, 500));
+    expect(list.scrollTop).toBe(end + 60);
+    expect(offer()).toBe("2 new replies");
   });
 
   it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
@@ -1188,7 +1199,7 @@ describe("the thread panel", () => {
     height.mockImplementation(() => (list.querySelector('[data-msg="c#0"]') ? 500 : 360));
     await arrive(answer("c", Date.now(), "Inter."));
     expect(list.children.length).toBe(rows);
-    expect(list.scrollTop).toBe(500);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(500), 2000);
     expect(offer()).toBeNull();
   });
 
