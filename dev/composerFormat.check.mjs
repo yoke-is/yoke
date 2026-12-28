@@ -272,6 +272,20 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.keyboard.type('site');
       assert.equal(await value(), '- **docs**\n- site');
 
+      // Where ⌘Return sends, a plain Return ends the format too, and goes on with a list.
+      const sends = (cmd) => page.evaluate(async (cmd) => (await import('/src/sendKey.ts')).setCmdReturnSends(cmd), cmd);
+      await sends(true);
+      await clear();
+      await page.keyboard.press(`${mod}+b`);
+      await page.keyboard.type('Title');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('- one');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('two');
+      assert.equal(await value(), '**Title**\n\n- one\n- two');
+      await sends(false);
+
       // Formatting a whole message leaves who it goes to.
       await clear();
       await page.keyboard.type('@app');

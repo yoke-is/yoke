@@ -1182,6 +1182,38 @@ it("Return sends a countdown while focus is on the page", async () => {
     expect(key.defaultPrevented).toBe(true); expect(sent).toEqual(["Ship the memo."]);
   } finally { vc.destroy(); }
 });
+it("where ⌘Return sends, a plain Return ends a format before the new line and goes on with a list", async () => {
+  document.body.replaceChildren();
+  setCmdReturnSends(true);
+  const sent: string[] = [];
+  const backend = { status: async () => ({ available: false }), onEvent: async () => () => {} } as unknown as VoiceBackend;
+  const vc = createVoiceComposer({ send: (words) => void sent.push(words), backend, format: true, prefs: { get: () => null, set: () => {} } });
+  document.body.append(vc.el);
+  await flush();
+  try {
+    const box = vc.el.querySelector<TextBox>(".vc-text")!;
+    const button = (name: string) => [...vc.el.querySelectorAll<HTMLButtonElement>(".vc-format button")].find((b) => b.getAttribute("aria-label") === name)!;
+    const type = (words: string) => { box.setRangeText(words, box.selectionStart!, box.selectionEnd!, "end"); box.dispatchEvent(new Event("input", { bubbles: true })); };
+    const enter = (more: KeyboardEventInit = {}) => {
+      const e = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...more });
+      box.dispatchEvent(e);
+      if (!e.defaultPrevented) type("\n");
+    };
+    const send = async () => { enter({ metaKey: true }); await flush(); };
+    button("Bold").click();
+    type("Title");
+    enter();
+    enter();
+    type("body");
+    await send();
+    button("Bulleted list").click();
+    type("one");
+    enter();
+    type("two");
+    await send();
+    expect(sent).toEqual(["**Title**\n\nbody", "- one\n- two"]);
+  } finally { setCmdReturnSends(false); vc.destroy(); }
+});
 it("where ⌘Return sends, a countdown goes at once on ⌘Return and not on Return, and its hint says so", async () => {
   document.body.replaceChildren();
   setCmdReturnSends(true);

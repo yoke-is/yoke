@@ -523,7 +523,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
         return;
       }
     }
-    if (opts.format && e.key === "Enter" && e.shiftKey && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    // The key that adds a line: Shift+Return, and Return by itself where ⌘Return sends.
+    if (opts.format && e.key === "Enter" && !sendsNow(e) && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey) {
       follow();
       const edit = nextItem(text.value, text.selectionStart, text.selectionEnd, ends);
       if (edit) {

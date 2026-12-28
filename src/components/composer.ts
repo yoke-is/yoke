@@ -1218,7 +1218,7 @@ function build(): Built {
   /** The project the open menu was drawn for. */
   let menuFor = "";
 
-  /** A name is typed at a caret: with words selected, Return sends instead of putting one over them. */
+  /** A name is typed at a caret: with words selected, Return does what it does in the box instead of putting one over them. */
   const wordsPicked = () => text.selectionStart !== text.selectionEnd;
   // Listened for only while the list is open, so a box taken apart leaves nothing on the page.
   const reselected = () => {
