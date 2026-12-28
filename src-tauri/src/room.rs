@@ -4860,6 +4860,11 @@ impl HostRoom {
         }
     }
 
+    /// Whether a guest's Send to agents waits for the host's window to take its snapshot.
+    pub(crate) fn waits_for_window(&self) -> bool {
+        !self.room.asking.is_empty()
+    }
+
     /// A guest's Send to agents still waiting for the window: who asked, and for which canvas.
     pub fn asked(&self, member: &str, id: &str) -> Result<CanvasAsk, String> {
         self.room
