@@ -120,6 +120,45 @@ describe("startPolling", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    // It never went.
+    { left: "saved", then: "refused", notSent: true },
+    // It may have gone.
+    { left: "sending", then: "unconfirmed", notSent: false },
+  ] as const)("keeps asking about a message left at $left after a day, until it is $then", async ({ left, then, notSent }) => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const app = await import("./app");
+    const state = app.state as unknown as Record<string, unknown>;
+    const was = state.projects;
+    try {
+      const { chat, startPolling } = await import("./chat");
+      const { turns } = await import("./thread");
+      state.projects = [{ id: "p" }, { id: "q" }];
+      const at = Date.now() - 25 * 3_600_000;
+      const delivery = (id: string, at: number, state: "saved" | "sending" | "queued" | "refused" | "unconfirmed") => ({ type: "delivery" as const, id, at, attempt: 1, state });
+      const thread = (id: string, state: "saved" | "sending" | "queued") => [{ type: "sent" as const, id, at, text: "Ship it", to: id, label: "AD" }, delivery(id, at, state)];
+      chat.threads.set("p", thread("p", left));
+      // An agent has this one: a day is all it is asked about.
+      chat.threads.set("q", thread("q", "queued"));
+      const polled: string[] = [];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, args: { id: string }) => {
+        if (cmd !== "chat_poll") return new Promise(() => {});
+        polled.push(args.id);
+        return { events: [...thread("p", left), delivery("p", Date.now(), then)], errors: [], cursor: 1, full: true };
+      }) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(polled).toEqual(["p"]);
+      expect(turns(chat.threads.get("p")!)[0]).toMatchObject({ notSent, sending: false });
+    } finally {
+      state.projects = was;
+      vi.mocked(app.call).mockReset();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("a project the web app can only name", () => {
@@ -899,6 +938,24 @@ describe("a message to an Owner's own agent", () => {
     expect(draftRecipients(p as never, "@finch check the page")).toEqual(["finch (Dana Ruiz's agent)"]);
     expect(draftRecipients(p as never, "@finch")).toEqual([]);
     expect(draftRecipients(p as never, "@finch yes", "quoted")).toEqual([]);
+    await done();
+  });
+
+  it("is refused in a channel for chosen agents, naming whose Mac it runs on as they spell it", async () => {
+    const m = await setUp("host");
+    const { sendMessage, chat, sent } = m;
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) =>
+      cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["app"] }], placed: {}, names: {} } : answer(cmd, a));
+    const { channelsOf, limitedChannel } = await import("./components/channelsPanel");
+    channelsOf("op");
+    await vi.waitFor(() => expect(limitedChannel("op", "c1")).not.toBeNull());
+    for (const [owner, whose] of [["drodio", "DROdio"], ["Dana Ruiz", "Dana Ruiz"], [" ", "its person"]]) {
+      m.ownerAgentsFrom(() => [{ ...finch, owned: { ...finch.owned, owner } }]);
+      expect(await (sendMessage as (...a: unknown[]) => Promise<boolean>)(p, "@finch look", undefined, false, undefined, [], "c1")).toBe(false);
+      expect(chat.sendError.get("op")).toBe(`@finch runs on ${whose}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`);
+    }
+    expect(sent).toEqual([]);
     await done();
   });
 

@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
-pub(crate) use front_desk::HANDOFF;
+pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -36,10 +36,11 @@ pub use deliver::Fate;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
-pub(crate) use pickup::phone_text;
+pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
 mod reaction;
+mod reply_model;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -113,6 +114,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
+            | Event::Model { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }
@@ -138,7 +140,8 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
-        | Event::Delivery { id, .. } => Some(id),
+        | Event::Delivery { id, .. }
+        | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
         Event::Posted { file, .. } => send_note_about(file),
         // `message|id`, `reply|id|file` or `posted|id`.
@@ -157,8 +160,7 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
 /// with "#" and the reply's place for an answer to it, as the window names a row, or with "thread-"
 /// before it for the thread under it (`threadLinkId` in src/threadLogic.ts).
 pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
-    let key = key.strip_prefix("thread-").unwrap_or(key);
-    let id = key.split('#').next().unwrap_or_default();
+    let id = shared_id(key);
     let ids = private_ids(events);
     ids.contains(id)
         || events.iter().any(|e| {
@@ -271,8 +273,33 @@ fn invisible(c: char) -> bool {
             | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
 }
 
+/// The message that a shared item's key names: an answer goes by its row, `id#0`, and a thread by
+/// its first message, `thread-id`.
+pub(crate) fn shared_id(key: &str) -> &str {
+    let key = key.strip_prefix("thread-").unwrap_or(key);
+    key.split('#').next().unwrap_or_default()
+}
+
+/// A message quoted in a reply, as `encodeReply` in src/replyLogic.ts writes it.
+#[derive(serde::Deserialize)]
+pub(crate) struct Quote {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    /// Which of its pictures the reply is about.
+    pub image: Option<u32>,
+}
+
+pub(crate) fn quote_of(context: &str) -> Option<Quote> {
+    let (first, rest) = context.trim().split_once('\n')?;
+    if !first.starts_with("[Quoted Yoke message") {
+        return None;
+    }
+    serde_json::from_str(rest.lines().next()?).ok()
+}
+
 /// A character that starts a new line in some reader, though not every one is a control.
-fn line_break(c: char) -> bool {
+pub(crate) fn line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
@@ -495,6 +522,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lead: Option<String>,
     },
+    /// The Concierge's reply `file` to message `id`, recorded at `at`, was written by `model`, as
+    /// its session log names it.
+    Model {
+        id: String,
+        at: u64,
+        file: String,
+        model: String,
+    },
 }
 
 /// Where a message is on its way to its agent (`chat/deliver.rs`).
@@ -548,7 +583,8 @@ impl Event {
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
-            | Event::Delivery { at, .. } => *at,
+            | Event::Delivery { at, .. }
+            | Event::Model { at, .. } => *at,
         }
     }
 }
@@ -694,7 +730,8 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     }
 }
 
@@ -795,7 +832,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -820,6 +858,36 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         out.push_str(&text[from..]);
         *text = out;
     }
+}
+
+/// `lines` as the window gets them: images by reference (`refer_images`).
+pub(crate) fn window_copy(thread: &str, lines: Vec<Line>) -> Vec<Event> {
+    lines
+        .into_iter()
+        .map(|(at, mut e)| {
+            refer_images(&mut e, thread, at);
+            e
+        })
+        .collect()
+}
+
+/// The thread, event and image an image reference names.
+pub(crate) fn image_place(reference: &str) -> Option<(&str, u64, usize)> {
+    let mut parts = reference.strip_prefix(IMAGE_REF)?.split('.');
+    Some((
+        parts.next()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ))
+}
+
+/// The data URL of image `n` of `e`, counted as `refer_images` does.
+pub(crate) fn nth_image(e: &Event, n: usize) -> Option<String> {
+    texts(e)
+        .into_iter()
+        .flat_map(|t| shown_images(t).into_iter().map(move |i| &t[i.data]))
+        .nth(n)
+        .map(str::to_string)
 }
 
 /// `text` with its shown images re-encoded smaller (`capture::shrink`) so they take `excess`
@@ -1001,6 +1069,8 @@ pub struct Threads {
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's Concierge as its activity was last read, until its replies' models are looked up.
+    leads: Mutex<HashMap<String, reply_model::Lead>>,
     /// When each project on this Mac may next have its agent activity read.
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
@@ -1049,6 +1119,7 @@ impl Threads {
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
@@ -1294,13 +1365,7 @@ impl Threads {
     /// The whole thread as the window gets it: images by reference (`Polled::refer_images`).
     pub fn history(&self, thread: &str) -> io::Result<Vec<Event>> {
         let (lines, _, _) = self.read_lines(thread, None)?;
-        Ok(lines
-            .into_iter()
-            .map(|(at, mut e)| {
-                refer_images(&mut e, thread, at);
-                e
-            })
-            .collect())
+        Ok(window_copy(thread, lines))
     }
 
     /// `history`, or only what was recorded after cursor `since`, with the cursor the next read
@@ -1330,19 +1395,9 @@ impl Threads {
                 "That image is no longer in this thread.",
             )
         };
-        let mut parts = reference
-            .strip_prefix(IMAGE_REF)
-            .ok_or_else(missing)?
-            .split('.');
-        let thread = parts.next().unwrap_or_default();
-        check_name(thread)?;
-        let mut number = || {
-            parts
-                .next()
-                .and_then(|p| p.parse::<u64>().ok())
-                .ok_or_else(missing)
-        };
-        let (at, n) = (number()?, number()?);
+        let place = reference.strip_prefix(IMAGE_REF).ok_or_else(missing)?;
+        check_name(place.split('.').next().unwrap_or_default())?;
+        let (thread, at, n) = image_place(reference).ok_or_else(missing)?;
         let mut f = io::BufReader::new(fs::File::open(self.path(thread))?);
         if at > 0 {
             let mut last = [0u8];
@@ -1359,15 +1414,7 @@ impl Threads {
             return Err(missing());
         }
         let e: Event = serde_json::from_slice(&line).map_err(|_| missing())?;
-        texts(&e)
-            .into_iter()
-            .flat_map(|t| {
-                shown_images(t)
-                    .into_iter()
-                    .map(move |i| t[i.data].to_string())
-            })
-            .nth(n as usize)
-            .ok_or_else(missing)
+        nth_image(&e, n).ok_or_else(missing)
     }
 
     fn polled(
@@ -4208,6 +4255,7 @@ mod tests {
         let items = library.list().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].added_by, host.name);
+        assert!(items[0].sketch);
         assert_eq!(
             library.bytes(&items[0].id).unwrap(),
             ("image/png".into(), png.to_vec())
@@ -4260,6 +4308,7 @@ mod tests {
         assert_eq!(kept.title, "Match v1.2");
         // The title's ending isn't the file's, or Open wouldn't be offered.
         assert_eq!(kept.file.clone(), Some(format!("{}.png", kept.id)));
+        assert!(kept.sketch, "it gets the Sketch label");
         assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
         send(&first);
