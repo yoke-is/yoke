@@ -37,6 +37,7 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
     }, [ID, events]);
     await page.waitForFunction(async ([id, n]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.id === n), [ID, 's13']);
     await page.locator('.threads-row').click();
+    await page.locator('.threads-picks button', { hasText: 'All' }).click();
     const row = page.locator('.threads-item[data-thread="t"]');
     const needs = page.locator('.threads-asking .threads-needs-you');
     await needs.waitFor();
@@ -66,7 +67,6 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
       app.setMode({ kind: 'view' });
       app.render();
     }, ID);
-    await page.locator('.threads-picks button', { hasText: 'All' }).click();
     await row.waitFor();
     assert.equal(await page.locator('.threads-needs-you').count(), 0, 'nothing needs them once the task does not');
     if (out) await page.screenshot({ path: `${out}/settled-${name}.png` });
