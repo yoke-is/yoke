@@ -118,11 +118,11 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     ]);
     await late.evaluate(([here, at]) => {
       window.__frontLine.stands(here, 'late', { stage: 'picked_up', to: 'researcher-1', at });
-      window.__frontLine.stands(here, 'given', { stage: 'picked_up', to: 'sous', at });
+      window.__frontLine.stands(here, 'given', { stage: 'picked_up', to: 'sous', given: 'researcher-1', at });
     }, [HERE, new Date().setHours(18, 41, 0, 0)]);
     const lines = late.locator('.thread .working.handoff');
     await late.waitForFunction(() => /no answer after 10 minutes/.test(document.querySelector('.thread .working.handoff')?.innerText ?? ''), null, { timeout: 12_000 });
-    assert.deepEqual((await lines.allInnerTexts()).map((l) => l.replace(/\s+/g, ' ').trim()), ['With Researcher 1 · picked up 6:41 PM · no answer after 10 minutes Ask again', 'AD passed this to @researcher-1']);
+    assert.deepEqual((await lines.allInnerTexts()).map((l) => l.replace(/\s+/g, ' ').trim()), ['With Researcher 1 · picked up 6:41 PM · no answer after 10 minutes Ask again', 'AD passed this to Researcher 1']);
     await shot(late, 'mac-6-no-answer');
     await late.close();
 

@@ -5,6 +5,7 @@
 use super::*;
 use crate::instant::record::{DecisionState, Progress, Record};
 use crate::instant::said::can_show;
+use crate::instant::scope::LEAD;
 
 /// How far a message has got, as the line under it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -33,6 +34,9 @@ pub struct HandoffLine {
     /// had it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The agent the lead gave it on to itself, by name. The record still names the lead then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub given: Option<String>,
     /// Its ticket holds the words, so nothing says when it is picked up.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
@@ -74,12 +78,21 @@ fn before_open_mark(text: &str) -> &str {
 }
 
 impl HandoffLine {
+    fn waits_on_lead(&self) -> bool {
+        match self.stage {
+            Stage::Sent | Stage::PickedUp => self.to.as_deref() == Some(LEAD),
+            Stage::FindingsIn => true,
+            _ => false,
+        }
+    }
+
     /// None once it is answered or ended, and for one that never went: the thread says those.
     pub(super) fn of(r: &Record) -> Option<HandoffLine> {
         let line = |stage, to: Option<String>| HandoffLine {
             id: r.id.clone(),
             stage,
             to,
+            given: None,
             unseen: false,
             at: None,
             lead_ticket: None,
@@ -143,7 +156,17 @@ impl Threads {
         };
         (ids.iter())
             .filter_map(|id| match records.peek(id) {
-                Ok(r) => HandoffLine::of(&r?),
+                Ok(r) => {
+                    let mut line = HandoffLine::of(&r?)?;
+                    if line.waits_on_lead() {
+                        line.given = front_desk::queued_helper_in(self.app_dir(), id)
+                            .unwrap_or_else(|e| {
+                                eprintln!("yoke: who has message {id} can't be read: {e}");
+                                None
+                            });
+                    }
+                    Some(line)
+                }
                 Err(e) => {
                     eprintln!("yoke: the saved handoff of message {id} can't be read: {e}");
                     None

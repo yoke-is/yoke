@@ -490,8 +490,9 @@ impl Threads {
             State::Queued | State::Unconfirmed | State::Taken if again => (true, now.ticket),
             State::Taken => (false, self.remind(bridge, thread, id, &now)?),
             // Nothing says when words in a ticket are read, and they can't be taken back.
-            State::Queued | State::Unconfirmed if now.to.words => {
-                (false, self.remind(bridge, thread, id, &now)?)
+            State::Queued if now.to.words => (false, self.remind(bridge, thread, id, &now)?),
+            State::Unconfirmed if now.to.words => {
+                (true, self.send_words_again(bridge, thread, id, &now)?)
             }
             // The lead was asked for the answer once more.
             State::FindingsIn if now.lead_asked.is_some() => (false, None),
@@ -555,14 +556,46 @@ impl Threads {
                 sent.ticket_id()
             }
         };
+        self.goes_by(id, a.n, &ticket)?;
+        Ok(ticket)
+    }
+
+    /// Send all of message `id` once more to the agent of attempt `a`, whose ticket held the words
+    /// and may never have come. It says so, so an agent that has both does the work once.
+    fn send_words_again(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        id: &str,
+        a: &Handoff,
+    ) -> Result<Option<String>> {
+        let ticket = {
+            let locked = self.handoff_records().lock(id)?;
+            let Some(r) = locked.read()? else {
+                return Ok(None);
+            };
+            let project = bridge.store().get_project(&r.scope.project)?;
+            let reach = Reach::new(self, bridge, &project, thread, id, &locked, now_ms());
+            let body = under_top(
+                &reach.words(&r, &a.to.name)?,
+                &format!("(Note from Yoke: msg-{id} may have reached you before. If it did, this is that same message: do its work once.)"),
+            );
+            (bridge.send_desk_prompt(&project, &a.to.name, id, &body)?).ticket_id()
+        };
+        self.goes_by(id, a.n, &ticket)?;
+        Ok(ticket)
+    }
+
+    /// Attempt `n` of message `id` goes by `ticket`'s turn from now on.
+    fn goes_by(&self, id: &str, n: u32, ticket: &Option<String>) -> Result<()> {
         let locked = self.handoff_records().lock(id)?;
         if let Some(mut r) = locked.read()? {
-            if let Some(now) = r.handoff.as_mut().filter(|now| now.n == a.n) {
-                now.ticket.clone_from(&ticket);
+            if let Some(now) = r.handoff.as_mut().filter(|now| now.n == n) {
+                now.ticket.clone_from(ticket);
                 locked.save(&r)?;
             }
         }
-        Ok(ticket)
+        Ok(())
     }
 }
 
@@ -2170,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn asking_again_for_words_in_a_ticket_reminds_its_agent_and_sends_no_second_copy() {
+    fn asking_again_for_words_in_a_ticket_sends_them_again_only_if_they_may_not_have_come() {
         for state in [State::Queued, State::Unconfirmed] {
             let mut w = World::on(LOCAL);
             w.hand_to("researcher-1");
@@ -2180,14 +2213,17 @@ mod tests {
                 h.save(r)
             });
             let before = w.tickets().len();
-            let asked = w.ask_again().unwrap();
-            let Event::AskedAgain { resent: false, .. } = asked else {
-                panic!("{state:?}: {asked:?}");
+            let Event::AskedAgain { resent, .. } = w.ask_again().unwrap() else {
+                panic!("{state:?}");
             };
+            // One that may never have come goes whole.
+            assert_eq!(resent, state == State::Unconfirmed);
             let sent = w.tickets().split_off(before);
             assert_eq!(sent.len(), 1, "{state:?}: {sent:?}");
             assert_eq!(sent[0].0, "researcher-1");
             assert!(sent[0].1.contains(&w.id), "{state:?}: {}", sent[0].1);
+            assert_eq!(sent[0].1.contains(WORDS), resent, "{}", sent[0].1);
+            assert_eq!(sent[0].1.contains("do its work once"), resent);
         }
     }
 
@@ -2206,6 +2242,24 @@ mod tests {
         )
         .unwrap();
         w
+    }
+
+    #[test]
+    fn the_line_names_the_agent_the_lead_gave_it_on_to_only_once_that_went() {
+        let w = given_on_by_the_lead();
+        let (l, path) = (line(&w), {
+            let desk = w.rig.bridge.store().dir().join("front-desk");
+            desk.join(format!("{}.handoff.json", w.id))
+        });
+        assert_eq!(
+            (&l["to"], &l["given"]),
+            (&"sous".into(), &"researcher-1".into())
+        );
+        let refused = fs::read_to_string(&path).unwrap();
+        let refused = refused.replace(r#"{"queued":{"ticket":"t9"}}"#, r#""refused""#);
+        fs::write(&path, &refused).unwrap();
+        assert!(refused.contains("refused"));
+        assert!(line(&w)["given"].is_null() && line(&w)["to"] == "sous");
     }
 
     impl World {

@@ -78,7 +78,7 @@ import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { beingWritten, handoffOf } from "../frontLine";
-import { givenOn, handoffWords, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
+import { followed, handoffWords, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread } from "../threadLogic";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -1887,7 +1887,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
     // One span: the line is a flex row, which would set each pill apart from the words around it.
     if (r.note) {
-      return [h("div", { class: "working note" }, h("span", {}, ...noteWords(p, r.text)))];
+      let mentions: Mentionable[] | undefined;
+      return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
     }
     const out: Node[] = [];
     const who = r.from || name;
@@ -1997,7 +1998,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
-  const standing = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  const saved = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  const standing = saved && followed(t, saved);
   // The agent it was written to was interrupted, and is the one it still waits on.
   const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || waitsOn(standing) === t.cook);
   const handoff = interrupted ? undefined : standing;
@@ -2266,12 +2268,6 @@ function writingNow(p: Project, t: Turn, name: string, text: string, agent: Agen
     h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
 }
 
-/** A note's words, with the people and agents it names drawn as mentions. */
-function noteWords(p: Project, text: string) {
-  let mentions: Mentionable[] | undefined;
-  return agentRuns(p, mentionRuns(p, [text], () => (mentions ??= knownMentions(p))));
-}
-
 /** The one line on how a message the front line took stands, changed in place as its handoff goes on. */
 function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mine: boolean, name: string, grouped: boolean, slow: boolean): HTMLElement {
   const roster = rosterOf(target);
@@ -2279,8 +2275,7 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
   const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
   // Kitchen can call an agent busy and say beside it that it is held.
-  const given = givenOn(t, line);
-  const on = given ? undefined : roster.find((a) => a.name === waitsOn(line));
+  const on = roster.find((a) => a.name === waitsOn(line));
   const blocked = on?.state === "blocked" || !!on?.blocked;
   const active = roster.find((a) => a.role === "sous")?.active;
   // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
@@ -2288,10 +2283,11 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const words = handoffWords(line, conciergeName(target), to, active, time, blocked) + (long ? " · no answer after 10 minutes" : "");
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
-  const ask = (line.ask || long) && !given && own ? askAgainButton(p, t, name, grouped) : null;
+  // While the lead's own request to answer from the findings may still be in its queue, Yoke says when to ask.
+  const ask = (line.ask || (long && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
   const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
-  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, ...(given ? noteWords(p, given) : [words])), ask,
+  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
     err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
     t.cook && on?.name === t.cook && on.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
 }

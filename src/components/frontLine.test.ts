@@ -152,10 +152,12 @@ it("says who a message waits on in each state it can be in", () => {
   const roster = (state.status.get("p") as { agents: { name: string; state: string; active: string | null; blocked?: object }[] }).agents;
   const [lead, researcher] = roster;
   const RECEIPT = "<!-- yoke:front-desk-receipt -->";
+  const WENT = "Dragon passed this to @researcher-1.", STAYS = "No researcher could take this, so the project lead will answer it.";
   const HOUR = 3600_000;
-  const passed = "Dragon passed this to @researcher-1";
+  const passed = "Dragon passed this to Researcher 1";
+  const given = { stage: "picked_up", to: "sous", given: "researcher-1" } as const;
   const held = { reason: "needs approval" };
-  type Row = [string, Partial<HandoffLine>, { ago?: number; blocked?: "lead" | "researcher"; givenOn?: boolean }, string, string[]];
+  type Row = [string, Partial<HandoffLine>, { ago?: number; blocked?: "lead" | "researcher"; note?: string }, string, string[]];
   const rows: Row[] = [
     ["sent", { stage: "sent", to: "sous" }, {}, "Sent to Dragon · not picked up yet", []],
     ["sent, slow", { stage: "sent", to: "sous" }, { ago: HOUR }, "Sent to Dragon · not picked up yet · no answer after 10 minutes", ["Ask again"]],
@@ -164,12 +166,20 @@ it("says who a message waits on in each state it can be in", () => {
     ["file gone", { stage: "sent", to: "researcher-1", ask: true }, {}, "Sent to Researcher 1 · Yoke can't tell if it was picked up", ["Ask again"]],
     ["picked up", { stage: "picked_up", to: "sous" }, {}, "With Dragon", []],
     ["picked up, slow", { stage: "picked_up", to: "sous" }, { ago: HOUR }, "With Dragon · no answer after 10 minutes", ["Ask again"]],
-    // The record still names the lead: the lead's own word says who has it.
-    ["given on", { stage: "picked_up", to: "sous" }, { givenOn: true }, passed, []],
-    ["given on, blocked lead", { stage: "picked_up", to: "sous" }, { givenOn: true, blocked: "lead" }, passed, []],
-    ["given on, slow", { stage: "picked_up", to: "sous" }, { givenOn: true, ago: HOUR }, passed, []],
-    ["given on, then taken by another", { stage: "picked_up", to: "researcher-1" }, { givenOn: true }, "With Researcher 1", []],
-    ["findings, slow", { stage: "findings_in", to: "researcher-1" }, { ago: HOUR }, "Findings are in, waiting for Dragon · no answer after 10 minutes", ["Ask again"]],
+    ["given on", given, { note: WENT }, passed, []],
+    ["given on, blocked lead", given, { note: WENT, blocked: "lead" }, passed, []],
+    ["given on, blocked agent", given, { note: WENT, blocked: "researcher" }, "Waiting for Researcher 1, who is blocked", []],
+    ["given on, slow", given, { note: WENT, ago: HOUR }, `${passed} · no answer after 10 minutes`, ["Ask again"]],
+    ["given on from the findings", { ...given, stage: "findings_in" }, { note: WENT }, passed, []],
+    ["given on, then taken by another", { stage: "picked_up", to: "researcher-1" }, { note: WENT }, "With Researcher 1", []],
+    // Nobody could take it, so the lead still has it.
+    ["not given on", { stage: "picked_up", to: "sous" }, { note: STAYS }, "With Dragon", []],
+    ["not given on, blocked lead", { stage: "picked_up", to: "sous" }, { note: STAYS, blocked: "lead" }, "Waiting for Dragon, who is blocked", []],
+    ["not given on, quiet lead", { stage: "picked_up", to: "sous", ask: true }, { note: STAYS, ago: HOUR }, "With Dragon · no answer after 10 minutes", ["Ask again"]],
+    // Its findings are in the thread, so the lead has it again.
+    ["findings on what was given on", given, {}, "With Dragon", []],
+    ["findings, slow", { stage: "findings_in", to: "researcher-1" }, { ago: HOUR }, "Findings are in, waiting for Dragon · no answer after 10 minutes", []],
+    ["findings, quiet lead", { stage: "findings_in", to: "researcher-1", ask: true }, { ago: HOUR }, "Findings are in, but Dragon hasn't answered · no answer after 10 minutes", ["Ask again"]],
     ["findings, being answered, slow", { stage: "findings_in", to: "researcher-1", lead_ticket: "t2" }, { ago: HOUR }, "Dragon is finishing the answer", []],
     ["findings, blocked agent", { stage: "findings_in", to: "researcher-1" }, { blocked: "researcher" }, "Findings are in, waiting for Dragon", []],
     // Nobody has it yet, so nobody is late with an answer.
@@ -178,12 +188,12 @@ it("says who a message waits on in each state it can be in", () => {
   ];
   chat.stillAsking.set("p", new Set() as never);
   try {
-    for (const [what, line, { ago = 0, blocked, givenOn }, words, buttons] of rows) {
+    for (const [what, line, { ago = 0, blocked, note }, words, buttons] of rows) {
       lead.blocked = blocked === "lead" ? held : undefined;
       researcher.blocked = blocked === "researcher" ? held : undefined;
       sent.at = at - ago;
       stands(line);
-      const el = draw(...(givenOn ? [reply("r1.md", false, `${RECEIPT}Dragon passed this to @researcher-1.`)] : []));
+      const el = draw(...(note ? [reply("r1.md", false, `${RECEIPT}${note}`)] : []));
       const row = el.querySelector(".working");
       expect(row?.querySelector("span:not(.dots):not([class])")?.textContent, what).toBe(words);
       expect([...el.querySelectorAll(".working .link")].map((b) => b.textContent), what).toEqual(buttons);

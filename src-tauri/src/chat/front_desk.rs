@@ -70,11 +70,14 @@ enum Outcome {
 }
 
 fn record_path(b: &KitchenBridge, id: &str, extension: &str) -> Result<PathBuf> {
+    record_in(b.store().dir(), id, extension)
+}
+
+fn record_in(app_dir: &std::path::Path, id: &str, extension: &str) -> Result<PathBuf> {
     let id = id
         .parse::<ulid::Ulid>()
         .map_err(|_| BridgeError::Invalid("Invalid front desk message id.".into()))?;
-    Ok(b.store()
-        .dir()
+    Ok(app_dir
         .join("front-desk")
         .join(format!("{id}.{extension}.json")))
 }
@@ -442,7 +445,12 @@ pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
 }
 
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
-    let Ok(path) = record_path(b, id, "handoff") else {
+    queued_helper_in(b.store().dir(), id)
+}
+
+/// The agent message `id` was handed on to, by name, once its swarm took it.
+pub(super) fn queued_helper_in(app_dir: &std::path::Path, id: &str) -> Result<Option<String>> {
+    let Ok(path) = record_in(app_dir, id, "handoff") else {
         return Ok(None);
     };
     Ok(read_json::<Dispatch>(&path)?.and_then(|dispatch| {

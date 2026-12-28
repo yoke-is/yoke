@@ -9,6 +9,8 @@ export interface HandoffLine {
   stage: "replying" | "saved" | "held" | "sent" | "unconfirmed" | "picked_up" | "findings_in" | "unanswered";
   /** The agent that has it or gets it next, by name. None when it went unanswered and that one never had it. */
   to?: string;
+  /** The agent the lead gave it on to itself, by name. */
+  given?: string;
   /** Its ticket holds the words, so nothing says when it is picked up. */
   unseen?: boolean;
   /** When its agent picked it up. */
@@ -27,10 +29,12 @@ export function waitsOn(h: HandoffLine): string | undefined {
   return h.stage === "sent" || h.stage === "picked_up" ? h.to : undefined;
 }
 
-/** The thread's own words on who has message `t`, once the lead gave it on to an agent itself: `h`
- *  still names the lead then. */
-export const givenOn = (t: Pick<Turn, "handedOff" | "replies">, h: HandoffLine): string | undefined =>
-  t.handedOff && waitsOn(h) === "sous" ? t.replies.filter((r) => r.note).at(-1)?.text.replace(/\.$/, "") : undefined;
+/** `h` as it stands for message `t`: with the agent the lead gave it on to, until that one's findings
+ *  are in the thread and the lead has it again. */
+export function followed(t: Pick<Turn, "handedOff">, h: HandoffLine): HandoffLine {
+  const { given, ...line } = h;
+  return given && t.handedOff ? { ...h, stage: "picked_up", to: given } : line;
+}
 
 /** Where message `h` stands. `lead` and `to` are what the chat calls the lead and the agent that has
  *  it, `active` is the ticket the lead is on, `clock` gives a time as the chat writes it, and `blocked`
@@ -51,6 +55,7 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
     case "unconfirmed":
       return `May not have reached ${to}`;
     case "picked_up":
+      if (h.given) return `${lead} passed this to ${to}`;
       return h.at === undefined ? `With ${to}` : `With ${to} · picked up ${clock(h.at)}`;
     case "findings_in":
       if (h.lead_ticket && active === h.lead_ticket) return `${lead} is finishing the answer`;
