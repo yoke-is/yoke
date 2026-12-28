@@ -43,7 +43,7 @@ It also matched 36 commits that have no link, which nothing else can confirm. A 
 
 **Codex, tried on 2026-12-28.** In a throwaway repository, five Codex sessions (0.177.4) made 20 commits, four each, and a git hook noted which session made each one. By time and subject, 16 were found and none wrongly: all of the 16 made with `git commit -m`, `git commit -am`, a heredoc, or as Codex does when only told what to build. The four missed came from one session, told to write its messages to files, which it did with `printf 'Subject\n…'`: the subject was never a line of its own. Taking any quoted text as a subject would find those four too, but on this repo it made 6 wrong matches in place of 1.
 
-**The finished search on this repo, on 2026-12-28.** It read 14,392 commits, every pull request open or merged in 30 days, and 1,295 conversations in 59 to 76 seconds on a busy Mac. Of the 7,889 commits whose link names one session on this Mac, time and subject alone gave the same session for 7,443 (94%) and another for 12. Of the 12:
+**The finished search on this repo, on 2026-12-28.** It read 14,392 commits, every pull request open or merged in 30 days, and 1,295 conversations in 59 to 146 seconds on a busy Mac. Of the 7,889 commits whose link names one session on this Mac, time and subject alone gave the same session for 7,443 (94%) and another for 12. Of the 12:
 
 - One was wrong: "Merge main", which two sessions committed close together.
 - In nine the link was the stale one. The session found ran that `git commit` at that second, and the session the link names had ended about nine hours before.
