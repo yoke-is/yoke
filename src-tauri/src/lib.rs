@@ -703,6 +703,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -1454,16 +1455,38 @@ async fn support_ticket_create<Rt: tauri::Runtime>(
     .await
 }
 
-/// A ticket this Mac made, as yoke.is has it now.
+/// `expected_user`'s tickets on yoke.is, wherever they were made. Once someone else is signed in,
+/// nothing is asked: the window drew this for the person before.
 #[tauri::command]
-async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
-    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+async fn support_tickets_mine(expected_user: String) -> R<support_api::Mine> {
+    on_support(move |_| {
+        let token = match auth::token_of(&expected_user, support_api::SITE) {
+            Err(auth::AuthError::Account(_)) => None,
+            token => support_answer(token)?,
+        };
+        support_api::mine(support_api::SITE, token.as_deref())
+    })
+    .await
 }
 
-/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
+/// A ticket as yoke.is has it now: one this Mac made, or by `link`, as the person's list gave it.
 #[tauri::command]
-async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
-    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+async fn support_ticket_read(number: u64, link: Option<String>) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number, link.as_deref())).await
+}
+
+/// The person's reply on a ticket, found as [`support_ticket_read`] does; None when it went but
+/// couldn't be read back.
+#[tauri::command]
+async fn support_ticket_send(
+    number: u64,
+    link: Option<String>,
+    message: String,
+) -> R<Option<support_api::Ticket>> {
+    on_support(move |dir| {
+        support_api::send(support_api::SITE, dir, number, link.as_deref(), &message)
+    })
+    .await
 }
 
 /// The customer success group, by handle and name, for @mention and direct messages.
@@ -11194,6 +11217,7 @@ pub fn run() {
             support_ticket_create,
             support_ticket_read,
             support_ticket_send,
+            support_tickets_mine,
             support_team,
             log_ui,
             updater::update_schedule,
