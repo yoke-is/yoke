@@ -853,6 +853,14 @@ fn a_login_is_registered_with_kitchen_and_known_by_the_name_a_person_gave_it() {
     );
     assert_eq!((known.saved_name)("lead-reg-a".into()), "lead-reg-a");
     assert_eq!((known.saved_name)("unheard-of".into()), "unheard-of");
+    // The same login under a name a person gave it there.
+    let named = crate::accounts::Account {
+        id: "lead-reg-mine".into(),
+        ..crate::accounts::find(store, "lead-reg-a").unwrap()
+    };
+    let launcher = launch::launcher_of(store, &named);
+    launch::set_kitchen_account(&launch::kitchen_root(), &named, &launcher).unwrap();
+    assert_eq!((known.saved_name)("lead-reg-mine".into()), "lead-reg-a");
 
     // A lead Kitchen has on `mine`, a name for the login Yoke calls `work`.
     let s = Stand::new();
