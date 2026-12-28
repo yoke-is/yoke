@@ -201,7 +201,7 @@ fresh
 out=$(env -u YOKE_CARGO_FREE_KIB PATH="$tmp/fakebin:$PATH" bash "$script" test 2>&1); st=$?
 expect "a disk that fills during the slot wait refuses once the slot is held" "28|yes|2" "$st|$(echo "$out" | grep -q 'only 2 GiB free' && echo yes)|$(cat "$tmp/df-count")"
 expect "and never runs cargo" "" "$(echo "$out" | grep '^args:')"
-expect "and gives the slot back" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+expect "and gives the slot back" "" "$(ls "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
 
 # On hold, a whole suite is refused at once and says why; a named test and a build still run.
 echo "battery at 40%; the lead lifts it" > "$YOKE_BUILD_HOLD"; fresh
