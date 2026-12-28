@@ -1,6 +1,6 @@
 name: Pinned downloads health
 
-# Daily: fails if a file Yoke downloads by a pinned SHA-256 (the speech models, the Knightwatch CLI, the
+# Daily: fails if a file Yoke downloads by a pinned SHA-256 (the speech models, the Kitchen and Knightwatch CLIs, the
 # sources of the tmux it ships) is changed, missing or doesn't answer. New installs would fail on it, and
 # nobody with the file already on their Mac would notice. Needs no secret.
 # A red run opens one issue here (or adds to the open one); the next green run closes it.
