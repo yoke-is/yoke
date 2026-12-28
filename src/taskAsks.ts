@@ -78,7 +78,10 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
   if (knew?.length !== ids.length || knew.some((id, i) => id !== ids[i])) changed(project);
   const was = seenIn(project);
   const now: Seen = { needs: { ...was.needs }, over: was.over, at: began };
-  const end = (id: string, from: number, to: number, final: number) => { now.over = [[id, from, to, final], ...now.over]; };
+  const end = (id: string, from: number, to: number, final: number) => {
+    // A single read after a gap covers no question.
+    if (to > from) now.over = [[id, from, to, final], ...now.over];
+  };
   // Closed or hidden, Yoke reads nothing. After longer than a label must stay off, one may have gone, and
   // come back for something else, unseen: what was seen before and after is never joined into one stretch.
   const missed = began - (was.at ?? -Infinity) > NEAR_MS;
