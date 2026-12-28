@@ -8,6 +8,7 @@ import { signedInPerson } from "../signin";
 import type { Author } from "../thread";
 import type { Kind } from "../agentLogic";
 import type { Project } from "../logic";
+import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
 import { personFace, personPill } from "./personPill";
 
@@ -17,8 +18,8 @@ export function asFace(el: HTMLElement): HTMLElement {
   return el;
 }
 
-/** The viewer's name as the project knows it, from their sign-in when there is one; empty when neither says. */
-const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
+/** The viewer's name as people read it, from their sign-in when there is one; empty when neither says. */
+const ownName = (author: Author): string => spelled(signedInPerson()?.name.trim() || author.name);
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words.
  *  With `p`, the message's project, both open the viewer's side panel there, as anyone else's do. */
