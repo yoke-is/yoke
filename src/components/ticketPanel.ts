@@ -1,9 +1,9 @@
 // A support ticket beside the chat: before the first Send, a box that makes it; after, its number
 // (which opens its page on yoke.is), a button that copies its link, both sides of its conversation
 // and a box to answer.
-import { sendKeyHint, sendsNow } from "../sendKey";
 import { Check, LifeBuoy, Link } from "lucide";
 import { call } from "../app";
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { closeTicket, openTicket, sendTicket, ticketError, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
