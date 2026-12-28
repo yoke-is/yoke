@@ -9,14 +9,15 @@ beforeEach(() => { store.clear(); forgetTaskAsks(); });
 const MIN = 60_000;
 const IDS = ["y-1", "y-2", "y-3"];
 const read = (min: number, ...needs: string[]) => noteNeeds("p", new Set(needs), IDS, min * MIN);
+/** Yoke open from `from` to `to`, reading once a minute. */
+const watch = (from: number, to: number, ...needs: string[]) => { for (let min = from; min <= to; min++) read(min, ...needs); };
 const ask = (min: number, text: string, more: object = {}) => ({ type: "posted", id: "m", at: min * MIN, file: "m.md", text: `<!-- yoke:needs-answer -->\n${text}`, ...more }) as ChatEvent;
 /** The label seen off at `min`, and still off once that is final. */
 const off = (min: number) => { read(min); read(min + 2); };
 const over = (min: number, text: string, more: object = {}) => stillAsked("p", [ask(min, text, more)]).length === 0;
 
 it("is over only for a question asked while its task needed the person", () => {
-  read(100, "y-1");
-  read(200, "y-1");
+  watch(100, 200, "y-1");
   expect(over(150, "**A decision (task-1):** A or B?")).toBe(false);
   off(300);
   expect(over(150, "**A decision (task-1):** A or B?")).toBe(true);
@@ -93,7 +94,7 @@ it("counts the time from when the label was first seen off, not last seen on", (
 });
 
 it("a label that goes and comes back starts the time again", () => {
-  read(100, "y-1");
+  watch(100, 109, "y-1");
   read(110);
   read(111, "y-1");
   read(112.5);
@@ -128,6 +129,66 @@ it("remembers across a restart when the label went off", () => {
   read(100, "y-1");
   read(100.1);
   forgetTaskAsks();
+  read(102);
   read(102.2);
+  expect(over(100, "task-1 needs you")).toBe(true);
+});
+
+it("keeps a question asked while Yoke was closed, though the task needed the person before and after", () => {
+  read(0, "y-1");
+  forgetTaskAsks();
+  watch(400, 409, "y-1");
+  watch(410, 413);
+  expect(over(100, "task-1: which color?")).toBe(false);
+  // What was asked while it was open, on either side, is over.
+  expect(over(0, "task-1 needs you")).toBe(true);
+  expect(over(405, "task-1 needs you")).toBe(true);
+});
+
+it("keeps one asked while its window was hidden, which stops the reads too", () => {
+  read(0, "y-1");
+  read(2.1, "y-1");
+  off(3);
+  expect(over(0.05, "task-1: which color?")).toBe(false);
+  expect(over(0, "task-1 needs you")).toBe(true);
+});
+
+it("is over for one asked between two reads no further apart than the label must stay off", () => {
+  read(0, "y-1");
+  read(2, "y-1");
+  read(4, "y-1");
+  off(5);
+  expect(over(1, "task-1 needs you")).toBe(true);
+});
+
+it("keeps a question from before Yoke closed while one asked since about its task waits", () => {
+  const first = ask(0, "task-1: A or B?", { id: "first" }), closed = ask(100, "task-1: which color?", { id: "closed" });
+  const after = ask(411, "task-1: ship it?", { id: "after" });
+  read(0, "y-1");
+  forgetTaskAsks();
+  watch(400, 409, "y-1");
+  watch(410, 413);
+  expect(stillAsked("p", [closed, first])).toEqual([closed, first]);
+  expect(stillAsked("p", [after, first])).toEqual([after, first]);
+  expect(stillAsked("p", [first])).toEqual([]);
+});
+
+it("starts the two minutes again when Yoke closed during them, since the label may have come back", () => {
+  read(100, "y-1");
+  read(101);
+  forgetTaskAsks();
+  read(900);
+  expect(over(100, "task-1 needs you")).toBe(false);
+  read(901);
+  expect(over(100, "task-1 needs you")).toBe(false);
+  read(902);
+  expect(over(100, "task-1 needs you")).toBe(true);
+});
+
+it("still counts a settled question as over after days of opening Yoke with many tasks waiting", () => {
+  read(100, "y-1");
+  off(101);
+  const waiting = Array.from({ length: 15 }, (_, i) => `z-${i}`);
+  for (let day = 1; day <= 40; day++) read(day * 1000, ...waiting);
   expect(over(100, "task-1 needs you")).toBe(true);
 });

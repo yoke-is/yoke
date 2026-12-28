@@ -11,11 +11,15 @@ interface Seen {
   /** Each task that needs the person, or stopped a moment ago: from when to when Yoke saw that it
    *  did, and since when that it doesn't. */
   needs: Record<string, [from: number, to: number, off?: number]>;
-  /** Each time a task needed them and then stopped, newest first, and when that was taken as final. */
+  /** Each stretch Yoke saw a task need them that has ended, newest first, and when that was taken as
+   *  final: 0 while the task still needs them, for one that ended only because Yoke stopped reading. */
   over: [id: string, from: number, to: number, final: number][];
+  /** When the newest read taken began. */
+  at?: number;
 }
 
-const KEEP = 200;
+/** Stretches kept for each project: every opening of Yoke ends one for each task that still needs the person. */
+const KEEP = 2000;
 /** How often an unchanged list's time is saved. */
 const SAVE_MS = 60_000;
 /** An agent often asks just before it labels the task, and asks again just after it takes the label off. */
@@ -60,14 +64,24 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
   known.set(project, ids);
   if (knew?.length !== ids.length || knew.some((id, i) => id !== ids[i])) changed(project);
   const was = seenIn(project);
-  const now: Seen = { needs: { ...was.needs }, over: was.over };
-  for (const id of needs) now.needs[id] = [was.needs[id]?.[0] ?? began, began];
-  for (const [id, [from, to, off = began]] of Object.entries(was.needs)) {
+  const now: Seen = { needs: { ...was.needs }, over: was.over, at: began };
+  const end = (id: string, from: number, to: number, final: number) => { now.over = [[id, from, to, final] as Seen["over"][number], ...now.over].slice(0, KEEP); };
+  // Closed or hidden, Yoke reads nothing. After longer than a label must stay off, one may have gone, and
+  // come back for something else, unseen: what was seen before and after is never joined into one stretch.
+  const missed = began - (was.at ?? -Infinity) > NEAR_MS;
+  for (const id of needs) {
+    const had = was.needs[id];
+    if (had && missed) end(id, had[0], had[1], 0);
+    now.needs[id] = [had && !missed ? had[0] : began, began];
+  }
+  for (const [id, [from, to, wentOff]] of Object.entries(was.needs)) {
     if (needs.has(id)) continue;
+    const off = missed ? began : wentOff ?? began;
     now.needs[id] = [from, to, off];
     if (began - off < NEAR_MS) continue;
     delete now.needs[id];
-    now.over = [[id, from, to, began] as Seen["over"][number], ...now.over].slice(0, KEEP);
+    now.over = now.over.map((o) => (o[0] === id && !o[3] ? [id, o[1], o[2], began] : o));
+    end(id, from, to, began);
   }
   const same = Object.keys(now.needs).join() === Object.keys(was.needs).join();
   if (!same) changed(project);
