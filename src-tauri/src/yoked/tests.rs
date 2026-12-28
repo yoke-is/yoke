@@ -161,7 +161,8 @@ impl Client {
 
     /// [`Client::ask`] about an agent that ended, again while the answer is that it `may_run`. The
     /// node says so while any process on this Mac can't be read, as one that is exiting can't,
-    /// whoever's it is, and remembers no such answer.
+    /// whoever's it is, and remembers no such answer. Only a few times over: a node that is slow
+    /// to let go of an ended agent gives the same answer, and has to fail the test.
     fn ask_once_ended(
         &mut self,
         id: &str,
@@ -169,14 +170,14 @@ impl Client {
         params: &Value,
         may_run: &dyn Fn(&Value) -> bool,
     ) -> Message {
-        let until = Instant::now() + HANG;
-        loop {
+        for _ in 1..20 {
             let r = self.ask(id, method, params.clone());
-            if !may_run(&body(&r)) || Instant::now() >= until {
+            if !may_run(&body(&r)) {
                 return r;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.ask(id, method, params.clone())
     }
 
     fn next(&mut self, want: &dyn Fn(&Message) -> bool) -> Message {
@@ -7422,15 +7423,17 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     let r = c.ask("a1", "agent.start", start.clone());
     assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     // Refused, not remembered: once they can be, and nothing of it runs, the same id starts an
-    // agent. They can only while it is being asked for again.
-    let shared = n.shared.clone();
-    // one-shot: it ends once the listing works again, joined below.
-    let listable = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(400));
-        shared.lock().agents.set_listing(super::tree::listed);
-    });
+    // agent. The first three looks can't, so it is asked for again.
+    fn listed_from_the_fourth_look() -> Option<Vec<super::tree::Proc>> {
+        use std::sync::atomic::AtomicUsize;
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        (LOOKS.fetch_add(1, Ordering::SeqCst) >= 3).then(super::tree::listed)?
+    }
+    n.shared
+        .lock()
+        .agents
+        .set_listing(listed_from_the_fourth_look);
     let r = c.ask_once_ended("a1", "agent.start", &start, &|r| r["error"] == MAY_RUN);
-    listable.join().unwrap();
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert_ne!(
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),

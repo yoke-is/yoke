@@ -310,7 +310,7 @@ fn a_message_is_refused_with_why_when_it_can_wake_nothing() {
     // Nor may a message take the id of an agent whose own request the node has forgotten.
     refused(m.message("old", "a1", "hi"), "under another");
     m.c.ask("s1", "stop", json!({"agents_only": true}));
-    refused(m.message_ended("m6", "a1", "hi"), STOPPED);
+    refused(m.message("m6", "a1", "hi"), STOPPED);
     assert_eq!(m.lines("args.txt").len(), 2);
 }
 
