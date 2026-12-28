@@ -3,14 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setImmediate as yieldToRunner } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
 
 // Each test runs dozens of git commands, which on a busy CI Mac can take longer than vitest's 5 s.
 vi.setConfig({ testTimeout: 30_000 });
-// Synchronous Git fixtures block the worker; let it handle runner messages between tests.
-afterEach(() => yieldToRunner());
 
 const script = fileURLToPath(new URL("./stack-merge.sh", import.meta.url));
 const env = gitFixtureEnv({
