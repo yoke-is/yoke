@@ -514,7 +514,7 @@ describe("a card's added canvases", () => {
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
     expect(saves()).toHaveLength(1);
     expect(el.querySelector(".canvas-panel")).toBeNull();
-    expect(el.querySelector(".drawer")).toBeNull();
+    expect(el.querySelector(".drawer")?.hasAttribute("hidden")).toBe(false);
   });
 
   it("never draws a scene it couldn't read, so it can't save over it", async () => {
@@ -1000,20 +1000,22 @@ describe("task and epic Sketch workspaces", () => {
 });
 
 
-it("Escape from the Sketch header goes through the card's save checks", async () => {
+it.each(["Escape", "X"])("%s from the Sketch header returns to the card through its save checks", async (how) => {
   const el = await openCard("t-1");
   document.body.append(el);
   try {
     canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     editor.mounts[0].onChange({ text: "unsaved drawing", empty: false });
-    const escape = () => canvasToggle(el, true).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    const escape = () => how === "X" ? el.querySelector<HTMLButtonElement>(".canvas-panel button.close")!.click()
+      : canvasToggle(el, true).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     escape();
     await vi.waitFor(() => expect(el.querySelector('.canvas-status')?.textContent).toContain("Not added yet"));
     expect(el.querySelector('.canvas-panel')).not.toBeNull();
     editor.mounts[0].onChange({ text: "", empty: true });
     escape();
     await vi.waitFor(() => expect(el.querySelector('.canvas-panel')).toBeNull());
-    expect(el.querySelector('.drawer')).toBeNull();
+    expect(el.querySelector('.drawer')?.hasAttribute('hidden')).toBe(false);
+    expect(document.activeElement).toBe(canvasToggle(el));
   } finally { el.remove(); }
 });

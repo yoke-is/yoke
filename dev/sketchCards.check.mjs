@@ -48,9 +48,16 @@ for (const engine of [chromium, webkit]) {
           await page.keyboard.press('Tab');
           assert.ok(await panel.evaluate(el => el.contains(document.activeElement)), 'Tab stays inside Sketch');
         }
-        await panel.locator('.task-canvas-toggle').click();
+        if (before) await panel.locator('.task-canvas-toggle').click();
+        else if (id === 'yoke-7k2') { await panel.locator('.task-canvas-toggle').focus(); await page.keyboard.press('Escape'); }
+        else await panel.locator('button.close').click();
         await panel.waitFor({ state: 'detached' });
         assert.equal(await drawer.getAttribute('data-card'), id);
+        if (!before) {
+          assert.ok(await drawer.isVisible(), 'closing Sketch leaves its originating card visible');
+          assert.ok(await drawer.locator('.task-canvas-toggle').evaluate(el => el === document.activeElement), 'focus returns to the card Sketch control');
+          await shot(id === 'yoke-7k2' ? 'epic-return' : 'task-return');
+        }
         await drawer.locator('button.close').click();
       }
       // The same task opened over chat has a different containing panel from the Board.
@@ -67,8 +74,14 @@ for (const engine of [chromium, webkit]) {
         assert.deepEqual(await overChat.boundingBox(), { x: 0, y: 0, width, height: 900 });
         assert.ok(await overChat.evaluate(el => document.elementFromPoint(3, 3) === el));
       }
-      await overChat.locator('.task-canvas-toggle').click();
+      if (before) await overChat.locator('.task-canvas-toggle').click();
+      else await overChat.locator('button.close').click();
       await overChat.waitFor({ state: 'detached' });
+      if (!before) {
+        assert.ok(await page.locator('.task-panel .drawer').isVisible());
+        assert.ok(await page.locator('.task-panel .drawer .task-canvas-toggle').evaluate(el => el === document.activeElement));
+        await shot('task-from-chat-return');
+      }
       await page.locator('.task-panel .drawer button.close').click();
       await page.evaluate(async () => {
         const { setView, state } = await import('/src/app.ts');

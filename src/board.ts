@@ -1208,7 +1208,7 @@ class Board {
             void this.attachedCanvas(id, name)
               .then(() => this.goLive(id, name))
               .catch(() => {}),
-          onClose: () => void this.close(),
+          onClose: () => void this.returnFromCanvas(),
           onDiscard: () => void this.closeCanvas(true),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
@@ -1218,7 +1218,7 @@ class Board {
           live,
         });
         this.canvas = panel;
-        closesOnEscape(panel.el, () => void this.close());
+        closesOnEscape(panel.el, () => void this.returnFromCanvas());
         this.el.append(panel.el);
         const transferFocus = active instanceof HTMLElement && this.content.contains(active) && document.activeElement === active;
         this.render();
@@ -1320,6 +1320,10 @@ class Board {
       return b;
     });
     return h("section", { class: "canvases" }, h("h3", {}, `Sketches (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...buttons));
+  }
+
+  private async returnFromCanvas() {
+    if (await this.closeCanvas()) this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
   }
 
   /** Back to the card's details. The canvas saves first; if it can't, it stays open
@@ -1489,7 +1493,7 @@ class Board {
       ? h("button", { type: "button", class: "task-canvas-toggle", "aria-label": "Sketch", "aria-pressed": String(canvasOpen), title: "Sketch" }, icon(CanvasIcon, 14), h("span", { class: "task-canvas-label" }, "Sketch")) : null;
     canvas?.addEventListener("click", async () => {
       if (!canvasOpen) return void this.openCanvas(id);
-      if (await this.closeCanvas()) this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
+      await this.returnFromCanvas();
     });
     const refer = !canvasOpen && this.links.refer;
     const talk = refer ? h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15)) : null;
@@ -1501,7 +1505,7 @@ class Board {
       text: bead.description ?? "",
     })) : null;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
-    close.addEventListener("click", () => void this.close());
+    close.addEventListener("click", () => void (canvasOpen ? this.returnFromCanvas() : this.close()));
     const chip = this.idChip(id, data, heading, canvasOpen);
     focusKeyed(chip.querySelector<HTMLElement>(".pill-open")!, "task-id");
     return h("div", { class: "drawer-head" }, chip, heading, h("span", { class: "drawer-actions" }, canvas, secretLink, talk, close));
