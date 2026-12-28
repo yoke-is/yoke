@@ -3,6 +3,9 @@ import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { setTalkKey, talkKey, TALK_KEY_CHANGED, TALK_KEYS, type TalkKey } from "./voice/talkKey";
 
+/** Whether this build has voice: one without it doesn't answer. */
+export const hasVoice = async (call: Call): Promise<boolean> => call("voice_status").then(() => true, () => false);
+
 /** The latest section's select. Settings builds the section once each time it opens; one listener
  *  keeps the newest select on a choice made elsewhere, and an older one is left to be freed. */
 let current: HTMLSelectElement | null = null;
@@ -41,11 +44,6 @@ export function talkKeySection(call: Call): HTMLElement {
     field,
   );
 
-  call("voice_status").then(
-    () => (el.hidden = false),
-    () => {
-      // No voice in this build.
-    },
-  );
+  void hasVoice(call).then((has) => (el.hidden = !has));
   return el;
 }

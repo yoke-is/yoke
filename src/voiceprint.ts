@@ -29,6 +29,12 @@ let recordingNow: Promise<VoiceprintInfo> | null = null;
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
+/** The saved sample, null when there is none yet. Fails in a build without voice. */
+export async function readVoiceprint(call: Call): Promise<VoiceprintInfo | null> {
+  await call("voice_status");
+  return call<VoiceprintInfo | null>("voice_voiceprint");
+}
+
 /** The section, hidden in a build without voice. It keeps its own state across Settings redraws. */
 export function voiceprintSection(call: Call): HTMLElement {
   const el = h("section", { class: "voiceprint" });
@@ -98,8 +104,7 @@ export function voiceprintSection(call: Call): HTMLElement {
 
   void (async () => {
     try {
-      await call("voice_status");
-      print = await call<VoiceprintInfo | null>("voice_voiceprint");
+      print = await readVoiceprint(call);
       el.hidden = false;
       if (recordingNow) void follow(recordingNow);
       else draw();
