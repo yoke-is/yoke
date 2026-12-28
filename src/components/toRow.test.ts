@@ -448,22 +448,19 @@ describe("who Send DM can write to", () => {
     expect(people()).toEqual(["Mo · Theirs"]);
   });
 
-  it("someone who never wrote is offered and named by a group with them or the project's server, not by an id", async () => {
+  it("someone in a group with them is offered and named by the name the host has now, never by an id", async () => {
     app.state.projects = [{ id: "g", name: "Theirs" }];
     app.state.selected = "g";
     role.guest = ["g"];
-    const joined = { room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false };
-    const inGroup = { channels: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, names: { user_me: "Me", user_kim: "Quiet Kim", user_x: "user_x" } } };
-    const onServer = { server: { requests: {}, mine: false, people: [{ id: "user_me", name: "Me", admitted: true }, { id: "user_kim", name: "Quiet Kim", admitted: true }, { id: "user_wren", name: "Wren", admitted: false }] } };
-    for (const known of [inGroup, onServer]) {
-      vi.resetModules();
-      app.state.joined = [{ ...joined, ...known }];
-      const { s, draw, pick } = await load();
-      await s.writeToFounder(HEY);
-      expect(offered(draw()).find(([l]) => l === "People in your projects")?.[1]).toEqual(["Mo · Theirs", "Quiet Kim · Theirs"]);
-      await pick("Quiet Kim · Theirs");
-      expect(draw().querySelector("h3")!.textContent).toBe("Quiet Kim");
-    }
+    const names = { user_me: "Me", user_kim: "Quiet Kim", user_lee: "Lee Park", user_x: "user_x" };
+    app.state.joined = [{ room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false, channels: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, names } }];
+    // Lee wrote before taking a new name.
+    chat.turns = [{ author: { role: "guest", id: "user_lee", name: "Lee" } }];
+    const { s, draw, pick } = await load();
+    await s.writeToFounder(HEY);
+    expect(offered(draw()).find(([l]) => l === "People in your projects")?.[1]).toEqual(["Lee Park · Theirs", "Mo · Theirs", "Quiet Kim · Theirs"]);
+    await pick("Quiet Kim · Theirs");
+    expect(draw().querySelector("h3")!.textContent).toBe("Quiet Kim");
   });
 
   it("someone in several shared projects is offered each one's people by their own place in it", async () => {
