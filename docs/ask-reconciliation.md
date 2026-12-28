@@ -218,7 +218,7 @@ the host ticked.
    `PULL_SKIPS` and the Board's `NOT_CLAIMABLE`; the backlog sweep leaves it
    alone. Files: `src-tauri/preamble/v2.md`, `src-tauri/src/preamble.rs`, `src-tauri/src/beads.rs`,
    `src/boardLogic.ts`, `src-tauri/src/unblocker.rs`. Done when preamble tests assert the rule, the
-   claim command, ready-work check and Board skip the label, and a sweep test leaves a labelled
+   claim command and Board skip the label, and a sweep test leaves a labelled
    task alone. The kitchen claim script's list is a separate change outside this repo.
 2. **The side-by-side card, read only.** Parse the marker, read both asks from the thread by id,
    show the bead and proposed reading, and count `one-reading` as needing a person on the Board and

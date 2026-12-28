@@ -271,15 +271,16 @@ pub(crate) struct Brief {
 }
 
 /// `beads::clear_to_take` and the labels in `PULL_SKIPS` in words, for an agent that claims in the
-/// tracker itself. A task with one of those labels can still be handed to an agent by name, such
-/// as a needs-access task to one that has the access.
+/// tracker itself. Another agent's word lifts none of them but needs-access.
 fn clear_to_take() -> String {
     let skips = crate::preamble::PULL_SKIPS.replace(',', ", ");
     format!(
         "Never claim a task that has a child task (one whose parent is it)
              not yet closed: what is left of it is in its children. Never claim one labelled
              one-reading, or one with a task or epic above it, at any level, labelled so.
-             Unless you are told to do that task, never claim one labelled any of: {skips}."
+             Never claim one labelled any of: {skips}.
+             Only this last rule can be lifted: by a person telling you to do that task, or, for
+             needs-access alone, by a ticket to you when you have the access."
     )
 }
 
