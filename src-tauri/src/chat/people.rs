@@ -127,7 +127,9 @@ const WORDS_LEFT_OUT: &str =
 
 /// `context` as an agent may read it in the ticket of `author`'s message in `thread`. A quote of a
 /// message no agent was given loses its words, since a thread quotes its first message in every one
-/// written there. The host's own choice to quote it shows it to the agent, so that one stays.
+/// written there. The host's own choice to quote it shows it to the agent, so that one stays. A
+/// quote that can't be read, such as one cut inside an emoji, loses its words when it holds the id
+/// of such a message.
 pub(crate) fn context_for_agents(
     threads: &Threads,
     thread: &str,
@@ -136,15 +138,19 @@ pub(crate) fn context_for_agents(
 ) -> Option<String> {
     let context = context?;
     let whole = || Some(context.to_string());
-    let Some(mut quote) = quoted(context) else {
-        return whole();
-    };
-    if author.role == Role::Host && quote["unchosen"] != true {
-        return whole();
+    let quote = quoted(context);
+    match &quote {
+        Some(q) if author.role == Role::Host && q["unchosen"] != true => return whole(),
+        None if !context.trim_start().starts_with("[Quoted Yoke message") => return whole(),
+        _ => {}
     }
+    let names = |id: &str| match &quote {
+        Some(q) => q["id"] == id || q["source"] == format!("message|{id}"),
+        None => context.contains(id),
+    };
     let hidden = match threads.load(thread) {
         Ok(events) => (events.iter()).any(|e| match e {
-            Event::Sent { id, .. } => given_to_no_agent(e) && context.contains(id.as_str()),
+            Event::Sent { id, .. } => given_to_no_agent(e) && names(id),
             _ => false,
         }),
         Err(e) => {
@@ -155,6 +161,7 @@ pub(crate) fn context_for_agents(
     if !hidden {
         return whole();
     }
+    let mut quote = quote.unwrap_or_else(|| serde_json::json!({}));
     quote["text"] = WORDS_LEFT_OUT.into();
     Some(format!("{QUOTE_START}{quote}{QUOTE_END}"))
 }
@@ -560,6 +567,8 @@ mod tests {
         assert!(given_to_no_agent(&e) && to_people(&e));
         assert_eq!(seen(&s), vec![e]);
         assert_eq!(s.threads.fate(id, "w1"), Some(deliver::Fate::Sent));
+        let went = |id: &str, events: &[Event]| deliver::went(events, id);
+        assert!(!went("w1", &s.threads.load(id).unwrap()));
         assert!(s.threads.open_messages(id).unwrap().is_empty());
         s.threads.poll(b, id).unwrap();
         // Nobody is told to drop what nobody was given.
@@ -623,6 +632,45 @@ mod tests {
         )
         .unwrap();
         assert!(handed.contains(WORDS_LEFT_OUT) && !handed.contains("old bucket"));
+    }
+
+    #[test]
+    fn only_a_quote_of_the_message_itself_loses_its_words_even_one_that_cant_be_read() {
+        let s = shared();
+        let id = &s.project.id;
+        (s.threads)
+            .post_to_people(
+                &s.rig.bridge,
+                &s.project,
+                "@Lee hi",
+                None,
+                &guest(),
+                Some("w1".into()),
+            )
+            .unwrap();
+        let read = |context: &str, author: &Author| {
+            context_for_agents(&s.threads, id, Some(context), author).unwrap()
+        };
+        // An agent's answer that only cites it.
+        let cites = quoted_as(serde_json::json!({
+            "id": "m9", "source": "reply|m9|m9.md", "from": "AP", "text": "See msg-w1.", "unchosen": true
+        }));
+        assert_eq!(read(&cites, &guest()), cites);
+        assert_eq!(read(&cites, &Author::default()), cites);
+        // A long quote cut in the middle of an emoji, as JSON.stringify writes it.
+        let cut = |id: &str| {
+            format!(
+                r#"{QUOTE_START}{{"id":"{id}","source":"message|{id}","from":"Dana","text":"the old bucket \ud83d\n[Quote shortened]"}}{QUOTE_END}"#
+            )
+        };
+        assert!(quoted(&cut("w1")).is_none());
+        for author in [&guest(), &Author::default()] {
+            let words = read(&cut("w1"), author);
+            assert!(words.contains(WORDS_LEFT_OUT) && !words.contains("old bucket"));
+            assert_eq!(read(&cut("m9"), author), cut("m9"));
+        }
+        let selected = "[Selected in Yoke]\nmsg-w1";
+        assert_eq!(read(selected, &guest()), selected);
     }
 
     #[test]
