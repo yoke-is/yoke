@@ -112,11 +112,11 @@ pub fn request(base: &str, method: &str, path: &str, token: Option<&str>) -> ure
 }
 
 /// The kind of a window error that says `message`: a ticket's dead link has its own, so the panel
-/// stops offering that link, and so does a list no one is signed in for, so it offers Sign in.
+/// stops offering that link, and so does what no one is signed in for, so it offers Sign in.
 pub fn error_kind(message: &str) -> &'static str {
     match message {
         LINK_DEAD => "support-link",
-        SIGN_IN_LIST => "auth",
+        SIGN_IN | SIGN_IN_LIST => "auth",
         _ => "support",
     }
 }
@@ -507,10 +507,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens here: a request would fail as unreachable, not with these words.
         let base = "http://127.0.0.1:9";
-        assert_eq!(
-            create(base, dir.path(), None, "help", "0.1.30", 1).unwrap_err(),
-            "Sign in to Yoke to make a ticket."
-        );
+        let e = create(base, dir.path(), None, "help", "0.1.30", 1).unwrap_err();
+        assert_eq!(e, "Sign in to Yoke to make a ticket.");
+        assert_eq!(error_kind(&e), "auth");
         assert_eq!(
             create(base, dir.path(), Some("t"), "   \n ", "0.1.30", 1).unwrap_err(),
             "Write a message first."

@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn() }));
 vi.mock("./app", () => app);
-const stop = vi.hoisted(() => ({ running: true, resume: () => {} }));
-vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f) }));
+const stop = vi.hoisted(() => ({ running: true, resume: () => {}, stopped: () => {} }));
+vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f), onStop: (f: () => void) => void (stop.stopped = f) }));
 const who = vi.hoisted(() => ({ id: "user_a" as string | null }));
 const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), signedInPerson: () => (who.id ? { user_id: who.id } : null),
   // As the real one: the person is forgotten, and `then` waits for the next sign-in.
@@ -257,6 +257,130 @@ describe("support ticket", () => {
   });
 });
 
+describe("a new ticket whose Send finds the saved sign-in ended", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const created = () => app.call.mock.calls.filter((c) => c[0] === "support_ticket_create").map((c) => c[1].message);
+  const NOT_SENT = "This wasn't sent. Press Create ticket to send it.";
+  /** "help" typed and pressed, and `during` done while the Send is out; then the Sign in step, held open. */
+  async function lapsed(during?: (t: typeof import("./supportTicket")) => void) {
+    vi.resetModules();
+    app.call.mockReset();
+    app.render.mockReset();
+    signin.signInAgain.mockClear();
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
+    signin.back = () => {};
+    stop.running = true;
+    who.id = "user_a";
+    const t = await import("./supportTicket");
+    t.startTicket(P, "I need support for...");
+    const o = t.openTicket()!;
+    o.draft = "help";
+    const out = deferred<unknown>();
+    app.call.mockReturnValueOnce(out.promise);
+    const went = vi.fn();
+    void t.sendTicket("help").then(went);
+    during?.(t);
+    out.reject({ kind: "auth", message: "Sign in to Yoke to make a ticket." });
+    await settle();
+    app.call.mockImplementation(async (_cmd: string, a: { message: string }) => ticket([["user", a.message]]));
+    return { t, o, went, back: signin.back };
+  }
+
+  it("asks for the sign-in with the words kept, and signing in sends them exactly once", async () => {
+    const { t, o, went, back } = await lapsed();
+    expect(signin.signInAgain).toHaveBeenLastCalledWith(expect.anything(), "Create a ticket", expect.any(Function));
+    expect(t.openTicket()).toMatchObject({ draft: "help", ticket: null, error: null, sending: false });
+    expect(went).not.toHaveBeenCalled();
+    who.id = "user_a";
+    back();
+    back();
+    await settle();
+    back();
+    await settle();
+    expect(created()).toEqual(["help", "help"]); // The refused one, then the one that went.
+    expect(went.mock.calls).toEqual([[true]]);
+    expect(t.openTicket()).toBe(o);
+    expect(o).toMatchObject({ draft: "", error: null, ticket: { number: 42 } });
+    t.resetTicket();
+  });
+
+  it("cancelled, sends nothing and keeps the words, also once they sign in some other way; the next press sends them", async () => {
+    const { t, back } = await lapsed();
+    who.id = "user_a";
+    t.openTicket();
+    await settle();
+    expect(signin.signInAgain).toHaveBeenCalledTimes(1);
+    expect(created()).toEqual(["help"]);
+    expect(t.openTicket()).toMatchObject({ draft: "help", ticket: null, error: null, sending: false });
+    expect(await t.sendTicket("help")).toBe(true);
+    back();
+    await settle();
+    expect(created()).toEqual(["help", "help"]);
+    t.resetTicket();
+  });
+
+  type T = typeof import("./supportTicket");
+  const edit = (t: T) => void (t.openTicket()!.draft = "help me");
+  const stopResume = () => { stop.running = false; stop.stopped(); stop.running = true; };
+  // Each thing that can happen while the Send is out or the Sign in step waits, then the sign-in finishing.
+  it.each<[string, "out" | "waiting", (t: T) => void, string | null | undefined]>([
+    ["the words are edited", "out", edit, NOT_SENT],
+    ["the words are edited", "waiting", edit, NOT_SENT],
+    ["Create ticket puts other words in the box", "waiting", (t) => { t.openTicket()!.draft = ""; t.startTicket(P, "Other"); }, NOT_SENT],
+    ["everything is stopped and resumed", "out", stopResume, NOT_SENT],
+    ["everything is stopped and resumed", "waiting", stopResume, NOT_SENT],
+    ["everything is stopped", "waiting", () => { stop.running = false; stop.stopped(); }, "Everything is stopped. Resume to send."],
+    ["someone else signs in", "waiting", () => void (who.id = "user_b"), NOT_SENT],
+    ["the panel closes", "waiting", (t) => t.closeTicket(), undefined],
+    ["the panel closes and opens again", "waiting", (t) => { t.closeTicket(); t.startTicket(P, "help"); }, null],
+    ["a ticket is started in another project", "waiting", (t) => t.startTicket(Q, "help"), null],
+  ])("sends nothing more when %s while it is %s", async (_what, when, act, error) => {
+    const { t, went, back } = await lapsed(when === "out" ? act : undefined);
+    who.id = "user_a";
+    if (when === "waiting") act(t);
+    back();
+    await settle();
+    expect(created()).toEqual(["help"]);
+    expect(went.mock.calls).toEqual([[false]]);
+    expect(t.openTicket()?.error).toBe(error);
+    expect(t.openTicket()?.ticket ?? null).toBeNull();
+    t.resetTicket();
+  });
+
+  it.each([["the panel closes", (t: T) => t.closeTicket()], ["they sign out", () => void (who.id = null)]])("asks for no sign-in when %s while the Send is out", async (_what, act) => {
+    const { t, went } = await lapsed(act);
+    expect(signin.signInAgain).not.toHaveBeenCalled();
+    expect(went.mock.calls).toEqual([[false]]);
+    t.resetTicket();
+  });
+
+  it("pressed again while the first press waits, sends once, for the second press", async () => {
+    const { t, went, back } = await lapsed();
+    let second = () => {};
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void (second = then));
+    const again = t.sendTicket("help");
+    who.id = "user_a";
+    back();
+    second();
+    expect(await again).toBe(true);
+    expect(went.mock.calls).toEqual([[false]]);
+    expect(created()).toEqual(["help", "help"]);
+    t.resetTicket();
+  });
+
+  it("asks once: a sign-in refused again is said, and the next press asks anew", async () => {
+    const { t, went, back } = await lapsed();
+    who.id = "user_a";
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to make a ticket." });
+    back();
+    await settle();
+    expect(signin.signInAgain).toHaveBeenCalledTimes(1);
+    expect(went.mock.calls).toEqual([[false]]);
+    expect(t.openTicket()).toMatchObject({ draft: "help", error: "Yoke couldn't send that. Try again." });
+    t.resetTicket();
+  });
+});
+
 describe("support ticket in the web app", () => {
   it("doesn't offer Create ticket: the browser can't keep a ticket's link", async () => {
     vi.resetModules();
@@ -468,6 +592,23 @@ describe("all of a person's tickets", () => {
     t.startTicket(P, "");
     t.showTicket(row(9));
     expect(t.openTicket()?.draft).toBe(draft);
+    t.resetTicket();
+  });
+
+  it("an answer half written in another ticket is still there after a new ticket's Send found the sign-in ended", async () => {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    t.openTicket()!.draft = "Half an ans";
+    t.showTicket(row(7));
+    t.startTicket(Q, "");
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to make a ticket." });
+    void t.sendTicket("help");
+    await settle();
+    who.id = "user_a";
+    t.openTicket();
+    t.showTicket(row(9));
+    expect(t.openTicket()?.draft).toBe("Half an ans");
     t.resetTicket();
   });
 

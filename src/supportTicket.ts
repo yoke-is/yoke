@@ -7,7 +7,7 @@ import { provideHelpOffer } from "./help";
 import type { Project, UiError } from "./logic";
 import { browserGuest } from "./platform";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
-import { connectionsRunning, onResume } from "./stopSignal";
+import { connectionsRunning, onResume, onStop } from "./stopSignal";
 
 export interface TicketMessage {
   role: "user" | "admin";
@@ -80,6 +80,10 @@ const left = new Map<number, OpenTicket>();
 let owner: string | null | undefined;
 /** Counts sends, so a read that a send overtook doesn't put back the thread from before it. */
 let sends = 0;
+/** Counts Stops, so a press one caught isn't taken up again by Resume. */
+let stops = 0;
+/** The press whose Send waits for a sign-in to be made again; the next press takes its place. */
+let waiting: object | null = null;
 
 /** What was open when `who`'s saved sign-in turned out to have ended, for when they sign in again,
  *  however they do: they never signed out, so nothing they typed goes. */
@@ -143,6 +147,19 @@ export function closeTicketList() {
   render();
 }
 
+/** `who`'s saved sign-in ended while Yoke ran, when that is what `e` says: asks for it again, and `then`
+ *  runs once someone signed in there. False for any other error. */
+function askAgain(e: unknown, who: string, what: string, then: () => void): boolean {
+  ended = { who, open: open?.link ? open : null, left: new Map(left) };
+  if (!signInAgain(e, what, then)) {
+    ended = null;
+    return false;
+  }
+  // Seen as signed out now, whether or not a redraw reaches this panel before the next sign-in.
+  sameAccount();
+  return true;
+}
+
 /** Reads the list for whoever is signed in; signed out, nothing is asked. */
 export async function readTickets() {
   const who = sameAccount();
@@ -159,16 +176,8 @@ export async function readTickets() {
     l.more = got.more;
   } catch (e) {
     l.loading = false;
-    // The saved sign-in ended while Yoke ran: ask for it again, unless this list is no longer shown.
-    if (list === l && sameAccount() === who) {
-      ended = { who, open: open?.link ? open : null, left: new Map(left) };
-      if (signInAgain(e, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) {
-        // Seen as signed out now, whether or not a redraw reaches this panel before the next sign-in.
-        sameAccount();
-        return;
-      }
-      ended = null;
-    }
+    // Unless this list is no longer shown.
+    if (list === l && sameAccount() === who && askAgain(e, who, "See your tickets", () => { if (openTicket() && !list) openTicketList(); })) return;
     l.error = words(e, "Yoke couldn't read your tickets. Try again.");
   }
   l.loading = false;
@@ -207,6 +216,7 @@ onResume(() => {
   void readTickets();
   void refreshTicket();
 });
+onStop(() => void (stops += 1));
 
 const words = (e: unknown, other: string) => (e as UiError)?.kind === "support" ? (e as UiError).message : other;
 /** The words for a ticket's own link no longer working, when that is what `e` says. */
@@ -273,6 +283,8 @@ export async function refreshTicket() {
 }
 
 const STOPPED = "Everything is stopped. Resume to send.";
+const NOT_SENT = "This wasn't sent. Press Create ticket to send it.";
+const CREATE = "Create a ticket";
 
 /** What the panel says went wrong. That everything was stopped isn't said once it is running again. */
 export function ticketError(o: OpenTicket): string | null {
@@ -288,13 +300,18 @@ function stopped(o: OpenTicket): boolean {
   return true;
 }
 
+/** What a new ticket's box holds. */
+const boxed = (o: OpenTicket) => o.draft || o.prefill;
+
 /** Sends `text`: the first Send makes the ticket, each later one answers in it. Resolves to whether
  *  it went, so the box keeps the words when it didn't. */
 export function sendTicket(text: string): Promise<boolean> {
   const o = open;
   if (!o || o.sending || !text.trim()) return Promise.resolve(false);
   if (stopped(o)) return Promise.resolve(false);
-  const go = async () => {
+  waiting = null;
+  const [pressed, before] = [boxed(o), stops];
+  const go = async (again = false): Promise<boolean> => {
     // The sign-in can take a while. A second press made meanwhile waits here too (one ticket, not
     // two), and a panel closed or a Stop pressed meanwhile sends nothing.
     if (open !== o || o.sending || stopped(o)) return false;
@@ -302,6 +319,7 @@ export function sendTicket(text: string): Promise<boolean> {
     o.error = null;
     sends += 1;
     render();
+    const who = sameAccount();
     try {
       if (o.ticket) {
         const was = o.ticket;
@@ -318,6 +336,23 @@ export function sendTicket(text: string): Promise<boolean> {
       if (o.draft === text) o.draft = "";
       return true;
     } catch (e) {
+      if (!o.ticket && !again && who && open === o && sameAccount() === who) {
+        const mine = {};
+        const later = new Promise<boolean>((done) => {
+          // The sign-in can take minutes: it sends only what this press would have, for the same person.
+          const resume = () => {
+            if (waiting !== mine) return false;
+            waiting = null;
+            if (stopped(o)) return false;
+            if (stops === before && boxed(o) === pressed && sameAccount() === who) return go(true);
+            o.error = NOT_SENT;
+            render();
+            return false;
+          };
+          if (askAgain(e, who, CREATE, () => done(resume()))) waiting = mine;
+        });
+        if (waiting === mine) return later;
+      }
       o.error = words(e, "Yoke couldn't send that. Try again.");
       o.linkDead = deadLink(e) ?? o.linkDead;
       return false;
@@ -328,7 +363,7 @@ export function sendTicket(text: string): Promise<boolean> {
   };
   // A ticket is the signed-in person's: the first one waits for a sign-in when there is none.
   if (o.ticket) return go();
-  return new Promise((done) => signedIn("Create a ticket", () => void go().then(done)));
+  return new Promise((done) => signedIn(CREATE, () => void go().then(done)));
 }
 
 /** Help's Create ticket. Yoke for Mac only: the web app has no way to keep a ticket's link. `makeRoom`
@@ -346,7 +381,7 @@ export function resetTicket() {
   open = null;
   list = null;
   left.clear();
-  ended = null;
+  ended = waiting = null;
   owner = undefined;
   stopPolling();
   reading = null;
