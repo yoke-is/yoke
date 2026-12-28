@@ -29,7 +29,7 @@ try {
       const now = Date.now();
       const author = guest ? { author: { id: 'user_sam', name: 'Sam', role: 'guest' } } : {};
       await call('chat_record', { id, event: { type: 'sent', id: `go-on-${now}`, at: now - 2000, text: '@reviewer look at the flaky test', to: id, label: 'reviewer', cook: 'reviewer', ...author } });
-      await call('chat_record', { id, event: { type: 'interrupted', id: `go-on-i-${now}`, at: now - 1000, to: id, label: 'reviewer', cook: 'reviewer', author: { id: 'host', name: 'DROdio', role: 'host' } } });
+      await call('chat_record', { id, event: { type: 'interrupted', id: `go-on-i-${now}`, at: now - 1000, to: id, label: 'reviewer', cook: 'reviewer', author: { id: 'host', name: 'Marlow', role: 'host' } } });
     }, !!access);
     const waiting = page.locator('.working.interrupted-wait').last();
     await waiting.waitFor();
@@ -39,7 +39,7 @@ try {
     if (offered !== (who === 'host' || who === 'owner')) failures.push(`${who}: the way back is ${offered ? '' : 'not '}offered`);
     if (offered && who === 'owner') {
       await waiting.getByRole('button', { name: 'Tell it to go on' }).click();
-      await page.getByText('DROdio approves each request to their agents first').waitFor();
+      await page.getByText('Marlow approves each request to their agents first').waitFor();
       if (await page.locator('.working.steered').count()) failures.push('owner: steered an agent that asks the owner first');
       await page.locator('.chat-main, main').first().screenshot({ path: `${out}/go-on-owner-refused-${tag}.png` });
       await page.evaluate(async () => {

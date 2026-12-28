@@ -7,11 +7,12 @@ import { call, render, state, statusWriter, swarmPreparing } from "./app";
 import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
-import { waitingOnYou } from "./thread";
+import { openAsksIn } from "./taskAsks";
 import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
+import { spelled } from "./spelledName";
 import { viewerIn } from "./role";
 
 export const LIGHT_MS = 15000;
@@ -35,7 +36,7 @@ export function lightOf(p: Project): Light | null {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
-    questions: waitingOnYou(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)),
+    questions: openAsksIn(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).length,
     inProgress: chat.inProgress.get(p.id),
   });
 }
@@ -49,7 +50,7 @@ export function lightBesidesInbox(p: Project): Light | null {
 function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "blockedTasks" | "blockedForYou" | "needsYou" | "questions" | "inProgress">): Light | null {
   const facts = {
     ...work,
-    waiting: [...prompted, ...waitingToJoin(p).map((m) => m.name), ...askingToJoin(p)],
+    waiting: [...prompted, ...waitingToJoin(p).map((m) => spelled(m.name)), ...askingToJoin(p)],
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     leadAgents: leadAgents(p),

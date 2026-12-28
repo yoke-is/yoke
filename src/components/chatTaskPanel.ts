@@ -2,6 +2,7 @@
 import { render, select, setView, state } from "../app";
 import { filterBoardLabel, openBead } from "../board";
 import type { Project } from "../logic";
+import { putTaskOverSettings } from "../settingsFront";
 import { taskDetailsView } from "./boardView";
 import { macOverChat } from "./macOverChat";
 
@@ -17,6 +18,7 @@ let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
   requested = { project, view: state.view, id, back, msg: msgOf(back), panel: panelOf(back), over: state.selected };
+  putTaskOverSettings(true);
   render();
 }
 
@@ -62,6 +64,7 @@ export function clearChatTask() {
   requested = null;
   mounted = null;
   mountedEl = null;
+  putTaskOverSettings(false);
 }
 
 function close() {
