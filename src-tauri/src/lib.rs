@@ -1073,6 +1073,18 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
     })
 }
 
+/// Why `cmd` doesn't go on, if a Stop came since it was pressed: to Resume while everything is
+/// stopped, and `resumed` once it no longer is. That one isn't of kind "stopped", which the window
+/// takes back on Resume.
+fn overtaken(press: &stop::Pressed, cmd: &str, resumed: &str) -> Option<UiError> {
+    stopped_refusal(press.is_stopped_now(), cmd).or_else(|| {
+        press.is_stopped().then(|| UiError {
+            kind: "invalid".into(),
+            message: resumed.into(),
+        })
+    })
+}
+
 /// Why `cmd` sent no invite: that everything is stopped, if it is, or else `e`. An error that says
 /// the invite may still work stays as it is, since the host has to act on it.
 fn unsent_refusal(stopped: bool, cmd: &str, e: UiError) -> UiError {
@@ -2490,6 +2502,11 @@ fn deploy_preview(
     asked: site_deploy::Who,
     logged: impl FnOnce(&Project, &site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
+    // Before any wait, so a Stop during one ends this deploy, resumed or not.
+    let stop = stop.pressed();
+    let refused = || {
+        overtaken(&stop, "site_deploy", "Everything was stopped after you pressed Deploy, so nothing was deployed. Deploy again to publish it.")
+    };
     let removed = |err: std::io::Error| {
         match err.kind() {
         std::io::ErrorKind::NotFound => UiError {
@@ -2515,7 +2532,7 @@ fn deploy_preview(
     let _build = build.lock().unwrap_or_else(|err| err.into_inner());
     // Another deploy's build may have taken minutes, and the project can be gone by now.
     let p = b.store().get_project(&project).map_err(removed)?;
-    if let Some(err) = stopped_refusal(stop.is_stopped(), "site_deploy") {
+    if let Some(err) = refused() {
         return Err(err);
     }
     let local = p.kitchen.host == "local";
@@ -2578,6 +2595,18 @@ fn deploy_preview(
         by,
         commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
         product,
+    };
+    // The build and `send` say to Resume, which is wrong once that has been done.
+    let to_resume = stopped_refusal(true, "site_deploy").map(|err| err.message);
+    let outcome = match (outcome, refused()) {
+        (site_deploy::Outcome::Refused { reason }, Some(err))
+            if Some(&reason) == to_resume.as_ref() =>
+        {
+            site_deploy::Outcome::Refused {
+                reason: err.message,
+            }
+        }
+        (outcome, _) => outcome,
     };
     let entry = site_deploy::log_on(
         b.store(),
@@ -2746,7 +2775,11 @@ fn roll_back_preview(
     id: &str,
     logged: impl FnOnce(&site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
-    let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
+    // Before any wait, so a Stop during one ends this roll back, resumed or not.
+    let stop = stop.pressed();
+    let refused = || {
+        overtaken(&stop, "site_roll_back", "Everything was stopped after you pressed Roll back, so nothing was rolled back. Roll back again if you still want to.")
+    };
     let owner = preview_owner(id)?;
     let present = || match b.store().get_project(owner) {
         Ok(_) => Ok(()),
@@ -13794,6 +13827,44 @@ mod tests {
         }
     }
 
+    const ROLL_BACK_OVERTAKEN: &str = "Everything was stopped after you pressed Roll back, so nothing was rolled back. Roll back again if you still want to.";
+
+    #[test]
+    fn a_roll_back_that_waited_through_a_stop_sends_nothing_once_resumed() {
+        let token = Ok(crate::site_deploy::tests::token_for("user_a", 1));
+        let now = std::sync::Arc::new(std::sync::Mutex::new(token));
+        let (answer, sent) = roll_back_while(
+            |base| account_of(&now, base),
+            |_, stop, _| {
+                stop.stop("Ada");
+                stop.resume(&[]).unwrap();
+            },
+        );
+        assert_eq!(sent, 0, "{answer:?}");
+        assert_eq!(answer.unwrap_err().message, ROLL_BACK_OVERTAKEN);
+    }
+
+    #[test]
+    fn a_roll_back_whose_token_was_renewed_through_a_stop_sends_nothing_once_resumed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+        let pressed = std::sync::Arc::clone(&stop);
+        let renewing = std::sync::Arc::new(move |_: &str| {
+            pressed.stop("Ada");
+            pressed.resume(&[]).unwrap();
+            Ok(crate::site_deploy::tests::token_for("user_a", 2))
+        });
+        let account = crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
+        let entry =
+            super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 0, "{entry:?}");
+        assert_eq!(entry.reason.as_deref(), Some(ROLL_BACK_OVERTAKEN));
+    }
+
     #[test]
     fn a_roll_back_of_a_removed_project_says_it_was_removed() {
         let rig = crate::bridge::tests::Rig::new();
@@ -14199,6 +14270,94 @@ mod tests {
             Some("Everything is stopped. Resume to deploy a preview.")
         );
         assert_eq!(uploads, 0);
+    }
+
+    const DEPLOY_OVERTAKEN: &str = "Everything was stopped after you pressed Deploy, so nothing was deployed. Deploy again to publish it.";
+
+    #[test]
+    fn a_deploy_that_waited_for_another_build_through_a_stop_sends_nothing_once_resumed() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let path = folder.path().to_string_lossy();
+        let project = rig.project(crate::store::LOCAL, "chef", &path);
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        let account = DeployAccount::holding("test-token", &base);
+        let build = rig.bridge.preview_build(&project.id);
+        let answer = std::thread::scope(|scope| {
+            let building = build.lock().unwrap();
+            let deploy = scope.spawn(|| {
+                let asked = Default::default();
+                let logged = |_: &_, _: &_| {};
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    asked,
+                    logged,
+                )
+            });
+            waits_to_build(&rig, &project);
+            stop.stop("Ada");
+            stop.resume(&[]).unwrap();
+            drop(building);
+            deploy.join().unwrap()
+        });
+        assert_eq!(seen.lock().unwrap().len(), 0, "{answer:?}");
+        assert_eq!(answer.unwrap_err().message, DEPLOY_OVERTAKEN);
+    }
+
+    #[test]
+    fn a_stop_during_a_build_ends_it_and_the_deploy_though_everything_is_resumed() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let (project, folder) = slow_worker(&rig, "chef");
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![sites::HOSTS_WORKERS, up]);
+        let account = DeployAccount::holding("test-token", &base);
+        let entry = std::thread::scope(|scope| {
+            let deploy = scope.spawn(|| {
+                let asked = Default::default();
+                let logged = |_: &_, _: &_| {};
+                super::deploy_preview(
+                    &rig.bridge,
+                    &stop,
+                    &base,
+                    &account,
+                    &project.id,
+                    asked,
+                    logged,
+                )
+            });
+            eventually("the build began", || folder.path().join("started").exists());
+            stop.stop("Ada");
+            stop.resume(&[]).unwrap();
+            deploy.join().unwrap().unwrap()
+        });
+        assert_eq!(entry.reason.as_deref(), Some(DEPLOY_OVERTAKEN));
+        assert!(!folder.path().join("built").exists(), "the build went on");
+        let sent = seen.lock().unwrap();
+        assert!(!sent.iter().any(|(line, _)| line.starts_with("POST ")));
+    }
+
+    #[test]
+    fn a_stop_resumed_between_the_build_and_the_upload_sends_nothing() {
+        let (answer, uploads) = deploy_while(
+            |_, _, _| {},
+            |stop| {
+                stop.stop("Ada");
+                stop.resume(&[]).unwrap();
+            },
+        );
+        assert_eq!(uploads, 0, "{answer:?}");
+        let entry = answer.unwrap();
+        assert_eq!(entry.reason.as_deref(), Some(DEPLOY_OVERTAKEN));
     }
 
     #[test]
