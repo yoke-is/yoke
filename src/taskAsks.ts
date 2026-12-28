@@ -58,14 +58,14 @@ function save(project: string, s: Seen, now: number) {
   } catch { /* Kept for this session only. */ }
 }
 
-/** The newest of `over`, as many as are kept. */
-function newest(over: Seen["over"]): Seen["over"] {
-  const kept = { final: 0, open: 0 }, each = new Map<string, number>();
-  return over.filter(([id, , , final]) => {
-    const n = (each.get(id) ?? 0) + 1;
-    each.set(id, n);
-    return n <= KEEP_EACH && ++kept[final ? "final" : "open"] <= KEEP;
-  });
+/** `over` less what is too much to keep: a task's shortest stretches, which are least likely to hold a
+ *  question, then the oldest of any task. */
+function trimmed(over: Seen["over"]): Seen["over"] {
+  const each = new Map<string, Seen["over"]>();
+  for (const o of over) each.set(o[0], [...(each.get(o[0]) ?? []), o]);
+  const short = new Set([...each.values()].flatMap((own) => own.sort((a, b) => b[2] - b[1] - (a[2] - a[1])).slice(KEEP_EACH)));
+  const kept = { final: 0, open: 0 };
+  return over.filter((o) => !short.has(o) && ++kept[o[3] ? "final" : "open"] <= KEEP);
 }
 
 /** Take a read of the project's tasks, `ids`, and of those that need the person. `began`: when it
@@ -99,7 +99,7 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
     now.over = now.over.map((o) => (o[0] === id && !o[3] ? [id, o[1], o[2], began] : o));
     end(id, from, to, began);
   }
-  if (now.over !== was.over) now.over = newest(now.over);
+  if (now.over !== was.over) now.over = trimmed(now.over);
   const same = Object.keys(now.needs).join() === Object.keys(was.needs).join();
   if (!same) changed(project);
   // The time a label went off is saved, and cleared, at once: a stale one would settle a question after a restart.

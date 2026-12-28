@@ -211,3 +211,13 @@ it("is still over after a night of single reads, minutes apart, while the task g
   off(1700);
   expect(over(100, "task-1 needs you")).toBe(true);
 });
+
+it("is still over after a night of short bursts of reads, whose stretches go before the one it was asked in", () => {
+  read(100, "y-1");
+  for (let gap = 1; gap <= 60; gap++) {
+    read(100 + gap * 5, "y-1");
+    read(101 + gap * 5, "y-1");
+  }
+  off(1000);
+  expect(over(100, "task-1 needs you")).toBe(true);
+});
