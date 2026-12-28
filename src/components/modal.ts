@@ -6,15 +6,17 @@
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
+function shown(el: Element): boolean {
+  for (let at: Element | null = el; at; at = at.parentElement) {
+    const style = getComputedStyle(at);
+    if (at.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
+}
+
 /** The overlay on top: the last visible modal one in the page. */
 function top(): Element | undefined {
-  return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].filter(el => {
-    for (let at: Element | null = el; at; at = at.parentElement) {
-      const style = getComputedStyle(at);
-      if (at.hasAttribute("hidden") || style.display === "none" || style.visibility === "hidden") return false;
-    }
-    return true;
-  }).at(-1);
+  return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].filter(shown).at(-1);
 }
 
 /** Where something drawn over the window goes: inside the dialog `showModal()` has open on top, since
@@ -32,14 +34,19 @@ export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElem
   const key = (e: KeyboardEvent) => {
     // Taken off the page some other way: its keys are no longer its own.
     if (!el.isConnected) return document.removeEventListener("keydown", key, true);
-    if (top() !== el || e.defaultPrevented || o.keepKey?.(e)) return;
+    const front = top();
+    const target = e.target as Node | null;
+    // An embedded editor may mark an inline picker modal. Keys on the surrounding
+    // window's controls still belong to that window; keys in the picker stay there.
+    const outsidePicker = front && el.contains(front) && target && el.contains(target) && !front.contains(target);
+    if ((front !== el && !outsidePicker) || e.defaultPrevented || o.keepKey?.(e)) return;
     if (e.key === "Escape" && o.escape) {
       e.preventDefault();
       e.stopImmediatePropagation();
       o.escape();
     } else if (e.key === "Tab") {
       const stops = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-        (s) => s.tabIndex >= 0 && !s.matches(":disabled") && !s.closest("[hidden], [inert], fieldset[disabled]"),
+        (s) => s.tabIndex >= 0 && shown(s) && !s.matches(":disabled") && !s.closest("[hidden], [inert], fieldset[disabled]"),
       );
       if (!stops.length) return;
       e.preventDefault();

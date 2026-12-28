@@ -895,6 +895,20 @@ describe("Share and Export on a canvas", () => {
     expect(menu().hidden).toBe(true);
   });
 
+  it("the Export menu takes focus as it opens, and Escape gives it back to the button", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    if (!el.isConnected) document.body.append(el);
+    const opens = el.querySelector<HTMLButtonElement>(".export-canvas")!;
+    opens.click();
+    expect(opens.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement?.textContent).toBe("Picture (.png)");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(opens);
+    expect(opens.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("a guest invited from a card's second canvas lands on that canvas; one the host doesn't list opens the first", async () => {
     const { guestTake } = await import("./canvas/live");
     const { CanvasRoom } = await import("./canvas/canvasSync");

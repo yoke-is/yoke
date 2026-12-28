@@ -49,6 +49,10 @@ for (const engine of [chromium, webkit]) {
     if (!await hits('.whats-new-scrim .dialog[aria-label="Share the Yoke project"]')) failures.push(`${engine.name()}: Share dialog is behind Sketch`);
     await page.screenshot({ path: `${out}/${engine.name()}-share.png` });
     await page.evaluate(async () => (await import('/src/components/dialogs.ts')).closeDialog());
+    // The text remains selected, so the editor's inline formatting pickers are present.
+    await panel.locator('.task-canvas-toggle').focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await panel.evaluate(el => el.contains(document.activeElement)), 'header Tab stays in Sketch with a drawing selected');
     // Export owns Escape; a later Escape on the header closes the card through its save checks.
     await panel.getByRole('button', { name: 'Export', exact: true }).click();
     await panel.locator('.export-menu button').first().focus();

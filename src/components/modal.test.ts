@@ -82,3 +82,19 @@ it("ignores hidden editor dialogs when deciding whose keys to handle", () => {
   expect(escape).toHaveBeenCalledOnce();
   release();
 });
+
+it("keeps keys on the window's controls when its editor has an inline modal picker", () => {
+  const el = overlay();
+  const picker = document.createElement('div');
+  picker.setAttribute('aria-modal', 'true');
+  const choice = document.createElement('button');
+  picker.append(choice);
+  el.append(picker);
+  const escape = vi.fn();
+  const release = modal(el, { escape });
+  choice.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(escape).not.toHaveBeenCalled();
+  el.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledOnce();
+  release();
+});
