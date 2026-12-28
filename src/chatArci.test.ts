@@ -54,3 +54,27 @@ it("a task list whose read started before the newest one is ignored when it land
   expect(noteTaskNews).toHaveBeenCalledWith("r", later);
   expect(tellArci).toHaveBeenCalledWith("r", blocked, later, expect.any(Function));
 });
+
+it("a slow read says what a task needed when it began, not when it landed", async () => {
+  const { beadsRead } = await import("./beadsReads");
+  const { taskAskOver } = await import("./taskAsks");
+  const MIN = 60_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0);
+  const needs = [{ ...task, labels: ["needs-you"] }];
+  const asked = (min: number) => taskAskOver("slow", { type: "posted", id: "m", at: min * MIN, file: "m.md", text: "<!-- yoke:needs-answer -->\ntask-1 needs you" });
+  noteBeads("slow", needs);
+  clock.mockReturnValue(10 * MIN);
+  const slow = beadsRead();
+  clock.mockReturnValue(20 * MIN);
+  noteBeads("slow", needs, slow);
+  noteBeads("slow", [task]);
+  expect([asked(9), asked(15)]).toEqual([true, false]);
+  // A read so old that its start is forgotten says nothing about when: it doesn't reach back to the first question.
+  const old = beadsRead();
+  for (let i = 0; i < 100; i++) beadsRead();
+  noteBeads("old", needs, old);
+  noteBeads("old", [...needs]);
+  noteBeads("old", [task]);
+  expect(taskAskOver("old", { type: "posted", id: "m", at: MIN, file: "m.md", text: "<!-- yoke:needs-answer -->\ntask-1 needs you" })).toBe(false);
+  clock.mockRestore();
+});

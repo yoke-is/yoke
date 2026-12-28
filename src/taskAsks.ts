@@ -11,8 +11,8 @@ interface Seen {
   needs: Record<string, number>;
   /** When the last read of the tasks began. */
   at: number;
-  /** Each task that stopped needing them, and from when to when Yoke saw that it did. */
-  over: Record<string, [number, number]>;
+  /** Each time a task needed them and stopped, from when to when Yoke saw that it did, newest first. */
+  over: [id: string, from: number, to: number][];
 }
 
 const KEEP = 200;
@@ -29,10 +29,10 @@ const key = (project: string) => `yoke.task-asks.${project}`;
 function seenIn(project: string): Seen {
   const had = seen.get(project);
   if (had) return had;
-  let s: Seen = { needs: {}, at: 0, over: {} };
+  let s: Seen = { needs: {}, at: 0, over: [] };
   try {
     const saved = JSON.parse(browserStore().getItem(key(project)) ?? "null") as Seen | null;
-    if (saved && typeof saved.at === "number" && saved.needs && typeof saved.needs === "object" && saved.over && typeof saved.over === "object") s = saved;
+    if (saved && typeof saved.at === "number" && saved.needs && typeof saved.needs === "object" && Array.isArray(saved.over)) s = saved;
   } catch { /* Unreadable: start again. */ }
   seen.set(project, s);
   return s;
@@ -57,21 +57,22 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
     if (needs.size && began - (savedAt.get(project) ?? 0) >= SAVE_MS) save(project, was, began);
     return;
   }
-  const over = Object.entries({ ...was.over, ...Object.fromEntries(gone.map((id) => [id, [was.needs[id], was.at] as [number, number]])) })
-    .filter(([id]) => !needs.has(id)).sort((a, b) => b[1][1] - a[1][1]).slice(0, KEEP);
-  save(project, { needs: Object.fromEntries([...needs].map((id) => [id, was.needs[id] ?? began])), at: began, over: Object.fromEntries(over) }, began);
+  const over = [...gone.map((id): Seen["over"][number] => [id, was.needs[id], was.at]), ...was.over].slice(0, KEEP);
+  save(project, { needs: Object.fromEntries([...needs].map((id) => [id, was.needs[id] ?? began])), at: began, over }, began);
 }
 
 /** Forget the project's tasks, when it moves to another tracker: that settles nothing. */
 export function dropTaskAsks(project: string) {
   known.delete(project);
-  save(project, { needs: {}, at: 0, over: {} }, 0);
+  save(project, { needs: {}, at: 0, over: [] }, 0);
 }
 
-/** Whether the agent's question `e` was about what a task needed from the person, which it no longer does. */
+/** Whether the agent's question `e` was about what a task needed from the person, which it no longer
+ *  does. While the task needs them again it isn't over: the label may be back for that same question. */
 export function taskAskOver(project: string, e: ChatEvent): boolean {
   if (e.type !== "reply" && e.type !== "posted") return false;
-  const over = Object.entries(seenIn(project).over).filter(([, [from, to]]) => e.at >= from - BEFORE_MS && e.at <= to);
+  const { needs, over: ended } = seenIn(project);
+  const over = ended.filter(([id, from, to]) => !(id in needs) && e.at >= from - BEFORE_MS && e.at <= to);
   if (!over.length) return false;
   const text = stripMarkers(e.text);
   const opening = text.split(/\n[ \t]*\n/)[0];
@@ -80,7 +81,7 @@ export function taskAskOver(project: string, e: ChatEvent): boolean {
 }
 
 /** Changes when `taskAskOver` could answer differently. */
-export const taskAsksVersion = (project: string): string => JSON.stringify([seenIn(project).over, known.has(project)]);
+export const taskAsksVersion = (project: string): string => JSON.stringify([seenIn(project).over, Object.keys(seenIn(project).needs), known.has(project)]);
 
 /** `waitingAsks` in `project`, less those whose task no longer needs the person. */
 export const openAsksIn = (project: string, events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] =>

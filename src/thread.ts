@@ -1380,7 +1380,7 @@ export const CONCIERGE = "";
 export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
 
 /**
- * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * The questions waitingAsks lists, by which of the project's agents asked them, each list oldest
  * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
  * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
  * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an

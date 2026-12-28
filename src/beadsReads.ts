@@ -11,5 +11,5 @@ export function beadsRead(): number {
   return last;
 }
 
-/** When read `read` began; 0, so it proves nothing, once that is forgotten. */
-export const beadsReadAt = (read: number): number => began.get(read) ?? 0;
+/** When read `read` began, unless that is forgotten: many began since. */
+export const beadsReadAt = (read: number): number | undefined => began.get(read);

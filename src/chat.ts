@@ -286,7 +286,8 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   if (read < (newestRead.get(projectId) ?? 0)) return false;
   newestRead.set(projectId, read);
   const needs = new Set(beads.filter(needsYou).map((b) => b.id));
-  noteNeeds(projectId, needs, beads.map((b) => b.id), beadsReadAt(read));
+  const began = beadsReadAt(read);
+  if (began !== undefined) noteNeeds(projectId, needs, beads.map((b) => b.id), began);
   // The very list read last time (an unchanged poll hands it back): nothing to do.
   if (noted.get(projectId) === beads) return false;
   const before = noted.get(projectId);

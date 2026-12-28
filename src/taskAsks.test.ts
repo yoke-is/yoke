@@ -38,9 +38,15 @@ it("waits again when the task needs them again, and a tracker change settles not
   read(200);
   read(300, "y-1");
   expect(over(100, "task-1 needs you")).toBe(false);
-  dropTaskAsks("p");
   read(400);
-  expect(over(300, "task-1 needs you")).toBe(false);
+  // Both times are over, and so is what was asked in either.
+  expect(over(100, "task-1 needs you")).toBe(true);
+  expect(over(300, "task-1 needs you")).toBe(true);
+  expect(over(250, "task-1 needs you")).toBe(false);
+  read(450, "y-1");
+  dropTaskAsks("p");
+  read(500);
+  expect(over(450, "task-1 needs you")).toBe(false);
 });
 
 it("remembers across a restart, and counts nothing it wasn't open to see", () => {
