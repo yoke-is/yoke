@@ -96,7 +96,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'chat_history': return p.thread();
       case 'chat_poll': case 'chat_outbox': return { events: p.thread(), errors: [], agent_requests: [], cursor: null, full: true };
       case 'chat_send':
-        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
+        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Send to send it as a message." };
         await p.send(args.text, args.context, args.cook, args.channel);
         return null;
       case 'guest_dismiss': p.dismiss(args.msg); return undefined;
@@ -105,7 +105,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': return p.beads().length > 0;
       case 'bead_show': return p.bead(args.bead);
       case 'bead_comments': return (await p.bead(args.bead)).comments;
-      case 'bead_create': return p.create(args.title);
+      case 'bead_create': return p.create(args.title, args.kind);
       case 'bead_write': return p.change(args.bead, args.write);
       case 'bead_set_priority': return p.change(args.bead, { kind: 'priority', priority: args.priority });
       case 'guest_members': return p.members();
@@ -391,7 +391,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'chat_send': {
-        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
+        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Send to send it as a message." };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
         await destination.send(args.text, args.context, args.cook, args.channel);

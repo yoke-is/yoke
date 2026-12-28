@@ -54,8 +54,8 @@ async function load() {
     box.dispatchEvent(new Event("input"));
     await flush();
   };
-  const key = (k: string) => {
-    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true });
+  const key = (k: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...init });
     box.dispatchEvent(e);
     return e;
   };
@@ -106,6 +106,20 @@ describe("emoji in the message box", () => {
     await flush();
     // The next Enter is the message's.
     key("Enter");
+    await flush();
+    expect(sends()).toBe(1);
+  });
+
+  it("where ⌘↩ sends, ⌘↩ takes the suggestion first and sends on the next press", async () => {
+    const { box, key, type } = await load();
+    const { setCmdReturnSends } = await import("../sendKey");
+    setCmdReturnSends(true);
+    await type(":hap");
+    expect(key("Enter", { metaKey: true }).defaultPrevented).toBe(true);
+    expect(box.value).toContain("😀");
+    await flush();
+    expect(sends()).toBe(0);
+    key("Enter", { metaKey: true });
     await flush();
     expect(sends()).toBe(1);
   });
