@@ -1576,6 +1576,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",

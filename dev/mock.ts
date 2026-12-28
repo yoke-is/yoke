@@ -76,6 +76,7 @@
 //                       heldhire=busy: another agent is starting, so Approve queues it, and
 //                       __hire("starting" | "added" | "a failure's words") moves it on
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
@@ -320,6 +321,12 @@ const previewOnline = new Map<string, boolean>();
 const epicTargets = new Map<string, { preview: string; name: string }>();
 const namedPreviews = new Map<string, { id: string; name: string; folder: string }>();
 const siteMode = params.get("site");
+/** Tickets the mock's account made before, of each status, one of them on yoke.is signed out. */
+const mockOldTickets = [
+  { number: 31, subject: "How do I move a project to another Mac?", status: "awaiting_user", at: "2026-12-20T16:20:00Z", said: [["user", "How do I move a project to another Mac?"], ["admin", "Open Settings on the new Mac and pick Add project. Your files stay where they are."]] },
+  { number: 24, subject: "An invoice in my company's name, for the credits our whole team bought in November and December", status: "resolved", at: "2026-12-11T09:05:00Z", said: [["user", "Could you send an invoice?"], ["admin", "Sent."]] },
+  { number: 17, subject: "Can I use Yoke with Gemini?", status: "awaiting_support", at: "2026-12-02T12:00:00Z", said: [["user", "Can I use Yoke with Gemini?"]] },
+].map(({ at, said, ...t }) => ({ ...t, url: `https://yoke.is/support/t/#${String(t.number).repeat(24)}`, messages: said.map(([role, body]) => ({ role, body, created_at: at })) }));
 let mockTicket: { number: number; subject: string; url: string; status: string; messages: { role: string; body: string; created_at: string }[] } | null = null;
 const demoPreview = (project: string) => `${project}.786b15ecd0f3da6e`;
 const previewUrl = (id: string) => `https://ydp-${id.includes(".") ? id.toLowerCase().replace(".", "-") : "3f2a9c41d07be5a1c8e2"}.yoke-is.workers.dev`;
@@ -374,7 +381,7 @@ const peopleDemo = params.has("people");
 /** Notes to oneself (self_dm_*). */
 const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
-type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number };
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -2132,8 +2139,9 @@ mockIPC(async (cmd, args) => {
       };
     }
     case "set_concierge_model":
+      if (params.get("kitchen") === "old") throw { kind: "refused", message: "Kitchen, the swarm engine on this Mac, is too old to change the Concierge's model. Update it, then pick the model again." };
       mockConcierges.set(a.id, a.pick);
-      return null;
+      return "done";
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
     case "set_front_desk":
@@ -2408,7 +2416,7 @@ mockIPC(async (cmd, args) => {
           if (own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The owner approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         }
         const agent = status.agents.find((x) => x.name === cook);
-        if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
+        if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Send to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
         record(a.id, s);
         placeInChannel(a.id, s.id, a.channel);
@@ -2925,7 +2933,20 @@ mockIPC(async (cmd, args) => {
       };
       return mockTicket;
     }
-    case "support_ticket_read":
+    // The account's tickets, one made elsewhere among them; `?support=listfail` or `none` for the rest.
+    case "support_tickets_mine": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (params.get("support") === "listfail") throw { kind: "support", message: "Yoke couldn't reach yoke.is. Check your connection and try again." };
+      if (params.get("support") === "none") return { tickets: [], more: false };
+      const rows = [...(mockTicket ? [mockTicket] : []), ...mockOldTickets];
+      return { more: false, tickets: rows.map((t) => ({ number: t.number, subject: t.subject, status: t.status, updated_at: t.messages.at(-1)!.created_at, url: t.url, signed_in: t.number !== 17 })) };
+    }
+    case "support_ticket_read": {
+      const old = mockOldTickets.find((t) => t.number === Number(a.number) && t.url === a.link);
+      if (old) {
+        await new Promise((r) => setTimeout(r, 200));
+        return structuredClone(old);
+      }
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
       if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       if (mockTicket.messages.at(-1)?.role === "user") {
@@ -2933,12 +2954,20 @@ mockIPC(async (cmd, args) => {
         mockTicket.status = "awaiting_user";
       }
       return mockTicket;
-    case "support_ticket_send":
+    }
+    case "support_ticket_send": {
+      const old = mockOldTickets.find((t) => t.number === Number(a.number) && t.url === a.link);
+      if (old) {
+        old.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
+        old.status = "awaiting_support";
+        return structuredClone(old);
+      }
       if (!mockTicket || mockTicket.number !== Number(a.number)) throw { kind: "support", message: "Yoke doesn't have that ticket's link on this Mac any more." };
       if (params.get("support") === "replaced") throw { kind: "support-link", message: "This ticket's link no longer works. If you replaced it, open the ticket from Your tickets on yoke.is." };
       mockTicket.messages.push({ role: "user", body: String(a.message).trim(), created_at: new Date().toISOString() });
       mockTicket.status = "awaiting_support";
       return mockTicket;
+    }
     case "support_team":
       return mockSupport.members;
     case "whats_new":
@@ -3099,7 +3128,7 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id) && params.get("access") === "viewer" && !list.some((m) => m.from === a.to))
         throw { kind: "invalid", message: "A Viewer can answer a direct message but can't start one" };
       const now = Date.now();
-      const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, at: now, delivered: false, when: now };
+      const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, ...(a.picture ? { picture: a.picture } : {}), at: now, delivered: false, when: now };
       of.set(a.to, [...list, m]);
       if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; }, 1200);
       return null;
@@ -4369,12 +4398,16 @@ if (params.has("attach")) {
   }, 1500);
 }
 
-function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[] } {
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string; todo?: string }[] } {
   const saved = localStorage.getItem("yoke-mock-hands");
   if (saved) return JSON.parse(saved);
   return { items: params.has("hands") ? [
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
-    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true, ...(params.get("hands") === "swept" ? { todo: "Wake the other Mac and join it to this Mac's network." } : {}) },
+    ...(params.get("hands") === "swept" ? [
+      { id: "merged", project: load()[0]?.id ?? "", source: "reply/merged", need: { title: "Approve the export change", steps: ["Say yes in the chat."] }, done: true, active: true, settled: "Its pull request merged yesterday." },
+      { id: "choice", project: load()[0]?.id ?? "", source: "reply/choice", need: { title: "Pick the export's file name", steps: ["Reply with a name."] }, done: true, active: true, settled: "The Concierge decided it: kept the project's name, as other exports do." },
+    ] : []),
   ] : [] };
 }
 

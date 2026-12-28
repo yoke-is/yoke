@@ -4693,7 +4693,7 @@ impl HostRoom {
     }
 
     /// A direct message from the host to `to`: kept here, and the frame that carries it.
-    pub fn dm(&mut self, to: &str, text: &str) -> Result<Frame, String> {
+    pub fn dm(&mut self, to: &str, text: &str, picture: Option<String>) -> Result<Frame, String> {
         use crate::dm;
         if self.closed || self.cut_off {
             return Err(dm::NO_RELAY.into());
@@ -4706,7 +4706,7 @@ impl HostRoom {
             return Err(dm::NOT_MEMBER.into());
         }
         let now = crate::chat::now_ms();
-        let m = dm::compose(&me, to, text, now)?;
+        let m = dm::compose(&me, to, text, now)?.with_picture(picture)?;
         self.dms().keep(&me, &m, now).map_err(|e| e.to_string())?;
         Ok(dm::seal(
             &self.key,

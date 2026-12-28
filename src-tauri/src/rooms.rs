@@ -1147,8 +1147,14 @@ impl Rooms {
     }
 
     /// Send `text` from the host to `to`, an invited person let in to `project`.
-    pub fn dm_send(&self, project: &str, to: &str, text: &str) -> Result<(), String> {
-        self.with(project, |h, _, _| match h.dm(to, text) {
+    pub fn dm_send(
+        &self,
+        project: &str,
+        to: &str,
+        text: &str,
+        picture: Option<String>,
+    ) -> Result<(), String> {
+        self.with(project, |h, _, _| match h.dm(to, text, picture) {
             Ok(f) => (Ok(()), vec![f]),
             Err(e) => (Err(e), Vec::new()),
         })
