@@ -287,9 +287,9 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   newestRead.set(projectId, read);
   const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const began = beadsReadAt(read);
-  if (began !== undefined) noteNeeds(projectId, needs, beads.map((b) => b.id), began);
-  // The very list read last time (an unchanged poll hands it back): nothing to do.
-  if (noted.get(projectId) === beads) return false;
+  const asksChanged = began !== undefined && noteNeeds(projectId, needs, beads.map((b) => b.id), began);
+  // The very list read last time (an unchanged poll hands it back): nothing else to do.
+  if (noted.get(projectId) === beads) return asksChanged;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
   noteTaskNews(projectId, beads);
@@ -353,7 +353,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
-  return !same;
+  return !same || asksChanged;
 }
 
 /** The list each project's facts were last taken from. */

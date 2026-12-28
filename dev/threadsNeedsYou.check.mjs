@@ -60,9 +60,12 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 760]) {
     if (out) await page.screenshot({ path: `${out}/card-${name}.png` });
     await page.evaluate(async (id) => {
       const { noteBeads, notedBeads } = await import('/src/chat.ts');
-      // A poll that still finds it needing them, then one that doesn't.
+      // A poll that still finds it needing them, then ones that don't, a few minutes apart.
       noteBeads(id, [...notedBeads(id)]);
       noteBeads(id, notedBeads(id).map((b) => b.id === 'yoke-7k2.7' ? { ...b, labels: [] } : b));
+      const now = Date.now;
+      Date.now = () => now() + 180_000;
+      noteBeads(id, [...notedBeads(id)]);
       const app = await import('/src/app.ts');
       app.setMode({ kind: 'view' });
       app.render();

@@ -355,9 +355,12 @@ describe("the thread panel", () => {
     const { lightOf } = await import("../statusLights");
     expect(lightOf(p as never)?.why).toContain("question");
 
-    // The next poll still finds it needing them, the one after doesn't.
+    // The next poll still finds it needing them, the ones after don't.
     noteBeads("p", [bead(["needs-you"])]);
     noteBeads("p", [bead([])]);
+    expect(needs()?.tagName).toBe("SPAN");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 180_000);
+    expect(noteBeads("p", [bead([])])).toBe(true);
     expect(threadsView(p as never).querySelectorAll(".threads-item")).toHaveLength(1);
     expect(needs()).toBeNull();
     expect(currentInbox().answer).toEqual([]);
@@ -365,6 +368,7 @@ describe("the thread panel", () => {
     // Asked again after that: a new question, which waits.
     replaceThread("p", [...chat.threads.get("p")!, { ...answer("b", now + 60_000, "<!-- yoke:needs-answer -->\ntask-k1 is done. Shall I ship it?"), file: "b2.md" }] as never);
     expect(needs()?.textContent).toBe("Needs you");
+    clock.mockRestore();
   });
 
   it("names the Concierge on a post's face before the agents are read", async () => {
