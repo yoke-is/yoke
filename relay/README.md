@@ -752,9 +752,13 @@ member already in keeps their role and how they joined, and gets 200 with `alrea
 **Joining without a name.** A person's name is their first and last name in Clerk, or else their username. It counts when
 there is something in it to see and it holds no email address (`personName` in `src/text.ts`). An app that can ask for one
 sends `asks_name: true` when it redeems an invite, joins by email invite or domain, or asks to join from a shared item.
-Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used or anything is
-recorded, and the same request works once they have a name. An app that doesn't send it lets them in as before. Nobody
-already in is refused for having no name, and Clerk not answering is 503 `identity_unavailable`, never "no name". The
+Someone with no name who isn't in the project yet then gets 409 `name_needed`, before the invite is used, they join or
+their request is recorded, and the same request works once they have a name. In an older team's room, a valid link or a
+shared item's request has by then saved what Clerk's team list has for them (role, email and photo address). An app that
+doesn't send it lets them in as before. Nobody already in is refused for having no name, and Clerk not answering is 503
+`identity_unavailable`, never "no name". The team list leaves usernames out, so in an older team's room a link or a
+shared item's request looks up the username of anyone new it has no name for, whether or not the app sends `asks_name`;
+when that lookup fails, the answer is the same 503. The
 hosted sign-in page also asks for a missing name when the person continues; if Clerk won't save it, sign-in goes on.
 An older team's room asks Clerk's team list about anyone who calls it, and stores the answer only for its creator and members.
 
@@ -1389,8 +1393,10 @@ handler. An account already started keeps its balance. The grant is never renewe
 It goes once per mailbox, not per account: before the first entry the relay reads the
 person's verified addresses from Clerk and grants nothing when any of their mailboxes
 (lowercased, without a `+tag`, and without dots at Gmail) is marked as having had a
-grant, then marks them. Deleting an account whose ledger had the grant marks them too,
-so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
+grant, then marks them. An account whose ledger had its grant before mailboxes were marked
+has them marked the next time it is used: at most one try an hour until one succeeds, and
+the request goes on whatever Clerk answers. Deleting an account whose ledger had the grant
+marks them too, so a new account with the same mailbox starts at zero. Each mark is a `CreditAccount`
 object named `signup-mailbox:` and the HMAC-SHA-256, in hex, of the mailbox under the
 Worker secret `SIGNUP_MAILBOX_KEY`, so a guessed address can't be matched to a record
 without that key. It stores no address, only the user id that claimed it, and is kept
@@ -1401,7 +1407,9 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. Those tries are limited per person
+(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
+other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets
