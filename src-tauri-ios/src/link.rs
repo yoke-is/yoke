@@ -127,6 +127,8 @@ pub enum Update {
         id: String,
         state: CommandState,
     },
+    /// The Mac took this phone's Stop: said once for each.
+    StopTaken,
 }
 
 /// Where one of this phone's commands is.
@@ -427,6 +429,13 @@ impl Link {
             .clear();
     }
 
+    /// Whether command `id`, which the Mac hasn't answered yet, is a Stop.
+    fn is_stop(&self, id: &str) -> bool {
+        self.commands()
+            .iter()
+            .any(|c| c.id == id && c.op["op"] == "stop")
+    }
+
     /// The Mac answered: the command is settled and its ack kept. True when it was one of ours.
     fn settle(&self, id: &str, ack: &serde_json::Value) -> bool {
         let mut cs = self.commands();
@@ -622,7 +631,12 @@ pub fn run(
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
                     // The report comes in a second ack for an id this phone already settled.
+                    let taken = matches!(ack["status"].as_str(), Some("done" | "already_handled"))
+                        && link.is_stop(id);
                     let settled = ack["status"].is_string() && link.settle(id, ack);
+                    if settled && taken {
+                        emit(Update::StopTaken);
+                    }
                     let reported =
                         is_report(&f.body["stopped"]) && link.report(id, &f.body["stopped"]);
                     if settled || reported {
@@ -902,6 +916,7 @@ mod tests {
         views: mpsc::Receiver<View>,
         mirrors: mpsc::Receiver<Mirror>,
         acks: mpsc::Receiver<(String, CommandState)>,
+        stops: mpsc::Receiver<()>,
         tokens: Arc<FakeTokens>,
         key: RoomKey,
     }
@@ -921,6 +936,7 @@ mod tests {
             let (vt, views) = mpsc::channel();
             let (mt, mirrors) = mpsc::channel();
             let (at, acks) = mpsc::channel();
+            let (st, stops) = mpsc::channel();
             let target = Target {
                 relay: relay.into(),
                 room: ROOM.into(),
@@ -943,12 +959,16 @@ mod tests {
                         Update::Command { id, state } => {
                             let _ = at.send((id, state));
                         }
+                        Update::StopTaken => {
+                            let _ = st.send(());
+                        }
                     },
                 )
             });
             Phone {
                 link,
                 acks,
+                stops,
                 views,
                 mirrors,
                 tokens,
@@ -1417,6 +1437,7 @@ mod tests {
             p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
             (id.clone(), CommandState::Sent)
         );
+        assert!(p.stops.try_recv().is_err(), "sent isn't taken");
         // Out of the phone: the relay will hand it to the Mac, so it can't be taken back.
         assert!(!p.link.withdraw(&id));
         assert_eq!(p.link.command_state(&id), Some(CommandState::Sent));
@@ -1493,11 +1514,44 @@ mod tests {
         ws.send(reported(10)).unwrap();
         ws.send(ack("someone-elses", 11)).unwrap();
         assert!(p.acks.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(p.stops.try_iter().count(), 1, "taken once, reports or not");
         // Settled: a new connection has nothing to send.
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
         nothing_but_its_asks(&mut ws, 600);
+        p.link.stop();
+    }
+
+    #[test]
+    fn only_a_stop_the_mac_took_is_said_to_be_taken() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        hello(&mut ws);
+        for (seq, op, status, taken) in [
+            (5, "stop", "refused", 0),
+            (6, "send", "done", 0),
+            (7, "stop", "done", 1),
+            (8, "stop", "already_handled", 1),
+        ] {
+            let id = p.link.command(ROOM, serde_json::json!({"op": op}));
+            assert_eq!(command(&p, &mut ws).0, id);
+            ws.send(p.sealed(
+                seq,
+                "host",
+                "ack",
+                serde_json::json!({"id": id, "ack": {"status": status}}),
+            ))
+            .unwrap();
+            loop {
+                let (acked, state) = p.acks.recv_timeout(Duration::from_secs(5)).unwrap();
+                if acked == id && matches!(state, CommandState::Acked { .. }) {
+                    break;
+                }
+            }
+            assert_eq!(p.stops.try_iter().count(), taken, "{op} {status}");
+        }
         p.link.stop();
     }
 

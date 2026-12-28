@@ -10,7 +10,8 @@
 # the export keeps only the entitlements in that signature.
 # With YOKE_IOS_HTTPS_CALLBACK=1, which the Rust build reads too (src-tauri-ios/src/auth.rs), it also
 # merges signing-https-callback.yml, the entitlement for a sign-in that ends on yoke.is.
-# It writes the sign-in settings it finds in the environment to gen/apple/sign-in.env, since the
+# It writes the sign-in settings and the address for anonymous usage (YOKE_EVENTS_URL, unset in builds
+# that share none) it finds in the environment to gen/apple/sign-in.env, since the
 # Tauri CLI doesn't pass them on to the Rust build inside Xcode (src-tauri-ios/build.rs reads them).
 set -euo pipefail
 app_store=""
@@ -30,7 +31,7 @@ if ! grep -q '^include:' "$spec"; then
   } > "$spec.tmp"
   mv "$spec.tmp" "$spec"
 fi
-for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_HTTPS_CALLBACK; do
+for name in YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID YOKE_IOS_HTTPS_CALLBACK YOKE_EVENTS_URL; do
   [ -z "${!name:-}" ] || printf '%s=%s\n' "$name" "${!name}"
 done > "$apple/sign-in.env"
 # A build made before the file existed doesn't watch it: a newer build.rs makes cargo read it.

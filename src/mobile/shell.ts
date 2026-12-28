@@ -41,7 +41,13 @@ export interface ShellActions {
   demo(): void;
 }
 
-export function shellView(s: ShellState, act: ShellActions): HTMLElement {
+/** Anonymous usage's own parts: the note over every tab's page, and its section in Settings. */
+export interface UsageParts {
+  note?: HTMLElement | null;
+  section?: HTMLElement | null;
+}
+
+export function shellView(s: ShellState, act: ShellActions, usage: UsageParts = {}): HTMLElement {
   if (s.scanning) return scanView(act);
   const title = TABS.find((t) => t.id === s.tab)!.label;
   return h(
@@ -54,7 +60,8 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
       h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
     ),
-    h("main", { class: "phone-page" }, page(s, act), demoOffer(s, act)),
+    usage.note ?? null,
+    h("main", { class: "phone-page" }, page(s, act, usage), demoOffer(s, act)),
     h(
       "nav",
       { class: "tabs", "aria-label": "Tabs" },
@@ -104,7 +111,7 @@ function scanView(act: ShellActions): HTMLElement {
   );
 }
 
-function page(s: ShellState, act: ShellActions): HTMLElement {
+function page(s: ShellState, act: ShellActions, usage: UsageParts): HTMLElement {
   const empty = emptyState(s.tab, s.link, s.control);
   const unpaired = s.link.kind === "unpaired";
   if (empty) {
@@ -140,6 +147,7 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
     unpaired ? h("p", { class: "hint" }, PAIR_HINT) : null,
     ...(unpaired ? scanAction(s, act) : [pairErrorLine(s), button("Unpair", act.unpair, "action danger")]),
     ...accountSection(s, act),
+    usage.section ?? null,
     h("h2", {}, "This phone"),
     s.version ? h("p", { class: "version" }, `Yoke ${s.version}`) : null,
   );

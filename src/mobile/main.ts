@@ -21,6 +21,7 @@ import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import { createNameAsk } from "./nameAsk";
 import { emptyState, type Link, type Tab } from "./shellLogic";
+import { createUsage, type UsageRecord, type UsageView } from "./usage";
 import { phoneVoice } from "./voice";
 import "../theme.css";
 import "./mobile.css";
@@ -43,6 +44,8 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+/** The tab the page was last drawn for. */
+let drawn: Tab | null = null;
 /** The demo, while it is open. */
 let demo: HTMLElement | null = null;
 
@@ -54,6 +57,17 @@ const names = createNameAsk({
     state.account = { kind: "signed_in", person: { ...state.account.person, name } };
     render();
   },
+});
+
+const usage = createUsage({
+  view: () => invoke<UsageView>("usage_view"),
+  noted: (readable) => invoke("usage_noted", { readable }),
+  set: (on) => invoke("usage_set", { on }),
+  opened: (signedIn) => invoke("usage_opened", { signedIn }),
+  tab: (tab) => invoke("usage_tab", { tab }),
+  sent: () => invoke<UsageRecord>("usage_sent"),
+  signedIn: () => (state.account && state.account.kind !== "unknown" ? state.account.kind === "signed_in" : null),
+  render: () => render(),
 });
 
 /** Who is signed in with their projects on screen; null while that isn't so. */
@@ -89,7 +103,12 @@ function render() {
     return;
   }
   if (root.firstElementChild === chat.el) chat.left();
-  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
+  const scrolled = drawn === state.tab ? (root.querySelector(".phone-page")?.scrollTop ?? 0) : 0;
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }, usage.parts()));
+  // A new page starts at its top: Settings is longer than the screen, and is drawn again as news comes in.
+  if (scrolled) root.querySelector(".phone-page")!.scrollTop = scrolled;
+  drawn = state.tab;
+  if (!state.scanning) usage.shown(state.tab);
   names.see(atProjects());
 }
 
@@ -101,6 +120,7 @@ function openDemo() {
     render();
     // What coming back to the app does, which the demo held off.
     invoke("link_wake").catch(() => {});
+    usage.opened();
   });
   document.getElementById("app")!.replaceChildren(demo);
 }
@@ -303,6 +323,7 @@ document.addEventListener("visibilitychange", () => {
   invoke("link_wake").catch(() => {});
   refreshStop();
   chat.refresh();
+  usage.opened();
 });
 // The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
 const seen = window.visualViewport;
@@ -326,4 +347,5 @@ invoke<Account>("account_state").then(
     state.account = { kind: "unknown", error: failure(e, "Yoke couldn't check your sign-in.") };
     render();
   },
-);
+).finally(() => usage.opened());
+void usage.start();
