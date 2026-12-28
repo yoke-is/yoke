@@ -1055,6 +1055,13 @@ main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) :is(.col, .vc, .v
 main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .above-slot { min-height: 0; overflow-y: auto; }
 main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-field { flex-shrink: 99999; min-height: 52px; }
 main.chat > .composer-wrap:not(.sketching) ~ .term-drawer { flex-shrink: 99999; }
+/* A mic that can't be used adds a notice over the box. In a short window it keeps to one line, its links
+   first and the rest scrolled sideways, and the draft goes down to one line, so a quote's or file's buttons above it still show whole. */
+@media (max-height: 640px) {
+  main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-banner { white-space: nowrap; overflow: auto hidden; scrollbar-width: none; }
+  main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-banner > .vc-link { order: -1; }
+  main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-banner:not([hidden]) ~ .vc-box :is(.vc-field, .vc-text) { min-height: 39px; }
+}
 /* The canvas's tools need more room than the message box has beside the channels list and the Agents
    panel, so an open sketch takes the chat's whole width, and the message box with it. In a wide window it
    also keeps clear of the end of the prompt rail's line, 36px from the chat's edge. */
