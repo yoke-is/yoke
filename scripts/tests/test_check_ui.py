@@ -219,6 +219,51 @@ server.serve_forever()
         with patch.dict(os.environ, {"NODE_OPTIONS": "--title=mine"}):
             self.assertEqual(ui.check(repo, ["node", "-e", code], 10, 5, self.port, self.command), 0)
 
+    # What Vite 6 prints, with NO_COLOR, when a source file changes under an open page.
+    RELOADED = "10:22:31 AM [vite] (client) page reload src/main.ts"
+    UPDATED = "10:22:32 AM [vite] (client) hmr update /src/styles.css?direct, /src/board.css (x2)"
+
+    def run_while_vite_prints(self, lines, code, **options):
+        """run_check() with a server that prints `lines` once the check asks for a page."""
+        script = self.server_script.read_text()
+        self.server_script.write_text(script.replace("server.serve_forever()", f"server.handle_request(); print({lines!r}, flush=True); server.serve_forever()"))
+        error, out = io.StringIO(), io.StringIO()
+        ask = 'import os, sys, time, urllib.request\nfor _ in range(2): urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html", "/"), timeout=5).read()\n'
+        with contextlib.redirect_stderr(error), contextlib.redirect_stdout(out):
+            result = self.run_check(ask + code, **options)
+        self.assert_server_gone()
+        return result, error.getvalue()
+
+    def test_a_check_that_fails_or_times_out_while_sources_change_is_an_invalid_run(self):
+        for code, options in (("sys.exit(23)", {}), ("time.sleep(30)", {"timeout": 2})):
+            with self.subTest(code):
+                result, error = self.run_while_vite_prints(f"{self.RELOADED}\n{self.UPDATED}", code, **options)
+                self.assertEqual(result, ui.INVALID)
+                self.assertRegex(error, r"INVALID RUN: .*\(src/main\.ts, src/styles\.css, src/board\.css\)")
+                self.port = self.free_port()
+
+    def test_a_vite_config_change_is_an_invalid_run_too(self):
+        result, error = self.run_while_vite_prints("10:22:31 AM [vite] vite.config.ts changed, restarting server...", "sys.exit(1)")
+        self.assertEqual(result, ui.INVALID)
+        self.assertIn("(vite.config.ts)", error)
+
+    def test_a_check_that_passes_while_sources_change_still_passes_and_says_so(self):
+        # A release capture writes the pictures the app imports as its last step, so it isn't a failure.
+        result, error = self.run_while_vite_prints(self.RELOADED, "")
+        self.assertEqual(result, 0)
+        self.assertIn("run it again", error)
+        self.assertIn("src/main.ts", error)
+        self.assertNotIn("INVALID", error)
+
+    def test_other_dev_server_output_leaves_a_failure_as_it_was(self):
+        for line in ("[vite] new dependencies optimized: marked\n[vite] optimized dependencies changed. reloading",
+                     "a page reload src/main.ts is going to ask for it"):
+            with self.subTest(line):
+                result, error = self.run_while_vite_prints(line, "sys.exit(23)")
+                self.assertEqual(result, 23)
+                self.assertNotIn("changed while", error)
+                self.port = self.free_port()
+
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
         self.assert_server_gone()
@@ -562,6 +607,16 @@ server.serve_forever()
         self.assertEqual(result, 1)
         self.assertIn("Check exited 1 on this checkout and 1 on HEAD", said)
         self.assertNotIn("didn't start", said)
+
+    def test_base_stops_after_a_run_the_sources_changed_under(self):
+        out = io.StringIO()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                        "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        with contextlib.redirect_stdout(out), patch.object(ui, "run_check", return_value=(ui.INVALID, True)) as run:
+            self.assertEqual(ui.compare(self.repo, ["true"], "HEAD"), ui.INVALID)
+        self.assertEqual(run.call_count, 1)
+        self.assertNotIn("Check exited", out.getvalue())
 
     def test_base_compares_when_vite_started_but_the_check_command_couldnt(self):
         self.base_repo()
