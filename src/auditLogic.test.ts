@@ -27,6 +27,18 @@ describe("audit log rows", () => {
     expect(rows.map((r) => new Date(r.at).toISOString())).toEqual(["2026-12-25T23:00:00.123Z", "2026-12-25T23:00:00.000Z"]);
   });
 
+  it("spells a person recorded as drodio as DROdio, on screen and in the saved file", () => {
+    const by = "drodio";
+    const log = { broken_at: null, entries: [
+      entry({ action: "drodio asked dragon in p", actor: { name: by, kind: "person" }, agent: "dragon", agent_owner: { name: by }, accountable: by, approval: { mode: "approved_by", name: by } }),
+      entry({ actor: { name: "Megan", kind: "person" }, action: "Megan asked dragon", requester: by, approval: { mode: "yolo", by } }),
+    ] };
+    const rows = auditRows(log);
+    expect(rows[1]).toMatchObject({ action: "DROdio asked dragon", who: "By DROdio · Agent dragon (DROdio's agent) · Accountable: DROdio" });
+    expect(rows[0].who).toBe("By Megan · Asked by DROdio");
+    expect(JSON.stringify(rows) + auditMarkdown("Site", log, rows, () => "", 1)).not.toContain("drodio");
+  });
+
   it("names the agent's owner once when the agent itself acted", () => {
     const [row] = auditRows({ broken_at: null, entries: [entry({ actor: { name: "dragon", kind: "agent" }, agent: "dragon", agent_owner: { name: "DROdio" } })] });
     expect(row.who).toBe("By dragon · DROdio's agent");
@@ -43,6 +55,7 @@ describe("audit log rows", () => {
     expect(auditRows({ broken_at: null, entries: [entry({})] })[0].terms).toBe("");
     expect(linkText("reaction:r1:message|m1")).toBe("Reaction r1:message|m1");
     expect(linkText("task:my-app-7k2.4")).toBe("task-7k2.4");
+    expect(linkText("epic:my-app-7k2")).toBe("epic-7k2");
   });
 
   it("leaves out the project's own id, which older entries end in, and names another project", () => {
