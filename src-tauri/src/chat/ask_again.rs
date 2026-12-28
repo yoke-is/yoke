@@ -1900,6 +1900,9 @@ mod tests {
         };
         assert_eq!(react("👍", r#","image":1"#), Vec::<u64>::new());
         assert_eq!(react("👎", r#","image":1"#), Vec::<u64>::new());
+        for back in ["Took back my 👍", "Took back my 👎"] {
+            assert_eq!(react(back, r#","image":1"#), Vec::<u64>::new());
+        }
         // Words about an image, or a thumbs up to a question, do want an answer.
         assert_eq!(react("Crop it", r#","image":1"#), vec![10]);
         assert_eq!(react("👍", ""), vec![10]);

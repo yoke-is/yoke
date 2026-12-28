@@ -56,6 +56,13 @@ it("shows a tile as loading until the relay's answer comes, then the project's p
   expect(tile.querySelector<HTMLImageElement>("img.shipped-thumb")!.src).toBe("data:image/png;base64,AAAA");
 });
 
+it("spells who built a product as they do, on its picture too", async () => {
+  const { main } = await shown(project(), [product({ built_by: "drodio" })]);
+  const by = main.querySelector<HTMLElement>(".shipped-by")!;
+  const face = by.querySelector<HTMLElement>(".member-avatar")!;
+  expect([by.lastChild!.textContent, face.title, face.getAttribute("aria-label")]).toEqual(["DROdio", "DROdio", "DROdio"]);
+});
+
 /** The switch in `place` as drawn: each side's name, whether it's pressed, and whether it's off. */
 const sides = (place: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} .shipped-visibility button`)]
   .map((b) => `${b.textContent}${b.getAttribute("aria-pressed") === "true" ? " pressed" : ""}${b.disabled ? " off" : ""}`);
