@@ -108,7 +108,7 @@ fn node_free() -> Option<MutexGuard<'static, ()>> {
 }
 
 /// A request id no earlier request used.
-fn new_id(what: &str) -> String {
+pub(crate) fn new_id(what: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
     let ms = std::time::SystemTime::now()
