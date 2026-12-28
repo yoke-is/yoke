@@ -103,8 +103,8 @@ for (const engine of [chromium, webkit]) {
         assert.deepEqual(errors, []);
         console.log(`ok ${at}: up to ${high}px`);
       } catch (e) {
-        failures.push(at);
-        console.log(`FAIL ${at}: ${e.message}`);
+        failures.push(e);
+        console.log(`FAILED ${at}: ${e.message}`);
         await page.screenshot({ path: `${out}/terminal-fail-${engine.name()}-${width}-${tag}.png` });
       }
       await page.close();
@@ -113,4 +113,4 @@ for (const engine of [chromium, webkit]) {
     await browser.close();
   }
 }
-assert.deepEqual(failures, []);
+if (failures.length) throw failures[0];

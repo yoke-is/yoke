@@ -212,6 +212,8 @@ async function run(engine, who) {
 }
 
 const runs = [[chromium, 'host'], [webkit, 'host'], [chromium, 'guest'], [chromium, 'narrow'], [webkit, 'narrow']];
-const failed = (await Promise.allSettled(runs.map(([e, who]) => run(e, who)))).flatMap((r, i) => (r.status === 'rejected' ? [`${runs[i][0].name()} ${runs[i][1]}: ${r.reason.message}`] : []));
-assert.deepEqual(failed, [], failed.join('\n\n'));
+const results = await Promise.allSettled(runs.map(([e, who]) => run(e, who)));
+results.forEach((r, i) => { if (r.status === 'rejected') console.log(`${runs[i][0].name()} ${runs[i][1]} FAILED: ${r.reason.message}`); });
+const broke = results.find((r) => r.status === 'rejected');
+if (broke) throw broke.reason;
 console.log('threads list: OK');

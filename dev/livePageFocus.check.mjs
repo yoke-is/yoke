@@ -89,6 +89,6 @@ async function run(type) {
 }
 
 const failed = [];
-for (const type of [chromium, webkit]) await run(type).catch((e) => failed.push(e.message));
-assert.deepEqual(failed, []);
+for (const type of [chromium, webkit]) await run(type).catch((e) => { console.log(`${type.name()} FAILED: ${e.message}`); failed.push(e); });
+if (failed.length) throw failed[0];
 console.log('ok: focus goes to the live page when it loads and back to the card when it goes, in Chromium and WebKit');

@@ -90,7 +90,7 @@ async function scene(part, name, query, run) {
     assert.deepEqual(errors, []);
     console.log(`${kind} ${part} ${name}: ok`);
   } catch (e) {
-    failures.push(`${part} ${name}: ${String(e.message).split('\n')[0]}`);
+    failures.push(e);
     console.log(`${kind} ${part} ${name}: FAILED ${String(e.message).split('\n')[0]}`);
   } finally {
     await page.screenshot({ path: `${out}/${kind}-${process.env.SHOT_TAG ?? 'after'}-${part}-${name}.png` });
@@ -272,5 +272,5 @@ try {
 } finally {
   await browser.close();
 }
-assert.deepEqual(failures, []);
+if (failures.length) throw failures[0];
 console.log(`${kind}: ok`);

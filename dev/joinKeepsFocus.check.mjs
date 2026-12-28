@@ -71,5 +71,6 @@ async function run(engine) {
 }
 
 const results = await Promise.allSettled([chromium, webkit].map(run));
-const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason.message] : []));
-assert.deepEqual(failed, [], failed.join('\n\n'));
+const failed = results.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+for (const e of failed) console.log(`FAILED: ${e.message}`);
+if (failed.length) throw failed[0];
