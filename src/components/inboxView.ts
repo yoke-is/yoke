@@ -23,7 +23,7 @@ import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
-import { urgentCount, urgentSection } from "./urgentTasks";
+import { urgentProjects, urgentSection } from "./urgentTasks";
 import { stillAsked, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
@@ -239,7 +239,7 @@ const nameKnown = () => !!myName;
 /** What the sidebar's Inbox row counts: every item the Inbox lists with no filter, each once. The
  *  Inbox's own line (`sumLine`) says how its sections add up to this. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length + urgentCount();
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + supportMessages().length + handsCount() + tasksNeedingYou().length + requests().length + ownAgentAsks().length + orphanCount() + projectsNeedingYou().length;
 }
 
 /** Go to a section from its count: open it when it is closed, and bring its heading into view. */
@@ -367,16 +367,20 @@ export function inboxUnreadCount(): number {
 
 /** The projects with something that needs the person and no row of its own here, and what it is. A
  *  joined project's tasks and questions have none, so its whole light counts. */
-function projectsNeedingYou(): { project: string; name: string; why: string }[] {
+function projectRows(): { project: string; name: string; why: string }[] {
   return state.projects.filter((p) => !isRemoteAgent(p)).flatMap((p) => {
     const light = isGuestIn(p.id) ? lightOf(p) : lightBesidesInbox(p);
     return light?.color === "red" ? [{ project: p.id, name: p.name, why: light.why }] : [];
   });
 }
 
+/** What the Inbox counts by project: each of those rows, and each project's list of Urgent tasks to
+ *  answer, which is a card of its own. */
+const projectsNeedingYou = (): { project: string }[] => [...projectRows(), ...urgentProjects()];
+
 function projectsSection(f: InboxFilter): HTMLElement | null {
   // They have no priority, so only the project filter hides one.
-  const items = ordered(projectsNeedingYou(), { ...f, priorities: [] }, (i) => i.project, () => null);
+  const items = ordered(projectRows(), { ...f, priorities: [] }, (i) => i.project, () => null);
   if (!items.length) return null;
   const title = "Projects that need you";
   return h("section", { class: "inbox-section", "aria-label": title },
@@ -837,7 +841,7 @@ export function inboxView(): HTMLElement {
   // Until the host's name is read, mentions can't be found, so an empty list can't say nothing waits.
   // A filter that hides everything says so, rather than that nothing waits.
   // The filter hid something only when the Inbox holds something at all.
-  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length + projectsNeedingYou().length + urgentCount() > 0;
+  const anything = inbox.answer.length + inbox.mentions.length + inbox.replies.length + news.length + needing.length + held.length + dms.length + support.length + handsCount() + orphans.length + projectsNeedingYou().length > 0;
   const empty = searching ? null : isFiltered(f) && anything ? h("p", { class: "muted inbox-empty" }, FILTERED) : !nameKnown() ? null : h("p", { class: "muted inbox-empty" }, "Nothing needs you right now.");
   return h(
     "main",

@@ -26,10 +26,10 @@ beforeEach(() => {
 
 async function shown(first: UrgentView | null) {
   world.call.mockResolvedValueOnce(first);
-  const { urgentSection, urgentCount } = await import("./urgentTasks");
+  const { urgentSection, urgentProjects } = await import("./urgentTasks");
   urgentSection(() => true);
   await settled();
-  return { section: () => urgentSection(() => true), count: urgentCount };
+  return { section: () => urgentSection(() => true), count: () => urgentProjects().length };
 }
 
 it("lists the quiet tasks with their reasons, and counts the card once", async () => {

@@ -1,6 +1,7 @@
 // Which Urgent tasks may be listed as quiet, and what the Inbox says about them. The Rust core
 // (src-tauri/src/urgent.rs) decides which have been quiet, and saves the list and the answers.
 import { claimableNow, isEpic, type Bead } from "./boardLogic";
+import { spelled } from "./spelledName";
 
 /** A list is offered when more tasks than this are Urgent (`MANY` in urgent.rs). */
 export const MANY_URGENT = 10;
@@ -46,7 +47,7 @@ export const tasksWord = (n: number) => `${n} task${n === 1 ? "" : "s"}`;
 /** Why a row is listed: only what is known of it. */
 export function rowWhy(row: UrgentRow, now = Date.now()): string {
   const days = Math.max(1, Math.floor((now - row.quiet_since) / 86_400_000));
-  const who = row.assignee ? `Assigned to ${row.assignee}` : "Nobody has claimed it";
+  const who = row.assignee ? `Assigned to ${spelled(row.assignee)}` : "Nobody has claimed it";
   return `${who}; no edit or comment for ${days === 1 ? "a day" : `${days} days`}`;
 }
 

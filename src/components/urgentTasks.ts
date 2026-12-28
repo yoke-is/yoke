@@ -11,8 +11,8 @@ import { beadChip } from "./beadChip";
 
 const hosted = () => ownProjects().filter((p) => !isRemoteAgent(p));
 
-/** How many projects have a list waiting for an answer. */
-export const urgentCount = (): number => hosted().filter((p) => urgentIn(p.id).rows.length).length;
+/** The projects that have a list waiting for an answer. */
+export const urgentProjects = (): { project: string }[] => hosted().filter((p) => urgentIn(p.id).rows.length).map((p) => ({ project: p.id }));
 
 function answered(project: string, a: UrgentAnswer): HTMLElement {
   const { words, unsure, undo } = answerWords(a);

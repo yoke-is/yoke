@@ -42,6 +42,7 @@ it("drops a listed row once its task changed, and every row at ten Urgent", () =
 it("says who has a row and how long it has been quiet", () => {
   expect(rowWhy({ id: "a", assignee: null, quiet_since: NOW - 1.5 * DAY }, NOW)).toBe("Nobody has claimed it; no edit or comment for a day");
   expect(rowWhy({ id: "a", assignee: "wren", quiet_since: NOW - 3 * DAY }, NOW)).toBe("Assigned to wren; no edit or comment for 3 days");
+  expect(rowWhy({ id: "a", assignee: "drodio", quiet_since: NOW - 3 * DAY }, NOW)).toBe("Assigned to DROdio; no edit or comment for 3 days");
 });
 
 it("says what an answer did, and offers Undo only for what it can undo", () => {
