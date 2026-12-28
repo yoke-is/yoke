@@ -36,7 +36,8 @@ async function run(engine, width) {
     }, [ID, [...filler, ...talk]]);
     await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin&update=none&calm`);
     await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-    await page.waitForFunction(async (id) => (await import("/src/chat.ts")).chat.threads.get(id)?.some((e) => e.id === "alone"), ID);
+    await page.evaluate(async () => { window.__chat = (await import("/src/chat.ts")).chat; });
+    await page.waitForFunction((id) => window.__chat.threads.get(id)?.some((e) => e.id === "alone"), ID);
     await page.keyboard.press("Meta+k");
     const input = page.locator('.command-palette [role="combobox"]');
     const found = () => page.locator('.command-results [aria-label="Messages"] .command-snippet').allTextContents();
