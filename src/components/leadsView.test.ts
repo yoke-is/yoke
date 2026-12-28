@@ -55,12 +55,12 @@ describe("leads view", () => {
     ]);
   });
 
-  async function panel(after?: (m: typeof import("./leadsView")) => Promise<void>) {
+  async function panel(after?: (m: typeof import("./leadsView")) => Promise<void>, of: { kitchen: unknown } = p) {
     const view = await import("./leadsView");
     await view.readLeads("p");
     await after?.(view);
     const { agentsPanel } = await import("./agentsPanel");
-    return agentsPanel(p as never);
+    return agentsPanel(of as never);
   }
 
   it("lists the project's own Mac to the host with the others' Macs", async () => {
@@ -75,13 +75,15 @@ describe("leads view", () => {
   it("gives the project's own Mac no second row, and none while no other Mac is listed", async () => {
     answers.jobs_list = jobs;
     answers.jobs_status = status;
-    const macs = [{ name: "Attic", here: true }];
+    const macs = [{ name: "Studio", here: true }];
     app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs }], ["attic", { kitchen_id: "a", agents: [] }]]);
     expect((await panel()).querySelectorAll(".mac-head")).toHaveLength(0);
-    app.state.projects = [p, { id: "attic", name: "Attic", folder: "/a", kitchen: { host: "attic.local", name: "a" }, remote_agent: true }];
-    const rows = [...(await panel()).querySelectorAll(".mac-head .name")].map((n) => n.textContent);
+    const there = { ...p, kitchen: { host: "attic.local", name: "yoke" } };
+    app.state.status.set("p", { kitchen_id: "k", agents: [], macs: [{ name: "Studio" }, { name: "Attic", here: true }] });
+    app.state.projects = [there, { id: "attic", name: "Attic", folder: "/a", kitchen: { host: "attic.local", name: "a" }, remote_agent: true }];
+    const rows = [...(await panel(undefined, there)).querySelectorAll(".mac-head .name")].map((n) => n.textContent);
     app.state.projects = [];
-    expect(rows).toEqual(["Attic"]);
+    expect(rows).toEqual(["Attic", "Studio"]);
   });
 
   it("lists the agents as before, without the control, in a project with no job on", async () => {
