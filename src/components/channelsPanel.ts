@@ -10,7 +10,7 @@ import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, c
 import { isGuestIn, joinedIn as joinedProject } from "../role";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
-import { closeThreadList, listThreads, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, dropThread, heldAt, listThreads, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -33,6 +33,9 @@ export const swapWritten = (swap: (map: Map<string, string[]>) => void) => swap(
  *  asked for but not started stops, so only a new press sends. */
 let leaving: (project: string) => void = () => {};
 export const onLeaving = (f: (project: string) => void) => void (leaving = f);
+/** Told once a channel is opened from its row, so the message box can take the caret. */
+let opened: (project: string) => void = () => {};
+export const onOpened = (f: (project: string) => void) => void (opened = f);
 const loading = new Set<string>();
 /** When each project's channels were last asked for, so a failed read is tried again at most every half minute. */
 const asked = new Map<string, number>();
@@ -237,6 +240,10 @@ export const currentChannel = (project: string): string => chosen.get(project) ?
 export const channelGone = (project: string, channel: string): boolean =>
   !(known(project) ?? ONLY_GENERAL).channels.some((c) => c.id === channel);
 
+/** The name of the channel on screen, by what was read already: none for someone whose panel lists no channels. */
+export const channelHere = (project: string): string | undefined =>
+  hasChannels(project) ? (known(project) ?? ONLY_GENERAL).channels.find((c) => c.id === currentChannel(project))?.name : undefined;
+
 /** The name of a channel, as last read once it is gone. */
 export const channelName = (project: string, channel: string): string =>
   known(project)?.channels.find((c) => c.id === channel)?.name ?? names.get(project)?.get(channel) ?? "that channel";
@@ -291,10 +298,10 @@ function moveTo(project: string, channel: string) {
   turnTo(project, channel);
 }
 
-/** Open the thread under `root` in `channel` beside the list of threads, which stays. */
-export function openListed(project: string, channel: string, root: string) {
+/** Open the thread under `root` in `channel` beside the list of threads, which stays. `show`: the reply to bring into view. */
+export function openListed(project: string, channel: string, root: string, show?: string) {
   turnTo(project, channel);
-  setThread(project, root);
+  setThread(project, root, show);
   render();
 }
 
@@ -443,13 +450,14 @@ export function showChannel(project: string, channel: string) {
   render();
 }
 
-/** The person chose `channel`: the chat shows it, and what they are writing goes there. */
-export function choose(project: string, channel: string) {
+/** The person chose `channel`: the chat shows it, and the words kept under `words`, by default what
+ *  the message box holds, go there. */
+export function choose(project: string, channel: string, words = project) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
   chosen.set(project, channel);
-  if (written.has(project)) written.set(project, [channel]);
-  unplaced.place(project);
+  if (written.has(words)) written.set(words, [channel]);
+  if (words === project) unplaced.place(project);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
@@ -611,7 +619,13 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     const whom = channelPeopleLine(c, people);
     const row = button(
       [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name", "data-name": c.name }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null, m ? channelMentions(m) : null],
-      () => choose(p.id, c.id),
+      () => {
+        // The message box is the open thread's while there is one: a click here is to write in the channel.
+        dropThread();
+        // The channel's own words go along. A reply being written in the thread stays with the thread.
+        choose(p.id, c.id, heldAt(p.id, ""));
+        opened(p.id);
+      },
       c.id === current ? "channel-row current" : "channel-row",
     );
     row.dataset.channel = c.id;
@@ -636,18 +650,18 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   });
   const open = adding?.project === p.id;
   const form = open ? addForm(p, cooks, people) : null;
-  const plus = button("+", () => {
+  // In words, under the list: a bare + beside General read as the way to write a message there.
+  const plus = button([h("span", { class: "channel-add-sign", "aria-hidden": "true" }, "+"), "New channel"], () => {
     adding = open ? null : { project: p.id, draft: "", agents: { ...EVERY }, people: { ...EVERY } };
     render();
   }, "channel-add");
-  plus.title = "Add a channel";
-  plus.setAttribute("aria-label", "Add a channel");
   plus.setAttribute("aria-expanded", String(open));
   return h("nav", { class: "channels", "aria-label": "Channels" },
     threadsRow(p.id, listed, unreadThreads),
     dmSection(p.id),
-    h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
+    h("div", { class: "channels-head" }, h("span", {}, "Channels")),
     h("ul", {}, ...rows),
+    invited ? null : plus,
     form,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );

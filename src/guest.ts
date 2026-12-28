@@ -25,7 +25,8 @@ import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutO
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
-import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { spelled } from "./spelledName";
+import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { needsName } from "./joinNameLogic";
 import { askJoinName } from "./components/joinName";
 import { toast } from "./components/toast";
@@ -322,7 +323,7 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   joinError = null;
   render();
   try {
-    const room = await call<GuestView>("guest_join", { link: invite, name: shownName(signedInPerson()) });
+    const room = await call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) });
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.
@@ -374,7 +375,8 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
-  join.disabled = busy;
+  // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
+  if (busy) join.setAttribute("aria-disabled", "true");
   const form = h(
     "form",
     { class: "add-form" },
@@ -797,7 +799,7 @@ export function guestBanner(p: Project): HTMLElement | null {
   // A close saved by an older build that let it be closed doesn't hide the way out.
   if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
   // Closing it is remembered by the words without the name, which can arrive after the notice shows.
-  const name = v.host?.name?.trim();
+  const name = spelled(v.host?.name ?? "");
   const named = name && why.startsWith("Owner offline.") ? why.replace("Owner offline.", () => `${name} is offline.`) : callOwner(why, p?.id);
   // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
   const out = shutOut(v) ? button(leavePending === v.room ? "Leaving…" : "Leave project", () => void leaveRoom(v.room), "btn danger") : null;
@@ -862,7 +864,7 @@ export function guestFacts(p: Project): HTMLElement {
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
-    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
+    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : spelled(v.name)}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
     ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
@@ -896,7 +898,7 @@ let autoLeaves: Promise<unknown> = Promise.resolve();
 
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
-  const host = v.host?.name?.trim() || "The owner";
+  const host = spelled(v.host?.name ?? "") || "The owner";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }

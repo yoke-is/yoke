@@ -141,7 +141,7 @@ fn recently_given(b: &KitchenBridge) -> Vec<String> {
 
 /// The kitchen role of the agents a project's lead hands questions to, and the word a lead's
 /// hand-off names to let Yoke choose one of them.
-pub(super) const RESEARCHER: &str = "researcher";
+pub(crate) const RESEARCHER: &str = "researcher";
 
 /// Whether `project` has a researcher its lead can hand a message to; a roster that can't be read
 /// has none.
@@ -157,7 +157,7 @@ fn takes_work(a: &crate::bridge::AgentState) -> bool {
 
 /// The researcher to give a message: the lowest-numbered idle one not in `taken`, else the one
 /// with the fewest tickets. Never one that is held or paused.
-fn pick_researcher(roster: &KitchenStatus, taken: &[String]) -> Option<String> {
+pub(crate) fn pick_researcher(roster: &KitchenStatus, taken: &[String]) -> Option<String> {
     let number = |name: &str| {
         let n = name.trim_start_matches(|c: char| !c.is_ascii_digit());
         (n.parse::<u64>().unwrap_or(u64::MAX), name.to_string())

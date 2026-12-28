@@ -35,16 +35,15 @@ async function run(engine, type) {
     await page.mouse.down();
     await page.mouse.move(box.x + 420, box.y + 200, { steps: 12 });
     await page.mouse.up();
-    await sketch.getByRole('button', { name: 'Attach sketch', exact: true }).click();
+    // With nothing in the message box, it goes as a message of its own.
+    await sketch.getByRole('button', { name: 'Send to chat', exact: true }).click();
     await sketch.waitFor({ state: 'detached' });
-    await page.locator('.vc-text').first().fill('Like this');
-    await page.locator('.vc-text').first().press('Enter');
 
-    // The editor has the stroke and its note: Attach is offered only for a drawing with something in it.
+    // The editor has the stroke and its note: Send to chat is offered only for a drawing with something in it.
     const opened = async (from) => {
       await sketch.locator('.excalidraw').waitFor();
       assert.equal(await note.inputValue(), NOTE, `${engine}: the note, from ${from}`);
-      await page.waitForFunction(() => ![...document.querySelectorAll('.inline-sketch button')].find((b) => /Attach sketch/.test(b.textContent + b.ariaLabel))?.disabled);
+      await page.waitForFunction(() => [...document.querySelectorAll('.inline-sketch button')].find((b) => b.textContent === 'Send to chat')?.disabled === false);
       await page.waitForTimeout(500);
       await page.screenshot({ path: `${out}/${engine}-${from}.png` });
       assert.deepEqual(await left(), [], `${engine}: no other app from ${from}`);

@@ -20,6 +20,7 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
 import { beadLabel } from "../boardLogic";
+import { spelled } from "../spelledName";
 import { chat } from "../chat";
 
 /** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
@@ -853,7 +854,7 @@ function openLink(url: string) {
 }
 
 function meta(p: Project, i: LibraryItem): HTMLElement {
-  const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
+  const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), spelled(i.added_by ?? ""), when(i.added_at)].filter(Boolean);
   // Added on a task or epic: its pill names the card and opens it.
   const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
   return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i),
