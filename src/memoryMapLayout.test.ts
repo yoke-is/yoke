@@ -191,3 +191,9 @@ it("moves a link's label along its link to the nearest place clear of titles and
   expect(tight).toEqual({ x: 176, y: 0 });
   expect(placeTag({ x: 5, y: 6 }, [], size, [])).toEqual({ x: 5, y: 6 });
 });
+
+it("spells a person's name on the map as they do", () => {
+  const graph = mapGraph(savedItems([{ ...saved("rule"), said: { by: "drodio", at: 1, message: null } }], new Set()), [], [], [], "Search");
+  const person = [...graph.nodes.values()].find((n) => n.kind === "person")!;
+  expect([person.label, person.title]).toEqual(["DROdio", "DROdio"]);
+});

@@ -1007,6 +1007,7 @@ describe("the Memory view", () => {
     await flush();
     const m = savedMemory("p1", "crawl-cap")!;
     expect(savedTrail(m)).toMatch(/^Lena Ortiz, /);
+    expect(savedTrail({ ...m, said: { ...m.said!, by: "drodio" } })).toMatch(/^DROdio, /);
     expect(savedTrail(savedMemory("p1", "never-idle")!)).toBeNull();
     // An unknown key doesn't read the list again right away.
     savedMemory("p1", "nope");
