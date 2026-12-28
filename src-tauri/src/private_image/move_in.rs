@@ -78,6 +78,8 @@ pub fn project_sources(
         // What the host told its agents to do without asking, in the host's words.
         format!("autonomy-policy/{project}.json"),
         format!("autonomy-policy/{project}.jsonl"),
+        // Names memories, whose names are often their words.
+        format!("bd-mirror/{project}.json"),
     ];
     let mut yoke = vec![
         format!("outbox/{project}"),

@@ -86,6 +86,16 @@ describe("a project that moved to its server", () => {
     expect(found()).toEqual([]);
   });
 
+  it("has it all saved again once the list says it hasn't moved, as when its disk is back", async () => {
+    fill("p");
+    fill("q");
+    const before = found().filter((f) => !f.includes("boardSync"));
+    await listed({ id: "p", moved: true }, { id: "q", moved: false });
+    expect(found().filter((f) => f.endsWith(" p"))).toEqual([]);
+    await listed({ id: "p", moved: false }, { id: "q", moved: false });
+    expect(found().filter((f) => !f.includes("boardSync")).sort()).toEqual(before.sort());
+  });
+
   it("counts as moved until the list says it isn't", async () => {
     await listed({ id: "p", moved: true });
     await listed({ id: "p" });

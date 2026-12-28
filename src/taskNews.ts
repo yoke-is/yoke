@@ -72,10 +72,10 @@ function put(list: readonly TaskNews[], store: Store | undefined) {
   store.setItem(KEY, JSON.stringify(list.filter((n) => !hasMoved(n.project))));
 }
 
-/** Take the news of projects known to have moved out of the store. */
+/** Take the news of projects known to have moved out of the store, and put back that of any that hasn't. */
 export function holdMovedNews(store: Store | undefined = globalThis.localStorage) {
   const all = readTaskNews(store);
-  if (all.some((n) => hasMoved(n.project))) put(all, store);
+  if (all.some((n) => hasMoved(n.project)) || (store && held.get(store)?.length)) put(all, store);
 }
 
 /** Keep what the host was just told in `project`; a task's newer change replaces its older one.

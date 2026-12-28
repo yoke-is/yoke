@@ -1413,6 +1413,25 @@ fn a_project_may_have_moved_when_nothing_can_say() {
         !moved(&project) && may_have_moved(&project),
         "a link to nothing"
     );
+
+    std::fs::remove_file(&beads).unwrap();
+    std::fs::create_dir(&beads).unwrap();
+    let away = dir.path().join("a closed disk");
+    let to = |at: &Path| std::fs::write(beads.join("redirect"), at.to_str().unwrap()).unwrap();
+    to(&away.join(".beads"));
+    assert!(may_have_moved(&project), "a redirect to a closed disk");
+    let shared = dir.path().join("shared/.beads");
+    std::fs::create_dir_all(&shared).unwrap();
+    to(&shared);
+    assert!(
+        !may_have_moved(&project),
+        "a redirect to one with no settings"
+    );
+
+    assert!(may_have_moved(&away.join("p")), "its own disk is closed");
+    let linked = dir.path().join("linked");
+    std::os::unix::fs::symlink(away.join("p"), &linked).unwrap();
+    assert!(may_have_moved(&linked), "a link to a folder on one");
 }
 
 #[test]

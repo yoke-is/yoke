@@ -55,16 +55,13 @@ function save(project: string) {
   } catch { /* kept until Yoke quits */ }
 }
 
-/** Take the drafts of projects known to have moved out of storage, into this window. */
+/** Take the drafts of projects known to have moved out of storage, into this window, and put back those
+ *  of any that hasn't. */
 export function holdMovedDrafts() {
   if (browserGuest) return;
   const kept = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "");
-  for (const k of kept) {
-    const project = k.startsWith(KEY) ? k.slice(KEY.length) : "";
-    if (!hasMoved(project)) continue;
-    draftsOf(project);
-    save(project);
-  }
+  const saved = kept.filter((k) => k.startsWith(KEY)).map((k) => k.slice(KEY.length));
+  for (const project of new Set([...saved.filter(hasMoved), ...cache.keys()])) save(project);
 }
 
 /** Why the last post about each card didn't go, by project and card, until its words change. */

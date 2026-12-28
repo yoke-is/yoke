@@ -63,10 +63,10 @@ function put(list: readonly KeptAsk[], store: Store | undefined) {
   }
 }
 
-/** Take the asks of projects known to have moved out of the store. */
+/** Take the asks of projects known to have moved out of the store, and put back those of any that hasn't. */
 export function holdMovedAsks(store: Store | undefined = globalThis.localStorage) {
   const all = keptAsks(store);
-  if (all.some((a) => hasMoved(a.project))) put(all, store);
+  if (all.some((a) => hasMoved(a.project)) || (store && held.get(store)?.length)) put(all, store);
 }
 
 /** Keep `asks` as all that `project` is asking now. */

@@ -24,7 +24,7 @@ pub(super) fn read(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 }
 
 /// The files that belong to project `p-1` alone, and where each is in the image.
-pub(super) const OWN: [(&str, &str); 22] = [
+pub(super) const OWN: [(&str, &str); 23] = [
     ("data/threads/p-1.jsonl", "app/threads/p-1.jsonl"),
     (
         "data/threads/agent-audit/p-1.json",
@@ -58,6 +58,7 @@ pub(super) const OWN: [(&str, &str); 22] = [
     ("data/channels/p-1.jsonl", "app/channels/p-1.jsonl"),
     ("data/audit/p-1.jsonl", "app/audit/p-1.jsonl"),
     ("data/ideas/p-1.jsonl", "app/ideas/p-1.jsonl"),
+    ("data/bd-mirror/p-1.json", "app/bd-mirror/p-1.json"),
     (
         "data/autonomy-policy/p-1.json",
         "app/autonomy-policy/p-1.json",
@@ -153,7 +154,7 @@ fn a_projects_own_files_are_copied_whole_and_nothing_elses() {
     let sources = originals(d.path());
     let before = contents(d.path());
     let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-    assert_eq!(copied.files, 22);
+    assert_eq!(copied.files, 23);
     let want = as_copied(&before);
     assert_eq!(
         copied.bytes,
@@ -217,7 +218,7 @@ fn a_copy_killed_at_any_step_leaves_the_originals_and_starts_again() {
         std::fs::remove_file(d.path().join("mac/data/memory/p-1.json")).unwrap();
         let sources = listed(d.path());
         let copied = copy_in(&p, &keys, &disk, "p-1", &sources).unwrap();
-        assert_eq!(copied.files, 21, "{at:?}");
+        assert_eq!(copied.files, 22, "{at:?}");
         assert!(!p.at.join("incoming/p-1/app/memory/p-1.json").exists());
     }
 }
@@ -464,6 +465,6 @@ fn a_file_locked_in_finder_doesnt_stop_the_next_copy() {
     // Still locked itself.
     let kept = std::fs::write(&locked, "x").is_err();
     flags("nouchg");
-    assert_eq!(twice, [Ok(22), Ok(22)]);
+    assert_eq!(twice, [Ok(23), Ok(23)]);
     assert!(kept);
 }

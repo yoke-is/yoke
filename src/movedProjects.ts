@@ -5,16 +5,16 @@ const moved = new Set<string>();
 export const hasMoved = (project: string): boolean => moved.has(project);
 
 /** Take what the app says of its projects, before anything of theirs is saved. A list that doesn't
- *  say leaves a project as it was. True when one is now known to have moved. */
+ *  say leaves a project as it was. True when that changed for one. */
 export function noteMoved(projects: readonly { id: string; moved?: boolean }[]): boolean {
-  let more = false;
+  let changed = false;
   for (const p of projects) {
-    if (p.moved === true && !moved.has(p.id)) {
-      moved.add(p.id);
-      more = true;
-    } else if (p.moved === false) moved.delete(p.id);
+    if (p.moved === undefined || p.moved === null || p.moved === moved.has(p.id)) continue;
+    if (p.moved) moved.add(p.id);
+    else moved.delete(p.id);
+    changed = true;
   }
-  return more;
+  return changed;
 }
 
 /** Tests only. */

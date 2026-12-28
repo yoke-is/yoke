@@ -1167,13 +1167,17 @@ pub fn moved(folder: &Path) -> bool {
     std::fs::read_to_string(tracker(folder).join("config.yaml")).is_ok_and(|c| has_lock(&c))
 }
 
-/// Whether it has, or nothing says: its tracker's settings can't be read, or its tracker is a link
-/// to a disk that isn't there.
+/// Whether it has, or nothing says: its tracker's settings can't be read, or its folder or its
+/// tracker is on a disk that isn't there.
 pub fn may_have_moved(folder: &Path) -> bool {
     let beads = tracker(folder);
     match std::fs::read_to_string(beads.join("config.yaml")) {
         Ok(c) => has_lock(&c),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => beads.is_symlink() && !beads.exists(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let own = folder.join(".beads");
+            // A folder with no tracker, or one with no settings, has never moved.
+            !beads.exists() && (beads != own || own.is_symlink() || !folder.exists())
+        }
         Err(_) => true,
     }
 }

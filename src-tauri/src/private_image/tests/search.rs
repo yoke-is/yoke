@@ -235,7 +235,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("auth.rs", "clerk.json", NoWords("settings")),
     ("autonomy_policy.rs", "-", Words(&["data/autonomy-policy/p-1.json", "data/autonomy-policy/p-1.jsonl"])),
     ("autoscale.rs", "../agent-names.txt autoscaler-actions.jsonl autoscaler.json", NoWords("agents added and removed, by name")),
-    ("bd_mirror.rs", "{project}.json", NoWords("ids, and errors")),
+    ("bd_mirror.rs", "{project}.json", Words(&["data/bd-mirror/p-1.json"])),
     ("beads.rs", "metadata.json {dir}/interactions.jsonl {id}.json", NoWords("the tracker's own, which moves apart from these, and times by task id")),
     ("block_starts.rs", "block-starts.json", NoWords("counts and times, by id")),
     ("blog_share.rs", "blog-drafts.jsonl blogs.json", NoWords("the blogs, and ids of drafts there")),
