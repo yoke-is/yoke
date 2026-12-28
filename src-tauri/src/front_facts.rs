@@ -248,6 +248,10 @@ impl Agents {
         }
     }
 
+    pub(crate) fn names(&self) -> std::collections::BTreeSet<String> {
+        self.all.iter().map(|a| a.name.clone()).collect()
+    }
+
     /// The agents as an `agents` frame of the room carries them.
     pub(crate) fn sent(frame: &serde_json::Value) -> Option<Agents> {
         let agents: Vec<AgentState> = Vec::deserialize(&frame["agents"]).ok()?;

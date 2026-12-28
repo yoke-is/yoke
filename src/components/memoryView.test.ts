@@ -1218,6 +1218,7 @@ describe("the Memory view", () => {
     await flush();
     const m = savedMemory("p1", "crawl-cap")!;
     expect(savedTrail(m)).toMatch(/^Lena Ortiz, /);
+    expect(savedTrail({ ...m, said: { ...m.said!, by: "drodio" } })).toMatch(/^DROdio, /);
     expect(savedTrail(savedMemory("p1", "never-idle")!)).toBeNull();
     // An unknown key doesn't read the list again right away.
     savedMemory("p1", "nope");
@@ -1430,6 +1431,9 @@ it("dismisses a found moment and restores persistent Undo after reopening Memory
   el = await drawn();
   expect(el.textContent).toContain("Dismissed finds (1)");
   expect(el.textContent).toContain("Keep release receipts — dismissed by Ada");
+  (memory as { feedback: { actor: string }[] }).feedback[0].actor = "drodio";
+  resetMemory();
+  expect((await drawn()).textContent).toContain("dismissed by DROdio on ");
   expect(el.textContent).not.toContain("yoke:quiet");
   const undo = [...el.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Undo dismissal");
   expect(undo).toBeDefined();
