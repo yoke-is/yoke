@@ -302,9 +302,9 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: look, title: m.label }, face, words);
+  if (!who) return h("span", { class: look, title: spelled(m.label) }, face, words);
   const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), look), p, who);
-  pill.setAttribute("title", m.label);
+  pill.setAttribute("title", spelled(m.label));
   return pill;
 }
 
