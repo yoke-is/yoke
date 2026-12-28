@@ -152,7 +152,8 @@ export async function openNewChat(p: Project): Promise<void> {
     e.preventDefault();
     if (!e.repeat) form.requestSubmit();
   });
-  find.addEventListener("keydown", (e) => e.key === "Enter" && e.preventDefault());
+  // Return in the search or on a choice would press Send.
+  form.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); });
 
   const el = h("dialog", { class: "blocked-dialog new-chat-dialog", "aria-labelledby": "new-chat-title" },
     h("section", { class: "blocked-dialog-card" }, closeX(close), h("h2", { id: "new-chat-title" }, "New chat"), form));
