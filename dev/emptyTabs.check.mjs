@@ -57,6 +57,14 @@ async function run(engine) {
     await other.evaluate(() => new Promise((r) => setTimeout(r, 100)).then(() => import('/src/app.ts')).then((a) => a.render()));
     assert.ok(await other.locator('.deploy-already .deploy-document').isVisible());
     await other.close();
+    // The relay couldn't say what it has up: Ship doesn't say nothing has shipped.
+    const unread = await open(NEW.replace('site=none', 'site=unread'));
+    await tab(unread, 'Ship');
+    await unread.getByRole('heading', { name: /^Document how / }).waitFor();
+    await unread.locator('.deploy-preview').waitFor();
+    assert.equal(await intro(unread).count(), 0);
+    await unread.screenshot({ path: `${out}/${name}-1280-Ship-unread.png` });
+    await unread.close();
     // Something to deploy: Deploy preview is the way in.
     const ready = await open(NEW.replace('&site=none', ''));
     await tab(ready, 'Ship');

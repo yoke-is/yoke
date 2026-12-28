@@ -73,6 +73,7 @@ it.each([
   ["a preview this Mac never logged", { unlisted: [{ id: "p.b" }] }],
   ["a project on another Mac", { local: false }],
   ["a site that couldn't be read", new Error("x")],
+  ["a relay that couldn't be read", { unread: true, pack: null }],
 ])("keeps Ship's usual words, and its request to the Concierge in view, for %s", async (_what, site) => {
   await reads(site);
   const view = ship();
@@ -80,13 +81,13 @@ it.each([
   expect(view.querySelector("header > .deploy-document")).not.toBeNull();
 });
 
-it("doesn't say nothing has shipped when GitHub or the note couldn't be read", async () => {
-  await reads({});
-  const repository = "acme/garden";
-  expect(intro(ship({ repository, warnings: [], open_pulls: [] }))).not.toBeNull();
-  expect(intro(ship({ repository, warnings: [], open_pulls: null }))).toBeNull();
-  expect(intro(ship({ repository, warnings: ["Could not inspect GitHub releases."], open_pulls: [] }))).toBeNull();
-  expect(intro(ship({ warnings: [NO_ORIGIN, "The deployment note couldn't be read."] }))).toBeNull();
+it("goes by whether the reads worked, not by what a warning says", async () => {
+  await reads({ pack: null });
+  expect(intro(ship({ warnings: ["This folder has no GitHub repository."] }))).not.toBeNull();
+  expect(intro(ship({ unread: true }))).toBeNull();
+  const github = { repository: "acme/garden", warnings: [], open_pulls: [] };
+  expect(intro(ship(github))).not.toBeNull();
+  expect(intro(ship({ ...github, open_pulls: null, unread: true }))).toBeNull();
 });
 
 it("drops Ship's first words once something ships or is on its way", async () => {

@@ -2288,6 +2288,9 @@ struct SiteState {
     /// With the project's own preview: its previews the relay has up that this Mac never logged
     /// (`site_deploy::unlisted`).
     unlisted: Vec<site_deploy::Hosted>,
+    /// The relay couldn't be asked, or didn't say, what is up: `pack` and `unlisted` may miss it.
+    /// Not so signed out, or for a project on another Mac, which isn't deployed from here.
+    unread: bool,
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
@@ -2319,22 +2322,12 @@ async fn site_deploy_state(
         let store = b.store();
         // Read once, so the Worker line below matches whether the relay was asked.
         let stopped = stop.is_stopped();
-        // one-shot: both reads end, and the scope joins them before the deploy goes on.
-        let (pack, unlisted) = std::thread::scope(|scope| {
-            let unlisted = (local && id == p.id && !stopped).then(|| {
-                scope.spawn(|| {
-                    site_deploy::unlisted_while_quiet(store, &id, &write, || {
-                        site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
-                    })
-                })
-            });
-            let pack = (local && !stopped)
-                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
-                .flatten();
-            (
-                pack,
-                unlisted.and_then(|h| h.join().ok()).unwrap_or_default(),
-            )
+        let site_deploy::Asked {
+            pack,
+            unlisted,
+            unread,
+        } = site_deploy::asked(local, stopped, || {
+            site_deploy::ask_at(&relay::base(), &relay::clerk_token(), store, &id, &write)
         });
         // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
         // from the read above (None, when it couldn't be read, refuses as a deploy does).
@@ -2371,6 +2364,7 @@ async fn site_deploy_state(
                 Vec::new()
             },
             unlisted,
+            unread,
         })
     })
     .await
