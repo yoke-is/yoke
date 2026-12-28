@@ -6,6 +6,8 @@
 .inline-sketch > label input { min-width: 0; flex: 1; font: inherit; border: 1px solid var(--rule-mid); border-radius: 4px; padding: 7px; }
 .inline-sketch > footer { margin-top: 8px; flex-wrap: wrap; }
 .inline-sketch [role="status"] { margin: 0; font-size: 12px; color: var(--muted); }
+/* In a narrow sketch the title and channel shorten, or the buttons beside them would be pushed out. */
+.inline-sketch > header { min-width: 0; }
 .sketch-actions { display: inline-flex; align-items: center; gap: 8px; }
 .sketch-snapshot { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .sketch-snapshot:hover:not(:disabled) { background: rgb(var(--tint) / 0.06); color: var(--ink); }
@@ -25,11 +27,18 @@
 .sketch-history-removed[hidden] { display: none; }
 .sketch-history-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sketch-history-kind { font-size: 11px; line-height: 24px; color: var(--muted); }
-.inline-sketch-actions { display: flex; align-items: center; gap: 6px; }
+.sketch-title { flex: 1; display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+.sketch-place { font-size: 12px; color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Above the message box, the note there says it. */
+.sketch-problem { display: none; margin: 0 0 8px; font-size: 13px; color: var(--danger); }
+.inline-sketch.expanded > .sketch-problem:not(:empty) { display: block; }
+.inline-sketch-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }
-/* The negative margin lines the title's text up with the panel's, not its border. No width of its own:
-   an input's default one would push the buttons out of a narrow sketch. */
-.inline-sketch-name { flex: 1; width: 0; min-width: 0; font: inherit; font-weight: 600; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px 6px; margin-left: -7px; text-overflow: ellipsis; }
+/* The negative margin lines the title's text up with the panel's, not its border. As wide as its words,
+   so the channel follows them; a browser without field-sizing gives it a part of the row instead, since
+   an input's default width would push the buttons out of a narrow sketch. */
+.inline-sketch-name { flex: 0 1 auto; field-sizing: content; min-width: 0; font: inherit; font-weight: 600; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px 6px; margin-left: -7px; text-overflow: ellipsis; }
+@supports not (field-sizing: content) { .inline-sketch-name { flex: 1; width: 0; min-width: 4em; max-width: 16em; } }
 .inline-sketch-name::placeholder { color: inherit; opacity: 1; }
 .inline-sketch-name:hover:not(:disabled), .inline-sketch-name:focus { border-color: var(--rule, #dedbd2); background: var(--white, #fff); cursor: text; }
 .inline-sketch-name:focus::placeholder, .inline-sketch.naming .inline-sketch-name::placeholder { opacity: .55; }

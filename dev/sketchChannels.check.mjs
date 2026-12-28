@@ -11,7 +11,7 @@ const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 
-/** Open a sketch: Annotate on an image (a reply quote opens with it), or the composer's canvas button in Launch. */
+/** Open a sketch: Sketch on an image (a reply quote opens with it), or the composer's canvas button in Launch. */
 async function sketching(browser, width, height, how) {
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
@@ -23,12 +23,13 @@ async function sketching(browser, width, height, how) {
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
     await media.locator('img').hover();
-    await media.getByRole('button', { name: 'Annotate' }).click();
+    await media.getByRole('button', { name: 'Sketch' }).click();
   } else {
     await page.locator('.channels li', { hasText: 'Launch' }).first().click();
     await page.locator('[aria-label="Draw on a canvas"]').click();
   }
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
   await page.waitForTimeout(800);
   return { page, errors };
 }

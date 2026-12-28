@@ -710,6 +710,11 @@ describe("joining with no name on the account", () => {
     await new Promise((r) => setTimeout(r));
   }
 
+  it("sends the name as the account has it, not as it is spelled on screen", async () => {
+    await submitJoin({ ...nameless, name: "drodio" });
+    expect(joins()).toEqual([["guest_join", { link, name: "drodio" }]]);
+  });
+
   it("asks for a name and keeps it on the account before the invite is used", async () => {
     await submitJoin(nameless);
     const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
@@ -1221,6 +1226,9 @@ describe("tasks that concern the guest", () => {
 });
 
 describe("pending turns", () => {
+  // Drawing a message reads who its @-mentions can name.
+  beforeEach(() => { app.call.mockResolvedValue(null); });
+
   // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
   // still shows the message it quotes, not an empty selection line.
   it("shows a queued reply's quote", () => {
@@ -1231,6 +1239,14 @@ describe("pending turns", () => {
     const el = pendingTurns(project as never)[0];
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
+  });
+
+  it("draws a queued message's heading and bold, as it will show once sent", () => {
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "## Testing\n**now**" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
+    expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
@@ -1353,15 +1369,117 @@ describe("an invited person's facts", () => {
   });
 });
 
+describe("overlapping refreshes of a joined project", () => {
+  type Read = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
+  let changed!: () => void;
+  let chat: typeof import("./chat")["chat"];
+  /** The reads still waiting for an answer, oldest first. */
+  let views: Read[], threads: Read[], statuses: Read[];
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const line = (id: string) => ({ type: "user", id, ts: 1, text: id });
+  const shown = () => (chat.threads.get("r") ?? []).map((e) => (e as { id: string }).id);
+
+  beforeEach(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") changed = handler as never;
+      return () => {};
+    });
+    ({ chat } = await import("./chat"));
+    const { watchGuest } = await import("./guest");
+    [views, threads, statuses] = [[], [], []];
+    const joined = view({ admitted: true, host_online: true });
+    Object.assign(app.state, { role: "host", selected: "r", joined: [joined], projects: [HERE] });
+    app.call.mockImplementation((cmd: string) => {
+      const waiting = { chat_history: threads, kitchen_status: statuses }[cmd];
+      if (waiting) return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      return Promise.resolve(cmd === "guest_view" ? joined : null);
+    });
+    // Each refresh leaves a timer to tell of tasks 2 s later, which must not outlive its test.
+    vi.useFakeTimers();
+    watchGuest();
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it("keeps the newer chat and status when the older reads are answered last", async () => {
+    changed();
+    await settle();
+    changed();
+    await settle();
+    expect([threads.length, statuses.length]).toEqual([2, 2]);
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "newer" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "older" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "newer" });
+  });
+
+  it("shows an older answer while the newer one is still out, or once the newer one failed", async () => {
+    changed();
+    await settle();
+    changed();
+    await settle();
+    changed();
+    await settle();
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "first" });
+    await settle();
+    expect(shown()).toEqual(["first"]);
+    expect(app.state.status.get("r")).toEqual({ is: "first" });
+    threads[2].reject(new Error("no answer"));
+    statuses[2].reject(new Error("no answer"));
+    await settle();
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "second" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "second" });
+  });
+
+  it("goes by when the chat was read, not by which refresh began first", async () => {
+    const answer = app.call.getMockImplementation()!;
+    let held = true;
+    app.call.mockImplementation((cmd: string) => {
+      if (cmd !== "guest_view" || !held) return answer(cmd);
+      held = false;
+      return new Promise((resolve, reject) => views.push({ resolve, reject }));
+    });
+    changed();
+    await settle();
+    changed();
+    await settle();
+    // The first refresh is still at the project's view, so its chat read comes second.
+    expect([views.length, threads.length]).toEqual([1, 1]);
+    views[0].resolve(await answer("guest_view"));
+    await settle();
+    expect(threads.length).toBe(2);
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "older" });
+    await settle();
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "newer" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "newer" });
+  });
+});
+
 describe("a guest the host shut out leaves on their own", () => {
   type GuestMod = typeof import("./guest");
   let watchGuest: GuestMod["watchGuest"], tellShutOut: GuestMod["tellShutOut"];
   const hooli = { id: "r", name: "Hooli", path: "", remote: null };
   const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
   const reload = vi.fn();
+  /** The toast has had its time on screen, so its notes are no longer kept. */
+  const toastOver = () => vi.advanceTimersByTimeAsync(4000);
 
   let changed!: () => void;
   beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { listen } = await import("@tauri-apps/api/event");
     vi.mocked(listen).mockImplementation(async (event, handler) => {
       if (event === "guest-changed") changed = handler as never;
@@ -1391,7 +1509,9 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.selected).toBe("own");
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
     // Told once: the note isn't kept for the next start.
+    await toastOver();
     tellShutOut();
+    expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
@@ -1428,9 +1548,100 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
-    document.querySelector(".toast")!.remove();
+    await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
+  });
+
+  const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };
+  const outOfTwo = () => [
+    view({ removed: true, revoked: true, host: { name: "DROdio" } }),
+    view({ room: "s", removed: true, deleted: true, host: { name: "Ada" } }),
+  ];
+  const BOTH = ["DROdio removed you from Hooli.\nAda stopped sharing Arcanist."];
+
+  it("out of two projects at start, a guest's own window tells of both once it has started over", async () => {
+    app.state.projects = [hooli, arcanist];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    await flush();
+    expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("out of two projects at start, a Mac that also hosts tells of both together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(app.state.joined).toEqual([]));
+    await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of the project it left, and why the other one's leave failed, together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string, a?: { id: string }) => {
+      if (cmd === "guest_leave" && a?.id === "s") throw { kind: "failed", message: "You joined this project again, so Yoke didn't leave it." };
+      return null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli.\nArcanist: You joined this project again, so Yoke didn't leave it."]));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("names each project when both leaves fail", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      return null;
+    });
+    watchGuest();
+    const why = "Everything is stopped. Resume to leave the project.";
+    await vi.waitFor(() => expect(toasts()).toEqual([`Hooli: ${why}\nArcanist: ${why}`]));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of both when the second removal arrives, and reloads the window, while the first note is up", async () => {
+    app.state.projects = [hooli, arcanist];
+    const [first, second] = outOfTwo();
+    app.state.joined = [first, view({ room: "s", admitted: true })];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? second : null));
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    changed();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    document.querySelector(".toast")!.remove();
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("holds a kept note while another project is still to be left, since that may reload the window", async () => {
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
+    app.state.projects = [arcanist];
+    app.state.joined = outOfTwo().slice(1);
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
   });
 
   it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
@@ -1440,6 +1651,32 @@ describe("a guest the host shut out leaves on their own", () => {
     await flush();
     expect(app.call).not.toHaveBeenCalledWith("guest_leave", { id: "r" });
     expect(app.state.joined).toHaveLength(1);
+  });
+
+  it("leaving one of two projects drops its unsent card words and no other's, once it has left; leaving the last does before the reload", async () => {
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    for (const id of ["r", "r2"]) keepCardDraft(id, "demo-1", `Half a thought in ${id}`);
+    const saved = () => ["r", "r2"].map((id) => [cardDraft(id, "demo-1"), stored.has(`yoke.card-drafts.${id}`)]);
+    const both = [["Half a thought in r", true], ["Half a thought in r2", true]];
+    app.state.joined = [view({ removed: true, revoked: true }), view({ room: "r2", admitted: true })];
+    let stopped = true, lastRemoved = false;
+    app.call.mockImplementation(async (cmd: string, args?: { id: string }) => {
+      if (cmd === "guest_leave" && stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      if (cmd !== "guest_view") return cmd === "chat_history" ? [] : null;
+      return args?.id === "r2" ? view({ room: "r2", admitted: !lastRemoved, removed: lastRemoved, revoked: lastRemoved }) : view({ removed: true, revoked: true });
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(saved()).toEqual(both);
+    stopped = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect((app.state.joined as { room: string }[]).map((v) => v.room)).toEqual(["r2"]));
+    expect(saved()).toEqual([["", false], both[1]]);
+    expect(reload).not.toHaveBeenCalled();
+    lastRemoved = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(saved()).toEqual([["", false], ["", false]]);
   });
 
   it("a leave that fails says why, keeps no note, and is tried again at the next refresh", async () => {
@@ -1518,7 +1755,7 @@ describe("a guest the host shut out leaves on their own", () => {
   });
 
   it("at the next start, doesn't tell of a leave that never went through", () => {
-    stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
     app.state.joined = [view({ removed: true, revoked: true })];
     tellShutOut();
     expect(toasts()).toEqual([]);

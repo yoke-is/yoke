@@ -22,10 +22,12 @@ import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectRegistry.css";
+import { taskAsksVersion } from "../taskAsks";
 import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
@@ -33,8 +35,9 @@ import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync,
  *  drawer, such as an assignment, is read here first), and the task pills in the bd copy's note. */
 export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
+  const asks = taskAsksVersion(id);
   const news = noteBeads(id, beads, read);
-  if (changed || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
+  if (changed || asks !== taskAsksVersion(id) || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
@@ -74,6 +77,7 @@ function content(p: Project, presentation?: DetailPresentation) {
       return s && { leases: s.leases ?? {}, write: !!joinedIn(p.id)?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
+    epicDeploy: (epic) => epicDeployFor(p, epic),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => [...discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? []), viewerIn(p.id)), ...sendingLines(stillSending(p), id, viewerIn(p.id))],
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
