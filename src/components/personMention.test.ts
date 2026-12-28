@@ -8,10 +8,11 @@ const members = [
   { id: "m2", name: "Mary", admitted: true, role: "viewer" },
   { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
 ];
+let hostName = "Ana Lee";
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
   if (cmd === "room_view") return { online: true, members, held: [] };
-  if (cmd === "host_name") return "Ana Lee";
+  if (cmd === "host_name") return hostName;
   if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
   return null;
 });
@@ -206,6 +207,47 @@ describe("@-mentioning the project's people", () => {
       expect([...document.querySelectorAll<HTMLElement>(".msg.names-you")].map((m) => m.dataset.msg)).toEqual(["s1#0"]);
     } finally {
       members.pop();
+    }
+  });
+
+  /** The messages set apart, and those marked blue on the rail, once Mark's `texts` are drawn. */
+  async function namedIn(texts: Record<string, string>) {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const mark = { author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    const now = Date.now() - 60_000;
+    chat.threads.set("p", Object.entries(texts).map(([id, text], i) => ({ type: "sent", id, at: now + i, text, to: "p", label: "AD", ...mark })) as never);
+    for (let i = 0; i < 3; i++) {
+      document.body.replaceChildren(view.chatView(p as never));
+      await settle();
+    }
+    return {
+      tinted: [...document.querySelectorAll<HTMLElement>(".msg.names-you")].map((m) => m.dataset.msg),
+      marked: [...document.querySelectorAll(".rail-answer.mention")].map((m) => m.getAttribute("aria-label")),
+    };
+  }
+
+  it("sets apart and marks a person's message that names the reader in full, where someone else shares their first name", async () => {
+    members.push({ id: "m4", name: "Ana Kim", admitted: true, role: "viewer" });
+    try {
+      const { tinted, marked } = await namedIn({ mine: "@Ana Lee is the copy up?", other: "@Ana Kim is the page up?" });
+      expect(tinted).toEqual(["mine"]);
+      expect(marked).toEqual([expect.stringContaining("is the copy up?")]);
+    } finally {
+      members.pop();
+    }
+  });
+
+  it("neither sets apart nor marks a message that names someone else in full for a reader called by just their first name", async () => {
+    hostName = "Sam";
+    members.push({ id: "m4", name: "Sam Lee", admitted: true, role: "viewer" });
+    try {
+      const { tinted, marked } = await namedIn({ other: "@Sam Lee is the page up?", mine: "@Sam is the copy up?" });
+      expect(tinted).toEqual(["mine"]);
+      expect(marked).toEqual([expect.stringContaining("is the copy up?")]);
+    } finally {
+      members.pop();
+      hostName = "Ana Lee";
     }
   });
 

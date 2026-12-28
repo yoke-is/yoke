@@ -1,7 +1,7 @@
 // Headless check: messages from a room member that @-mention the host get blue marks on the chat's
 // scroll rail, beside the red ones for messages waiting on an answer. Opening one from its mark clears
 // it, and it stays cleared after a reload; reading the other on screen with Yoke in front clears it too.
-// With another Ana in the project, the host's whole name written with a space still marks the message.
+// With another Ana in the project, the host's whole name written with a space still marks the message and tints it.
 //   python3 scripts/check-ui.py -- node dev/mentionMarks.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -75,6 +75,9 @@ try {
   console.log('shared first name', shared);
   assert.equal(shared.length, 1, 'only the message that names the host by whole name is marked');
   assert.match(shared[0], /Ana Lee can you check the invoice/);
+  const tinted = (text) => page.locator('.msg', { hasText: text }).first().evaluate((m) => !/, 0\)$|transparent/.test(getComputedStyle(m).backgroundColor));
+  assert.equal(await tinted('check the invoice'), true, 'the message that names the host by whole name is tinted');
+  assert.equal(await tinted('book the room'), false, 'the message to the other Ana is not');
   await page.locator('.thread-box').screenshot({ path: `${out}/mention-marks${tag}-shared-name.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
