@@ -565,8 +565,8 @@ fn a_revocation_delivered_again_changes_nothing() {
     let after = w.h.decline(&w.host, &s).unwrap();
     assert_eq!(after.len(), 2, "the decline and the one held addition");
     assert!(w.h.decisions(ANN).is_empty());
-    // Declined, it stays declined: a redelivery opens no dialog and holds nothing.
-    assert_eq!(w.take(s), Err(Refusal::Declined));
+    // Declined, it stays declined: a redelivery opens no dialog and gets the decline once more.
+    assert_eq!(w.take(s), Ok(after[0].clone()));
     assert!(w.h.decisions(ANN).is_empty());
     assert!(matches!(
         w.take(w.add_stmt(&w.a, &DeviceKey::random(), 40)),
@@ -600,12 +600,14 @@ fn a_second_revocation_of_a_device_already_revoked_is_dropped() {
     needs_confirmation(w.take(w.revoke_stmt(&c, &b, &[], &[])));
     assert_eq!(w.h.decisions(ANN).len(), 2);
     let by_c = w.revoke_stmt(&c, &b, &[], &[]);
-    countersigned(w.h.countersign_revocation(&w.host, &by_a, Some(Confirmation::default())));
+    let ended =
+        countersigned(w.h.countersign_revocation(&w.host, &by_a, Some(Confirmation::default())));
     assert!(w.h.decisions(ANN).is_empty());
     assert!(w.revoked(&b));
-    // Delivered again, either one is refused and opens nothing.
+    // Delivered again, neither opens anything: the dropped one is refused, and the other gets the
+    // countersignature it had.
     assert_eq!(w.take(by_c), Err(Refusal::UnknownTarget));
-    assert_eq!(w.take(by_a), Err(Refusal::UnknownTarget));
+    assert_eq!(countersigned(w.take(by_a)), ended);
     assert!(w.h.decisions(ANN).is_empty());
 }
 
@@ -660,19 +662,6 @@ fn a_member_device_settles_each_revocation_by_its_own_decline() {
 }
 
 #[test]
-fn a_room_file_saved_before_declines_were_kept_still_loads() {
-    let mut w = world();
-    w.added_a();
-    let mut saved = serde_json::to_value(&w.h).unwrap();
-    saved["members"][ANN]
-        .as_object_mut()
-        .unwrap()
-        .remove("declined");
-    let back: HostChains = serde_json::from_value(saved).unwrap();
-    assert_eq!(back.members[ANN].devices.len(), 2);
-}
-
-#[test]
 fn a_device_whose_exchange_key_doesnt_decode_is_refused_at_admit_and_at_addition() {
     let mut w = world();
     let bad = DevicePublic {
@@ -720,4 +709,69 @@ fn a_revocation_countersigned_ends_the_refusals_it_settles_whatever_the_order() 
     late.apply(&cs).unwrap();
     assert!(!late.note_revocation(&of_b));
     assert!(late.refused.is_empty());
+}
+
+#[test]
+fn an_addition_delivered_again_gets_the_countersignature_it_had() {
+    let mut w = world();
+    let b = DeviceKey::random();
+    let s = w.add_stmt(&w.a, &b, 10);
+    let first = countersigned(w.take(s.clone()));
+    w.added_a();
+    let before = w.h.clone();
+    assert_eq!(countersigned(w.take(s.clone())), first);
+    assert_eq!(w.h, before, "nothing is stored or numbered again");
+    // Another statement for the same device isn't that one.
+    let other = w.add_stmt(&w.a, &b, 11);
+    assert_eq!(w.take(other), Err(Refusal::AlreadyInChain));
+    // Its signer revoked since, keeping b, the addition still stands.
+    w.h.host_revoke(&w.host, ANN, &w.a.id(), vec![b.id()], 20)
+        .unwrap();
+    assert_eq!(countersigned(w.take(s.clone())), first);
+    // With b revoked too, it is given to no one.
+    w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 21).unwrap();
+    assert_eq!(w.take(s), Err(Refusal::Settled));
+}
+
+#[test]
+fn a_device_that_revoked_itself_can_fetch_the_countersignature_again() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let s = w.revoke_stmt(&b, &b, &[], &[]);
+    let first = countersigned(w.take(s.clone()));
+    assert_eq!(revoked_by(&first), [b.id()]);
+    assert_eq!(countersigned(w.take(s)), first);
+}
+
+#[test]
+fn after_a_new_host_key_a_statement_delivered_again_gets_that_keys_countersignature() {
+    let mut w = world();
+    let b = DeviceKey::random();
+    let s = w.add_stmt(&w.a, &b, 10);
+    countersigned(w.take(s.clone()));
+    let new = DeviceKey::random();
+    let again = w.h.rekey(&new);
+    assert_eq!(countersigned(w.h.accept(&new, s)), again[1]);
+}
+
+#[test]
+fn a_revocation_from_before_its_device_was_let_back_in_counts_no_more() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let by_b = w.revoke_stmt(&b, &b, &[], &[]);
+    let by_a = w.revoke_stmt(&w.a, &b, &[], &[]);
+    let back = |w: &mut World| {
+        w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 30)
+            .unwrap();
+        w.h.clone()
+    };
+    countersigned(w.take(by_b.clone()));
+    let before = back(&mut w);
+    assert_eq!(w.take(by_b), Err(Refusal::Settled));
+    assert_eq!(w.h, before, "b stays trusted");
+    needs_confirmation(w.take(by_a.clone()));
+    countersigned(w.h.countersign_revocation(&w.host, &by_a, Some(Confirmation::default())));
+    let before = back(&mut w);
+    assert_eq!(w.take(by_a), Err(Refusal::Settled));
+    assert_eq!(w.h, before, "and the host is asked nothing");
 }

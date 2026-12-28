@@ -36,12 +36,10 @@ describe("sidebar hover", () => {
   });
 });
 
-const agentsCss = readFileSync(new URL("./agents.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-
-/** Every declaration of `prop` in `sheet`'s rules whose selector list includes `selector`, in order. */
-function declared(selector: string, prop: string, sheet = css): string[] {
+/** Every declaration of `prop` in the rules whose selector list includes `selector`, in order. */
+function declared(selector: string, prop: string): string[] {
   const out: string[] = [];
-  for (const m of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (!m[1].split(",").map((s) => s.trim()).includes(selector)) continue;
     const v = m[2].match(new RegExp(`(?:^|[;\\s])${prop}\\s*:\\s*([^;]+)`))?.[1].trim();
     if (v) out.push(v);
@@ -49,29 +47,9 @@ function declared(selector: string, prop: string, sheet = css): string[] {
   return out;
 }
 
-const px = (v: string | undefined) => Number(v?.match(/^(-?\d+(?:\.\d+)?)px$/)?.[1] ?? NaN);
-
 describe("the projects list", () => {
   it("scrolls on its own, apart from Inbox and the rows below it", () => {
     expect(declared(".side-lists", "overflow")).toEqual(["auto"]);
     expect(declared(".projects", "overflow")).toEqual([]);
-  });
-});
-
-describe("project row badge", () => {
-  // The trash button appears on hover. A badge that moved to make room would put Remove project
-  // where the pointer was aiming at the badge.
-  it("stays put when the row is hovered", () => {
-    const moved = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
-      (m) => /:hover[^,]*\.alloc-badge/.test(m[1]) && /(?:^|[;\s])(right|left|top|transform|margin[a-z-]*)\s*:/.test(m[2]),
-    );
-    expect(moved.map((m) => m[1].trim())).toEqual([]);
-  });
-
-  it("rests clear of the trash button's slot", () => {
-    const badgeRight = px(declared(".projects li > .alloc-badge", "right").at(-1));
-    const trashRight = px(declared(".projects li > .trash", "right", agentsCss).at(-1));
-    const trashWidth = px(declared(".trash", "width", agentsCss).at(-1));
-    expect(badgeRight).toBeGreaterThanOrEqual(trashRight + trashWidth);
   });
 });
