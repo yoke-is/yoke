@@ -16,9 +16,9 @@ function topWindow(): HTMLElement | null {
   return top && !(top instanceof HTMLDialogElement) ? top : null;
 }
 
-/** Whether `el` is in something drawn over `top`, such as a picker that opens on <body>. */
+/** Whether `el` is in something drawn over `top`, such as a picker or a page's live preview on <body>. */
 function over(top: HTMLElement, el: Element | null): boolean {
-  const own = el?.closest('[role="dialog"], [role="menu"], [role="listbox"]');
+  const own = el?.closest('[role="dialog"], [role="menu"], [role="listbox"], dialog[open]');
   return !!own && !own.contains(top) && !!(top.compareDocumentPosition(own) & Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
@@ -71,7 +71,7 @@ export function installControlKeys() {
 /** What has focus in the page itself, not in a window over it; null for nothing. */
 export function pageFocus(): HTMLElement | null {
   const at = document.activeElement;
-  return at instanceof HTMLElement && at !== document.body && !at.closest('[aria-modal="true"], dialog[open]') ? at : null;
+  return at instanceof HTMLElement && at !== document.body && !at.closest('[aria-modal="true"], dialog[open]:not([aria-modal="false"])') ? at : null;
 }
 
 /** What had focus in the page when a window opened over it. */
@@ -88,9 +88,11 @@ export function followModal(before: HTMLElement | null) {
   const top = topWindow();
   // A native dialog opened over the window: that one still has the opener to go back to.
   const closed = !top && shown && !document.querySelector('dialog[open]:not([aria-modal="false"])');
+  // What had focus as the window opened is behind it, wherever it is drawn.
+  const behind = shown ? null : before;
   if (top) {
+    if (before && (behind || !over(top, before))) opener = before;
     shown = true;
-    if (before) opener = before;
   }
   const back = closed ? opener : null;
   if (closed) {
@@ -98,17 +100,17 @@ export function followModal(before: HTMLElement | null) {
     opener = null;
   }
   // Focus moves once what drew this is done: it may place focus itself, there or in a microtask of its own.
-  if (top || back) queueMicrotask(() => settle(back));
+  if (top || back) queueMicrotask(() => settle(back, behind));
 }
 
-function settle(back: HTMLElement | null) {
+function settle(back: HTMLElement | null, behind: HTMLElement | null) {
   const top = topWindow();
   const at = document.activeElement;
   if (!top) {
     if (back && (!at || at === document.body)) focusAgain(back);
     return;
   }
-  if (top.contains(at) || over(top, at) || top.matches(".inline-sketch")) return;
+  if (top.contains(at) || (at !== behind && over(top, at)) || top.matches(".inline-sketch")) return;
   if (!top.hasAttribute("tabindex")) top.tabIndex = -1;
   top.focus({ preventScroll: true });
 }

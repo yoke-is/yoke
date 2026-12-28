@@ -132,6 +132,33 @@ describe("followModal", () => {
     expect(at()).toBe("behind");
   });
 
+  it("leaves focus in a page's live preview over the window, as a redraw comes", async () => {
+    page('<button id="behind"></button><div role="dialog" aria-modal="true" id="w"><button id="a"></button></div>');
+    await drawn(document.getElementById("behind"));
+    document.body.insertAdjacentHTML("beforeend", '<dialog open aria-modal="false"><input id="live"></dialog>');
+    focus("live");
+    await drawn(pageFocus());
+    expect(at()).toBe("live");
+    expect(press("Tab").defaultPrevented).toBe(false);
+    // The window still goes back to what opened it.
+    document.querySelector("dialog")!.remove();
+    document.getElementById("w")!.remove();
+    await drawn(pageFocus());
+    expect(at()).toBe("behind");
+  });
+
+  it("takes focus from a live preview the window opened over, and gives it back", async () => {
+    page('<div id="app"></div><dialog open aria-modal="false"><input id="live"></dialog>');
+    focus("live");
+    const before = pageFocus();
+    document.getElementById("app")!.innerHTML = '<div role="dialog" aria-modal="true" id="w"></div>';
+    await drawn(before);
+    expect(at()).toBe("w");
+    document.getElementById("w")!.remove();
+    await drawn(pageFocus());
+    expect(at()).toBe("live");
+  });
+
   it("keeps the first opener while one window gives way to a native dialog", async () => {
     page('<button id="behind"></button><div role="dialog" aria-modal="true" id="w"></div>');
     await drawn(document.getElementById("behind"));

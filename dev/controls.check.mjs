@@ -125,7 +125,10 @@ try {
       await reaches(page, () => focusIn(page, root), 'the window opened without taking focus');
       await redraw(page);
       assert.ok(await focusIn(page, root), 'a redraw took focus out of the window');
-      await page.locator(root).getByRole('button', { name: 'Close', exact: true }).first().focus();
+      const close = page.locator(root).getByRole('button', { name: 'Close', exact: true }).first();
+      await close.focus();
+      await redraw(page);
+      assert.ok(await close.evaluate((el) => el === document.activeElement), 'a redraw keeps focus on Close');
       await page.keyboard.press('Enter');
       await page.locator(root).waitFor({ state: 'detached' });
       if (back) await reaches(page, () => focusOn(page, back), `focus did not go back to ${back}`);
@@ -157,6 +160,38 @@ try {
     await page.keyboard.press('Escape');
     await page.locator(menu).waitFor({ state: 'detached' });
     await reaches(page, () => focusOn(page, button), 'focus did not go back to the button');
+  });
+
+  // A page's live preview is drawn on <body>, over the window or chat its card is in.
+  await scene('focus', 'live-preview', 'asks&signedin=1&update=none', async (page) => {
+    const url = `${new URL(process.env.YOKE_MOCK_URL).origin}/dev/live-page-fixture`;
+    await page.route(url, (r) => r.fulfill({ contentType: 'text/html', body: '<input aria-label="Title">' }));
+    await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+    await page.locator("section[aria-label='Needs you'] .inbox-item").first().click();
+    await page.locator('.inbox-card').getByRole('button', { name: 'Discuss', exact: true }).click();
+    const box = page.locator('.card-chat textarea');
+    await box.fill('Show me the page');
+    await box.press('Enter');
+    await page.locator('.card-chat-line.reply').first().waitFor();
+    // The mock's answer, with a page in it.
+    await page.evaluate(async (text) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      for (const [id, events] of chat.threads) {
+        const sent = events.find((e) => e.type === 'sent' && e.context?.includes('Yoke Inbox card discussion'));
+        if (!sent) continue;
+        const now = events.map((e) => (e.type === 'reply' && e.id === sent.id ? { ...e, text } : e));
+        localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(now));
+        replaceThread(id, now);
+      }
+      (await import('/src/app.ts')).render();
+    }, '```preview\n' + JSON.stringify({ id: 'page', url, title: 'A page' }) + '\n```');
+    await enter('.inbox-card .page-preview button.page-load')(page);
+    const field = page.frameLocator('.page-live-layer iframe').getByRole('textbox', { name: 'Title' });
+    await field.fill('before');
+    await redraw(page);
+    await page.waitForTimeout(200);
+    await page.keyboard.type(' after');
+    assert.equal(await field.inputValue(), 'before after', 'a redraw leaves typing in the page');
   });
 
   await scene('menus', 'agents-panel-width', 'macs&signedin&silent=1', async (page) => {
