@@ -183,3 +183,18 @@ it("opens the other ways again when a request sent from there fails after they w
   fail(new Error("offline"));
   await vi.waitFor(() => expect(draw().open).toBe(true));
 });
+
+it("opens both folds again when saving the note fails after they were closed", async () => {
+  await reads({});
+  const s = state({}, { draft: "Ships from CI" });
+  const draw = () => { const v = discoveryView(project, s as never, vi.fn()); document.body.replaceChildren(v); return [".deploy-already", ".deploy-note-write"].map((c) => v.querySelector<HTMLDetailsElement>(c)!); };
+  const first = draw();
+  let fail!: (e: Error) => void;
+  app.call.mockReturnValue(new Promise((_, no) => (fail = no)));
+  first[1].querySelector<HTMLButtonElement>(".deploy-note-save, button")!.click();
+  for (const fold of first) { fold.open = false; fold.dispatchEvent(new Event("toggle")); }
+  expect(draw().map((f) => f.open)).toEqual([false, false]);
+  fail(new Error("offline"));
+  await vi.waitFor(() => expect(draw().map((f) => f.open)).toEqual([true, true]));
+  expect(document.querySelector(".deploy-note-write [role=alert]")!.textContent).toContain("couldn't save the note");
+});

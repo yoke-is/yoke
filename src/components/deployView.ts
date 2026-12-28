@@ -167,7 +167,11 @@ function writeNote(p: Project, state: Loaded, refresh: () => void): HTMLElement 
     render();
     call("deploy_note_save", { id: p.id, text }).then(
       () => { state.draft = state.writing = undefined; refresh(); },
-      (e) => { state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." }); },
+      (e) => {
+        state.saveError = plainSentence(call, e, { from: "the project's Mac", failed: "Yoke couldn't save the note." });
+        // The reason shows inside both folds, so it opens them even after they were closed.
+        state.already = state.writing = undefined;
+      },
     ).finally(() => { state.saving = false; render(); });
   }, "deploy-note-save");
   focusKeyed(save, "deploy-note-save", "deploy-note-text");
