@@ -3,7 +3,7 @@ import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { h, button } from "./dom";
+import { button, focusKeyed, h } from "./dom";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
@@ -27,6 +27,7 @@ import { openShortClip } from "./components/shortClip";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
+import { spelled } from "./spelledName";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -70,7 +71,7 @@ function destinations(): PaletteEntry[] {
         const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push({ id: `person:${p.id}:${key}`, label: m.label, detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
+        entries.push({ id: `person:${p.id}:${key}`, label: spelled(m.label), detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
       }
     }
     if (hasChannels(p.id)) {
@@ -229,7 +230,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report" || t.action === "record-short"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
@@ -278,5 +279,6 @@ export function commandPaletteButton(beforeActivate?: () => void) {
   b.setAttribute("aria-label", "Search");
   b.setAttribute("aria-keyshortcuts", "Meta+K");
   b.title = "Search (⌘K)";
-  return b;
+  // In a narrow guest window it sits in the Projects drawer, which can close while a dialog it led to is up.
+  return focusKeyed(b, "side-search", "guest-projects");
 }
