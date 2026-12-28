@@ -9,7 +9,7 @@ root=$PWD
 script="$root/scripts/ci/voice-tests.sh"
 tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
-unset YOKE_CARGO YOKE_CARGO_SLOT_DIR
+unset YOKE_CARGO YOKE_CARGO_SLOT_DIR RUNNER_ENVIRONMENT
 export CI=1 PATH="$tmp/bin:$PATH" FIX="$tmp"
 
 fail=0
@@ -106,6 +106,15 @@ expect "run picks the voice modules, the test whose answer differs, and the targ
   "test --locked --features voice,dev --lib -- speech:: talk::
 test --locked --features voice,dev --lib -- --exact $differs
 test --locked --features voice,dev --test render --bin probe" "$(cat "$tmp/log")"
+picks=$(cat "$tmp/log")
+crate
+RUNNER_ENVIRONMENT=github-hosted in_crate run --features voice,dev
+expect "run skips nothing on GitHub's Macs" "$picks" "$(cat "$tmp/log")"
+crate
+RUNNER_ENVIRONMENT=self-hosted in_crate run --features voice,dev
+expect "on our own Mac run skips what the list names, and only in the targets that need voice" \
+  "$picks -- $(sed 's/^/--skip /' scripts/ci/own-mac-skip.txt | paste -sd ' ' -)" "$(cat "$tmp/log")"
+has "the speech engine test is on the list" "--skip speech_render" "$tmp/log"
 for n in 1 2 3; do
   crate
   touch "$tmp/fail-$n"

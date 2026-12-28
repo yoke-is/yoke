@@ -7,7 +7,7 @@ import { call, render, state, statusWriter, swarmPreparing } from "./app";
 import { statusLight, type Light, type LightFacts } from "./agentLogic";
 import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
-import { waitingOnYou } from "./thread";
+import { openAsksIn } from "./taskAsks";
 import { leadAgents, readPrompts, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
@@ -36,7 +36,7 @@ export function lightOf(p: Project): Light | null {
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
-    questions: waitingOnYou(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)),
+    questions: openAsksIn(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).length,
     inProgress: chat.inProgress.get(p.id),
   });
 }

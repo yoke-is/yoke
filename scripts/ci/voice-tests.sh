@@ -13,10 +13,13 @@
 # `run` picks the modules under #[cfg(feature = "voice")] in src/lib.rs and the Cargo targets whose
 # required-features name voice, so a new one of either needs no change here. A voice-only test
 # anywhere else, or a doc test, fails `check`. `run` fails when the library tests it picked didn't run.
+# On our own Mac `run` leaves out the targets own-mac-skip.txt names (scripts/ci/own-mac.md). It never
+# leaves out a library test, which would then run in neither leg.
 # `check` goes by name, so a test in both builds that expects something else in each belongs in
 # `differs` below; voice-tests.test.sh fails when another `cfg!(feature …)` appears.
 set -euo pipefail
 
+skips="$(cd "$(dirname "$0")" && pwd)/own-mac-skip.txt"
 cargo="$(cd "$(dirname "$0")/.." && pwd)/cargo-slot.sh" # plain cargo on CI
 # The one test in both builds that checks each build's own answer: only this leg is built without
 # update-e2e, as a release is.
@@ -65,7 +68,7 @@ lib_tests() { # what they are, then cargo's arguments
 }
 
 run() {
-  local kind name path args=()
+  local kind name path skip args=()
   pick
   # One word per module: names have no spaces.
   # shellcheck disable=SC2086
@@ -77,6 +80,10 @@ run() {
       *) die "can't run the $kind target $name ($path)" ;;
     esac
   done <<<"$targets"
+  if [ "${RUNNER_ENVIRONMENT:-github-hosted}" != github-hosted ]; then
+    args+=(--)
+    while read -r skip; do args+=(--skip "$skip"); done < "$skips"
+  fi
   "$cargo" test --locked "$@" "${args[@]}"
 }
 

@@ -177,9 +177,10 @@ step_case() { # step, want condition
     fail=1
   fi
 }
-for step in Swatinem/rust-cache@v2 "Rust build" "Install bd" "List this build's Rust tests" actions/upload-artifact@v4 Clippy; do
+for step in "Rust build" "Install bd" "List this build's Rust tests" actions/upload-artifact@v4 Clippy; do
   step_case "$step" matrix.rust
 done
+step_case Swatinem/rust-cache@v2 "matrix.rust && runner.environment == 'github-hosted'"
 # Between them these two run in every leg with Rust.
 step_case "Rust tests" "matrix.ui && matrix.rust"
 step_case "Rust tests only the voice build has" "matrix.rust && !matrix.ui"
