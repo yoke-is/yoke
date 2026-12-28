@@ -817,6 +817,27 @@ describe("welcome without the relay", () => {
     expect(signInOverlay()).toBeNull();
   });
 
+  it("closed while the saved sign-in is still being checked, Log in opens no browser later", async () => {
+    let answer = (_: unknown) => {};
+    let asks = 0;
+    app.call.mockImplementation((cmd: string) => {
+      if (cmd !== "auth_person") return Promise.resolve(undefined);
+      const unchecked = { kind: "unchecked", message: "Couldn't reach sign-in." };
+      return asks++ ? new Promise((_, no) => (answer = no)) : Promise.reject(unchecked);
+    });
+    Object.assign(app.state, { role: "fresh", relayUp: true });
+    const { loadPerson, signInOverlay } = await import("./signin");
+    await loadPerson();
+    welcome(() => {}).querySelector<HTMLButtonElement>(".first-run-account button")!.click();
+    const step = signInOverlay();
+    expect(step, "the press shows at once").not.toBeNull();
+    step!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+    answer({ kind: "unchecked", message: "Couldn't reach sign-in." });
+    await new Promise((r) => setTimeout(r));
+    expect(signInOverlay()).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_sign_in")).toBe(false);
+  });
+
   it("offers no Log in on a build that can't sign in", async () => {
     app.call.mockImplementation(async (cmd: string) => (cmd === "auth_person" ? null : cmd === "auth_available" ? false : undefined));
     Object.assign(app.state, { role: "fresh", relayUp: true });
