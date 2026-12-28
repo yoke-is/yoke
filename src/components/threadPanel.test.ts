@@ -697,48 +697,56 @@ describe("the thread panel", () => {
     expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|o", thread: true });
   });
 
-  it("takes a changed decision, and words quoted from an agent's message, as answering that agent", async () => {
-    const { chat, draw, to } = await start();
-    const { writeDecisionChange, replyQuoting } = await import("./composer");
-    chat.threads.set("p", [...events, { type: "posted", id: "o", at: 6, file: "o.md", text: "I decided to ship Friday" }] as never);
-    draw();
-    const press = async (staged: () => void, words: string) => {
-      const before = sends().length;
-      staged();
-      app.render();
-      await vi.waitFor(() => expect(box().value).toMatch(/My choice: $|^> .*\n\n$/));
-      write(`${box().value}${words}`);
-      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
-      await vi.waitFor(() => expect(sends()).toHaveLength(before + 1));
-      await flush();
-      return decodeReply(sends().at(-1)!.context);
-    };
+  describe("an agent's message picked to answer", () => {
     const wait = "wait until @Lee has tested it";
-    for (const open of [false, true]) {
+    const post = (text: string) => ({ type: "posted", id: "o", at: 6, file: "o.md", text });
+    const begin = async (more: object[]) => {
+      const { chat, draw, to } = await start();
+      const { writeDecisionChange, replyQuoting, replyTo } = await import("./composer");
+      const { sourceAt } = await import("../replySources");
+      chat.threads.set("p", [...events, ...more] as never);
+      draw();
+      return {
+        to,
+        change: (key: string) => writeDecisionChange(p as never, key, "Ship it"),
+        quote: (words: string, key: string) => replyQuoting(p as never, words, key),
+        reply: (key: string) => replyTo(p as never, sourceAt(chat.threads.get("p")!, key)!),
+        press: async (staged: () => void, words: string) => {
+          const before = sends().length;
+          staged();
+          app.render();
+          await vi.waitFor(() => expect(box().value).toMatch(/My choice: $|^> .*\n\n$/));
+          write(`${box().value}${words}`);
+          document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+          await vi.waitFor(() => expect(sends()).toHaveLength(before + 1));
+          await flush();
+          return decodeReply(sends().at(-1)!.context);
+        },
+      };
+    };
+
+    it.each([{ from: "the channel", open: false }, { from: "its open thread", open: true }])("takes a changed decision, and quoted words, as answering that agent, from $from", async ({ open }) => {
+      const { to, change, quote, press } = await begin([post("I decided to ship Friday")]);
       await to(open ? "o" : null);
-      const decision = await press(() => writeDecisionChange(p as never, "o#0", "Ship Friday"), wait);
+      const decision = await press(() => change("o#0"), wait);
       expect(decision).toMatchObject({ id: "o", source: "posted|o" });
       expect(decision).not.toHaveProperty("thread");
       await to(open ? "a" : null);
-      const quoted = await press(() => replyQuoting(p as never, "This one.", "a#0"), wait);
+      const quoted = await press(() => quote("This one.", "a#0"), wait);
       expect(quoted).toMatchObject({ id: "a", source: "reply|a|a.md" });
       expect(quoted).not.toHaveProperty("thread");
-    }
-    // The same for an answer a reviewer edited, and one a helper wrote.
-    chat.threads.set("p", [...events,
-      { type: "posted", id: "o", at: 6, file: "o.md", text: "Ship Monday.\n\n_Reviewer edit: wrong day_\n\n**Original reply**\n\nShip Friday." },
-      { type: "sent", id: "h", at: 7, text: "Which day?", to: "k", label: "AD", author: { role: "host", kind: "host", name: "You" } },
-      { type: "reply", id: "h", at: 8, file: "h.md", seq: null, is_final: true, text: "Monday.", from: "Grok" },
-    ] as never);
-    draw();
-    const { replyTo } = await import("./composer");
-    const { sourceAt } = await import("../replySources");
-    for (const [key, source] of [["o#0", "posted|o"], ["h#0", "reply|h|h.md"]]) {
-      for (const stage of [
-        () => writeDecisionChange(p as never, key, "Ship Monday"),
-        () => replyQuoting(p as never, "Monday.", key),
-        () => { replyTo(p as never, sourceAt(chat.threads.get("p")!, key)!); write("My choice: "); },
-      ]) {
+    });
+
+    it.each([
+      { whose: "a reviewer edited", key: "o#0", source: "posted|o" },
+      { whose: "a helper wrote", key: "h#0", source: "reply|h|h.md" },
+    ])("does the same for one $whose, with Change decision, a quote and Reply", async ({ key, source }) => {
+      const { to, change, quote, reply, press } = await begin([
+        post("Ship Monday.\n\n_Reviewer edit: wrong day_\n\n**Original reply**\n\nShip Friday."),
+        { type: "sent", id: "h", at: 7, text: "Which day?", to: "k", label: "AD", author: { role: "host", kind: "host", name: "You" } },
+        { type: "reply", id: "h", at: 8, file: "h.md", seq: null, is_final: true, text: "Monday.", from: "Grok" },
+      ]);
+      for (const stage of [() => change(key), () => quote("Monday.", key), () => { reply(key); write("My choice: "); }]) {
         await to(key[0]);
         // The helper's name stays on its words; the message goes to whoever was asked first.
         if (key === "h#0") expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
@@ -746,14 +754,17 @@ describe("the thread panel", () => {
         expect(answered).toMatchObject({ id: key[0], source });
         expect(answered).not.toHaveProperty("thread");
       }
-    }
-    // A person's own words quoted are no answer to an agent, even one chosen there before.
-    await to(null);
-    replyTo(p as never, sourceAt(chat.threads.get("p")!, "a#0")!);
-    app.render();
-    await flush();
-    await to(null);
-    expect(await press(() => replyQuoting(p as never, "Nice", "b"), "@Lee look")).toMatchObject({ thread: true });
+    });
+
+    it("gives way to a person's own words quoted, which answer no agent", async () => {
+      const { to, quote, reply, press } = await begin([]);
+      await to(null);
+      reply("a#0");
+      app.render();
+      await flush();
+      await to(null);
+      expect(await press(() => quote("Nice", "b"), "@Lee look")).toMatchObject({ thread: true });
+    });
   });
 
   it("takes words quoted from an agent's own line, which has no thread, as answering that agent", async () => {
