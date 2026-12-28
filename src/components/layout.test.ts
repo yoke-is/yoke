@@ -261,7 +261,7 @@ describe("sidebar", () => {
 
   it("lists the projects in a dropdown headed by Add project, and Lucide icons", async () => {
     const { sidebar } = await import("./sidebar");
-    expect(sidebar().querySelector(".projects, .add-proj")).toBeNull();
+    expect([sidebar().querySelector(".projects"), named(sidebar(), "Add project")]).toEqual([null, undefined]);
     const el = await openSidebar();
     const make = el.querySelector<HTMLElement>(".project-menu > .menu-head:first-child > .menu-label + button.add-proj")!;
     expect([make.getAttribute("aria-label"), await drawn(make, "Plus")]).toEqual(["Add project", true]);
@@ -320,7 +320,7 @@ describe("sidebar", () => {
       setSideCollapsed(true);
       const rail = sidebar();
       expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
-      expect(rail.querySelector(".people-invite")).toBeNull();
+      expect(named(rail, "Invite people")).toBeUndefined();
     } finally {
       (await import("./panes")).setSideCollapsed(false);
       app.state.projects = [p];
@@ -385,7 +385,7 @@ describe("toolbar", () => {
       expect(bar.querySelector("h1")).toBeNull();
       expect(bar.querySelector(".view-toggle")).toBeNull();
       expect(bar.querySelector('[aria-label="Here or Away"], .availability')).not.toBeNull();
-      expect([bar.querySelector(".stop-act"), named(bar, "Stop")]).toEqual([null, undefined]);
+      expect(named(bar, "Stop")).toBeUndefined();
       crumb.querySelector<HTMLButtonElement>("button")!.click();
       if (mode === "view") {
         expect(app.setView).toHaveBeenCalledWith("chat");
@@ -504,7 +504,7 @@ describe("toolbar", () => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     const bar = (await import("./toolbar")).toolbar();
-    expect([bar.querySelector(".stop-act"), named(bar, "Stop")]).toEqual([null, undefined]);
+    expect(named(bar, "Stop")).toBeUndefined();
     expect(bar.lastElementChild?.className).toBe("bar-side bar-end");
     stop.state = null;
   });
@@ -766,7 +766,7 @@ describe("toolbar", () => {
   });
 
   /** Add agents, on the Agents panel's heading. */
-  const addAgentsButton = async () => (await import("./agentsPanel")).agentsPanel(p as never).querySelector<HTMLButtonElement>(".panel-add-agent");
+  const addAgentsButton = async () => named((await import("./agentsPanel")).agentsPanel(p as never), "Add agents to Yoke") as HTMLButtonElement | undefined;
   /** Add agents, with the Plow chat picker open unless `chats` is false. */
   const openAddAgent = async (chats = true) => {
     const add = (await addAgentsButton())!;
@@ -1615,7 +1615,7 @@ describe("toolbar", () => {
   it("offers Invite people only once the room relay answers", async () => {
     app.state.relayUp = false;
     const { sidebar } = await import("./sidebar");
-    expect([sidebar().querySelector(".people-invite"), (await addAgentsButton()) !== null]).toEqual([null, true]);
+    expect([named(sidebar(), "Invite people"), !!(await addAgentsButton())]).toEqual([undefined, true]);
     app.state.relayUp = true;
     expect(sidebar().querySelector(".people-invite")).not.toBeNull();
   });
@@ -1634,7 +1634,7 @@ describe("toolbar", () => {
       expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
       dialogOverlay()!.dispatchEvent(new MouseEvent("click"));
       app.state.relayUp = false;
-      expect(toolbar().querySelector(".bar-invite")).toBeNull();
+      expect(named(toolbar(), "Invite people")).toBeUndefined();
     } finally {
       vi.doUnmock("../room");
       app.state.status.delete("p");
@@ -1655,7 +1655,7 @@ describe("toolbar", () => {
       expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
       dialogOverlay()!.dispatchEvent(new MouseEvent("click"));
       app.state.relayUp = false;
-      expect(toolbar().querySelector(".page-invite")).toBeNull();
+      expect(named(toolbar(), "Invite people")).toBeUndefined();
     } finally {
       app.state.mode = { kind: "view" };
     }
@@ -1700,7 +1700,7 @@ describe("toolbar", () => {
     }
     expect(!!(await addAgentsButton()), "Add agents").toBe(owner);
     expect(!!named(sidebar(), "People"), "People").toBe(owner);
-    const invite = sidebar().querySelector<HTMLElement>(".people-invite");
+    const invite = named(sidebar(), "Invite people");
     expect(!!invite, "Invite people").toBe(owner);
     const add = (await openSidebar()).querySelector<HTMLElement>(".add-proj")!;
     expect(!!add).toBe(true);
