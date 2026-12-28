@@ -39,7 +39,7 @@ server.serve_forever()
         self.command = lambda port: [sys.executable, "-u", str(self.server_script), str(port)]
         self.port = self.free_port()
         # Slots of its own: waiting for one of the Mac's while this test run holds another could deadlock.
-        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1"})
+        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1", "YOKE_SLOT_RETRY": "1"})
         slots.start()
         self.addCleanup(slots.stop)
         os.environ.pop("YOKE_SLOT_HELD", None)
@@ -210,6 +210,14 @@ server.serve_forever()
         self.assertEqual(result, 3)
         self.assertEqual((logs / "check.log").read_text(), "x" * 300000 + "end\n")
         self.assert_server_gone()
+
+    def test_loads_the_screenshot_retry_into_a_node_check_and_keeps_the_callers_node_options(self):
+        repo = self.repo / "a checkout"
+        (repo / "dev").mkdir(parents=True)
+        (repo / "dev/webBuild.mjs").write_text("globalThis.loaded = true;")
+        code = "process.exit(globalThis.loaded && process.title === 'mine' ? 0 : 5)"
+        with patch.dict(os.environ, {"NODE_OPTIONS": "--title=mine"}):
+            self.assertEqual(ui.check(repo, ["node", "-e", code], 10, 5, self.port, self.command), 0)
 
     def test_checker_signal_exit_uses_shell_convention(self):
         self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)

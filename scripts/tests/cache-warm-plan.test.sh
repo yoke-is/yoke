@@ -47,7 +47,7 @@ expect "a missing tmux bundle warms only tmux, on the default leg" "default feat
 with "$(cache "v0-rust-default features-build-and-test-Darwin-arm64-1-2" "2026-12-13T19:00:00Z")" "${all[1]}" "${all[2]}" "${all[3]}"
 expect "a Rust cache older than the last Cargo change is rebuilt" "default features:true:false"
 with "$(cache "v0-rust-voice-build-and-test-Darwin-arm64-1-2" "2026-12-06T17:00:00Z")" "${all[0]}" "${all[2]}" "${all[3]}"
-expect "a Rust cache over a week old is rebuilt, for a newer toolchain" "voice:true:false"
+expect "a Rust cache over a week old is rebuilt" "voice:true:false"
 with
 expect "an empty main warms everything" "default features:true:true" "voice:true:false" "linux clippy:true:false"
 with "$(cache "v0-rust-voice-extra-build-and-test-x" "$fresh")" "${all[0]}" "${all[2]}" "${all[3]}"
