@@ -5,6 +5,7 @@ import { chat, react } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { reactable, reactionLabel, reactionsOn, REACTIONS } from "../reactionLogic";
+import { read } from "../messageReads";
 import { sourceAt } from "../replySources";
 import { roleIn, viewerIn } from "../role";
 import { maskUrl } from "./icons";
@@ -15,7 +16,7 @@ document.documentElement.style.setProperty("--reaction-icon", maskUrl(SmilePlus)
 
 /** The reply source of the message at `anchor` (a turn id, or `turn#n` for a reply), when it takes reactions. */
 function target(p: Project, anchor: string): string | null {
-  const source = sourceAt(chat.threads.get(p.id) ?? [], anchor)?.source;
+  const source = read(() => sourceAt(chat.threads.get(p.id) ?? [], anchor)?.source);
   return source && reactable(source) ? source : null;
 }
 
@@ -32,7 +33,7 @@ const canReact = (p: Project) => roleIn(p.id) === "host";
 export function reactionRow(p: Project, anchor: string): HTMLElement | null {
   const source = target(p, anchor);
   if (!source) return null;
-  const counts = reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id));
+  const counts = read(() => reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)));
   if (!counts.length) return null;
   const mayReact = canReact(p);
   return h("div", { class: "reactions" }, ...counts.map((r) => {
@@ -51,7 +52,7 @@ export function reactionAdd(p: Project, anchor: string): HTMLElement | null {
   if (!canReact(p)) return null;
   const source = target(p, anchor);
   if (!source) return null;
-  const mine = new Set(reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)).filter((r) => r.mine).map((r) => r.emoji));
+  const mine = new Set(read(() => reactionsOn(chat.threads.get(p.id) ?? [], source, viewerIn(p.id)).filter((r) => r.mine).map((r) => r.emoji)));
   const summary = h("summary", { "aria-label": "Add reaction", title: "Add reaction" });
   const menu = h("details", { class: "reaction-add" }, summary);
   // A long thread has a picker per message: its buttons are made on first opening.

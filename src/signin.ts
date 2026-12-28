@@ -11,6 +11,7 @@ import { lostProjects, lostWith, readLost, type Lost } from "./components/lostPr
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
 import { connectionsRunning } from "./stopSignal";
+import { spelled } from "./spelledName";
 import { plainWords } from "./logic";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
@@ -58,11 +59,14 @@ export const signInUnchecked = () => unchecked && !person;
 
 export const signedInPerson = () => person ?? null;
 
-/** The name the host sees: Clerk's, else the email's local part, else the account id. */
-export function shownName(p: Person | null): string {
+/** Clerk's name for `p`, else the email's local part, else the account id: what is sent and edited. */
+export function recordedName(p: Person | null): string {
   if (!p) return "";
   return p.name.trim() || p.email.split("@")[0].trim() || p.user_id;
 }
+
+/** `recordedName` as people read it. */
+export const shownName = (p: Person | null): string => spelled(recordedName(p));
 
 /** Read the saved session at launch. One that couldn't be checked is asked about again, when
  *  the network comes back and on a timer, rather than shown as signed out. */
