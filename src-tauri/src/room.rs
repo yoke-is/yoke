@@ -12543,6 +12543,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn invited_people_never_get_an_agents_limits() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}}}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let host = crate::remote_limits::read(&p, &rig.bridge.status(&p).unwrap());
+        assert_eq!(host["sous"][0].used_percent, 61.7319);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &crate::chat::Threads::new(rig.bridge.store().dir()),
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let sent = sous.agents(&BTreeSet::new()).unwrap();
+        assert_eq!(sent["agents"][0]["name"], "sous");
+        for held in ["limits", "61.7319", "1999888777"] {
+            assert!(!sent.to_string().contains(held), "{held} in {sent}");
+        }
+    }
+
+    #[test]
     fn a_member_cancels_only_their_own_unanswered_message() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");

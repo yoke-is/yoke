@@ -165,6 +165,14 @@ fn claude_window(v: &Value, name: &str) -> Option<Window> {
     })
 }
 
+/// The windows a Claude Code `rate_limits` holds.
+pub(crate) fn claude_windows(limits: &Value) -> Vec<Window> {
+    CLAUDE_WINDOWS
+        .iter()
+        .filter_map(|(key, name)| claude_window(&limits[key], name))
+        .collect()
+}
+
 /// The meter of a Claude account from its kitchen cooks' `(account, rate_limits)` readings, with
 /// the opt-in tap's `rate_limits` (`tap`) as one more reading once a cook has reported. A cook with
 /// no account runs on this Mac's own login. Every reading of one account holds the same
@@ -394,10 +402,7 @@ fn mtime(p: &Path) -> i64 {
 /// The status-line JSON's `rate_limits` (`five_hour`, `seven_day`).
 pub fn claude_meter(path: &Path) -> Option<Meter> {
     let v: Value = read_json(path).ok()??;
-    let windows: Vec<Window> = CLAUDE_WINDOWS
-        .iter()
-        .filter_map(|(k, name)| claude_window(&v["rate_limits"][k], name))
-        .collect();
+    let windows = claude_windows(&v["rate_limits"]);
     (!windows.is_empty()).then(|| Meter {
         windows,
         plan: None,
