@@ -23,6 +23,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (event: string, on
 const { watchRooms, waitingCards } = await import("../room");
 const { tellOfWaiting } = await import("../attention");
 const { told, putAway } = await import("../waitingAsks");
+const { askedName } = await import("./waitingRoom");
 watchRooms();
 
 const settle = () => new Promise((r) => setTimeout(r));
@@ -240,6 +241,12 @@ it("spells the name of someone waiting the way they do, however it was recorded"
   await changed("h");
   expect(rows()).toEqual(["DROdio is waiting to join Harbor"]);
   expect(waitingList(harbor as never)!.textContent).toContain("DROdio Collaborator");
+  told.clear();
+  const front = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  tellOfWaiting("h", [{ ...wren, name: "drodio" }]);
+  front.mockRestore();
+  expect(app.call).toHaveBeenCalledWith("notify", expect.objectContaining({ title: "DROdio is waiting to join Harbor" }));
+  expect(askedName({ asked: { name: "drodio", here: true } } as never)).toBe("DROdio");
 });
 
 it("asks nothing of someone invited to a project on another person's Mac", () => {
