@@ -52,11 +52,11 @@ it("says how each project opens", async () => {
     ["Garden", "Noor Aziz's project. Paste its invite link to open it here."],
     ["Launch", "Noor Aziz's project. Paste its invite link to open it here."],
     ["Untitled project", "Paste its invite link to open it here."],
-    ["News", "Waiting for Noor Aziz to let you in."],
+    ["News", "Waiting for Noor Aziz to let you in. Then paste an invite link to open it here."],
     ["Recipes", "If you made it, it's on the Mac you shared it from. If you were invited, paste its invite link."],
     ["Plans", "If you made it, it's on the Mac you shared it from. If you were invited, paste its invite link."],
     ["Books", "Open it in your browser, at app.yoke.is."],
-    ["Films", "Waiting for Noor Aziz to let you in."],
+    ["Films", "Waiting for Noor Aziz to let you in. Then it opens in your browser, at app.yoke.is."],
   ]);
 });
 
@@ -72,6 +72,17 @@ it("mentions a new link only when a listed project needs one", async () => {
   vi.resetModules();
   ({ joinedList } = await import("./joinedList"));
   expect((await rows([project({ role: "owner", host: "Ana Lee" })])).el!.textContent).not.toContain("If a link no longer works");
+});
+
+it("checks again for someone still waiting to be let in, and offers that to nobody else", async () => {
+  expect((await rows([project()])).el!.querySelector("button")).toBeNull();
+  vi.resetModules();
+  ({ joinedList } = await import("./joinedList"));
+  const { el } = await rows([project({ admitted: false })]);
+  app.call.mockResolvedValue({ projects: [project()], incomplete: false });
+  [...el!.querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
+  await settled();
+  expect(joinedList(person("u"))!.querySelector("li .note")!.textContent).toBe("Noor Aziz's project. Paste its invite link to open it here.");
 });
 
 it("says a failed read failed, and Try again reads again", async () => {

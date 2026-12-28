@@ -49,7 +49,7 @@ const maybeMade = (p: JoinedProject, person: Person) => p.role === "owner" && (!
 /** What `p` needs before it opens on this Mac. */
 function how(p: JoinedProject, person: Person): string {
   const host = spelled(p.host);
-  if (!p.admitted) return `Waiting for ${host || "its owner"} to let you in.`;
+  if (!p.admitted) return `Waiting for ${host || "its owner"} to let you in. Then ${p.onServer === false ? "paste an invite link to open it here" : "it opens in your browser, at app.yoke.is"}.`;
   if (p.onServer !== false) return "Open it in your browser, at app.yoke.is.";
   if (maybeMade(p, person)) return "If you made it, it's on the Mac you shared it from. If you were invited, paste its invite link.";
   return `${host ? `${host}'s project. ` : ""}Paste its invite link to open it here.`;
@@ -64,7 +64,7 @@ export function joinedList(person: Person | null): HTMLElement | null {
   }
   const mine = listed;
   const section = (...body: (Node | null)[]) => h("section", { class: "joined-list", "aria-label": "Your projects" }, h("h2", {}, "Your projects"), ...body);
-  const again = () => button("Try again", () => reload(mine), "link");
+  const again = (label = "Try again") => button(label, () => reload(mine), "link");
   if (mine.error) {
     const error = mine.error;
     return section(h("p", { class: "error", role: "alert" }, `Yoke couldn't load your projects. ${error.message} `,
@@ -77,6 +77,7 @@ export function joinedList(person: Person | null): HTMLElement | null {
   return section(
     h("ul", {}, ...mine.projects.map((p) => h("li", {}, h("strong", {}, p.name?.trim() || "Untitled project"), h("span", { class: "note" }, how(p, person))))),
     needsLink ? h("p", { class: "note" }, "If a link no longer works, ask whoever invited you for a new one.") : null,
+    mine.projects.some((p) => !p.admitted) ? h("p", { class: "note" }, "Been let in since? ", again("Check again")) : null,
     missing,
   );
 }
