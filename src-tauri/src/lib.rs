@@ -127,6 +127,7 @@ pub mod relay;
 mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
+pub mod remote_signin;
 pub mod replacements;
 pub mod reply_review;
 pub mod report;
@@ -522,6 +523,11 @@ const HOST_ONLY: &[&str] = &[
     "account_signin_name",
     "account_signin_poll",
     "account_signin_start",
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_code",
+    "remote_signin_poll",
+    "remote_signin_start",
     "env_backup",
     "env_delete_replaced",
     "env_list",
@@ -7056,6 +7062,47 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Settings → Accounts: the person's other Macs, and how many Claude logins each has.
+#[tauri::command]
+async fn remote_logins(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<remote_signin::MacLogins>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| Ok(remote_signin::list(b, &s)?)).await
+}
+
+/// Settings → Accounts: sign in to another Claude login on one of the person's other Macs.
+#[tauri::command]
+async fn remote_signin_start(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+    host: String,
+) -> R<remote_signin::Signin> {
+    let (own, s, r) = (Arc::clone(b.inner()), Arc::clone(&s), Arc::clone(&r));
+    blocking(&b, move |b| {
+        Ok(r.start(own, s, owners::current(b), &host)?)
+    })
+    .await
+}
+
+#[tauri::command]
+fn remote_signin_poll(r: State<'_, Arc<remote_signin::RemoteSignins>>) -> remote_signin::Signin {
+    r.poll()
+}
+
+/// The code the sign-in page showed, for Claude on that Mac to finish.
+#[tauri::command]
+fn remote_signin_code(r: State<'_, Arc<remote_signin::RemoteSignins>>, code: String) -> R<()> {
+    Ok(r.code(&code)?)
+}
+
+#[tauri::command]
+fn remote_signin_cancel(r: State<'_, Arc<remote_signin::RemoteSignins>>) {
+    r.cancel();
+}
+
 /// Give an account a new name.
 #[tauri::command]
 async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
@@ -10750,6 +10797,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(Arc::new(remote_signin::RemoteSignins::default()))
         .manage(Arc::new(screen_video::Videos::default()))
         .manage(SharedItemLink::default())
         .manage(bridge)
@@ -11204,6 +11252,11 @@ pub fn run() {
             account_signin_code,
             account_signin_name,
             account_signin_cancel,
+            remote_logins,
+            remote_signin_start,
+            remote_signin_poll,
+            remote_signin_code,
+            remote_signin_cancel,
             set_auto_update,
             set_switch_at,
             set_move_paused,

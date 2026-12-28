@@ -118,6 +118,8 @@
 //   models              the Concierge's replies name the model that wrote them
 //   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
+//   othermacs           Settings > Accounts: two other Macs, one whose Kitchen is too old for a second
+//                       Claude login; signin=fail refuses the sign-in on the other as a login it has
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -572,6 +574,11 @@ let workerCodeFailed = false;
 let workerContact: "trust" | "login" | "ready" = "trust";
 let workerContactUndo: ("trust" | "authorize")[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
+// Settings → Accounts: the person's other Macs, one whose Kitchen can't take a second login.
+const otherMacs: { host: string; logins: number; problem?: string }[] = params.has("othermacs")
+  ? [{ host: "studio-mini", logins: 1 }, { host: "den-imac", logins: 1, problem: "The Kitchen on den-imac is too old to start agents on a second login. Update it there first." }]
+  : [];
+let otherSignin: { host: string; polls: number; coded: boolean } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => {
   const keychain = (over.keychain as boolean | undefined) ?? (!id.endsWith("-default") && provider === "claude");
@@ -3700,6 +3707,29 @@ mockIPC(async (cmd, args) => {
       return saveSignin(a.label.trim());
     case "account_signin_cancel":
       signin = null;
+      return null;
+    case "remote_logins":
+      return otherMacs;
+    case "remote_signin_start":
+      otherSignin = { host: String(a.host), polls: 0, coded: false };
+      return { state: "starting", provider: "claude" };
+    case "remote_signin_poll": {
+      const s = otherSignin;
+      if (!s) return { state: "idle" };
+      s.polls += 1;
+      if (s.polls < 2) return { state: "starting", provider: "claude" };
+      if (!s.coded) return { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true", code: null };
+      const mac = otherMacs.find((m) => m.host === s.host)!;
+      otherSignin = null;
+      if (signinMode === "fail") return { state: "failed", provider: "claude", message: `${mac.host} already has that Claude login, so adding it again would gain nothing. Start again and sign in with another account.` };
+      mac.logins += 1;
+      return { state: "saved_there", host: mac.host, logins: mac.logins };
+    }
+    case "remote_signin_code":
+      if (otherSignin) otherSignin.coded = true;
+      return null;
+    case "remote_signin_cancel":
+      otherSignin = null;
       return null;
     case "set_risk_levels": {
       const definitions = a.definitions as unknown as Record<string, string>;

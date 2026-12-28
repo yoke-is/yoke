@@ -17,6 +17,7 @@ import { autoRetire } from "./agents";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
+import { macLogins } from "./components/macLogins";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
 import { reloadAgentSessions } from "./components/shippingStats";
@@ -322,6 +323,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
   });
+  const otherMacLogins = macLogins(call);
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   const yourMacs = yourMacsSection(call);
@@ -808,6 +810,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      otherMacLogins,
       phone,
       roomList.el,
       h(
