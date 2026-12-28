@@ -3139,7 +3139,7 @@ async fn kitchen_status(
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
         let limits = remote_limits::read(&project, &st);
-        let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
+        let mut st = owners::for_window(b.store(), &id, st, auth::last_known_person().as_ref())?;
         remote_limits::stamp(&limits, &mut st);
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
