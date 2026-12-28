@@ -99,6 +99,8 @@
 /* A sketch above the box takes the row's height, to be drawn on; the shortcuts still format, and a code block
    can be typed. */
 .sketching .vc-format { display: none; }
+/* So does the terminal under it, in a window too short for the row, the thread and the terminal's usual height. */
+@media (max-height: 640px) { .composer-wrap:has(~ .term-drawer) .vc-format { display: none; } }
 /* In a narrow window the row wraps: the hands-free switch and Send go under the mode buttons. */
 .vc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 8px 8px 10px; }
 .vc-spacer { flex: 1; }
