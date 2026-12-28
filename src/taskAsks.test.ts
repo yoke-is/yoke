@@ -185,10 +185,22 @@ it("starts the two minutes again when Yoke closed during them, since the label m
   expect(over(100, "task-1 needs you")).toBe(true);
 });
 
-it("still counts a settled question as over after days of opening Yoke with many tasks waiting", () => {
+it("reaches back two minutes from a label first seen, but not from the first read after a gap", () => {
+  read(0, "y-1");
+  read(10, "y-1");
+  read(11, "y-1", "y-2");
+  off(12);
+  // An agent's question makes Yoke read the tasks seconds later, even with its window hidden.
+  expect(over(9.9, "task-1: which color?")).toBe(false);
+  expect(over(10, "task-1 needs you")).toBe(true);
+  expect(over(9.1, "task-2 needs you")).toBe(true);
+});
+
+it("still counts a settled question as over however often Yoke stops reading with other tasks waiting", () => {
   read(100, "y-1");
   off(101);
   const waiting = Array.from({ length: 15 }, (_, i) => `z-${i}`);
-  for (let day = 1; day <= 40; day++) read(day * 1000, ...waiting);
+  for (let gap = 1; gap <= 300; gap++) read(gap * 1000, ...waiting);
+  off(300_001);
   expect(over(100, "task-1 needs you")).toBe(true);
 });

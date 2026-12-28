@@ -359,7 +359,9 @@ describe("the thread panel", () => {
     noteBeads("p", [bead(["needs-you"])]);
     noteBeads("p", [bead([])]);
     expect(needs()?.tagName).toBe("SPAN");
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 180_000);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 90_000);
+    noteBeads("p", [bead([])]);
+    clock.mockReturnValue(now + 180_000);
     expect(noteBeads("p", [bead([])])).toBe(true);
     expect(threadsView(p as never).querySelectorAll(".threads-item")).toHaveLength(1);
     expect(needs()).toBeNull();
