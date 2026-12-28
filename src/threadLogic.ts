@@ -153,8 +153,9 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   return sum;
 }
 
-/** One thread the viewer is in, for the list of them all. */
-export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary }
+/** One thread the viewer is in, for the list of them all. `named`: when someone else last @-mentioned
+ *  them there, 0 for never. */
+export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary; named: number }
 
 /** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
  *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
@@ -168,7 +169,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     else byChannel.set(channel, [t]);
   }
   const mine = (t: Turn) => isMine(t, viewer);
-  const names = (t: Turn) => mentionsAny(t.text, me) || t.replies.some((r) => r.isFinal && !r.note && mentionsAny(r.text, me));
+  const namedAt = (t: Turn) => Math.max(!mine(t) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0)));
   const out: MyThread[] = [];
   for (const [channel, there] of byChannel) {
     const { groups, firstId } = groupTurns(there);
@@ -179,11 +180,15 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const replies = under.get(root.id) ?? [];
       const sum = summarize(group, replies, mine, project);
       const turns = [group, ...replies].flat();
-      if (sum?.count && turns.some((t) => mine(t) || names(t))) out.push({ root, turns, channel, sum });
+      const named = Math.max(...turns.map(namedAt));
+      if (sum?.count && (named || turns.some(mine))) out.push({ root, turns, channel, sum, named });
     }
   }
   return out.sort((a, b) => b.sum.last - a.sum.last);
 }
+
+/** `all`, already newest reply first, with those that @-mention the viewer before the rest, the newest mention first. */
+export const mentionsFirst = (all: readonly MyThread[]): MyThread[] => [...all].sort((a, b) => b.named - a.named);
 
 /** The rows of a list that shows `count` at first: every later one that `keep` says matters shows too. */
 export const pageOf = <T>(all: readonly T[], count: number, keep: (x: T) => boolean): T[] => all.filter((x, i) => i < count || keep(x));
