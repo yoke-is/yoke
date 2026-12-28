@@ -28,7 +28,7 @@ vi.mock("../chat", () => ({
   beadPriority: (_p: string, id: string) => (world.beads as Bead[]).find((b) => b.id === id)?.priority,
 }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => (p === "p" ? (world.beads as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) : []) }));
-vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
+vi.mock("./chatView", () => ({ chatTurns: vi.fn(() => []), showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: (p: { id: string }) => (world.red && p.id === "q" ? { color: "red", why: "Can't reach imac" } : null) }));
@@ -163,17 +163,28 @@ it("an Inbox with nothing in it, or a search, has no such line", async () => {
   expect(view.inboxView().querySelector(".inbox-sum")).toBeNull();
 });
 
-it("says where a shipped ask is when it was written inside an Inbox card, which the chat leaves out", async () => {
+it.each([
+  ["an Inbox card, moved to the chat since", "card", false, "You wrote that inside an Inbox card. The card is about: AD asks: Which colour?"],
+  ["an Ask window about a task", "task", false, "You wrote that in the window for asking about something you selected. You had selected: t-9 Colours"],
+  ["an Ask window about text", "text", false, "You wrote that in the window for asking about something you selected."],
+  ["a card, where the chat shows it", "card", true, ""],
+])("pressing a shipped ask says at once where it was written: %s", async (_, from, inChat, says) => {
   const { encodeCardChat } = await import("../cardChatLogic");
-  const { showInChat } = await import("./chatView");
+  const { contextBlock } = await import("../drag/selection");
+  const { showInChat, chatTurns } = await import("./chatView");
   const id = "01MADK2QG7A1B2C3D4E5F6G7H8";
+  const about = { card: "ask:p:q1", about: "AD asks: Which colour?" };
+  const secret = { kind: "region" as const, text: "door code zqxv" };
+  const context = from === "card" ? encodeCardChat(about) : contextBlock(from === "task" ? [secret, { kind: "bead", id: "t-9", title: "Colours" } as never] : [secret], "Board");
+  document.body.replaceChildren();
+  vi.mocked(chatTurns).mockReturnValue(inChat ? [{ id } as never] : []);
   localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: 0, answered: {} }));
   world.beads = [{ ...bead("t-1", "Blue"), description: `msg-${id}`, status: "closed", labels: [], closed_at: new Date().toISOString(), close_reason: "Merged in #12" }];
-  world.threads.set("p", [{ type: "sent", id, at: 1, text: "Make it blue", to: "p", label: "AD", context: encodeCardChat({ card: "ask:p:q1", about: "AD asks: Which colour?" }) }]);
+  world.threads.set("p", [{ type: "sent", id, at: 1, text: "Make it blue", to: "p", label: "AD", context }, { type: "sent", id: "m2", at: 2, text: "Taking it", to: "p", label: "AD", context: encodeCardChat({ ...about, moved: [id] }) }]);
   app.call.mockImplementation(async (cmd: string) => (cmd === "pull_request_stage" ? { state: "merged", live: "release v1" } : null));
   (await import("../stopSignal")).observeStop(false);
   const { inboxView } = await read();
   inboxView().querySelector<HTMLButtonElement>(".shipped-ask")!.click();
-  vi.mocked(showInChat).mock.lastCall![2]!();
-  expect(text(document.querySelector(".toast"))).toBe("You wrote that inside an Inbox card, not in the chat. The card is about: AD asks: Which colour?");
+  expect(text(document.querySelector(".toast"))).toBe(says);
+  expect(vi.mocked(showInChat).mock.lastCall).toEqual(["p", id]);
 });

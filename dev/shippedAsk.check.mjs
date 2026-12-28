@@ -1,11 +1,11 @@
 // Headless check: ?shipped has one ask of the host's in a release. The Inbox asks once whether it
 // worked, without counting it; Works, Not yet and each Undo change the task, by mouse and keyboard.
-//   python3 scripts/check-ui.py -- node dev/shippedAsk.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py -- node dev/shippedAsk.check.mjs OUT_DIR   (ENGINE=webkit for WebKit)
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true });
+const browser = await (process.env.ENGINE === 'webkit' ? webkit : chromium).launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
@@ -19,7 +19,11 @@ try {
   const badge = () => page.evaluate(async () => (await import('/src/components/inboxView.ts')).inboxBadge());
   const task = () => page.evaluate(async () => (await import('/src/app.ts')).call('bead_show', { id: '01SEEDLOCAL', bead: 'yoke-7k2.9' }));
   const row = page.locator("section[aria-label='Shipped for you'] li");
-  const press = (name) => row.getByRole('button', { name, exact: true }).click();
+  // WebKit gives a clicked button no focus, so there the keyboard presses it.
+  const press = async (name) => {
+    const button = row.getByRole('button', { name, exact: true });
+    await (process.env.ENGINE === 'webkit' ? button.press('Enter') : button.click());
+  };
   // A redraw replaces the row, which ends a picture being taken of it.
   const shot = async (to, tries = 5) => {
     try {
@@ -86,16 +90,28 @@ try {
   t = await task();
   assert.deepEqual([t.bead.status, t.bead.close_reason], ['closed', 'Merged in #213 (c38c9287)']);
 
-  // An ask written inside an Inbox card isn't in the chat, so pressing it says where it is.
-  await page.evaluate(async () => {
-    const { encodeCardChat } = await import('/src/cardChatLogic.ts');
-    const key = 'yoke-mock-thread-01SEEDLOCAL';
-    const context = encodeCardChat({ card: 'task:01SEEDLOCAL:yoke-7k2.7', about: 'Blocked task 7k2.7: Pick a voice' });
-    localStorage.setItem(key, JSON.stringify(JSON.parse(localStorage.getItem(key)).map((e) => (e.id === '01MADK2QG7A1B2C3D4E5F6G7H8' ? { ...e, context } : e))));
-  });
-  await open('shipped');
-  await row.locator('.shipped-ask').click();
-  await page.locator('.toast', { hasText: 'inside an Inbox card' }).waitFor({ timeout: 15000 }).finally(() => page.screenshot({ path: `${out}/shipped-card-ask.png` }));
+  // Pressing the ask marks it in the chat, or says at once where it was written when the chat leaves it out.
+  for (const [from, says] of [['chat', null], ['card', 'You wrote that inside an Inbox card. The card is about: Blocked task 7k2.7: Pick a voice'], ['ask', 'You wrote that in the window for asking about something you selected. You had selected: yoke-7k2.7 Pick a voice']]) {
+    await page.evaluate(async (from) => {
+      const { encodeCardChat } = await import('/src/cardChatLogic.ts');
+      const { contextBlock } = await import('/src/drag/selection.ts');
+      const [key, id] = ['yoke-mock-thread-01SEEDLOCAL', '01MADK2QG7A1B2C3D4E5F6G7H8'];
+      const context = { card: encodeCardChat({ card: 'task:01SEEDLOCAL:yoke-7k2.7', about: 'Blocked task 7k2.7: Pick a voice' }), ask: contextBlock([{ kind: 'region', text: 'door code zqxv' }, { kind: 'bead', id: 'yoke-7k2.7', title: 'Pick a voice' }], 'Board') }[from];
+      const thread = JSON.parse(localStorage.getItem(key)).map((e) => (e.id === id && e.type === 'sent' ? { ...e, context } : e));
+      if (from === 'ask') thread.push({ type: 'reply', id, at: Date.now(), file: 'f', seq: 1, is_final: true, text: 'Filed.' });
+      localStorage.setItem(key, JSON.stringify(thread));
+    }, from);
+    await open('shipped');
+    await row.locator('.shipped-ask').click();
+    if (says) await page.getByText(says, { exact: true }).waitFor({ timeout: 2000 });
+    else await page.locator('.shown[data-msg="01MADK2QG7A1B2C3D4E5F6G7H8"]').waitFor();
+    assert.equal(await page.locator('.toast').count(), says ? 1 : 0);
+    for (const colorScheme of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme });
+      await page.locator(`html[data-theme=${colorScheme}]`).waitFor({ state: 'attached' });
+      await page.screenshot({ path: `${out}/shipped-from-${from}-${colorScheme}.png` });
+    }
+  }
 
   // Without the flag there is no such section.
   await page.evaluate(() => localStorage.clear());
