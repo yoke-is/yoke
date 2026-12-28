@@ -1999,6 +1999,8 @@ fn session(
                 }
                 ticked = Instant::now();
             }
+            let pictures = lock().pictures_read();
+            out.add(pictures);
             let seen = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY);
             if let Some(found) = seen.filter(running) {
                 out.queue.extend(lock().apply(found));
@@ -3843,6 +3845,69 @@ mod tests {
             (1..10).contains(&parts),
             "{parts} parts went out before the chat message was answered"
         );
+    }
+
+    #[test]
+    fn an_owner_who_asks_for_the_agents_pictures_is_answered_once_they_are_read() {
+        use crate::room::RoomRole;
+        let d = tempfile::tempdir().unwrap();
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let mut h = host_room(d.path());
+        h.admit("m1", &FakeSous::default(), &owner).1.unwrap();
+        let agents =
+            serde_json::json!({"agents": [{"name": "atlas", "role": "eng", "state": "busy"}]});
+        h.snapshot("agents", &agents).unwrap();
+        let have = Default::default();
+        let ask = library_ask(&h, "m1", &crate::library_room::Ask::Pictures { have });
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        // The default sous finds no pictures, and says so off the frame's own turn.
+        let sous = TasksFrom(Mutex::new(mpsc::channel().1), mpsc::channel().0);
+        let to = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                ws.send(Message::text(serde_json::to_string(&ask).unwrap()))
+                    .unwrap();
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(60)))
+                    .unwrap();
+                let to = loop {
+                    let Ok(Message::Text(t)) = ws.read() else {
+                        break None;
+                    };
+                    let f: Frame = serde_json::from_str(&t).unwrap();
+                    if f.kind == crate::library_room::REPLY_KIND {
+                        break f.to;
+                    }
+                };
+                stop.store(true, Ordering::Relaxed);
+                to
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &owner,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        assert_eq!(to.as_deref(), Some("m1"));
     }
 
     /// A project whose tasks are read once `go` says what they are.

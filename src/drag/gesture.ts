@@ -83,7 +83,8 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
     const range = document.createRange();
     range.selectNodeContents(n);
     const rects = [...range.getClientRects()].map((b) => ({ left: Math.max(b.left, c.left), top: Math.max(b.top, c.top), right: Math.min(b.right, c.right), bottom: Math.min(b.bottom, c.bottom) }));
-    runs.push({ text: n.textContent, rects });
+    // The whole address of a link that draws it in short.
+    runs.push({ text: (parent.querySelector(":scope > .link-unseen") ? parent : n).textContent!, rects });
   }
   return textUnder(runs, sel, max);
 }
@@ -259,7 +260,7 @@ export function installDragToChat(): void {
         const attachment = shown === picture ? undefined : (text: string) => attachQuestionImage(current, text, name, shown);
         if (block === null && !attachment) return;
         if (rect.left < window.innerWidth && rect.top < window.innerHeight) topLayer().append(outline);
-        const context = block ?? contextBlock([{ kind: "region", text: "Image of the annotated selection" }], location);
+        const context = block ?? contextBlock([{ kind: "region", text: "Sketch on the selected image" }], location);
         const pop = openPopover(current, rect, context, () => {
           outline.remove();
           if (popover === pop) popover = null;

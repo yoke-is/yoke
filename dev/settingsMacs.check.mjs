@@ -59,7 +59,7 @@ try {
   await imac.locator('button.mac-pair').click();
   await imac.locator('.mac-pairing', { hasText: "Copying Yoke's node…" }).waitFor();
   await imac.locator('.mac-pairing', { hasText: 'Agents stay connected' }).waitFor({ timeout: 15_000 });
-  // Forget this Mac asks first, then takes imac's Mac (Pool House iMac) out of Yoke; Site, a
+  // Forget this Mac asks first, then takes imac's Mac (Sunroom iMac) out of Yoke; Site, a
   // project on imac, stays in Projects.
   await page.screenshot({ path: `${out}/macs-forget-0-before.png` });
   await imac.locator('button.mac-forget').click();
@@ -67,7 +67,7 @@ try {
   await imac.scrollIntoViewIfNeeded();
   await page.locator('section.macs-section').screenshot({ path: `${out}/macs-forget-1-ask.png` });
   await imac.locator('button.mac-forget-yes').click();
-  await page.waitForFunction(() => !JSON.parse(localStorage.getItem('yoke-mock-projects') ?? '[]').some((p) => p.name === 'Pool House iMac'));
+  await page.waitForFunction(() => !JSON.parse(localStorage.getItem('yoke-mock-projects') ?? '[]').some((p) => p.name === 'Sunroom iMac'));
   await page.waitForTimeout(500);
   // Settings stays open, and imac's line stays for Site with nothing left to forget.
   await imac.locator('button.mac-forget').waitFor({ state: 'detached' });
@@ -75,7 +75,7 @@ try {
   await page.screenshot({ path: `${out}/macs-forget-2-done.png` });
   const names = await page.evaluate(() => JSON.parse(localStorage.getItem('yoke-mock-projects') ?? '[]').map((p) => p.name));
   console.log('projects after forget:', JSON.stringify(names));
-  assert.ok(names.includes('Site') && !names.includes('Pool House iMac'), JSON.stringify(names));
+  assert.ok(names.includes('Site') && !names.includes('Sunroom iMac'), JSON.stringify(names));
   assert.deepEqual(errors, []);
   console.log('settings macs: OK');
 } finally {
