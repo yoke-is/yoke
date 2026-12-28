@@ -1,0 +1,742 @@
+//! The lead's move against a stand-in for Kitchen and the Claude Code it starts. The stand-in draws
+//! the account dialog, takes the key and restarts the lead as Kitchen does, and holds no login.
+
+use super::*;
+use crate::bridge::tests::Rig;
+use crate::store::LOCAL;
+use std::cell::{Cell, RefCell};
+use std::fs;
+
+const OLD: &str = "old@zqxv.test";
+const NEW: &str = "new@zqxv.test";
+const DIALOG: &str = "This session belongs to another account\nIt was started as old@zqxv.test. You are signed in as new@zqxv.test.\n\n1. Exit\n2. Change login\n3. Copy to the account and continue\n";
+
+const STAND_IN: &[Wording] = &[Wording {
+    version: "9.9.9",
+    lines: &[
+        "This session belongs to another account",
+        "It was started as {old}. You are signed in as {new}.",
+        "1. Exit",
+        "2. Change login",
+        "3. Copy to the account and continue",
+    ],
+    only_here: "3. Copy to the account and continue",
+    key: "3",
+}];
+
+/// Kitchen's lead, in files a test can change: `execution`, `session`, `account`, `phase`, `alive`,
+/// `ready`, `screen`. `on-status` runs at each look with its number in `$n`, and `on-press` after
+/// the key.
+const KITCHEN: &str = r#"  move|status|peek|press|open)
+  cd "$(dirname "$0")/lead" || exit 1
+  marks() { echo "../kitchens/i1/agents/$(cat execution)/mailbox"; }
+  fails() { [ "$(cat phase)" = failed ] || { echo failed > phase; echo false > ready; echo false > alive; }; }
+  takes_tickets() { echo > phase; echo true > ready; echo '"other"' > account; rm -f "$(marks)/dialog"; }
+  case "$1" in
+    move) [ -e refuses-move ] && { echo "the sous already has a move pending" >&2; exit 1; }
+      echo e2 > execution; echo awaiting_session > phase; echo false > ready
+      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog" ;;
+    status) n=$(($(cat looks) + 1)); echo $n > looks
+      [ -e on-status ] && . ./on-status
+      printf '{"agents":[{"alive":%s,"agent":{"name":"sous","role":"%s","execution":"%s","session":"%s","account":%s,"ready":%s,"cutover":%s}}]}\n' \
+        "$(cat alive)" "$(cat role)" "$(cat execution)" "$(cat session)" "$(cat account)" "$(cat ready)" \
+        "$([ -n "$(cat phase)" ] && printf '{"phase":"%s"}' "$(cat phase)" || echo null)" ;;
+    peek) [ -e on-peek ] && . ./on-peek
+      awk 'BEGIN { printf "{\"agent\":\"sous\",\"state\":\"busy\",\"lines\":[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 } END { print "]}" }' screen ;;
+    press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
+      grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
+      echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
+    open) [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
+      echo e3 > execution; [ -e no-resume ] && exit 1
+      echo > phase; echo true > alive; echo true > ready ;;
+  esac; exit 0 ;;"#;
+
+struct Stand {
+    rig: Rig,
+    project: Project,
+    kitchen: KitchenRef,
+}
+
+impl Stand {
+    fn new() -> Stand {
+        let rig = Rig::new();
+        rig.kitchen_cases(KITCHEN);
+        fs::create_dir(rig.dir.path().join("lead")).unwrap();
+        let project = rig.project(LOCAL, "chef", "/work/chef");
+        let kitchen = rig.bridge.kitchen_of(&project).unwrap();
+        let s = Stand {
+            rig,
+            project,
+            kitchen,
+        };
+        for (file, text) in [
+            ("execution", "e1"),
+            ("session", "s1"),
+            ("account", "\"work\""),
+            ("role", "sous"),
+            ("phase", ""),
+            ("alive", "true"),
+            ("ready", "true"),
+            ("looks", "0"),
+            ("screen", "working"),
+            ("dialog", DIALOG),
+            // Kitchen gives a session it restarted a limited time to check in.
+            (
+                "on-status",
+                "[ $n -ge 12 ] && [ \"$(cat phase)\" = awaiting_session ] && fails",
+            ),
+            ("on-press", "takes_tickets"),
+        ] {
+            s.set(file, text);
+        }
+        s
+    }
+    fn set(&self, file: &str, text: &str) {
+        fs::write(self.rig.dir.path().join("lead").join(file), text).unwrap();
+    }
+    fn get(&self, file: &str) -> String {
+        fs::read_to_string(self.rig.dir.path().join("lead").join(file))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
+    /// The commands that change something, in order.
+    fn did(&self) -> Vec<String> {
+        (self.rig.calls().into_iter())
+            .filter(|c| !matches!(c[0].as_str(), "status" | "peek" | "ls"))
+            .map(|c| c[0].clone())
+            .collect()
+    }
+    /// Everything the move needs is so: the person owns the lead and both logins.
+    fn known(&self) -> Known<'static> {
+        Known {
+            wordings: STAND_IN,
+            person: Box::new(|| Some("me".into())),
+            lead_owner: Box::new(|| Some("me".into())),
+            login_owners: Box::new(|| {
+                vec![owns("work", "me", "p-old"), owns("other", "me", "p-new")]
+            }),
+            login: Box::new(signed_in),
+            claude: Box::new(|| Some("9.9.9".into())),
+            stopped: Box::new(|| false),
+            kitchens: self.rig.dir.path().join("kitchens"),
+        }
+    }
+    fn run(&self, known: Known) -> std::result::Result<(), String> {
+        self.run_within(known, Duration::from_secs(20), Duration::from_secs(20))
+    }
+    fn lead<'a>(&'a self, known: Known<'a>, ready: Duration, gone: Duration) -> Lead<'a> {
+        Lead {
+            b: &self.rig.bridge,
+            kitchen: &self.kitchen,
+            kitchen_id: "i1".into(),
+            known,
+            waits: Waits {
+                poll: Duration::from_millis(1),
+                ready,
+                gone,
+            },
+        }
+    }
+    fn run_within(
+        &self,
+        known: Known,
+        ready: Duration,
+        gone: Duration,
+    ) -> std::result::Result<(), String> {
+        let lead = self.lead(known, ready, gone);
+        let began = Cell::new(0);
+        let out = lead.run(&to_other(&self.project.id), || {
+            began.set(began.get() + 1);
+            assert!(self.did().is_empty(), "asked Kitchen before logging it");
+            Ok(())
+        });
+        let moved = self.did().iter().filter(|c| *c == "move").count();
+        assert_eq!(began.get(), moved);
+        assert_eq!(self.get("two-leads"), "", "started a second lead");
+        out.map_err(|e| match e {
+            BridgeError::Failed(e) => e,
+            e => panic!("{e}"),
+        })
+    }
+    /// The lead is back on its old login with its conversation, and was started once.
+    fn assert_went_back(&self, out: std::result::Result<(), String>, why: &str) {
+        let said = out.unwrap_err();
+        assert!(said.starts_with(LEAD_PROBLEM), "{said}");
+        assert!(said.contains(why), "{said}");
+        assert!(
+            said.ends_with("It is back on Work with its conversation."),
+            "{said}"
+        );
+        assert_eq!(self.did().iter().filter(|c| *c == "open").count(), 1);
+        for (file, want) in [
+            ("execution", "e3"),
+            ("session", "s1"),
+            ("account", "\"work\""),
+            ("ready", "true"),
+        ] {
+            assert_eq!(self.get(file), want, "{file}");
+        }
+    }
+    fn assert_untouched(&self, out: std::result::Result<(), String>, case: &str) {
+        let said = out.unwrap_err();
+        assert!(
+            said.contains("the lead keeps its account"),
+            "{case}: {said}"
+        );
+        assert_eq!(self.did(), Vec::<String>::new(), "{case}");
+    }
+}
+
+fn owns(login: &str, user_id: &str, provider_account: &str) -> LoginOwner {
+    LoginOwner {
+        login: login.into(),
+        user_id: user_id.into(),
+        provider_account: provider_account.into(),
+    }
+}
+
+fn signed_in(login: &str) -> Option<SignedInAs> {
+    let (provider_account, address) = match login {
+        "work" => ("p-old", OLD),
+        "other" => ("p-new", NEW),
+        _ => return None,
+    };
+    Some(SignedInAs {
+        provider_account: provider_account.into(),
+        address: address.into(),
+    })
+}
+
+fn to_other(project: &str) -> Move {
+    Move {
+        project: project.into(),
+        cook: "sous".into(),
+        from: "work".into(),
+        from_label: "Work".into(),
+        to: "other".into(),
+        to_label: "Other".into(),
+        active: None,
+        renamed: None,
+        at_percent: None,
+    }
+}
+
+#[test]
+fn the_exact_dialog_is_answered_once_and_the_lead_works_on_its_new_login() {
+    let s = Stand::new();
+    s.run(s.known()).unwrap();
+    assert_eq!(s.did(), ["move", "press"]);
+    assert_eq!(s.get("pressed"), "3");
+    assert_eq!(
+        (s.get("execution"), s.get("account")),
+        ("e2".into(), "\"other\"".into())
+    );
+    // Other programs can read a command's arguments, so no address is one.
+    let calls = s.rig.calls().concat().join(" ");
+    assert!(calls.contains("--account other"), "{calls}");
+    assert!(!calls.contains("zqxv"), "{calls}");
+}
+
+#[test]
+fn a_dialog_that_isnt_word_for_word_the_saved_one_is_never_answered() {
+    for (case, dialog) in [
+        ("a word changed", DIALOG.replace("continue", "carry on")),
+        (
+            "a word changed above the choice",
+            DIALOG.replace("started as", "begun as"),
+        ),
+        (
+            "a choice added",
+            DIALOG.replace("3. Copy", "3. Continue, and don't ask again\n3. Copy"),
+        ),
+        ("a line above", format!("Other news\n{DIALOG}")),
+        ("a line below", format!("{DIALOG}4. Help\n")),
+        ("a third account", DIALOG.replace(NEW, "third@zqxv.test")),
+        (
+            "the accounts the other way round",
+            DIALOG
+                .replace(OLD, "x")
+                .replace(NEW, OLD)
+                .replace("as x", &format!("as {NEW}")),
+        ),
+        (
+            "another dialog",
+            "Usage limit reached\n1. Wait\n2. Upgrade\n".into(),
+        ),
+        ("nothing", String::new()),
+    ] {
+        let s = Stand::new();
+        s.set("dialog", &dialog);
+        let out = s.run(s.known());
+        assert_eq!(s.get("pressed"), "", "{case}");
+        s.assert_went_back(out, "Claude Code asked something Yoke doesn't answer");
+    }
+}
+
+#[test]
+fn the_same_words_with_no_dialog_open_are_never_answered() {
+    let s = Stand::new();
+    s.set("no-dialog", "");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "didn't start taking tickets on Other");
+}
+
+#[test]
+fn a_dialog_left_by_the_old_session_is_never_answered() {
+    let s = Stand::new();
+    s.set("no-dialog", "");
+    let old = s.rig.dir.path().join("kitchens/i1/agents/e1/mailbox");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("dialog"), "m0").unwrap();
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "didn't start taking tickets on Other");
+}
+
+#[test]
+fn a_lead_or_login_that_isnt_the_persons_is_left_alone() {
+    type Change = fn(&mut Known);
+    let cases: [(&str, Change); 15] = [
+        ("an unknown version", |k| {
+            k.claude = Box::new(|| Some("9.9.10".into()))
+        }),
+        ("no version", |k| k.claude = Box::new(|| None)),
+        ("no saved wording", |k| k.wordings = WORDINGS),
+        ("nobody signed in", |k| k.person = Box::new(|| None)),
+        ("an empty account id", |k| {
+            k.person = Box::new(|| Some(String::new()));
+            k.lead_owner = Box::new(|| Some(String::new()));
+            k.login_owners =
+                Box::new(|| vec![owns("work", "", "p-old"), owns("other", "", "p-new")]);
+        }),
+        ("someone else's lead", |k| {
+            k.lead_owner = Box::new(|| Some("ana".into()))
+        }),
+        ("a lead with no account id", |k| {
+            k.lead_owner = Box::new(|| None)
+        }),
+        ("someone else's new login", |k| {
+            k.login_owners =
+                Box::new(|| vec![owns("work", "me", "p-old"), owns("other", "ana", "p-new")]);
+        }),
+        ("someone else's old login", |k| {
+            k.login_owners =
+                Box::new(|| vec![owns("work", "ana", "p-old"), owns("other", "me", "p-new")]);
+        }),
+        ("a new login nobody recorded", |k| {
+            k.login_owners = Box::new(|| vec![owns("work", "me", "p-old")]);
+        }),
+        ("a login two people recorded", |k| {
+            k.login_owners = Box::new(|| {
+                vec![
+                    owns("work", "me", "p-old"),
+                    owns("other", "me", "p-new"),
+                    owns("other", "ana", "p-new"),
+                ]
+            });
+        }),
+        (
+            "its account recorded by another person under another login",
+            |k| {
+                k.login_owners = Box::new(|| {
+                    vec![
+                        owns("work", "me", "p-old"),
+                        owns("other", "me", "p-new"),
+                        owns("third", "ana", "p-new"),
+                    ]
+                });
+            },
+        ),
+        ("a login signed in to another account since", |k| {
+            k.login_owners =
+                Box::new(|| vec![owns("work", "me", "p-old"), owns("other", "me", "p-before")]);
+        }),
+        ("a login that names no account", |k| {
+            k.login = Box::new(|l| signed_in(l).filter(|_| l == "work"));
+        }),
+        ("the same account under two logins", |k| {
+            k.login_owners =
+                Box::new(|| vec![owns("work", "me", "p-old"), owns("other", "me", "p-old")]);
+            k.login = Box::new(|_| signed_in("work"));
+        }),
+    ];
+    for (case, change) in cases {
+        let s = Stand::new();
+        let mut known = s.known();
+        change(&mut known);
+        s.assert_untouched(s.run(known), case);
+    }
+}
+
+#[test]
+fn a_lead_that_isnt_running_there_is_left_alone() {
+    for (file, text) in [
+        ("account", "null"),
+        ("ready", "false"),
+        ("alive", "false"),
+        ("phase", "requested"),
+        ("role", "eng"),
+    ] {
+        let s = Stand::new();
+        s.set(file, text);
+        let said = s.run(s.known()).unwrap_err();
+        assert!(
+            said.contains("isn't running on that account"),
+            "{file}: {said}"
+        );
+        assert!(s.did().is_empty(), "{file}");
+    }
+}
+
+/// Each change comes after the first checks passed, while the dialog is on screen.
+#[test]
+fn what_changes_between_the_checks_and_the_key_stops_the_key() {
+    for case in [
+        "signed out",
+        "someone else signed in",
+        "login taken back",
+        "login changed",
+        "login changed to another of theirs",
+        "lead's owner changed",
+    ] {
+        let s = Stand::new();
+        // The first ask is before the move. The next is the dialog's first check, and the one after
+        // it, right before the key.
+        let asks = Cell::new(0);
+        let late = || asks.replace(asks.get() + 1) >= 2;
+        let mut known = s.known();
+        match case {
+            "signed out" => known.person = Box::new(|| (!late()).then(|| "me".into())),
+            "someone else signed in" => {
+                known.person = Box::new(|| Some(if late() { "ana" } else { "me" }.into()));
+            }
+            "login taken back" => {
+                known.login_owners = Box::new(|| {
+                    let mut all = vec![owns("work", "me", "p-old"), owns("other", "me", "p-new")];
+                    all.truncate(if late() { 1 } else { 2 });
+                    all
+                });
+            }
+            "login changed to another of theirs" => {
+                known.login_owners = Box::new(|| {
+                    vec![
+                        owns("work", "me", "p-old"),
+                        owns("other", "me", "p-new"),
+                        owns("other", "me", "p-later"),
+                    ]
+                });
+                known.login = Box::new(|l| {
+                    let mut now = signed_in(l)?;
+                    if asks.replace(asks.get() + 1) >= 4 && l == "other" {
+                        now.provider_account = "p-later".into();
+                        now.address = "later@zqxv.test".into();
+                    }
+                    Some(now)
+                });
+            }
+            "login changed" => {
+                known.login = Box::new(|l| {
+                    let mut now = signed_in(l)?;
+                    // Asked twice each time, for the old login and the new.
+                    if asks.replace(asks.get() + 1) >= 4 && l == "other" {
+                        now.provider_account = "p-later".into();
+                    }
+                    Some(now)
+                });
+            }
+            _ => known.lead_owner = Box::new(|| (!late()).then(|| "me".into())),
+        }
+        let out = s.run(known);
+        assert_eq!(s.get("pressed"), "", "{case}");
+        assert!(asks.get() > 2, "{case}");
+        s.assert_went_back(out, "");
+    }
+}
+
+#[test]
+fn a_dialog_that_changes_between_the_check_and_the_key_isnt_answered() {
+    // The first peek checks it, the second checks again right before the key.
+    for (case, change) in [
+        ("its words", "sed 's/continue/carry on/' dialog > screen"),
+        (
+            "another dialog with the same words",
+            "echo m2 > \"$(marks)/dialog\"",
+        ),
+        ("closed", "rm -f \"$(marks)/dialog\""),
+    ] {
+        let s = Stand::new();
+        s.set("peeks", "0");
+        s.set("on-peek", &format!("p=$(($(cat peeks) + 1)); echo $p > peeks; [ $p -eq 1 ] && {{ cat screen > now; {change}; cp screen next; cp now screen; : > swap; }}; [ $p -eq 2 ] && cp next screen"));
+        let out = s.run(s.known());
+        assert_eq!(s.get("pressed"), "", "{case}");
+        s.assert_went_back(out, "");
+    }
+}
+
+#[test]
+fn a_dialog_that_isnt_all_drawn_yet_is_answered_once_it_is() {
+    let s = Stand::new();
+    s.set("peeks", "0");
+    s.set("on-peek", "p=$(($(cat peeks) + 1)); echo $p > peeks; [ $p -eq 1 ] && head -2 dialog > screen; [ $p -eq 2 ] && cp dialog screen");
+    s.run(s.known()).unwrap();
+    assert_eq!(s.get("pressed"), "3");
+}
+
+#[test]
+fn a_lead_kitchen_restarted_again_since_isnt_answered() {
+    let s = Stand::new();
+    // Looks: before the move, the dialog's, and the one right before the key.
+    s.set("on-status", "[ $n -eq 3 ] && { echo e9 > execution; echo s9 > session; }\n[ $n -ge 12 ] && [ \"$(cat phase)\" = awaiting_session ] && { echo s1 > session; fails; }");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "");
+}
+
+#[test]
+fn stop_before_the_move_leaves_the_lead_and_after_it_presses_and_starts_nothing() {
+    let s = Stand::new();
+    let mut known = s.known();
+    known.stopped = Box::new(|| true);
+    assert!(s.run(known).unwrap_err().contains("Stop is on"));
+    assert!(s.did().is_empty());
+
+    // Asked right before the move, right before the key, and at the end of each round.
+    for (case, allowed) in [
+        ("before the key", 1),
+        ("while waiting for the session to exit", 3),
+    ] {
+        let s = Stand::new();
+        let asks = Cell::new(0);
+        let mut known = s.known();
+        known.stopped = Box::new(|| asks.replace(asks.get() + 1) >= allowed);
+        if allowed > 1 {
+            s.set("on-press", "fails");
+        }
+        let said = s.run(known).unwrap_err();
+        assert!(said.starts_with(LEAD_PROBLEM), "{case}: {said}");
+        assert!(said.contains("Resume"), "{case}: {said}");
+        assert!(!s.did().contains(&"open".to_string()), "{case}");
+        assert_eq!(s.get("pressed").is_empty(), allowed == 1, "{case}");
+    }
+}
+
+/// Kitchen today: the copy has a conversation id of its own, which it takes for another
+/// conversation and ends the move.
+#[test]
+fn a_copy_kitchen_refuses_brings_the_lead_back_on_its_old_login() {
+    let s = Stand::new();
+    s.set("on-press", "fails");
+    let out = s.run(s.known());
+    assert_eq!(s.did(), ["move", "press", "open"]);
+    s.assert_went_back(out, "didn't start taking tickets on Other");
+}
+
+#[test]
+fn a_key_that_does_nothing_isnt_pressed_twice() {
+    let s = Stand::new();
+    s.set("on-press", ":");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "3");
+    s.assert_went_back(out, "didn't start taking tickets on Other");
+}
+
+#[test]
+fn a_dialog_that_comes_after_the_time_is_up_isnt_answered() {
+    let s = Stand::new();
+    let out = s.run_within(s.known(), Duration::ZERO, Duration::from_secs(20));
+    assert_eq!(s.get("pressed"), "");
+    // With no time left for the old login either, it says it can't tell.
+    let said = out.unwrap_err();
+    assert!(said.contains("Other"), "{said}");
+}
+
+/// A new lead that is late but works is the one lead there is, so it stays.
+#[test]
+fn a_new_lead_that_is_ready_late_is_kept_and_the_old_one_isnt_started() {
+    let s = Stand::new();
+    s.set("no-dialog", "");
+    s.set("on-status", "[ $n -eq 6 ] && takes_tickets");
+    s.run_within(s.known(), Duration::ZERO, Duration::from_secs(20))
+        .unwrap();
+    assert_eq!(s.did(), ["move"]);
+}
+
+#[test]
+fn a_new_session_that_wont_exit_keeps_the_old_lead_from_starting() {
+    let s = Stand::new();
+    s.set("on-status", "[ $n -eq 6 ] && { echo failed > phase; }");
+    s.set("on-press", ":");
+    let said = s
+        .run_within(
+            s.known(),
+            Duration::from_secs(20),
+            Duration::from_millis(300),
+        )
+        .unwrap_err();
+    assert!(said.contains("didn't start a second lead"), "{said}");
+    assert!(said.contains("no working lead"), "{said}");
+    assert!(!s.did().contains(&"open".to_string()));
+}
+
+#[test]
+fn a_session_that_exits_late_is_waited_for_before_the_old_lead_starts() {
+    let s = Stand::new();
+    s.set(
+        "on-press",
+        "echo failed > phase; echo $(cat looks) > pressed-at",
+    );
+    s.set("on-status", "[ -e pressed-at ] && [ $n -ge $(($(cat pressed-at) + 8)) ] && [ \"$(cat phase)\" = failed ] && echo false > alive");
+    let out = s.run(s.known());
+    s.assert_went_back(out, "");
+}
+
+#[test]
+fn a_move_kitchen_never_ends_starts_nothing_and_says_so() {
+    let s = Stand::new();
+    s.set("no-dialog", "");
+    s.set("on-status", ":");
+    let ms = Duration::from_millis;
+    let said = s.run_within(s.known(), ms(100), ms(200)).unwrap_err();
+    assert!(said.contains("Kitchen hasn't ended the move"), "{said}");
+    assert_eq!(s.did(), ["move"]);
+}
+
+#[test]
+fn going_back_that_fails_says_there_is_no_working_lead_and_what_to_run() {
+    let s = Stand::new();
+    s.set("on-press", "fails");
+    s.set("no-resume", "");
+    let said = s
+        .run_within(s.known(), Duration::from_secs(2), Duration::from_secs(20))
+        .unwrap_err();
+    assert!(said.contains("the project has no working lead"), "{said}");
+    assert!(
+        said.ends_with("Run kitchen open --resume --kitchen-id i1."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_move_kitchen_refuses_leaves_the_lead_running() {
+    let s = Stand::new();
+    s.set("refuses-move", "");
+    let said = s.run(s.known()).unwrap_err();
+    assert_eq!(
+        said,
+        format!("{LEAD_PROBLEM}Kitchen didn't move it, so the lead stays on Work.")
+    );
+    assert_eq!(s.did(), ["move"]);
+    assert_eq!(
+        (s.get("execution"), s.get("alive")),
+        ("e1".into(), "true".into())
+    );
+}
+
+/// The app's own way in, with the stand-in's lead for the one it would make.
+struct Through<'a> {
+    live: super::super::Live<'a>,
+    lead: Lead<'a>,
+    project: &'a Project,
+    under_way: RefCell<String>,
+}
+
+impl super::super::Mover for Through<'_> {
+    fn stopped(&self) -> bool {
+        false
+    }
+    fn read(
+        &self,
+    ) -> Result<(
+        Vec<super::super::Cook>,
+        Vec<super::super::Listed>,
+        Option<super::super::Who>,
+    )> {
+        unreachable!("the move is given")
+    }
+    fn apply(&self, m: &Move, how: &str) -> Result<super::super::Applied> {
+        self.live.move_lead(&self.lead, self.project, m, how)
+    }
+    fn log(&self, m: &Move, how: &str) -> Result<()> {
+        *self.under_way.borrow_mut() = super::super::move_log(self.live.b.store())?;
+        self.live.log(m, how)
+    }
+    fn log_failure(&self, m: &Move, error: &BridgeError) -> Result<()> {
+        *self.under_way.borrow_mut() = super::super::move_log(self.live.b.store())?;
+        self.live.log_failure(m, error)
+    }
+}
+
+/// Under way before Kitchen is asked, then how it ended, with the undo, and never an address.
+#[test]
+fn the_move_and_how_it_ended_are_in_the_log() {
+    use super::super::*;
+    for (worked, how) in [(true, "auto"), (false, "button")] {
+        let s = Stand::new();
+        if !worked {
+            s.set("on-press", "fails");
+        }
+        let store = s.rig.bridge.store();
+        let stop = crate::stop::Stop::load(store.dir());
+        let m = to_other(&s.project.id);
+        let t = Through {
+            live: Live {
+                b: &s.rig.bridge,
+                stop: &stop,
+                threads: None,
+            },
+            lead: s.lead(s.known(), Duration::from_secs(20), Duration::from_secs(20)),
+            project: &s.project,
+            under_way: RefCell::default(),
+        };
+        let out = attempt(&t, m.clone(), how);
+        let pending = if worked {
+            LEAD_PENDING
+        } else {
+            LEAD_BUTTON_PENDING
+        };
+        let under_way: serde_json::Value = serde_json::from_str(&t.under_way.borrow()).unwrap();
+        assert_eq!(under_way["how"], pending);
+        let log = move_log(store).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        for l in &lines {
+            let ends = (l["cook"].as_str(), l["from"].as_str(), l["to"].as_str());
+            assert_eq!(ends, (Some("sous"), Some("work"), Some("other")));
+        }
+        assert!(!log.contains("zqxv"), "{log}");
+        assert!(pending_leads(&log).is_empty());
+        let key = (m.project.clone(), m.cook.clone());
+        let held = held_until(store, now_secs()).unwrap();
+        if worked {
+            assert_eq!(out.unwrap(), Outcome::Moved { moved: m });
+            assert_eq!(lines[1]["how"], "auto");
+            assert_eq!(lines[1]["undo"], "move sous back to Work");
+            assert!(held.is_empty() && handoff_failures(store).unwrap().is_empty());
+        } else {
+            assert!(out.is_err());
+            assert_eq!(lines[1]["how"], "failed");
+            assert_eq!(
+                lines[1]["detail"],
+                "The lead didn't start taking tickets on Other. It is back on Work with its conversation."
+            );
+            // The banner tells the person, and the watcher doesn't try it again by itself.
+            assert_eq!(handoff_failures(store).unwrap().len(), 1);
+            assert_eq!(held.get(&key), Some(&None));
+        }
+    }
+}
+
+/// The app as built: nothing it reads on this Mac says a login is anyone's.
+#[test]
+fn as_built_no_login_is_anyones_so_no_lead_moves() {
+    let s = Stand::new();
+    let stop = crate::stop::Stop::load(s.rig.bridge.store().dir());
+    let known = Known::on_this_mac(&s.rig.bridge, &s.project, &stop);
+    assert!((known.login_owners)().is_empty() && known.wordings.is_empty());
+    s.assert_untouched(s.run(known), "as built");
+}

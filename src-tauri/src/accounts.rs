@@ -375,6 +375,26 @@ fn claude_email(a: &Account) -> Option<String> {
     claude_email_in(a, &home())
 }
 
+/// The Claude account a login is signed in to and its address, when its folder names both.
+pub(crate) fn claude_identity(a: &Account) -> Option<(String, String)> {
+    Some((claude_account_id(a)?, claude_email(a)?))
+}
+
+/// The version of the `claude` on this Mac, as `claude --version` starts its line; none when it
+/// can't be asked or takes too long.
+pub(crate) fn claude_version() -> Option<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let exe = crate::account_signin::resolve("claude", &path)?;
+    let mut ask = std::process::Command::new(exe);
+    ask.arg("--version").env_clear();
+    ask.envs(crate::account_signin::signin_env(
+        std::env::vars(),
+        vec![("PATH".to_string(), path)],
+    ));
+    let out = short_answer(&mut ask)?;
+    out.split_whitespace().next().map(str::to_string)
+}
+
 /// [`claude_email`] with this Mac's home folder passed in.
 fn claude_email_in(a: &Account, home: &Path) -> Option<String> {
     let v: Value = read_json(&claude_json_in(a, home)).ok()??;
@@ -724,24 +744,28 @@ pub enum SignIn {
 }
 
 fn ask_auth_status(acc: &Account) -> Option<SignIn> {
-    use std::process::{Command, Stdio};
     let path = std::env::var("PATH").unwrap_or_default();
     let exe = crate::account_signin::resolve("claude", &path)?;
     let mut extra = vec![("PATH".to_string(), path)];
     if !acc.dir.is_empty() {
         extra.push(("CLAUDE_CONFIG_DIR".to_string(), acc.dir.clone()));
     }
-    let child = Command::new(exe)
-        .args(["auth", "status", "--json"])
+    let mut ask = std::process::Command::new(exe);
+    ask.args(["auth", "status", "--json"])
         .env_clear()
-        .envs(crate::account_signin::signin_env(std::env::vars(), extra))
+        .envs(crate::account_signin::signin_env(std::env::vars(), extra));
+    Some(short_answer(&mut ask).map_or(SignIn::Unchecked, |out| auth_status_signed_in(&out)))
+}
+
+/// What `ask` prints, if it starts and ends within 10 seconds.
+fn short_answer(ask: &mut std::process::Command) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = ask
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return Some(SignIn::Unchecked);
-    };
+        .spawn()
+        .ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         match child.try_wait() {
@@ -752,19 +776,13 @@ fn ask_auth_status(acc: &Account) -> Option<SignIn> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Some(SignIn::Unchecked);
+                return None;
             }
         }
     }
     let mut out = String::new();
-    if child
-        .stdout
-        .take()
-        .is_none_or(|mut s| s.read_to_string(&mut out).is_err())
-    {
-        return Some(SignIn::Unchecked);
-    }
-    Some(auth_status_signed_in(&out))
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out)
 }
 
 /// `loggedIn` of `claude auth status --json`; [`SignIn::Unchecked`] for any other shape.
