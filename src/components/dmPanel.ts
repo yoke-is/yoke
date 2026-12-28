@@ -1,5 +1,6 @@
 // A two-person conversation in a project, beside its view: the messages, whether each of yours
 // arrived, and a box to write the next. Only the two people see it; no agent ever does.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { MessageCircle } from "lucide";
 import { render } from "../app";
 import { button, h } from "../dom";
@@ -7,6 +8,7 @@ import { settingsInFront } from "../settingsFront";
 import { closeDm, dmDeleted, dmName, dmOpen, forgetDm, markDmRead, openThread, resendDm, sendDm, unforgetDm } from "../dm";
 import { deliveryOf, firstSend, readUpTo, type DmMessage } from "../dmLogic";
 import type { Project } from "../logic";
+import { openViewer } from "./attachmentViewer";
 import { toPerson } from "../sendDm";
 import { signedInPerson } from "../signin";
 import { whenKnown } from "../supportDm";
@@ -94,7 +96,14 @@ function line(m: DmMessage, me: string | null, name: string, d: Drawn): HTMLElem
   return h("li", { class: `dm-line${mine ? " mine" : ""}`, "data-dm": m.id },
     h("div", { class: "dm-who muted" }, mine ? "You" : name, ", ", time(m.when)),
     h("div", { class: "dm-text" }, m.text),
+    m.picture ? picture(m, m.picture) : null,
     status ? h("div", { class: "dm-status muted" }, status, again ? " · " : null, again) : null);
+}
+
+function picture(m: DmMessage, src: string): HTMLElement {
+  const open: HTMLButtonElement = button([h("img", { src, alt: m.text })], () => openViewer({ name: m.text, picture: src }, () => (open.isConnected ? open : document.querySelector<HTMLElement>(`.dm-line[data-dm="${CSS.escape(m.id)}"] .dm-picture`))), "dm-picture");
+  open.setAttribute("aria-label", `Open picture: ${m.text}`);
+  return open;
 }
 
 function showError(d: Drawn, e: string | null, fromRead = false) {
@@ -144,12 +153,12 @@ function make(p: Project, other: string, name: string): Drawn {
   d.forget = button("Delete my copy", () => void forgetDm().then((e) => showError(d, e)), "link dm-forget");
   d.forget.title = `Delete this conversation from this Mac. ${name} keeps theirs.`;
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       go();
     }
   });
-  const form = h("div", { class: "dm-compose" }, notice, box, h("div", { class: "dm-actions" }, d.forget, error, d.send));
+  const form = h("div", { class: "dm-compose" }, notice, box, sendKeyHint(), h("div", { class: "dm-actions" }, d.forget, error, d.send));
   d.panel = sidePanel({ name: "dm", label: `Conversation with ${name}`, kicker: "Direct message", icon: MessageCircle, title: name, onClose: closeDm }, list, form);
   d.panel.classList.add("dm-panel");
   d.title = d.panel.querySelector<HTMLElement>(".side-panel-head h3") ?? h("h3");
@@ -199,7 +208,11 @@ export function dmPanel(p: Project): HTMLElement | null {
     d.count = messages.length;
     queueMicrotask(() => {
       const body = d.list.parentElement;
-      if (body) body.scrollTop = body.scrollHeight;
+      if (!body) return;
+      const newest = () => void (body.scrollTop = body.scrollHeight);
+      newest();
+      // A picture has no height until it loads.
+      for (const pic of d.list.querySelectorAll<HTMLImageElement>(".dm-picture img")) if (!pic.complete) pic.addEventListener("load", newest, { once: true });
     });
   }
   // On screen and in front is read; a window in the background leaves it unread.

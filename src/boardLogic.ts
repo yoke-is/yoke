@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
@@ -83,12 +84,12 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 }
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
- *  step, an access the agents lack, work whose merge waits on the host, two people's asks that
+ *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
  *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an
@@ -732,7 +733,7 @@ export function sameTasks(a: Bead[], b: Bead[]): boolean {
 }
 
 const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
-const holder = (b: Bead) => (b.assignee?.trim() ? ` (${b.assignee.trim()})` : "");
+const holder = (b: Bead) => (b.assignee?.trim() ? ` (${spelled(b.assignee.trim())})` : "");
 
 /** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
 export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
@@ -835,12 +836,12 @@ export function fieldChangeText(c: FieldChange): string | null {
     case "priority":
       return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
     case "assignee":
-      return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+      return c.after === null ? `Unassigned${was(c.before, spelled)}` : `Assigned to ${spelled(c.after)}${was(c.before, spelled)}`;
     case "label":
       if (c.before !== null && c.after !== null) return `Label ${c.before} renamed to ${c.after}`;
       return c.after !== null ? `Label ${c.after} added` : c.before !== null ? `Label ${c.before} removed` : null;
     case "claim":
-      return c.after === null ? null : `Claimed by ${c.after}: In progress`;
+      return c.after === null ? null : `Claimed by ${spelled(c.after)}: In progress`;
     default:
       return null;
   }
@@ -866,7 +867,7 @@ export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "create
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
   const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
-  return { at, who: b.created_by ?? "", text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
+  return { at, who: spelled(b.created_by ?? ""), text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 
 /** What files a comment in the audit log: the preamble has agents start a status note, evidence
@@ -899,11 +900,11 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
       : after ? `Made ${label(after)} Accountable${was}` : `Put Accountable back to the default${was}`;
   };
   const entries: AuditEntry[] = [
-    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
-    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: spelled(c.author), text: c.text })),
+    ...changes.map((c) => ({ at: c.at, who: spelled(c.by), text: accountable(c), change: true as const })),
     ...fields.flatMap((c) => {
       const text = fieldChangeText(c);
-      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: c.by, text, change: true as const }];
+      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: spelled(c.by), text, change: true as const }];
     }),
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
