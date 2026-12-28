@@ -1,6 +1,7 @@
 //! Whether an agent's message is spoken to another agent, not to the person: "For Dragon: …",
 //! "@dune, …". What it asks is then not the person's to answer. src/addressedLogic.ts decides the
 //! same for this Mac's banners (test-fixtures/agent-addressed-posts.json).
+use crate::auth::Standing;
 use crate::bridge::KitchenBridge;
 use crate::mention::{handles, mention_key};
 use regex::Regex;
@@ -65,6 +66,7 @@ impl Names {
 
     /// The names known on this Mac for `project`'s thread, read without asking any kitchen. A list
     /// that can't be read names no one: a message too many reaches the person, never one too few.
+    /// So no agent is named either until the host's own account name is known.
     pub fn load(b: &KitchenBridge, project: &str) -> Self {
         let store = b.store();
         let projects = store.load_projects().ok().flatten().unwrap_or_default();
@@ -84,8 +86,12 @@ impl Names {
             .map(String::as_str);
         let leads = projects.iter().map(crate::chat::agent::chief);
         // The window mentions them by their signed-in name, agents by the Mac's.
-        let signed_in = crate::auth::last_known_person().map(|p| p.name);
         let author = b.host_author().name;
+        let signed_in = match crate::auth::standing() {
+            Standing::NotYet => return Self::new([author.as_str()], [], []),
+            Standing::SignedOut => None,
+            Standing::SignedIn(p) => Some(p.name),
+        };
         let host = [Some(author.as_str()), signed_in.as_deref()];
         Self::new(host.into_iter().flatten(), leads, agents)
     }

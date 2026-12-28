@@ -1681,6 +1681,7 @@ echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
     }
 
     use super::*;
+    use crate::auth::Standing;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
     use crate::store::KitchenRef;
@@ -1758,6 +1759,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     /// A project, the fake Plow, and presence first read at t=1000 with the
     /// private chat chosen and Auto-Away after 10 minutes.
     fn setup() -> Setup {
+        crate::auth::tests::stand(Standing::SignedOut);
         let rig = Rig::new();
         let dir = rig.bridge.store().dir().to_path_buf();
         let project = rig
@@ -2104,6 +2106,32 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         post_as_written(&s, "o2", 4_000, ask);
         tick(&s, 5_000, true);
         assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn a_message_to_an_agent_and_the_host_is_texted_before_the_hosts_account_name_is_known() {
+        let text = "@Dragon, @Quillon: should I ship #12?";
+        let texted = |standing: Standing, text: &str| {
+            let s = setup();
+            crate::auth::tests::stand(standing);
+            let store = s.rig.bridge.store();
+            let mut projects = store.load_projects().unwrap().unwrap();
+            projects[0].chief = "Dragon".into();
+            store.save_projects(&projects).unwrap();
+            s.presence.set(Mode::Away, 1_500, false).unwrap();
+            post_as_written(&s, "o1", 2_000, text);
+            tick(&s, 3_000, true);
+            sends(&s.plow).len()
+        };
+        let host = || crate::auth::tests::someone("Quillon");
+        assert_eq!(texted(Standing::NotYet, text), 1);
+        assert_eq!(texted(host(), text), 1);
+        // One to the agent alone is no one else's, once the host's name is known.
+        let agents_only = "@Dragon: should I ship #12?";
+        assert_eq!(texted(host(), agents_only), 0);
+        // No account name is coming on a Mac that is signed out.
+        assert_eq!(texted(Standing::SignedOut, agents_only), 0);
+        assert_eq!(texted(Standing::SignedOut, text), 0);
     }
 
     #[test]
