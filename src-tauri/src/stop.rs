@@ -1230,6 +1230,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
     ("set_environment", "change the project environment"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
@@ -1458,6 +1461,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable_set",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
@@ -1502,7 +1506,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_send",
     "guest_canvas_take",
     "help_tickets",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",

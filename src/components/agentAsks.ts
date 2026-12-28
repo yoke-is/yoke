@@ -10,9 +10,10 @@ import { heldAgo } from "../heldLogic";
 import type { Project, UiError } from "../logic";
 import type { AgentAsk } from "../ownerAgentsLogic";
 import { joinedIn } from "../role";
+import { spelled } from "../spelledName";
 
 /** Someone the project has no name for, as the host's held messages call them. */
-export const askedBy = (a: AgentAsk) => a.name.trim() || "Someone who joined";
+export const askedBy = (a: AgentAsk) => spelled(a.name) || "Someone who joined";
 
 /** The messages that wait for this person in joined project `p`, oldest first. */
 export function waitingAgentAsks(p: Project): AgentAsk[] {

@@ -130,6 +130,7 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
+import { spelled } from "./spelledName";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
@@ -716,7 +717,7 @@ class Board {
     if (!ok && !unsure) set(before);
     this.render();
     if (!ok) return;
-    this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
+    this.toast(to ? `Assigned to ${spelled(to)}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
     this.reread();
   }
 
@@ -934,7 +935,7 @@ class Board {
       return;
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
-    const name = arciName(to);
+    const name = spelled(arciName(to));
     if (done?.changed === false) return this.toast(name ? `${name} was already Accountable.` : "Accountable was already the default.");
     const message = name ? `${name} is Accountable now.` : "Accountable is back to the default.";
     // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
@@ -2695,7 +2696,7 @@ class Board {
     const owned = !!b.assignee && on.some((w) => same(w.owner?.name) === same(b.assignee));
     return [
       line ? h("span", { class: "worker", title: line }, line) : null,
-      b.assignee && !owned ? h("span", { class: "assignee" }, b.assignee) : null,
+      b.assignee && !owned ? h("span", { class: "assignee" }, spelled(b.assignee)) : null,
     ].filter((x): x is HTMLElement => x !== null);
   }
 
@@ -2763,7 +2764,7 @@ class Board {
   /** Who has the task, and for an unassigned one a way to start it. */
   private assigneeRow(b: Bead, worker?: Worker): Node | string {
     if (this.server) {
-      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : b.assignee || nobody();
+      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : spelled(b.assignee ?? "") || nobody();
     }
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
@@ -2773,10 +2774,10 @@ class Board {
       return h("div", { class: "assignee-row" }, pick, start);
     }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
-      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
+      return worker ? taskAgent(worker, spelled(b.assignee)) : h("span", { class: "task-agent" }, spelled(b.assignee));
     }
-    if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
-    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || nobody();
+    if (this.onCards.get(b.id)?.length) return spelled(b.assignee ?? "") || "Not recorded on the task";
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return spelled(b.assignee ?? "") || nobody();
     return this.startRow(b);
   }
 
@@ -2964,7 +2965,7 @@ class Board {
   }
 
   private async hold(b: Bead, to: string) {
-    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) this.toast(to ? `${to} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+    if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) this.toast(to ? `${spelled(to)} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
     this.reread();
     if (this.detail?.id === b.id) await this.reload(b.id);
   }
@@ -3217,7 +3218,7 @@ class Board {
     if (!ok) put(before);
     this.render();
     const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
-    const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    const said = added ? `${spelled(arciName(added))} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
