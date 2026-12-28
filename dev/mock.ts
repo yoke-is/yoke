@@ -56,7 +56,8 @@
 //                       and one private without Sam
 //   deploy=1            mounts the deploy-tab mock instead of the app
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
-//                       haven't read; a message you send with OFFLINE in it stays not delivered.
+//                       haven't read; a message you send with OFFLINE in it stays not delivered,
+//                       and one with a picture and OLDER in it loses the picture until it is sent again.
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
@@ -381,7 +382,7 @@ const peopleDemo = params.has("people");
 /** Notes to oneself (self_dm_*). */
 const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
-type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string };
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string; picture_dropped?: boolean };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -3120,7 +3121,7 @@ mockIPC(async (cmd, args) => {
       if (cmd === "dm_resend") {
         const m = list.find((x) => x.id === a.message && x.from === me);
         if (!m) throw { kind: "invalid", message: "That message isn't one you sent here" };
-        setTimeout(() => { m.delivered = true; }, 1200);
+        setTimeout(() => { m.delivered = true; m.picture_dropped = false; }, 1200);
         return null;
       }
       const text = String(a.text ?? "").trim();
@@ -3130,7 +3131,7 @@ mockIPC(async (cmd, args) => {
       const now = Date.now();
       const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, ...(a.picture ? { picture: a.picture } : {}), at: now, delivered: false, when: now };
       of.set(a.to, [...list, m]);
-      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; }, 1200);
+      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; m.picture_dropped = !!m.picture && text.includes("OLDER"); }, 1200);
       return null;
     }
     case "room_create": {

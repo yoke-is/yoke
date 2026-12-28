@@ -4760,20 +4760,17 @@ impl HostRoom {
                     eprintln!("yoke: refused a Viewer's direct message that answers nothing");
                     return Vec::new();
                 }
-                if let Err(e) = store.keep(&me, &m, crate::chat::now_ms()) {
-                    eprintln!("yoke: keeping a direct message: {e}");
-                    return Vec::new();
-                }
-                // Also for one already kept: the sender asks again when no receipt came.
-                let receipt = dm::Sealed::Receipt {
-                    of: m.id,
-                    from: me,
-                    to: from.into(),
+                let receipt = match store.take(&me, &m, crate::chat::now_ms()) {
+                    Ok(receipt) => receipt,
+                    Err(e) => {
+                        eprintln!("yoke: keeping a direct message: {e}");
+                        return Vec::new();
+                    }
                 };
                 vec![dm::seal(&self.key, Sender::Host, &self.room.room, &receipt)]
             }
-            Ok(dm::Sealed::Receipt { of, .. }) => {
-                if let Err(e) = store.delivered(&me, from, &of) {
+            Ok(dm::Sealed::Receipt { of, picture, .. }) => {
+                if let Err(e) = store.delivered(&me, from, &of, picture) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
                 }
                 Vec::new()

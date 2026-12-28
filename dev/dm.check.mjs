@@ -1,7 +1,8 @@
 // python3 scripts/check-ui.py -- node dev/dm.check.mjs OUT_DIR
 // Direct messages: the Inbox lists unread ones and opening one reads it; the person panel's
 // Message opens the conversation, which warns before the first send that it can't be recalled;
-// a sent message says Delivered, or Not delivered yet with Send again. Delete my copy takes the
+// a sent message says Delivered, or Not delivered yet with Send again; one whose picture an older
+// Yoke dropped says so until it is sent again. Delete my copy takes the
 // conversation off this Mac, and Undo brings it back.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
@@ -92,6 +93,23 @@ try {
   await gone.waitFor({ state: 'detached' });
   await page.waitForFunction(() => document.querySelectorAll('aside.dm-panel .dm-line').length === 4);
   assert.ok(await panel.locator('.dm-forget').isVisible());
+
+  // A picture an older Yoke dropped isn't called Delivered; sent again to an updated one, it is.
+  await page.evaluate(async () => {
+    const { dmOpen, sendPictureDm } = await import('/src/dm.ts');
+    const { state } = await import('/src/app.ts');
+    const p = state.projects.find((x) => dmOpen(x.id));
+    const c = Object.assign(document.createElement('canvas'), { width: 240, height: 120 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 240, 120);
+    g.strokeStyle = '#c60'; g.lineWidth = 4; g.strokeRect(20, 20, 200, 80);
+    await sendPictureDm(p.id, dmOpen(p.id), 'OLDER sketch', c.toDataURL('image/png'));
+  });
+  const dropped = panel.locator('.dm-line.mine', { hasText: 'OLDER sketch' }).locator('.dm-status');
+  await dropped.getByText(/^Delivered without the picture\. Priya Nair needs to update Yoke to see it; then send it again\. Send again$/).waitFor({ timeout: 15_000 });
+  await page.screenshot({ path: join(output, `dm-picture-dropped${tag}.png`) });
+  await dropped.locator('button', { hasText: 'Send again' }).click();
+  await dropped.getByText(/^Delivered$/).waitFor({ timeout: 15_000 });
 
   assert.deepEqual(errors, []);
 

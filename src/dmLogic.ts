@@ -13,6 +13,8 @@ export interface DmMessage {
   picture?: string;
   /** For one this person sent: the other person's app has it. */
   delivered: boolean;
+  /** For one this person sent with a picture: the other person's app, too old for one, has the words alone. */
+  picture_dropped?: boolean;
   when: number;
 }
 
@@ -35,9 +37,10 @@ export interface DmThread {
 }
 
 /** What the window says under one message: only this person's own say whether they arrived. */
-export function deliveryOf(m: DmMessage, me: string | null): "Delivered" | "Not delivered yet" | null {
+export function deliveryOf(m: DmMessage, me: string | null): "Delivered" | "Delivered without the picture" | "Not delivered yet" | null {
   if (!me || m.from !== me) return null;
-  return m.delivered ? "Delivered" : "Not delivered yet";
+  if (!m.delivered) return "Not delivered yet";
+  return m.picture_dropped ? "Delivered without the picture" : "Delivered";
 }
 
 /** Before this person's first message to someone, the window says a sent one can't be recalled. */

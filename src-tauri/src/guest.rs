@@ -2175,21 +2175,18 @@ impl GuestRoom {
         match dm::open(&self.key, sender, &self.j.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
                 // Not kept: left for the relay to replay on the next connection.
-                if let Err(e) = store.keep(&me, &m, now_ms()) {
-                    eprintln!("yoke: keeping a direct message: {e}");
-                    return;
-                }
-                // Also for one already kept: the sender asks again when no receipt came.
-                let receipt = dm::Sealed::Receipt {
-                    of: m.id,
-                    from: me,
-                    to: from.into(),
+                let receipt = match store.take(&me, &m, now_ms()) {
+                    Ok(receipt) => receipt,
+                    Err(e) => {
+                        eprintln!("yoke: keeping a direct message: {e}");
+                        return;
+                    }
                 };
                 self.dm_out
                     .push_back(dm::seal(&self.key, Sender::Guest, &self.j.room, &receipt));
             }
-            Ok(dm::Sealed::Receipt { of, .. }) => {
-                if let Err(e) = store.delivered(&me, from, &of) {
+            Ok(dm::Sealed::Receipt { of, picture, .. }) => {
+                if let Err(e) = store.delivered(&me, from, &of, picture) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
                 }
             }
