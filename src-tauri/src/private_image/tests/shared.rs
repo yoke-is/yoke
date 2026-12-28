@@ -888,6 +888,8 @@ fn a_file_that_says_whose_things_are_and_doesnt_read_is_an_error_by_name() {
         "data/control.json",
         "data/unblock-reviews.json",
         "data/reply-reviews/damaged.json",
+        // A quick handoff's, of a message no thread here has.
+        "data/front-line/01M4AAAAAAAAAAAAAAAAAAAAAA.json",
         "yoke/yoked/agents/agents.json",
     ] {
         let d = tempfile::tempdir().unwrap();
