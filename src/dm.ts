@@ -8,6 +8,7 @@ import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn } from "./role";
 import { roomMembers } from "./room";
 import { hidePanels, putSettingsBehind } from "./settingsFront";
+import { spelled } from "./spelledName";
 import { closeSupport } from "./supportDm";
 
 const POLL_MS = 5000;
@@ -190,19 +191,21 @@ export async function markDmRead(at: number): Promise<boolean> {
   return true;
 }
 
+export const UNNAMED = "Someone in this project";
+
 /** Who a member id is in project `p`, as this Mac knows them. */
 export function dmName(p: string, member: string): string {
   const project = state.projects.find((x) => x.id === p);
   if (project && !isGuestIn(p)) {
     const m = roomMembers(project)?.find((x) => x.id === member);
-    if (m?.name.trim()) return m.name.trim();
+    if (m?.name.trim()) return spelled(m.name.trim());
   }
-  if (isGuestIn(p) && joinedIn(p)?.host_id === member) return joinedIn(p)?.host?.name.trim() || "The owner";
+  if (isGuestIn(p) && joinedIn(p)?.host_id === member) return spelled(joinedIn(p)?.host?.name.trim() ?? "") || "The owner";
   // An invited person knows the others by the names on their messages.
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;
-    if (a?.id === member && a.name?.trim()) return a.name.trim();
+    if (a?.id === member && a.name?.trim()) return spelled(a.name.trim());
   }
-  return "Someone in this project";
+  return UNNAMED;
 }

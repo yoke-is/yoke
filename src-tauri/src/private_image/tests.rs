@@ -150,6 +150,9 @@ impl Disk for FakeDisk {
     fn mounted(&self, at: &Path) -> bool {
         self.open.borrow().contains_key(at)
     }
+    fn busy_gap(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// Adds a line to a chat in `at`, as `chat.rs` and `dm.rs` do: opening the file each time, and
@@ -912,6 +915,45 @@ fn a_forced_close_told_the_volume_is_busy_goes_on_until_it_is_closed() {
     }
 }
 
+/// macOS kept a disk busy for 15 tries on a CI Mac, with the volume out of its folder already.
+#[test]
+fn a_forced_close_outlasts_macos_being_busy_and_says_which_part_stayed_busy() {
+    let opened = || {
+        let (d, keys, disk, p) = stand_ins();
+        make(&p, &keys, &disk).unwrap();
+        open(&p, &keys, &disk).unwrap();
+        (d, disk, p)
+    };
+    let (_d, disk, p) = opened();
+    disk.held.set(15);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(!disk.mounted(&p.at) && disk.attached.borrow().is_empty());
+
+    let failed = |disk: &FakeDisk, p: &Place| match close(p, disk, true) {
+        Err(Closing::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    // Never let go of: it ends, still in its folder.
+    let (_d, disk, p) = opened();
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.contains("still busy after"), "{why}");
+    assert!(
+        why.ends_with("when taking the volume out of its folder"),
+        "{why}"
+    );
+    // Or out of it, and the next close finishes the job.
+    let (_d, disk, p) = opened();
+    disk.closing.set(FakeClosing::LeftUnlocked);
+    let _ = disk.detach(&p.at, true);
+    disk.held.set(u32::MAX);
+    let why = failed(&disk, &p);
+    assert!(why.ends_with("when ejecting its disk"), "{why}");
+    disk.held.set(0);
+    assert_eq!(close(&p, &disk, true), Ok(()));
+    assert!(disk.attached.borrow().is_empty());
+}
+
 #[test]
 fn an_image_that_opens_after_its_opening_was_given_up_on_still_covers_a_locked_folder() {
     let (_d, keys, disk, p) = stand_ins();
@@ -1197,6 +1239,40 @@ mod real {
             }
         }
         out
+    }
+
+    #[test]
+    #[ignore = "mounts throwaway disk images: runs only in ci.yml's macOS job"]
+    fn hdiutil_keeps_a_linked_tracker_readable_only_while_open() {
+        asked();
+        let d = tempfile::tempdir().unwrap();
+        let (keys, p) = (FakeKeys::default(), place(d.path()));
+        let _guard = Opened(&p);
+        let probe = |phase: &str| {
+            let output = std::process::Command::new("python3")
+                .arg("-I")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../scripts/private-image-tracker-probe.py"
+                ))
+                .arg("--output")
+                .arg(d.path().join("tracker-probe"))
+                .arg("--image-root")
+                .arg(&p.at)
+                .args(["--bd", "bd", "--phase", phase])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            println!("{phase}: {}", String::from_utf8_lossy(&output.stdout));
+        };
+        make(&p, &keys, &Hdiutil).unwrap();
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("prepare");
+        close(&p, &Hdiutil, false).unwrap();
+        probe("closed");
+        open(&p, &keys, &Hdiutil).unwrap();
+        probe("reopened");
+        close(&p, &Hdiutil, false).unwrap();
     }
 
     #[test]
