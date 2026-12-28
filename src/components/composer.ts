@@ -42,7 +42,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -55,6 +55,7 @@ import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
 import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
 type Choice = MentionItem;
@@ -176,7 +177,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
   // nothing into the draft.
-  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
+  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: spelled(m.name), detail: "Yoke support", data: m }));
   const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
   // Guests reach the room's own agents and tasks.
   if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
@@ -201,7 +202,7 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
   const known = knownMentions(p);
   const people = known.some((m) => isPersonMention(m) && !m.person.self);
   return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
-    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
+    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: spelled(m.label) }));
 }
 
 /** The project's people whose handle starts with `query`, each once, shown by full name and
@@ -213,7 +214,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: spelled(m.label), detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -358,6 +359,13 @@ function puttingBack(f: () => void) {
 onLeaving((id) => {
   noteBox();
   if (built && current?.id === id) built.vc.controller.holdSend();
+});
+
+onOpened((id) => {
+  // On a touch screen the caret would bring up the keyboard over the channel just opened.
+  if (!built || window.matchMedia?.("(pointer: coarse)")?.matches) return;
+  aim = { project: id, at: Infinity };
+  aimBox(built);
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
@@ -558,7 +566,9 @@ function assemble(p: Project, text: string) {
  *  redraw doesn't take the focus off its buttons. */
 function showWhere(b: Built) {
   const p = current;
-  const was = p && waitingWords(p.id);
+  // While a message goes, the box can still hold the words of a thread that was left: they stay with it.
+  const leavingThread = (id: string) => shown?.id === id && !!placeOf(id) && placeOf(id) !== shownPlace;
+  const was = p && (leavingThread(p.id) ? null : waitingWords(p.id));
   const words = !!b.text.value.trim() || carries(p?.id);
   const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
   if (b.where.dataset.key === key) return;
@@ -611,7 +621,8 @@ function label(b: Built, p: Project) {
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
   const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
+  const channel = channelHere(p.id);
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 

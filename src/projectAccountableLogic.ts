@@ -2,6 +2,7 @@
  *  details, else the host. Yoke's core keeps and checks it (`accountable.rs`); this reads what it sends. */
 
 import { arciName, type ArciEntry } from "./arciPeople";
+import { spelled } from "./spelledName";
 
 export interface ProjectAccountable {
   name: string;
@@ -35,7 +36,8 @@ export const currentKey = (now: ProjectAccountable): string => (now.id ? `id:${n
 
 /** How the person reads beside "Accountable": the host by default says so. */
 export function accountableLine(now: ProjectAccountable): string {
-  return now.chosen ? now.name : `${now.name} (project owner, by default)`;
+  const name = spelled(now.name);
+  return now.chosen ? name : `${name} (project owner, by default)`;
 }
 
 /** What a change sends for `choice`: the member's id, or just the name for the host. */
