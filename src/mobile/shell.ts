@@ -41,7 +41,7 @@ export interface ShellActions {
   demo(): void;
 }
 
-/** Anonymous usage's own parts: the note over every tab's page, and its section in Settings. */
+/** Anonymous usage's own parts: the note over every tab's page, and its section at the end of Settings. */
 export interface UsageParts {
   note?: HTMLElement | null;
   section?: HTMLElement | null;
@@ -61,7 +61,7 @@ export function shellView(s: ShellState, act: ShellActions, usage: UsageParts = 
       stopBar(s, act),
     ),
     usage.note ?? null,
-    h("main", { class: "phone-page" }, page(s, act, usage), demoOffer(s, act)),
+    h("main", { class: "phone-page" }, page(s, act), s.tab === "settings" ? (usage.section ?? null) : null, demoOffer(s, act)),
     h(
       "nav",
       { class: "tabs", "aria-label": "Tabs" },
@@ -111,7 +111,7 @@ function scanView(act: ShellActions): HTMLElement {
   );
 }
 
-function page(s: ShellState, act: ShellActions, usage: UsageParts): HTMLElement {
+function page(s: ShellState, act: ShellActions): HTMLElement {
   const empty = emptyState(s.tab, s.link, s.control);
   const unpaired = s.link.kind === "unpaired";
   if (empty) {
@@ -147,7 +147,6 @@ function page(s: ShellState, act: ShellActions, usage: UsageParts): HTMLElement 
     unpaired ? h("p", { class: "hint" }, PAIR_HINT) : null,
     ...(unpaired ? scanAction(s, act) : [pairErrorLine(s), button("Unpair", act.unpair, "action danger")]),
     ...accountSection(s, act),
-    usage.section ?? null,
     h("h2", {}, "This phone"),
     s.version ? h("p", { class: "version" }, `Yoke ${s.version}`) : null,
   );

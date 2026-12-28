@@ -44,8 +44,6 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
-/** The tab the page was last drawn for. */
-let drawn: Tab | null = null;
 /** The demo, while it is open. */
 let demo: HTMLElement | null = null;
 
@@ -69,6 +67,8 @@ const usage = createUsage({
   signedIn: () => (state.account && state.account.kind !== "unknown" ? state.account.kind === "signed_in" : null),
   render: () => render(),
 });
+/** The tab the page was last drawn for. */
+let drawn: Tab | null = null;
 
 /** Who is signed in with their projects on screen; null while that isn't so. */
 function atProjects(): string | null {
@@ -106,7 +106,8 @@ function render() {
   const scrolled = drawn === state.tab ? (root.querySelector(".phone-page")?.scrollTop ?? 0) : 0;
   root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }, usage.parts()));
   // A new page starts at its top: Settings is longer than the screen, and is drawn again as news comes in.
-  if (scrolled) root.querySelector(".phone-page")!.scrollTop = scrolled;
+  const page = root.querySelector(".phone-page");
+  if (page && scrolled) page.scrollTop = scrolled;
   drawn = state.tab;
   if (!state.scanning) usage.shown(state.tab);
   names.see(atProjects());
@@ -120,7 +121,6 @@ function openDemo() {
     render();
     // What coming back to the app does, which the demo held off.
     invoke("link_wake").catch(() => {});
-    usage.opened();
   });
   document.getElementById("app")!.replaceChildren(demo);
 }
@@ -318,12 +318,12 @@ followControl({
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return chat.left();
+  usage.opened();
   if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
   chat.refresh();
-  usage.opened();
 });
 // The keyboard covers the page: the chat takes the height left above it, so its text box stays in sight.
 const seen = window.visualViewport;

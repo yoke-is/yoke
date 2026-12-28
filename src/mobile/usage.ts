@@ -46,7 +46,7 @@ export function createUsage(deps: UsageDeps) {
   /** The note is up: it stays with a failed save, which answers it for this run only. */
   let up = false;
   const note = h("section", { class: "usage-note", "aria-label": "Anonymous usage" });
-  const section = h("div", { class: "usage-settings" });
+  const section = h("div", { class: "settings usage-settings" });
 
   function draw() {
     const v = view;

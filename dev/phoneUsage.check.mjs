@@ -25,6 +25,9 @@ function core({ link, view }) {
     usage_view: () => ({ ...view }),
     usage_set: ({ on: to }) => void Object.assign(view, { on: to, ask: false, sent: true }),
     usage_sent: () => ({ lines: [JSON.stringify({ at: batch.at, taken: true }), JSON.stringify(batch)], more: false }),
+    'plugin:barcode-scanner|check_permissions': () => ({ camera: 'granted' }),
+    'plugin:barcode-scanner|scan': () => new Promise((_, no) => { window.core.cancel = no; }),
+    'plugin:barcode-scanner|cancel': () => window.core.cancel('cancelled'),
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),
   };
@@ -89,9 +92,8 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await tab(page, 'Settings');
   const box = page.getByRole('checkbox', { name: 'Share anonymous usage with the Yoke team' });
   assert.equal(await box.isChecked(), true);
-  const gap = async (above, below) => (await below.boundingBox()).y - (await above.boundingBox()).y;
-  const [account, shared] = ['Your account', 'Anonymous usage'].map((name) => page.getByRole('heading', { name }));
-  assert.ok(await gap(page.getByRole('button', { name: 'Sign out' }), shared) >= await gap(page.getByRole('button', { name: 'Unpair' }), account) - 1, 'as far from what is above it as the other sections');
+  const [version, heading] = await Promise.all([page.locator('.version'), page.getByRole('heading', { name: 'Anonymous usage' })].map((l) => l.boundingBox()));
+  assert.ok(heading.y - (version.y + version.height) >= 28, 'as far from what is above it as the other sections');
   await box.scrollIntoViewIfNeeded();
   await shot(page, 'settings');
   await page.locator('.phone-page').evaluate((el) => (el.scrollTop = el.scrollHeight));
@@ -114,6 +116,15 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
   await tab(page, 'Waiting');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   assert.equal((await told(page)).length, before, 'nothing is told while it is off');
+
+  const scans = await open({ kind: 'unpaired' }, { ...ASKS, ask: false }, 667);
+  await tab(scans, 'Settings');
+  await scans.locator('.phone-page').evaluate((el) => (el.scrollTop = 40));
+  await scans.getByRole('button', { name: 'Scan the code' }).click();
+  await scans.waitForFunction(() => window.core.cancel, null, { timeout: 5000 });
+  assert.equal(await scans.getByText('Anonymous usage').count(), 0, 'nothing over the camera');
+  await scans.getByRole('button', { name: 'Cancel' }).click();
+  await scans.getByRole('heading', { name: 'Settings' }).waitFor({ timeout: 5000 });
 
   const none = await open(PAIRED, { available: false, on: false, ask: false, sent: false });
   await tab(none, 'Settings');
