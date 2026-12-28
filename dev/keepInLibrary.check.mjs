@@ -155,11 +155,11 @@ try {
   await refused.filter({ hasText: 'Secret plan.png' }).waitFor();
   await sketch.getByRole('button', { name: 'Attach sketch', exact: true }).click();
   await sketch.waitFor({ state: 'detached' });
-  // The same for a picture from an answer there, opened with Annotate.
+  // The same for a picture from an answer there, opened with its Sketch button.
   await page.locator('.thread').getByText('1 reply').first().click();
   const media = page.locator('.message-media', { has: page.locator('img[alt="Icon"]') }).first();
   await media.locator('img').hover();
-  await media.getByRole('button', { name: 'Annotate' }).click();
+  await media.getByRole('button', { name: 'Sketch', exact: true }).click();
   await sketch.locator('.excalidraw').waitFor();
   await snapshot.click();
   await refused.filter({ hasText: 'Sketch feedback.png' }).waitFor();
