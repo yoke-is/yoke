@@ -168,6 +168,9 @@ pub struct AgentState {
     /// Present only when Kitchen supports an in-place lead account cutover.
     #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
     pub(crate) lead_cutover: Option<LeadCutover>,
+    /// Its plan's usage windows (`remote_limits`). Never serialized: rooms and the phone get the rest.
+    #[serde(default, skip_serializing)]
+    pub(crate) rate_limits: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -385,6 +388,8 @@ pub struct KitchenBridge {
     /// overwritten, so a passing problem can't wipe the user's settings.
     persist: bool,
     last_lookup: Mutex<Option<Instant>>,
+    /// The agents each project's swarm listed when last read, by project id.
+    last_agents: Mutex<HashMap<String, Vec<String>>>,
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
@@ -397,8 +402,8 @@ pub struct KitchenBridge {
     /// pinned name, so both ways of reaching one lead take the same recovery lock.
     pinned_names: Mutex<HashMap<(String, String), String>>,
     /// The Macs this launch has written the next-task script to (`publish_keep_busy`), so a
-    /// ticket there can name it.
-    next_task_hosts: Mutex<std::collections::BTreeSet<String>>,
+    /// ticket there can name it, each with the kitchen its scheduled checks were given.
+    next_task_hosts: Mutex<HashMap<String, Option<String>>>,
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
@@ -467,6 +472,7 @@ impl KitchenBridge {
             swarm_failures: Mutex::new(Default::default()),
             persist,
             last_lookup: Mutex::new(None),
+            last_agents: Mutex::new(HashMap::new()),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
@@ -1836,7 +1842,16 @@ impl KitchenBridge {
 
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
         let k = self.kitchen_of(project)?;
-        parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)
+        let status = parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)?;
+        let names = status.agents.iter().map(|a| a.name.clone()).collect();
+        (self.last_agents.lock().unwrap()).insert(project.id.clone(), names);
+        Ok(status)
+    }
+
+    /// The names of `project`'s agents as its swarm last listed them, without asking it: `None` when
+    /// it hasn't since Yoke started.
+    pub(crate) fn agent_names(&self, project: &Project) -> Option<Vec<String>> {
+        self.last_agents.lock().unwrap().get(&project.id).cloned()
     }
 
     /// Ticket the project's chief of staff with `text`; returns the message id
@@ -2998,10 +3013,11 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`, and beside it
+    /// the picture check they run on a reply ([`crate::reply_pictures::CHECK`]).
     pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
         self.no_guest()?;
-        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let script = presence_script(json);
         let out = if host == LOCAL {
             self.run_script(host, &script)?
         } else {
@@ -3022,14 +3038,40 @@ impl KitchenBridge {
         self.next_task_hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(host)
+            .contains_key(host)
+    }
+
+    /// The kitchen the app runs on `host`, as far as it knows without asking that Mac.
+    fn known_kitchen(&self, host: &str) -> Option<String> {
+        let c = self.config.lock().unwrap();
+        if host == LOCAL {
+            c.tools.kitchen.clone()
+        } else {
+            c.remote_tools.get(host).and_then(|t| t.kitchen.clone())
+        }
+    }
+
+    /// Whether `host` has this version's scripts, naming the kitchen the app runs there now.
+    pub fn keep_busy_is_current(&self, host: &str) -> bool {
+        let now = self.known_kitchen(host);
+        self.next_task_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host)
+            .is_some_and(|given| now.is_none() || *given == now)
     }
 
     /// Writes the next-task, idle check and backlog drain scripts (`keep_busy::install`) on `host`.
     pub fn publish_keep_busy(&self, host: &str) -> Result<()> {
         self.no_guest()?;
         // Bounded as presence's write is: both run on the presence loop.
-        let script = crate::keep_busy::install();
+        // The checks run with the swarm's PATH, which may lack this kitchen or have another first.
+        let kitchen = self.known_kitchen(host);
+        let script = format!(
+            "YOKE_KITCHEN={}\n{}",
+            sh_quote(kitchen.as_deref().unwrap_or_default()),
+            crate::keep_busy::install()
+        );
         let out = if host == LOCAL {
             self.run_script(host, &script)?
         } else {
@@ -3044,7 +3086,7 @@ impl KitchenBridge {
         self.next_task_hosts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(host.to_string());
+            .insert(host.to_string(), kitchen);
         Ok(())
     }
 
@@ -3568,6 +3610,9 @@ const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
   # Yoke's own kitchen comes first where worker setup installed it, beside one too old to use.
   own="$HOME/.local/share/yoke-worker/shim/kitchen"
   [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || [ ! -f "${own%/shim/kitchen}/bin/kitchen" ] || [ ! -x "${own%/shim/kitchen}/bin/kitchen" ] || p="$own"
+  # Then the one setup put in Yoke's own folder on this Mac (`install_kitchen` in setup.rs).
+  own="$HOME/.yoke/kitchen/current/kitchen"
+  [ "$t" != kitchen ] || [ -n "$p" ] || [ ! -f "$own" ] || [ ! -x "$own" ] || p="$own"
   [ -n "$p" ] || p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
   case "$p" in /*) ;; *) p="" ;; esac
   if [ -z "$p" ]; then
@@ -3669,11 +3714,26 @@ done
 /// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
 pub(crate) const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+/// `set -- JSON CHECK`. Each file is replaced whole (temporary file, then rename), so an agent never
+/// reads half of it. The check is written only when it differs, and failing to doesn't fail presence.
 const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
 t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
 printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
+c="$d/check-pictures.pl"
+[ "$(cat "$c" 2>/dev/null)" != "$2" ] || exit 0
+t=$(mktemp "$c.XXXXXXXX") || exit 0
+printf '%s\n' "$2" > "$t" && mv -f "$t" "$c" || rm -f "$t"
+exit 0
 "#;
+
+fn presence_script(json: &str) -> String {
+    let check = crate::reply_pictures::CHECK.trim_end();
+    format!(
+        "set -- {} {}\n{PRESENCE_SCRIPT}",
+        sh_quote(json),
+        sh_quote(check)
+    )
+}
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
 /// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
@@ -3755,10 +3815,14 @@ pub fn local_tools_path() -> Result<String> {
     resolve_tools_locally().map(|t| local_path(&t))
 }
 
+/// The tools' folders, then the one setup installs Claude Code and tmux in, which none of them may
+/// be in: a swarm reopened with this PATH needs both.
 fn local_path(tools: &ToolPaths) -> String {
+    let claude = crate::setup::bin_dir().join("claude");
     let all: Vec<&str> = ["kitchen", "bd", "plow", "ssh"]
         .iter()
         .filter_map(|t| tools.get(t))
+        .chain(claude.to_str())
         .collect();
     exec::path_for(&all)
 }
@@ -3769,6 +3833,8 @@ fn local_path(tools: &ToolPaths) -> String {
 /// can't find tmux, and keeps that PATH for as long as it runs.
 /// They are in RESOLVE_SCRIPT's order, so agents find the same bd as the app, Yoke's own last, except
 /// where the login shell isn't one of these (fish) and only `.zprofile` adds the bd the app finds.
+/// Last of all comes Yoke's own kitchen, if that Mac has one (`install_kitchen` in setup.rs): a
+/// swarm's scheduled commands call `kitchen`.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -3796,6 +3862,8 @@ yoke_bridge_login_path
 for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" "$HOME/.local/share/yoke-worker/bd/bin"; do
   case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
 done
+yoke_bridge_dir="$HOME/.yoke/kitchen/current"
+case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) [ ! -d "$yoke_bridge_dir" ] || PATH=$PATH:$yoke_bridge_dir ;; esac
 export PATH
 unset -f yoke_bridge_login_path
 unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir YOKE_BRIDGE_LOGIN_PATH_FILE
@@ -4265,16 +4333,11 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
-    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
-    let mut s = St::deserialize(&raw).map_err(parse)?;
-    let rows = raw["agents"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for (a, row) in s.agents.iter_mut().zip(rows) {
+    let mut s: St = serde_json::from_str(stdout)
+        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
+    for a in &mut s.agents {
         if a.state == "paused" && a.paused.is_none() {
-            a.paused = window_used_up(&row["rate_limits"]);
+            a.paused = a.rate_limits.as_ref().and_then(window_used_up);
         }
     }
     Ok(KitchenStatus {
@@ -5007,12 +5070,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_scheduled_checks_follow_the_kitchen_the_app_runs() {
+        let mut rig = Rig::new();
+        let home = rig.dir.path().join("agents-home");
+        fs::create_dir(&home).unwrap();
+        rig.bridge.local_home = Some(home.clone());
+        let given = || fs::read_to_string(home.join(".yoke/keep-busy/kitchen")).ok();
+        let first = rig.bridge.tools(LOCAL).unwrap().kitchen;
+        assert!(!rig.bridge.keep_busy_is_current(LOCAL));
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(rig.bridge.keep_busy_is_current(LOCAL));
+        assert_eq!(given(), first);
+        // Another one installed or chosen while Yoke runs.
+        rig.bridge.set_tool("kitchen", Some("/bin/echo")).unwrap();
+        assert!(!rig.bridge.keep_busy_is_current(LOCAL));
+        rig.bridge.publish_keep_busy(LOCAL).unwrap();
+        assert!(rig.bridge.keep_busy_is_current(LOCAL));
+        assert_eq!(given().as_deref(), Some("/bin/echo"));
+        // Another Mac's kitchen isn't known until something asks that Mac.
+        let tools = &rig.bridge.config;
+        let box_tools = tools.lock().unwrap().remote_tools.remove("box").unwrap();
+        let given = || fs::read_to_string(rig.dir.path().join(".yoke/keep-busy/kitchen")).ok();
+        rig.bridge.publish_keep_busy("box").unwrap();
+        assert!(rig.bridge.keep_busy_is_current("box"));
+        assert_eq!(given(), None);
+        let theirs = box_tools.kitchen.clone();
+        assert!(theirs.is_some());
+        let mut known = tools.lock().unwrap();
+        known.remote_tools.insert("box".into(), box_tools);
+        drop(known);
+        assert!(!rig.bridge.keep_busy_is_current("box"));
+        rig.bridge.publish_keep_busy("box").unwrap();
+        assert!(rig.bridge.keep_busy_is_current("box"));
+        assert_eq!(given(), theirs);
+    }
+
+    /// With kitchen in Yoke's own folder and bd from Homebrew, neither is beside Claude Code.
+    #[test]
+    fn a_reopened_swarm_finds_what_setup_installed_wherever_its_kitchen_is() {
+        let tools = ToolPaths {
+            kitchen: Some("/Users/me/.yoke/kitchen/0.1.0-39/kitchen".into()),
+            bd: Some("/opt/homebrew/bin/bd".into()),
+            ..ToolPaths::default()
+        };
+        let bin = crate::setup::bin_dir().display().to_string();
+        let path = local_path(&tools);
+        assert!(path.split(':').any(|d| d == bin), "{path}");
+        assert!(path.starts_with("/Users/me/.yoke/kitchen/0.1.0-39:/opt/homebrew/bin:"));
+    }
+
+    #[test]
     fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
         let home = tempfile::tempdir().unwrap();
         let write = |json: &str| {
             let out = std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .arg(presence_script(json))
                 .env_clear()
                 .env("HOME", home.path())
                 .output()
@@ -5020,17 +5133,52 @@ pub(crate) mod tests {
             assert!(out.status.success(), "{out:?}");
         };
         let d = home.path().join(".yoke");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("check-pictures.pl"), "an older check").unwrap();
         write(r#"{"mode":"away","automatic":true}"#);
         write(r#"{"mode":"here","automatic":false}"#);
         assert_eq!(
             fs::read_to_string(d.join("presence.json")).unwrap(),
             "{\"mode\":\"here\",\"automatic\":false}\n"
         );
-        let names: Vec<_> = fs::read_dir(&d)
+        assert_eq!(
+            fs::read_to_string(d.join("check-pictures.pl")).unwrap(),
+            crate::reply_pictures::CHECK
+        );
+        let mut names: Vec<_> = fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, ["presence.json"]);
+        names.sort();
+        assert_eq!(names, ["check-pictures.pl", "presence.json"]);
+        // Presence is still written when the check can't be.
+        fs::write(d.join("check-pictures.pl"), "an older check").unwrap();
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mv = bin.join("mv");
+        fs::write(
+            &mv,
+            "#!/bin/sh\ncase $3 in *check-pictures.pl) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(presence_script(r#"{"mode":"away","automatic":false}"#))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(fs::read_to_string(d.join("presence.json"))
+            .unwrap()
+            .contains("away"));
+        assert_eq!(
+            fs::read_to_string(d.join("check-pictures.pl")).unwrap(),
+            "an older check"
+        );
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2, "no temporary file");
     }
 
     #[test]
@@ -5116,6 +5264,51 @@ pub(crate) mod tests {
         assert_eq!(t.bd, None);
         assert_eq!(t.plow, None);
         assert_eq!(t.ssh.as_deref(), Some("/usr/bin/ssh"));
+    }
+
+    #[test]
+    fn the_kitchen_setup_installed_is_the_one_found_wherever_else_one_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        // Only this folder's tools: not the ones on the Mac running the test.
+        let script = RESOLVE_SCRIPT
+            .replace("/bin/zsh -lc", "/bin/sh \"$HOME/login-shell\"")
+            .replace(" /opt/homebrew/bin /usr/local/bin ", " ");
+        fs::write(
+            home.path().join("login-shell"),
+            "[ \"$1\" != 'command -v kitchen' ] || [ ! -x \"$HOME/on-path/kitchen\" ] || echo \"$HOME/on-path/kitchen\"\n",
+        )
+        .unwrap();
+        let found = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            parse_resolved(&String::from_utf8(out.stdout).unwrap())
+        };
+        assert_eq!(found().kitchen, None);
+        // Each comes before the ones above it.
+        for at in [
+            ".local/bin/kitchen",
+            "on-path/kitchen",
+            ".yoke/kitchen/current/kitchen",
+            ".local/share/yoke-worker/shim/kitchen",
+        ] {
+            let mut put = vec![at];
+            if at.contains("shim") {
+                put.push(".local/share/yoke-worker/bin/kitchen");
+            }
+            for file in put {
+                let file = home.path().join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, "").unwrap();
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let want = home.path().join(at).display().to_string();
+            assert_eq!(found().kitchen, Some(want));
+            assert_eq!(found().bd, None, "only kitchen is looked for there");
+        }
     }
 
     #[test]
@@ -6661,6 +6854,12 @@ esac
         assert_eq!(
             path("export PATH=/opt/homebrew/bin:/login/bin\n"),
             format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin")
+        );
+        // Yoke's own kitchen there, for the commands the swarm's schedules run.
+        fs::create_dir_all(home.join(".yoke/kitchen/current")).unwrap();
+        assert_eq!(
+            path("export PATH=/opt/homebrew/bin:/login/bin\n"),
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin:{h}/.cargo/bin:{h}/bin:{h}/.local/share/yoke-worker/bd/bin:{h}/.yoke/kitchen/current")
         );
     }
 

@@ -1843,7 +1843,7 @@ class Board {
     const n = backlog.filter((b) => claimableNow(b, byId) && !this.stopOn(b)).length;
     const count = h("p", { class: "lane-claimable", title: callOwner("Tasks an agent may claim now: open, not held, waiting on no open task, with no open child task, and not kept for you, the owner's approval, an access agents lack, or a lesson.") }, `${n} claimable now`);
     if (!this.order.size) return count;
-    const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.`);
+    const note = h("p", { class: "lane-order-note" }, `${callOwner("Your tasks share one line with the owner's.")} An agent asking for its next task gets the highest priority first, then what people asked for, then by epic order, then the oldest.`);
     return h("div", {}, count, note);
   }
 
@@ -3265,7 +3265,7 @@ class Board {
       });
     };
     const informed = this.lists[b.id]?.informed ?? [];
-    const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), informed, p.memberNames, this.informedAgents());
+    const said = isEpic(b) ? "Yoke doesn't tell anyone when an epic is blocked or done, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), informed, p.memberNames, this.informedAgents());
     return {
       consulted: row("consulted", "Consulted"),
       informed: [row("informed", "Informed"), said ? h("span", { class: "muted arci-note" }, said) : null],
