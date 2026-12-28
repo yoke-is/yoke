@@ -1391,6 +1391,10 @@ mod tests {
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
         assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
+        assert!(t.contains("Keep that post to two or three sentences: the point, and any ask."));
+        // An ask can be answered from the post itself, as an Away person gets it.
+        assert!(t.contains("options, their images and your recommendation there too."));
+        assert!(t.contains("second post that answers the first, by the id below"));
         // A post for people never goes to an agent, so the note's line covers both.
         assert!(t.contains("when it sends none of one, or one misses an agent, sent/FILE.why does"));
         assert!(t.contains("from Pat"));
