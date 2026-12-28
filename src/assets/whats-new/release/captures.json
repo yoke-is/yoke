@@ -1,38 +1,72 @@
 {
-  "version": "0.1.37",
-  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
+  "version": "0.1.48",
+  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
   "images": [
     {
-      "id": "several-shared-projects",
-      "file": "several-shared-projects.png",
-      "alt": "The project list with two projects shared by other people, the second just joined",
+      "id": "sketch-send",
+      "file": "sketch-send.png",
+      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
       "steps": [
         {
-          "text": "Each project you joined is in your list, with who shared it.",
-          "x": 9.6,
-          "y": 56.7
+          "text": "Send the sketch and its note to the chat.",
+          "x": 79.8,
+          "y": 77.3
         },
         {
-          "text": "Leave one here. The others stay.",
-          "x": 40.1,
-          "y": 43
+          "text": "Or pick one or more people to send it to as a DM.",
+          "x": 21.1,
+          "y": 85.4
         }
       ]
     },
     {
-      "id": "yoke-team-mention",
-      "file": "yoke-team-mention.png",
-      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
+      "id": "agent-queue",
+      "file": "agent-queue.png",
+      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
       "steps": [
         {
-          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
-          "x": 26.3,
-          "y": 78.1
+          "text": "Approved once, this agent starts by itself when it’s its turn.",
+          "x": 46.1,
+          "y": 41.6
         },
         {
-          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Changed your mind? Deny it before it starts.",
+          "x": 92.3,
+          "y": 36.4
+        }
+      ]
+    },
+    {
+      "id": "reply-model",
+      "file": "reply-model.png",
+      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
+      "steps": [
+        {
+          "text": "The Concierge’s reply, in the message’s thread.",
+          "x": 58.6,
+          "y": 41.9
+        },
+        {
+          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
+          "x": 61.7,
+          "y": 38.4
+        }
+      ]
+    },
+    {
+      "id": "selection-help",
+      "file": "selection-help.png",
+      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
+      "steps": [
+        {
+          "text": "Drag over any part of Yoke to select it.",
+          "x": 50,
+          "y": 48.6
+        },
+        {
+          "text": "Press Help to ask about it.",
+          "x": 63.2,
+          "y": 77.6
         }
       ]
     }
