@@ -2461,6 +2461,36 @@ fn an_agent_with_the_words_in_its_ticket_isn_t_said_to_have_left_it() {
 }
 
 #[test]
+fn an_agent_with_the_words_that_stopped_after_a_note_needs_a_person() {
+    for (turn, quiet) in [(Turn::Unknown, TAKEN_QUIET), (Turn::Over, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut w = World::new(d.path(), None);
+        w.target = with_words("eng1");
+        w.hand_over();
+        w.note = Some((w.now, "Reading it.".into()));
+        w.turns.insert(1, Turn::Running);
+        w.later(MINUTE);
+        w.later(TAKEN_QUIET);
+        assert!(!w.record().needs_attention(), "it is still at it");
+        w.note = Some((w.now, "Found it.".into()));
+        w.turns.insert(1, turn);
+        if quiet > 0 {
+            w.later(quiet - 1);
+            assert!(!w.record().needs_attention());
+        }
+        w.later(1);
+        assert!(w.record().needs_attention(), "{turn:?}");
+        let line = "Yoke can't tell whether eng1 is still on this. Ask again or cancel it.";
+        assert_eq!(w.says().unwrap(), line);
+        // A newer note shows it is on it after all.
+        w.turns.insert(1, Turn::Unknown);
+        w.note = Some((w.now, "Nearly done.".into()));
+        w.later(1);
+        assert!(!w.record().needs_attention());
+    }
+}
+
+#[test]
 fn findings_a_lead_s_turn_ended_without_answering_say_so() {
     let (_d, mut w) = waiting_on("researcher-1");
     w.takes();

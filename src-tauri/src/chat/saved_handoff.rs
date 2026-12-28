@@ -881,11 +881,11 @@ impl<'a> Reach<'a> {
         })
     }
 
-    /// The last note the current attempt's agent wrote on its way to an answer, and when. One from
-    /// an attempt before says nothing about this one.
-    fn progress(&self) -> Option<(u64, String)> {
+    /// The last note the agent of `record`'s current attempt wrote on its way to an answer, and
+    /// when. One from an attempt before says nothing about this one.
+    fn progress(&self, record: &Record) -> Option<(u64, String)> {
         let front = reply_file(self.id);
-        let a = self.last.as_ref()?.handoff.as_ref()?;
+        let a = record.handoff.as_ref()?;
         let from_now = |at: u64, file: &str| match &a.slot {
             Some(slot) => file.starts_with(slot.as_str()),
             None => a.n == 1 || a.at.is_none_or(|since| at >= since),
@@ -1171,9 +1171,10 @@ impl Hands for Reach<'_> {
         let last_turn = self.last.as_ref().is_some_and(|r| r.last_turn);
         let left = (self.roster())
             .is_some_and(|r| !r.agents.is_empty() && !r.agents.iter().any(|a| a.name == agent));
+        let noted = (self.last.as_ref()).is_some_and(|r| self.progress(r).is_some());
         // One that said how it was getting on may go on in a later turn, while it is here.
         if self.now.saturating_sub(since) < SETTLE_MS
-            || (!left && !last_turn && !self.asked && self.progress().is_some())
+            || (!left && !last_turn && !self.asked && noted)
         {
             return Turn::Unknown;
         }
@@ -1342,8 +1343,8 @@ impl Hands for Reach<'_> {
         }
     }
 
-    fn latest_note(&mut self, _: &Record) -> Option<(u64, String)> {
-        self.progress()
+    fn latest_note(&mut self, record: &Record) -> Option<(u64, String)> {
+        self.progress(record)
     }
 
     fn given_on(&mut self) -> io::Result<Option<Target>> {
@@ -2398,6 +2399,28 @@ mod tests {
             assert_eq!(w.typed_to().len(), 1, "{arm}");
             assert_eq!(w.status_line().unwrap(), "eng1 has this.", "{arm}");
         }
+    }
+
+    #[test]
+    fn a_noted_handoff_keeps_its_place_while_its_mac_doesn_t_answer() {
+        let mut w = World::on(LOCAL);
+        let words = Target {
+            words: true,
+            ..target("eng1")
+        };
+        w.answers_first(Line::Handoff(words), PROMISE);
+        w.later(LOOK_MS);
+        assert!(w.record().unwrap().handoff.unwrap().to.words);
+        w.writes(&format!("{}.1", w.id), "Reading the sidebar code.");
+        w.later(LOOK_MS);
+        let before = w.record().unwrap().follow.unwrap();
+        assert_eq!(before.stage, crate::instant::follow_up::Stage::Working);
+        let now = now_ms() + w.ahead;
+        w.threads
+            .out_of_reach(&w.rig.bridge, &w.project.id, &w.id, now)
+            .unwrap();
+        let after = w.record().unwrap().follow.unwrap();
+        assert_eq!((after.stage, after.since), (before.stage, before.since));
     }
 
     #[test]

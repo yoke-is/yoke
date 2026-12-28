@@ -1113,7 +1113,22 @@ impl Record {
             Outcome::Nothing if self.last_turn && turn == Turn::Over => {
                 self.end(Why::Unanswered, h)
             }
-            Outcome::Nothing => Ok(()),
+            Outcome::Nothing => {
+                // Only a note shows that it started, and so that it may have stopped.
+                let Some((posted, _)) = h.latest_note(self).filter(|_| !self.last_turn) else {
+                    return Ok(());
+                };
+                let quiet = match turn {
+                    Turn::Running => false,
+                    Turn::Unknown => h.now() >= posted.saturating_add(TAKEN_QUIET),
+                    Turn::Over => true,
+                };
+                if quiet != self.attention {
+                    self.attention = quiet;
+                    h.save(self)?;
+                }
+                Ok(())
+            }
         }
     }
 
