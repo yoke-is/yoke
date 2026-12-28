@@ -8,7 +8,7 @@ let next = 0;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
   cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null);
 const app = {
-  call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), statusWriter: vi.fn(), selectedProject: () => p,
+  call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), inboxShown: () => true, statusWriter: vi.fn(), selectedProject: () => p,
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
@@ -308,6 +308,69 @@ describe("the thread panel", () => {
     expect(rows.map((r) => [r.dataset.thread, !!r.querySelector(".threads-needs-you")])).toEqual([["f", true], ["c", false]]);
   });
 
+  it("opens a waiting thread at the message that asks, from its row and from the line in the channel", async () => {
+    const { chat, draw, openThread } = await start();
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const now = Date.now();
+    chat.threads.set("p", [
+      sent("a", now - 9000, "Which logo?"), answer("a", now - 8000, "<!-- yoke:needs-answer -->\nThe round one, or the square one?"),
+      sent("b", now - 7000, "I like round.", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "Which?" }) }), answer("b", now - 6000, "Noted."),
+    ] as never);
+    const row = threadsView(p as never).querySelector<HTMLElement>(".threads-item")!;
+    expect(row.querySelector(".threads-last")!.textContent).toBe("AD: The round one, or the square one?");
+    app.render.mockImplementation(() => {});
+    row.click();
+    expect(openThread("p")).toMatchObject({ root: "a", show: "a#0" });
+    (await import("../threadOpen")).dropThread();
+    draw();
+    document.querySelector<HTMLButtonElement>(".thread .thread-bar")!.click();
+    expect(openThread("p")).toMatchObject({ root: "a", show: "a#0" });
+  });
+
+  it("opens what the task needs from Needs you, and stops saying it once the task needs nothing", async () => {
+    const { chat } = await start();
+    const { noteBeads, replaceThread } = await import("../chat");
+    const { threadsView } = await import("./chatView");
+    const { currentInbox } = await import("./inboxView");
+    const { inboxCardOverlay } = await import("./inboxCard");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const bead = (labels: string[]) => ({ id: "yoke-k1", title: "Turn the key on", status: "open", issue_type: "task", labels, dependencies: [] }) as never;
+    noteBeads("p", [bead(["needs-you"])]);
+    const now = Date.now();
+    replaceThread("p", [
+      sent("a", now - 9000, "Is the key on?"), answer("a", now, "<!-- yoke:needs-answer -->\ntask-k1 needs you."),
+      sent("b", now - 7000, "Thanks", { author: { role: "guest", id: "m1", name: "Bo" }, context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "x" }) }), answer("b", now - 6000, "Any time."),
+    ] as never);
+    const needs = () => threadsView(p as never).querySelector<HTMLButtonElement>(".threads-needs-you");
+    expect(needs()!.closest(".threads-item")).toBeNull();
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "bead_show" ? { bead: bead(["needs-you"]), comments: [{ author: "AD", text: "Unblock:\nThe blocker: the key is off.\nProposed fix: turn it on.\nWhat you can do: press On in the console.", created_at: "2026-12-27T00:00:00Z" }] } : usual(cmd, a));
+    needs()!.click();
+    await flush();
+    call.mockImplementation(usual);
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
+    expect(inboxCardOverlay()!.textContent).toContain("press On in the console");
+    expect(currentInbox().answer.map((i) => i.key)).toEqual(["a"]);
+    const { lightOf } = await import("../statusLights");
+    expect(lightOf(p as never)?.why).toContain("question");
+
+    // The next poll still finds it needing them, the ones after don't.
+    noteBeads("p", [bead(["needs-you"])]);
+    noteBeads("p", [bead([])]);
+    expect(needs()?.tagName).toBe("SPAN");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 180_000);
+    expect(noteBeads("p", [bead([])])).toBe(true);
+    expect(threadsView(p as never).querySelectorAll(".threads-item")).toHaveLength(1);
+    expect(needs()).toBeNull();
+    expect(currentInbox().answer).toEqual([]);
+    expect(lightOf(p as never)?.why ?? "").not.toContain("question");
+    // Asked again after that: a new question, which waits.
+    replaceThread("p", [...chat.threads.get("p")!, { ...answer("b", now + 60_000, "<!-- yoke:needs-answer -->\ntask-k1 is done. Shall I ship it?"), file: "b2.md" }] as never);
+    expect(needs()?.textContent).toBe("Needs you");
+    clock.mockRestore();
+  });
+
   it("names the Concierge on a post's face before the agents are read", async () => {
     const { chat, draw } = await start();
     chat.threads.set("p", [sent("a", 1, "Which logo?"), { type: "posted", id: "f", at: 6, file: "f.md", text: "It is live.", answers: "a" }] as never);
@@ -502,16 +565,86 @@ describe("the thread panel", () => {
     expect(openThread("p")).toBeNull();
   });
 
+  it("a click on the channel's name leaves the thread for a new message there, and keeps the reply being written", async () => {
+    call.mockImplementation(async (cmd, a) => (cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null));
+    const { to } = await start();
+    await to("a");
+    write("Half a reply");
+    const general = () => document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!;
+    general().click();
+    await flush();
+    expect(document.querySelector(".thread-panel")).toBeNull();
+    expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]);
+    write("Something new");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.waitFor(() => expect(sends()).toHaveLength(1));
+    expect(sends()[0]).toMatchObject({ text: "Something new" });
+    expect(sends()[0].context).toBeUndefined();
+    await vi.waitFor(() => expect(box().value).toBe(""));
+    await to("a");
+    await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
+  });
+
+  it("a click on another channel leaves a reply being written with its thread, and takes the channel's own words along", async () => {
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: {} } : cmd === "chat_send" ? null : usual(cmd, a));
+    try {
+      const { to } = await start();
+      await vi.waitFor(() => expect(document.querySelectorAll(".channel-row")).toHaveLength(2));
+      const row = (id: string) => document.querySelector<HTMLButtonElement>(`.channel-row[data-channel="${id}"]`)!;
+      const asks = () => document.querySelector(".words-for-said")?.textContent ?? "";
+      write("For everyone");
+      await to("a");
+      write("Half a reply");
+      row("c1").click();
+      await flush();
+      expect([box().value, box().placeholder.split(" — ")[0], asks()]).toEqual(["For everyone", "Message AD in #launch", ""]);
+      row("general").click();
+      await to("a");
+      await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
+      expect(asks()).toBe("");
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("asks nothing about a thread's next reply when another channel is clicked while the last one is still sending", async () => {
+    const usual = call.getMockImplementation()!;
+    let sentOff = () => {};
+    call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: {} } : cmd === "chat_send" ? new Promise<null>((done) => (sentOff = () => done(null))) : usual(cmd, a));
+    try {
+      const { to } = await start();
+      await vi.waitFor(() => expect(document.querySelectorAll(".channel-row")).toHaveLength(2));
+      const row = (id: string) => document.querySelector<HTMLButtonElement>(`.channel-row[data-channel="${id}"]`)!;
+      await to("a");
+      write("First reply");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(box().value).toBe(""));
+      write("Second reply");
+      row("c1").click();
+      await flush();
+      expect(document.querySelector(".words-for")).toBeNull();
+      sentOff();
+      await vi.waitFor(() => expect([box().value, box().placeholder.split(" — ")[0]]).toEqual(["", "Message AD in #launch"]));
+      row("general").click();
+      await to("a");
+      await vi.waitFor(() => expect(box().value).toBe("Second reply"));
+      expect(document.querySelector(".words-for")).toBeNull();
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("answers one message picked in the open thread, and says to whom", async () => {
     const { chat, draw, to } = await start();
     const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." });
     chat.threads.set("p", [...events, sent("c", 6, "And you?", { cook: "vale", label: "vale", context }), answer("c", 7, "From another agent.")] as never);
     await to("a");
-    expect(box().placeholder).toContain("Reply to vale…");
+    expect(box().placeholder).toContain("Reply to vale in this thread…");
     document.querySelector<HTMLButtonElement>(".thread-panel [data-msg='a#0'] .message-reply")!.click();
     draw();
     await flush();
-    expect(box().placeholder).toContain("Reply to AD…");
+    expect(box().placeholder).toContain("Reply to AD in this thread…");
     write("Bigger");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
@@ -540,7 +673,7 @@ describe("the thread panel", () => {
       chat.threads.set("p", [...events, sent("c", 6, "And you?", { cook: "vale", label: "vale", context }), answer("c", 7, "From another agent."), ...more] as never);
       await to("a");
       // The box, then the line under it and the agent the message is sent to, for "Bigger" and for words that name fern.
-      const out: unknown[] = [/^Reply to (\w+)…/.exec(box().placeholder)?.[1]];
+      const out: unknown[] = [/^Reply to (\w+) in this thread…/.exec(box().placeholder)?.[1]];
       for (const words of ["Bigger", "@fern bigger"]) {
         const before = sends().length;
         write(words);
@@ -574,7 +707,7 @@ describe("the thread panel", () => {
       chat.threads.set("p", [sent("c", 6, "And you?", { cook: "vale", label: "vale" }), answer("c", 7, "From another agent.")] as never);
       await to("c");
       write("Again?");
-      expect(box().placeholder).toMatch(/^Reply…/);
+      expect(box().placeholder).toMatch(/^Reply in this thread…/);
       expect(document.querySelector<HTMLElement>(".composer-to")!.textContent).toBe("");
     } finally {
       s.role = "host";
@@ -594,9 +727,9 @@ describe("the thread panel", () => {
     await pick("a#0");
     await pick("b");
     expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Nice");
-    expect(box().placeholder).toMatch(/^Reply…/);
+    expect(box().placeholder).toMatch(/^Reply in this thread…/);
     document.querySelector<HTMLButtonElement>(".composer-wrap [aria-label='Cancel reply']")!.click();
-    expect(box().placeholder).toMatch(/^Reply to AD…/);
+    expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
   });
 
   it.each([[true, true], [false, true], [true, false], [false, false]])("finishes a thread's message where it was written, after another project was open (sent: %s, its box had settled: %s)", async (ok, settle) => {

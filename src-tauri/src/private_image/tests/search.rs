@@ -273,6 +273,7 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("imessage_inbound.rs", "imessage-inbound-state.json imessage-inbound.json", NoWords("ids of messages")),
     ("instant/files.rs", "$root/taken/$1/$2.md $root/waiting/$1/$2.md {id}.{n}.md", NoWords("nothing yet: no part of the app writes these. List them here and in shared.rs when one does")),
     ("instant/record.rs", "{ulid}.json", NoWords("nothing yet, the same")),
+    ("instant/said.rs", "../../front-line/v1.md", NoWords("in the app itself")),
     ("instant/scope.rs", "{project}.json", NoWords("nothing yet, the same")),
     ("instruction_updates.rs", ".json AGENTS.md CLAUDE.md instruction-updates.json", NoWords("Yoke's own words")),
     ("instructions.rs", "agent-instructions.md {role}.md", NoWords("an agent's instructions, kept with its swarm")),
@@ -486,6 +487,7 @@ fn every_data_file_the_app_names_is_listed_with_whether_it_has_a_projects_words(
 #[test]
 fn a_new_file_per_project_is_named_until_it_is_listed() {
     let mut sources = app_sources();
+    let [before, _] = unlisted(&sources);
     let more = "fn save() { write_json(&dir.join(\"task-notes\").join(format!(\"{project}.json\")), &notes) }";
     sources.insert("task_notes.rs".into(), more.into());
     let ideas = sources.get_mut("ideas.rs").unwrap();
@@ -495,15 +497,14 @@ fn a_new_file_per_project_is_named_until_it_is_listed() {
     // A test's, or a comment's, is no file of the app's.
     let test = "// \"a.json\"\n#[cfg(test)]\nmod tests {\n    const F: &str = \"b.json\";\n}\n";
     sources.insert("task_tests.rs".into(), test.into());
+    let [mut now, _] = unlisted(&sources);
+    now.retain(|n| !before.contains(n));
     assert_eq!(
-        unlisted(&sources),
+        now,
         [
-            vec![
-                "ideas.rs idea-drafts.json".to_string(),
-                "task_notes.rs {project}.json".into(),
-                "task_words.rs -".into(),
-            ],
-            vec![]
+            "ideas.rs idea-drafts.json",
+            "task_notes.rs {project}.json",
+            "task_words.rs -",
         ]
     );
 }

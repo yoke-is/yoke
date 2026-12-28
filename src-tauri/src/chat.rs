@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 mod ask_again;
 pub(crate) use activity::OBSERVED_NOTE;
-pub(crate) use front_desk::HANDOFF;
+pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -36,7 +36,7 @@ pub use deliver::Fate;
 mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
-pub(crate) use pickup::phone_text;
+pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod reaction;
 mod secret_link;
@@ -156,8 +156,7 @@ pub(crate) fn host_only(e: &Event, ids: &std::collections::HashSet<&str>) -> boo
 /// with "#" and the reply's place for an answer to it, as the window names a row, or with "thread-"
 /// before it for the thread under it (`threadLinkId` in src/threadLogic.ts).
 pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
-    let key = key.strip_prefix("thread-").unwrap_or(key);
-    let id = key.split('#').next().unwrap_or_default();
+    let id = shared_id(key);
     let ids = private_ids(events);
     ids.contains(id)
         || events.iter().any(|e| {
@@ -270,8 +269,33 @@ fn invisible(c: char) -> bool {
             | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E00FF}' | '\u{E01F0}'..='\u{E0FFF}')
 }
 
+/// The message that a shared item's key names: an answer goes by its row, `id#0`, and a thread by
+/// its first message, `thread-id`.
+pub(crate) fn shared_id(key: &str) -> &str {
+    let key = key.strip_prefix("thread-").unwrap_or(key);
+    key.split('#').next().unwrap_or_default()
+}
+
+/// A message quoted in a reply, as `encodeReply` in src/replyLogic.ts writes it.
+#[derive(serde::Deserialize)]
+pub(crate) struct Quote {
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    /// Which of its pictures the reply is about.
+    pub image: Option<u32>,
+}
+
+pub(crate) fn quote_of(context: &str) -> Option<Quote> {
+    let (first, rest) = context.trim().split_once('\n')?;
+    if !first.starts_with("[Quoted Yoke message") {
+        return None;
+    }
+    serde_json::from_str(rest.lines().next()?).ok()
+}
+
 /// A character that starts a new line in some reader, though not every one is a control.
-fn line_break(c: char) -> bool {
+pub(crate) fn line_break(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'

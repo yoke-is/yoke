@@ -150,6 +150,7 @@ const NO_WORDS: Record<string, string> = {
   "yoke.side-panel.": "a width",
   "yoke.sub": "a browser's account id",
   "yoke.support-dm.read": "message ids",
+  "yoke.task-asks.": "times, by task id",
   "yoke.task-panel-width.": "a width",
   "yoke.theme": "a setting",
   "yoke.threads-list": "a choice of view",
