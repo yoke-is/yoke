@@ -2070,6 +2070,8 @@ export class Room extends DurableObject<RoomEnv> {
       console.error("listing a project failed:", e);
       return true;
     }
+    // Deleted meanwhile: there is nobody left to take out.
+    if (!this.exists()) return true;
     // Out even when Clerk can't say what other addresses they have: nothing would try again.
     const issuer = this.sql.exec<{ issuer: string }>("SELECT issuer FROM people WHERE id = ?", member).toArray()[0]?.issuer;
     const theirs = await this.addressesOf(member, issuer || undefined).catch((e) => {
@@ -2501,7 +2503,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...this.joinedNameless(member, name), ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
-    if (!await this.listFor(member)) return error("not_member", 403);
+    if (!await this.listFor(member)) return this.exists() ? error("not_member", 403) : error("no_room", 404);
     if (arrived) await this.endInvitesOnceIn(member, person.addresses);
     // Deleted while the join was finishing.
     return this.exists() ? json({ member, name, email, role, admitted }, 201) : error("no_room", 404);

@@ -99,6 +99,29 @@ it.each([["an email invite", "ownerDeleted"], ["a domain", "ownerDeleted"], ["a 
     expect(await tables(p)).toEqual([]);
   });
 
+it.each(["the note in their own list", "taking them out"])("answers no_room when a joiner deleted their account and the project is deleted during %s", async (wait) => {
+  const p = await project();
+  const ada = await person("ada");
+  const join = await ways["a secret link"](p, ada);
+  await runInDurableObject(p.stub, (it) => {
+    const room = it as unknown as Room & { env: { DIRECTORY: DurableObjectNamespace }; forget(...a: unknown[]): Promise<void> };
+    const { env } = room;
+    const { DIRECTORY } = env;
+    // What a directory answers once its person's account is deleted.
+    const noteProject = async () => {
+      room.env = env;
+      if (wait === "the note in their own list") await room.erase();
+      return false;
+    };
+    const get = (id: DurableObjectId) => new Proxy(DIRECTORY.get(id), { get: (real, k) => (k === "noteProject" ? noteProject : (...a: unknown[]) => (real as unknown as Record<string | symbol, (...a: unknown[]) => unknown>)[k](...a)) });
+    room.env = { ...env, DIRECTORY: { idFromName: (name: string) => DIRECTORY.idFromName(name), get } as unknown as DurableObjectNamespace };
+    const forget = room.forget.bind(room);
+    room.forget = async (...a) => { await forget(...a); await room.erase(); };
+  });
+  expect(await join()).toEqual(NO_ROOM);
+  expect(await tables(p)).toEqual([]);
+});
+
 /** Clerk is asked about everyone again, as once its last answer is old. */
 const forget = (p: Project) => runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
 
