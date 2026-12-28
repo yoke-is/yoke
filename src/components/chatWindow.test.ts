@@ -1555,6 +1555,33 @@ describe("what waits on the reader, far from what's drawn", () => {
     }
   });
 
+  it("drops the mark and the count of such a question once the task it is about needs nothing", async () => {
+    const { forgetTaskAsks, noteNeeds } = await import("../taskAsks");
+    const remote = { ...p, id: "settles", remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
+    app.state.projects = [remote];
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { away: "c-launch" } } : null)) as never);
+    try {
+      const from = Date.now() - 36_000_000;
+      const needs = (minute: number, ...ids: string[]) => noteNeeds("settles", new Set(ids), ["yoke-k1"], from + minute * 60_000);
+      threads.set("settles", inOrder([...posts(300), question("key", 95, "yoke-k1 needs you: is the key on?"), question("away", 100, "yoke-k1 needs you: is it on yet?"), question("ship", 1_005, "Ship it?")]).map((e) => ({ ...e, at: from + e.at }) as ChatEvent));
+      const waits = () => {
+        const view = chatView(remote as never);
+        return [labels(view), view.querySelector('[data-channel="c-launch"] .channel-waiting')?.textContent];
+      };
+      needs(1, "yoke-k1");
+      chatView(remote as never);
+      await channelsRead();
+      expect(waits()).toEqual([["Needs you: yoke-k1 needs you: is the key on?", "Needs you: Ship it?"], "1"]);
+      needs(2);
+      needs(5);
+      expect(waits()).toEqual([["Needs you: Ship it?"], undefined]);
+    } finally {
+      app.state.projects = [p];
+      app.call.mockImplementation(reads);
+      forgetTaskAsks();
+    }
+  });
+
   it("counts that question's channel as waiting on them, not as a mention too", async () => {
     const remote = { ...p, id: "far", remote_agent: true, kitchen: { host: "mini", name: "yoke" } };
     app.state.projects = [remote];
