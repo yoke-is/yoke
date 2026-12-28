@@ -89,6 +89,8 @@ pub struct Server {
     log: Log,
     done: Done,
     stopped: bool,
+    /// How many Stops this node took: a start that sees another since it was asked for is off.
+    pub(super) stops: u64,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
     /// Whether the last scan left a file for later because it was still being written.
@@ -203,6 +205,7 @@ impl Server {
             log,
             done,
             stopped,
+            stops: 0,
             seen: HashSet::new(),
             unsettled: false,
             acked: 0,
@@ -327,7 +330,7 @@ impl Server {
             "stopped": self.stopped,
             "key": self.node_key.name(),
             "server": self.uplink,
-            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node})),
+            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node, "user": p.user})),
         })
     }
 
@@ -367,6 +370,7 @@ impl Server {
         EFFECTS
             .iter()
             .chain(OTHERS)
+            .chain(super::front::METHODS)
             .map(|m| m.to_string())
             .collect()
     }
@@ -576,6 +580,8 @@ impl Server {
                     .collect();
                 match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
+                        let followed = &self.follow.projects;
+                        self.work.unfollowed(&|p| followed.contains_key(p));
                         self.refollow = true;
                         self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
@@ -637,6 +643,7 @@ impl Server {
                 // First, so what a Stop names counts as stopped even when nothing can be saved, and
                 // under the lock that takes it, so no Resume comes between.
                 if method == "stop" {
+                    self.stops += 1;
                     self.starting.values_mut().for_each(|s| *s = true);
                     let live: Vec<String> =
                         self.agents.live().iter().map(|a| a.id.clone()).collect();
@@ -838,7 +845,7 @@ pub fn read_status(kitchen: &dyn Kitchen) -> Value {
     Value::Object(out)
 }
 
-fn mac_name() -> String {
+pub(super) fn mac_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
