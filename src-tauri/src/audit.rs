@@ -728,6 +728,8 @@ pub fn from_event(e: &Event) -> Fact {
         }
         Event::Delivery { id, at, state, .. } => {
             let how = match state {
+                Delivered::Saved => "A message was saved, to go to its agent",
+                Delivered::Sending => "A message was on its way to its agent",
                 Delivered::Queued => "A message was queued for its agent",
                 Delivered::Unconfirmed => "A message may not have reached its agent",
                 Delivered::Refused => "A message couldn't be queued for its agent",
@@ -738,6 +740,21 @@ pub fn from_event(e: &Event) -> Fact {
                 id: None,
             };
             let mut f = Fact::new(*at, "delivery", how.into(), yoke);
+            f.link = Some(format!("message:{id}"));
+            f
+        }
+        Event::Model { id, at, model, .. } => {
+            let yoke = Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut f = Fact::new(
+                *at,
+                "model",
+                format!("A reply was written by {model}"),
+                yoke,
+            );
             f.link = Some(format!("message:{id}"));
             f
         }

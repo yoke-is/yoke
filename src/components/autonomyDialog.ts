@@ -5,6 +5,7 @@ import { button, h } from "../dom";
 import { slideTo } from "../autonomyLogic";
 import type { Project, UiError } from "../logic";
 import type { Member } from "../room";
+import { spelled } from "../spelledName";
 import { LEVELS, levelName, needsResponsible, requestsLine, settingFor, type AutonomyPerson, type AutonomyView, type Level } from "../agentAutonomyLogic";
 
 const message = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
@@ -43,13 +44,13 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
     level.setAttribute("aria-valuetext", name);
     yoloNote.hidden = !needsResponsible(view, choice());
     // What is saved now, not the unsaved pick.
-    lead.textContent = requestsLine(view.level, shown, view.approves);
-    people.replaceChildren(...approves.map((a) => h("li", {}, a.name, " ", button("Remove", () => {
+    lead.textContent = requestsLine(view.level, shown, view.approves.map((a) => ({ ...a, name: spelled(a.name) })));
+    people.replaceChildren(...approves.map((a) => h("li", {}, spelled(a.name), " ", button("Remove", () => {
       approves = approves.filter((x) => x.id !== a.id);
       draw();
     }, "btn link"))));
     const open = members.filter((m) => m.admitted && !approves.some((a) => a.id === m.id));
-    pick.replaceChildren(...open.map((m) => h("option", { value: m.id }, m.name)));
+    pick.replaceChildren(...open.map((m) => h("option", { value: m.id }, spelled(m.name))));
     adding.hidden = !open.length;
     none.hidden = !!open.length || !!approves.length;
     undo.disabled = !view.version;

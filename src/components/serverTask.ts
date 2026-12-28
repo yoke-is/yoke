@@ -1,6 +1,7 @@
 // Changing a task in a project on the server, with controls that work by touch: the Board's own pickers
 // read the host's Mac, and a phone can't drag a card.
 import { COLUMNS, type Column } from "../boardLogic";
+import { spelled } from "../spelledName";
 import { h } from "../dom";
 
 /** What is typed in the New task box and whether it is being added, kept while the Board redraws around it. */
@@ -45,4 +46,4 @@ export const statusPicker = (now: Column, pick: (to: Column) => void) =>
   picker("server-task-status", "Status", COLUMNS.map((c) => [c.key, c.title]), now, (to) => pick(to as Column));
 
 export const holderPicker = (now: string, people: readonly string[], pick: (to: string) => void) =>
-  picker("server-task-holder", "Responsible", [["", "Nobody yet"], ...[...new Set([now, ...people])].filter(Boolean).map((p): [string, string] => [p, p])], now, pick);
+  picker("server-task-holder", "Responsible", [["", "Nobody yet"], ...[...new Set([now, ...people])].filter(Boolean).map((p): [string, string] => [p, spelled(p)])], now, pick);
