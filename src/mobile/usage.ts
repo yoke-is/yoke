@@ -9,7 +9,8 @@ export interface UsageRecord { lines: string[]; more: boolean }
 
 export interface UsageDeps {
   view(): Promise<UsageView>;
-  noted(readable: boolean): Promise<unknown>;
+  /** The note was in sight this much longer; whether that is long enough by now. */
+  noted(seconds: number): Promise<boolean>;
   set(on: boolean): Promise<unknown>;
   opened(signedIn: boolean | null): Promise<unknown>;
   count(feature: Tab | "voice_used"): Promise<unknown>;
@@ -19,10 +20,10 @@ export interface UsageDeps {
   render(): void;
 }
 
-/** The note has to have been in sight this long before the core sends anything unanswered. */
-const READING_MS = 10 * 60_000;
-/** How often to look whether it is. */
+/** How often to look whether the note is in sight. */
 const LOOK_MS = 1000;
+/** How long it is before the core is told again. iOS may end the app at any time: this much is lost. */
+const TELL_SECONDS = 10;
 
 const SENT = "Yoke sends how often you use its tabs, chat, voice, pairing, signing in and out, and Stop. It also sends whether this phone is paired and signed in, when Yoke is installed and opened, your Yoke and iOS versions and your phone's chip. It goes with a random id for this install.";
 const NEVER = "It never sends what you write or say, names, files, tasks, project names, links or your account.";
@@ -33,7 +34,8 @@ export function createUsage(deps: UsageDeps) {
   /** The core knows the note is up; until then it counts nothing, so nothing is reported. */
   let seen = false;
   let telling = false;
-  let readFor = 0;
+  /** Seconds the note was in sight that the core hasn't been told. */
+  let untold = 0;
   let looking: ReturnType<typeof setInterval> | undefined;
   let shown: Tab | null = null;
   let counted: Tab | null = null;
@@ -147,13 +149,15 @@ export function createUsage(deps: UsageDeps) {
   function look() {
     if (!view?.ask) return clearInterval(looking);
     if (!inSight()) return;
-    readFor += LOOK_MS;
-    const readable = readFor >= READING_MS;
-    if (telling || (seen && !readable)) return;
+    untold += LOOK_MS / 1000;
+    if (telling || (seen && untold < TELL_SECONDS)) return;
     telling = true;
+    const seconds = untold;
     // One that fails is told again at the next look.
-    void deps.noted(readable).then(() => {
-      if (readable) clearInterval(looking);
+    void deps.noted(seconds).then((enough) => {
+      untold -= seconds;
+      if (enough) clearInterval(looking);
+      if (seen) return;
       seen = opening = true;
       tell();
     }, () => {}).finally(() => (telling = false));

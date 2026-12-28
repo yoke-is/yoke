@@ -59,7 +59,7 @@ const names = createNameAsk({
 
 const usage = createUsage({
   view: () => invoke<UsageView>("usage_view"),
-  noted: (readable) => invoke("usage_noted", { readable }),
+  noted: (seconds) => invoke<boolean>("usage_noted", { seconds }),
   set: (on) => invoke("usage_set", { on }),
   opened: (signedIn) => invoke("usage_opened", { signedIn }),
   count: (feature) => invoke("usage_count", { feature }),

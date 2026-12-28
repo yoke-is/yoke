@@ -498,8 +498,8 @@ fn usage_view(usage: tauri::State<'_, Usage>) -> usage::View {
 }
 
 #[tauri::command(async)]
-fn usage_noted(readable: bool, usage: tauri::State<'_, Usage>) {
-    usage.noted(readable, &Now::read());
+fn usage_noted(seconds: u32, usage: tauri::State<'_, Usage>) -> bool {
+    usage.noted(seconds, &Now::read())
 }
 
 #[tauri::command(async)]

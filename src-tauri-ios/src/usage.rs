@@ -34,6 +34,8 @@ const KEEP: i64 = 7 * 86_400;
 const AHEAD: i64 = 86_400;
 /// After yoke.is didn't take a batch, opening the app again tries no sooner than this.
 const RETRY: i64 = 3600;
+/// With no answer, nothing is sent until the note was in sight for this many seconds in all.
+const READING: u32 = 600;
 /// yoke.is takes at most 300 events and 64 KiB at once, and at most 100,000 of one count.
 const BATCH: usize = 200;
 const MOST: u32 = 100_000;
@@ -170,13 +172,13 @@ struct Saved {
     days: BTreeMap<String, Day>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<Waiting>,
+    /// How many seconds the note was in sight, over every run on this phone.
+    #[serde(default)]
+    note_seconds: u32,
     /// The rest is true of this run only. The note was on screen: never kept, so an "off" that
     /// couldn't be saved is asked again after a restart rather than turning into sending.
     #[serde(skip)]
     noted: bool,
-    /// The note was in sight long enough to read.
-    #[serde(skip)]
-    readable: bool,
     #[serde(skip)]
     launched: bool,
     /// `phone` was found to be this one.
@@ -224,17 +226,19 @@ impl Saved {
                 .filter_map(part)
                 .filter(|w: &Waiting| is_id(&w.uuid) && is_version(&w.version))
                 .collect(),
+            note_seconds: part(&file["note_seconds"]).unwrap_or_default(),
             ..Saved::default()
         }
     }
 
-    /// Nothing that was counted, and no id.
+    /// Nothing that was counted, no id, and a note nobody has read yet.
     fn forget(&mut self) {
         if self.id.take().is_some() {
             self.reset = true;
         }
         self.days.clear();
         self.waiting.clear();
+        self.note_seconds = 0;
     }
 
     fn add(&mut self, at: i64, version: &str, what: What) {
@@ -438,14 +442,18 @@ impl Usage {
         true
     }
 
-    /// The note is on screen; `readable` once it was there long enough to read.
-    pub fn noted(&self, readable: bool, now: &Now) {
+    /// The note was in sight for `seconds` more. True once that is long enough to read it and the
+    /// page can stop telling.
+    pub fn noted(&self, seconds: u32, now: &Now) -> bool {
         let mut s = self.saved();
         s.noted = true;
-        s.readable |= readable;
-        if self.ready(&mut s, now) {
+        // First: it drops the time another phone's backup brought.
+        let ready = self.ready(&mut s, now);
+        s.note_seconds = s.note_seconds.saturating_add(seconds).min(READING);
+        if ready {
             let _ = self.keep(&s);
         }
+        ready && s.note_seconds >= READING
     }
 
     /// The person's choice. Off holds for this run even when it can't be saved.
@@ -466,6 +474,12 @@ impl Usage {
         if kept.is_ok() || !on {
             *s = next;
             s.unsaved = kept.is_err();
+        }
+        // The file still has the id, the counts and the time the note was read. Without the mark
+        // the next run drops them, and asks with the whole time to read ahead.
+        if s.unsaved {
+            let _ = self.mark.delete();
+            s.here = false;
         }
         kept.map_err(|_| match on {
             true => "That couldn't be saved. Try again.".into(),
@@ -516,7 +530,11 @@ impl Usage {
         let (id, version, batch) = {
             let mut s = self.saved();
             let waits = (s.failed_at).is_some_and(|at| (at..at + RETRY).contains(&now.at));
-            if waits || (s.choice.is_none() && !s.readable) || !self.ready(&mut s, now) {
+            // `ready` first: it drops the time another phone's backup brought.
+            if waits || !self.ready(&mut s, now) {
+                return None;
+            }
+            if s.choice.is_none() && s.note_seconds < READING {
                 return None;
             }
             s.roll(now);

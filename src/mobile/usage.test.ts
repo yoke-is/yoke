@@ -4,10 +4,12 @@ import { createUsage, type UsageView } from "./usage";
 
 let core: UsageView;
 let signedIn: boolean | null;
+let read: number;
 let usage: ReturnType<typeof createUsage>;
 const deps = {
   view: vi.fn(async () => ({ ...core })),
-  noted: vi.fn(async (_readable: boolean) => {}),
+  /** As the core does: it adds up what it is told, and says when that makes ten minutes. */
+  noted: vi.fn(async (seconds: number) => (read += seconds) >= 600),
   set: vi.fn(async (on: boolean) => void Object.assign(core, { on, ask: false })),
   opened: vi.fn(async (_signedIn: boolean | null) => {}),
   count: vi.fn(async (_feature: string) => {}),
@@ -34,6 +36,7 @@ beforeEach(() => {
   document.body.innerHTML = "<main></main>";
   core = { available: true, on: true, ask: true, sent: false };
   signedIn = true;
+  read = 0;
   usage = createUsage(deps);
 });
 afterEach(() => {
@@ -49,12 +52,12 @@ it("says nothing is used until the note is on screen, then what was already open
   expect(deps.opened).not.toHaveBeenCalled();
   expect(deps.count).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1000);
-  expect(deps.noted.mock.calls).toEqual([[false]]);
+  expect(deps.noted.mock.calls).toEqual([[1]]);
   expect(deps.opened.mock.calls).toEqual([[true]]);
   expect(deps.count.mock.calls).toEqual([["projects"]]);
 });
 
-it("calls the note readable only after ten minutes in sight", async () => {
+it("tells the core only of the time the note was in sight, until that is enough", async () => {
   await usage.start();
   await vi.advanceTimersByTimeAsync(300_000);
   // A dialog over it, then the app in the background, then the chat or the demo in its place.
@@ -72,12 +75,31 @@ it("calls the note readable only after ten minutes in sight", async () => {
   const box = vi.spyOn(note()!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, window.innerHeight - 10, 390, 200));
   await vi.advanceTimersByTimeAsync(600_000);
   box.mockRestore();
-  await vi.advanceTimersByTimeAsync(299_000);
-  expect(deps.noted.mock.calls).toEqual([[false]]);
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(deps.noted.mock.calls).toEqual([[false], [true]]);
+  await vi.advanceTimersByTimeAsync(300_000);
+  // Told after the first second, then every ten.
+  expect(read).toBe(591);
+  expect(new Set(deps.noted.mock.calls.slice(1).map(([s]) => s))).toEqual(new Set([10]));
   await vi.advanceTimersByTimeAsync(600_000);
-  expect(deps.noted).toHaveBeenCalledTimes(2);
+  expect(read).toBe(601);
+  expect(deps.opened).toHaveBeenCalledTimes(1);
+});
+
+it("tells again of the time the core didn't take, and none of it twice", async () => {
+  await usage.start();
+  await vi.advanceTimersByTimeAsync(1000);
+  deps.noted.mockRejectedValueOnce("busy");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(read).toBe(1);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(read).toBe(12);
+  // The core takes three seconds to answer: they count for the next time.
+  deps.noted.mockImplementationOnce(async (s) => {
+    await new Promise((r) => setTimeout(r, 3000));
+    return (read += s) >= 600;
+  });
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(deps.noted.mock.calls.map(([s]) => s)).toEqual([1, 10, 11, 10, 10]);
+  expect(read).toBe(32);
 });
 
 it("OK keeps sharing and Turn off ends it, and either takes the note away", async () => {

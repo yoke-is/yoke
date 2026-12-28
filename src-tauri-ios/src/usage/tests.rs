@@ -153,7 +153,7 @@ fn nothing_is_counted_before_the_note_and_nothing_sent_before_it_could_be_read()
     usage.opened(Some(false), None, &on_day(0));
     usage.count(Feature::Settings, &on_day(0));
     assert!(usage.saved().days.is_empty() && usage.saved().id.is_none());
-    usage.noted(false, &on_day(0));
+    assert!(!usage.noted(1, &on_day(0)));
     usage.count(Feature::Settings, &on_day(0));
     assert_eq!(counted(&usage), json!({"settings": 1}));
     assert_eq!(send(&usage, &on_day(0), Sent::Taken), None);
@@ -162,11 +162,65 @@ fn nothing_is_counted_before_the_note_and_nothing_sent_before_it_could_be_read()
     usage.count(Feature::Settings, &on_day(0));
     assert_eq!(counted(&usage), json!({"settings": 1}));
     assert_eq!(send(&usage, &on_day(0), Sent::Taken), None);
-    usage.noted(true, &on_day(0));
+    // Each run adds to the time the note was in sight, until it makes ten minutes.
+    assert!(!usage.noted(300, &on_day(0)));
+    let usage = launch(&d, false, &mark);
+    assert!(!usage.noted(298, &on_day(0)));
+    assert_eq!(send(&usage, &on_day(0), Sent::Taken), None, "at 599 s");
+    assert!(usage.noted(1, &on_day(0)));
     assert_eq!(
         names(&send(&usage, &on_day(0), Sent::Taken)),
-        ["app_installed", "app_launched", "app_launched"]
+        [
+            "app_installed",
+            "app_launched",
+            "app_launched",
+            "app_launched"
+        ]
     );
+    // It was long enough for good, but a run still counts nothing before the note is up.
+    let usage = launch(&d, false, &mark);
+    usage.opened(None, None, &on_day(0));
+    assert_eq!(send(&usage, &on_day(0), Sent::Taken), None);
+    assert!(usage.noted(1, &on_day(0)));
+    assert_eq!(
+        names(&send(&usage, &on_day(0), Sent::Taken)),
+        ["app_launched"]
+    );
+}
+
+#[test]
+fn the_time_the_note_was_read_stays_on_its_phone() {
+    let d = dir("note-backup");
+    let usage = launch(&d, true, &Arc::default());
+    assert!(usage.noted(600, &on_day(0)));
+    let restored = launch(&d, false, &Arc::default());
+    assert!(restored.view().ask);
+    assert!(!restored.noted(1, &on_day(0)));
+    restored.opened(None, None, &on_day(0));
+    assert_eq!(send(&restored, &on_day(1), Sent::Taken), None);
+    assert!(restored.noted(599, &on_day(1)));
+    assert!(send(&restored, &on_day(1), Sent::Taken).is_some());
+}
+
+#[test]
+fn an_off_that_was_never_saved_asks_again_with_the_whole_time_ahead() {
+    let d = dir("note-unsaved");
+    let mark = Arc::default();
+    let usage = launch(&d, true, &mark);
+    assert!(usage.noted(600, &on_day(0)));
+    let first = usage.saved().id.clone().unwrap();
+    std::fs::create_dir(d.join("usage.json.new")).unwrap();
+    assert!(usage.set(false, &on_day(0)).is_err());
+    std::fs::remove_dir(d.join("usage.json.new")).unwrap();
+    // Closed before it could be saved.
+    let usage = launch(&d, false, &mark);
+    assert!(usage.view().ask);
+    assert!(!usage.noted(1, &on_day(0)));
+    usage.opened(None, None, &on_day(0));
+    assert_eq!(send(&usage, &on_day(1), Sent::Taken), None);
+    assert!(usage.noted(599, &on_day(1)));
+    let body = send(&usage, &on_day(1), Sent::Taken).unwrap();
+    assert_ne!(body["id"], json!(first));
 }
 
 #[test]
@@ -263,6 +317,7 @@ fn a_locked_keychain_counts_nothing_until_it_can_say_which_phone_this_is() {
     usage.set(true, &on_day(0)).unwrap();
     usage.count(Feature::Waiting, &on_day(0));
     assert!(usage.saved().id.is_none() && usage.saved().days.is_empty());
+    assert!(!usage.noted(600, &on_day(0)), "the page goes on telling");
     keychain.1.store(true, SeqCst);
     usage.count(Feature::Waiting, &on_day(0));
     assert_eq!(counted(&usage), json!({"waiting": 1}));
@@ -309,6 +364,22 @@ fn an_off_that_cant_be_saved_holds_and_is_saved_later() {
     std::fs::remove_dir(d.join("usage.json.new")).unwrap();
     usage.opened(None, None, &on_day(0));
     assert!(!launch(&d, false, &Arc::default()).view().on);
+}
+
+#[test]
+fn on_again_after_an_off_that_couldnt_be_saved_keeps_its_new_id_after_a_restart() {
+    let d = dir("unsaved-on");
+    let mark = Arc::default();
+    let usage = launch(&d, true, &mark);
+    usage.set(true, &on_day(0)).unwrap();
+    std::fs::create_dir(d.join("usage.json.new")).unwrap();
+    assert!(usage.set(false, &on_day(0)).is_err());
+    std::fs::remove_dir(d.join("usage.json.new")).unwrap();
+    usage.set(true, &on_day(0)).unwrap();
+    let id = usage.saved().id.clone().unwrap();
+    let usage = launch(&d, false, &mark);
+    usage.opened(None, None, &on_day(0));
+    assert_eq!(usage.saved().id, Some(id));
 }
 
 #[test]
@@ -425,7 +496,7 @@ fn a_build_with_no_address_or_version_or_folder_shares_nothing() {
         Usage::open(Some(&d), true, Some(URL), "0.1.0", 0, mark()),
         Usage::open(None, true, Some(URL), "0.1.0", 26, mark()),
     ] {
-        usage.noted(true, &on_day(0));
+        usage.noted(600, &on_day(0));
         usage.count(Feature::Waiting, &on_day(0));
         assert!(usage.set(true, &on_day(0)).is_err());
         assert_eq!(
