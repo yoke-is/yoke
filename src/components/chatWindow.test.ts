@@ -4,7 +4,10 @@ import { openThread } from "../threadOpen";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+/** The project's channels are read once, as on a Mac. A read with no list in it is asked again, and
+ *  drawn again, once it is 30 seconds old, which this file can be on a loaded Mac. */
+const reads = async (cmd?: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }], placed: {} } : null) as null;
+const app = { call: vi.fn(reads), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("../signin", () => ({ signedInPerson: () => null }));
 
@@ -155,7 +158,7 @@ it("shows an agent's question in the channel on screen, which draws it", async (
   const view = chatView(own as never);
   expect(currentChannel("lines")).toBe("c1");
   expect(view.querySelector('[data-msg="line"].shown')).not.toBeNull();
-  app.call.mockImplementation(async () => null);
+  app.call.mockImplementation(reads);
 });
 
 it("takes a shown message's highlight away after two seconds, and does nothing once the page is gone", async () => {
@@ -562,7 +565,7 @@ describe("following the end", () => {
     chat.threads.set("q", [...events]);
     await redraw();
     expect(pill().hidden).toBe(false);
-    app.call.mockImplementation(async () => null);
+    app.call.mockImplementation(reads);
   });
 
   it("keeps the reader's place in each channel, and offers what came in while they were in another", async () => {
@@ -610,7 +613,7 @@ describe("following the end", () => {
     expect(pill().hidden).toBe(false);
     expect(await show("c-launch")).toBe(0);
     expect(pill().hidden).toBe(true);
-    app.call.mockImplementation(async () => null);
+    app.call.mockImplementation(reads);
   });
 
   it("brings a thread back by the message being read when it returns at another width", async () => {
@@ -759,6 +762,9 @@ describe("while the reader scrolls", () => {
     tallerWithMore(box, size);
     app.render.mockClear();
     app.render.mockImplementationOnce(() => { draw(); });
+    // However long the tests before it took, the redraw below asks for nothing that is drawn again.
+    const at = Date.now() + 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(at);
     await vi.waitFor(() => expect(turnIds(box)).toHaveLength(100));
     expect(turnIds(box)[0]).toBe("t150");
     await Promise.resolve();
@@ -1310,7 +1316,7 @@ describe("after a slow redraw", () => {
       expect(box.querySelector('[data-msg="new#0"] .listen-button')).not.toBe(button);
       expect(notice()).toContain("no credits left");
     } finally {
-      app.call.mockImplementation(async () => null);
+      app.call.mockImplementation(reads);
     }
   });
 
@@ -1413,6 +1419,8 @@ describe("the message box taking room from the chat", () => {
     const { box, draw } = await setup();
     const ms = STILL.ms;
     STILL.ms = 50;
+    // A wheel step counts as scrolling for READER_MS of real time, which a slow redraw on a loaded Mac can outlast.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
     try {
       draw();
       box.scrollTop = 1422;
@@ -1424,6 +1432,7 @@ describe("the message box taking room from the chat", () => {
       await Promise.resolve();
       expect(box.scrollTop).toBe(1422);
     } finally {
+      clock.mockRestore();
       STILL.ms = ms;
     }
   });

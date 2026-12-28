@@ -16,17 +16,17 @@ try {
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.composer-wrap .vc-text').first().waitFor();
-  // DROdio's message to the app agent, still open; then Sam's own to the lead.
+  // Marlow's message to the app agent, still open; then Sam's own to the lead.
   await page.evaluate(async () => {
     const { chat } = await import('/src/chat.ts');
     const { state, render } = await import('/src/app.ts');
     const id = state.selected;
     const now = Date.now();
-    const drodio = { id: '', name: 'DROdio', role: 'host' };
+    const marlow = { id: '', name: 'Marlow', role: 'host' };
     const sam = { id: 'user_sam', name: 'Sam', role: 'guest' };
     chat.threads.set(id, [
       ...(chat.threads.get(id) ?? []),
-      { type: 'sent', id: 'q-drodio', at: now - 75_000, text: 'Build the release notes', to: id, label: 'app', cook: 'app', author: drodio },
+      { type: 'sent', id: 'q-marlow', at: now - 75_000, text: 'Build the release notes', to: id, label: 'app', cook: 'app', author: marlow },
       { type: 'sent', id: 'q-sam', at: now - 30_000, text: 'Can you summarize what shipped today?', to: id, label: 'AD', author: sam },
     ]);
     render();

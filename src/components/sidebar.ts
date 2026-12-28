@@ -24,6 +24,7 @@ import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
 import { closeProjectBrowser, openProjectBrowser, refreshProjectBrowser } from "./projectBrowser";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 import { noticeLine } from "./status";
 
@@ -438,7 +439,7 @@ function whereHosted(p: Project): string {
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = joinedIn(p.id)?.host?.name;
-    return host ? `Shared by ${host}` : kitchenLabel(p);
+    return host ? `Shared by ${spelled(host)}` : kitchenLabel(p);
   }
   return !at && !p.kitchen.name ? `${hostedOn(p, at)}, finding swarm` : hostedOn(p, at);
 }
