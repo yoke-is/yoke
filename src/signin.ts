@@ -476,6 +476,16 @@ export function startSignIn() {
   signedIn("sign up or log in", () => {});
 }
 
+/** Whether to offer Log in: nobody is signed in, as far as this Mac knows, and this build can sign in. */
+export const canLogIn = () => person === null && available !== false;
+
+/** Log in for someone who has an account: the browser page opens at once, with the Sign in step over
+ *  the window to cancel from. A saved session that couldn't be checked is checked again first. */
+export function startLogIn() {
+  startSignIn();
+  if (pending) void signIn(true);
+}
+
 /** For tests: forget the session and any step on screen. */
 export function resetSignIn() {
   person = undefined;
