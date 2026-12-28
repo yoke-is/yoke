@@ -1047,6 +1047,14 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
 .composer-wrap.sketching .sketch-slot { min-height: 0; overflow-y: auto; margin-bottom: 10px; }
 .composer-wrap.sketching > .col > :not(.sketch-slot) { flex-shrink: 0; }
 main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-height: 64px; }
+/* Over an open terminal the draft's limit is the room there is. The terminal gives up its height first, down to
+   its 120px; then the draft, down to its empty size; then the quote and files above it. Both of those scroll. */
+main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer),
+main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) :is(.col, .vc, .vc-box, .vc-field) { min-height: 0; display: flex; flex-direction: column; }
+main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) :is(.col, .vc, .vc-box) > :not(.vc, .vc-box, .vc-field, .above-slot) { flex-shrink: 0; }
+main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .above-slot { min-height: 0; overflow-y: auto; }
+main.chat > .composer-wrap:not(.sketching):has(~ .term-drawer) .vc-field { flex-shrink: 99999; min-height: 52px; }
+main.chat > .composer-wrap:not(.sketching) ~ .term-drawer { flex-shrink: 99999; }
 /* The canvas's tools need more room than the message box has beside the channels list and the Agents
    panel, so an open sketch takes the chat's whole width, and the message box with it. In a wide window it
    also keeps clear of the end of the prompt rail's line, 36px from the chat's edge. */
