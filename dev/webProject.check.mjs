@@ -2,7 +2,7 @@
 // Someone with only an email address, start to finish: invited, signed in at app.yoke.is, joined, and at
 // work in a project that is on the server, in Chromium and WebKit at desktop and phone width. The web app
 // is the built one and the relay is the real Worker under `wrangler dev`, both on their production
-// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/; PART=landing runs only the signed-in landing, PART=waiting only two windows with someone waiting to be let in.
+// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/; PART=landing runs only the signed-in landing.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign as signed } from 'node:crypto';
@@ -306,7 +306,7 @@ async function creator(name, type, viewport, host, visitor) {
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await close(); }
 }
 
-/** Two windows: someone who opened a one-time invite waits, and the project's creator lets them in from another view. */
+/** Two windows: someone who opened a one-time invite waits, and the project's creator lets them in from another view. PART=waiting runs only this. */
 async function waiting(name, type, viewport, host, visitor) {
   const size = `${viewport.width}x${viewport.height}`, phone = viewport.width < 600, title = `Greenhouse ${size} ${name}`;
   const p = await project(host, 'viewer', 'nobody@example.com');
