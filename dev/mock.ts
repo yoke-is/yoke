@@ -240,6 +240,7 @@
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
+//   streamheld          each new live stream is paused by something else, so its dialog offers Set live
 //   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
@@ -1778,7 +1779,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
-  if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost");
+  if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
   if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -2416,7 +2417,7 @@ mockIPC(async (cmd, args) => {
           if (own.level !== "yolo" && !own.approves.some((x) => x.id === "user_sam")) throw { kind: "invalid", message: "The owner approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         }
         const agent = status.agents.find((x) => x.name === cook);
-        if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
+        if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Send to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS"), ...(guestIn(a.id) ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {}) };
         record(a.id, s);
         placeInChannel(a.id, s.id, a.channel);
@@ -4398,12 +4399,16 @@ if (params.has("attach")) {
   }, 1500);
 }
 
-function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }[] } {
+function hands(): { items: { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string; todo?: string }[] } {
   const saved = localStorage.getItem("yoke-mock-hands");
   if (saved) return JSON.parse(saved);
   return { items: params.has("hands") ? [
     { id: "sign-in", project: load()[0]?.id ?? "", source: "reply/sign-in", need: { title: "Finish signing in", steps: ["Open Settings → Accounts and choose Sign in.", "Complete the browser's sign-in, then return to Yoke."] }, done: false, active: true },
-    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true },
+    { id: "device", project: load()[1]?.id ?? load()[0]?.id ?? "", source: "reply/device", need: { title: "Connect your Mac", steps: ["Wake the other Mac and connect it to the same network, as PR #12 shows."] }, done: false, active: true, ...(params.get("hands") === "swept" ? { todo: "Wake the other Mac and join it to this Mac's network." } : {}) },
+    ...(params.get("hands") === "swept" ? [
+      { id: "merged", project: load()[0]?.id ?? "", source: "reply/merged", need: { title: "Approve the export change", steps: ["Say yes in the chat."] }, done: true, active: true, settled: "Its pull request merged yesterday." },
+      { id: "choice", project: load()[0]?.id ?? "", source: "reply/choice", need: { title: "Pick the export's file name", steps: ["Reply with a name."] }, done: true, active: true, settled: "The Concierge decided it: kept the project's name, as other exports do." },
+    ] : []),
   ] : [] };
 }
 

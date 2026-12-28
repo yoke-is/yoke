@@ -3,6 +3,7 @@
 // and a box to answer. All of the person's tickets open over it, to pick another.
 import { Check, LifeBuoy, Link } from "lucide";
 import { call } from "../app";
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { closeTicket, openTicket, openTicketList, sendTicket, ticketError, ticketList, type OpenTicket, type Ticket, type TicketMessage } from "../supportTicket";
@@ -114,12 +115,12 @@ function make(p: Project, o: OpenTicket): Drawn {
   };
   const send = button("Send", go, "btn primary ticket-send");
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       go();
     }
   });
-  const form = h("div", { class: "ticket-compose" }, note, box, h("div", { class: "ticket-actions" }, error, send));
+  const form = h("div", { class: "ticket-compose" }, note, box, sendKeyHint(), h("div", { class: "ticket-actions" }, error, send));
   const panel = sidePanel({ name: "ticket", label: "Support ticket", kicker: "Yoke support", icon: LifeBuoy, title: "New ticket", onClose: closeTicket }, top, list, form);
   panel.classList.add("ticket-panel");
   toBox(box);
