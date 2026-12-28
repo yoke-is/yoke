@@ -2190,7 +2190,24 @@ impl KitchenBridge {
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &body);
+                let unknown = match &sent {
+                    Ok(sent) => sent.ticket_id().is_none(),
+                    Err(e) => matches!(
+                        e,
+                        BridgeError::Unconfirmed(_)
+                            | BridgeError::Unreachable(_)
+                            | BridgeError::Timeout(_)
+                    ),
+                };
+                if person && unknown {
+                    if let Err(e) = crate::waiting::may_have_gone(self.store.dir(), id) {
+                        crate::report::record(&format!(
+                            "waiting messages: {id} may have gone, and that wasn't kept: {e}"
+                        ));
+                    }
+                }
+                let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2343,17 +2360,19 @@ impl KitchenBridge {
         if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
+        let before = crate::waiting::kept(dir, id);
         let entry = crate::waiting::Entry {
             id: id.into(),
             thread: thread.into(),
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+            at: (before.as_ref()).map_or_else(crate::chat::now_ms, |e| e.at),
             body: body.into(),
             resent: false,
             first: false,
             copy: crate::waiting::Copied::No,
+            maybe_sent: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2361,7 +2380,18 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::take(dir, id);
+            // Sent before, it may have a file there, which only what was kept can name. The write
+            // may have landed too, though it failed.
+            let _ = match before {
+                Some(e) => crate::waiting::keep(
+                    dir,
+                    crate::waiting::Entry {
+                        copy: crate::waiting::Copied::Maybe,
+                        ..e
+                    },
+                ),
+                None => crate::waiting::take(dir, id).map(drop),
+            };
             return None;
         }
         Some(Sent {
@@ -2396,6 +2426,7 @@ impl KitchenBridge {
                 resent: false,
                 first: true,
                 copy: crate::waiting::Copied::No,
+                maybe_sent: false,
             },
         );
         if let Err(e) = kept {
@@ -4084,7 +4115,7 @@ fn outbox_name(f: &str) -> bool {
 }
 
 /// (file name, trimmed text) of each whole file a poll script printed.
-fn parse_files(stdout: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_files(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in stdout.split("\x1eYOKE-FILE ").skip(1) {
         let Some((name, body)) = chunk.split_once('\n') else {
@@ -6085,6 +6116,14 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
         /// it runs, which can take over a second: too long for a test with a short deadline.
         pub(crate) fn start_scripts(&self) {
             self.bridge.list_kitchens("box").unwrap();
+        }
+
+        /// Another fake host, `box` by another name. Without this its tools are looked up through a
+        /// login shell, which can find the Kitchen installed on the Mac running the test.
+        pub(crate) fn add_host(&self, host: &str) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let tools = config.remote_tools["box"].clone();
+            config.remote_tools.insert(host.into(), tools);
         }
 
         /// Each logged kitchen call as its argv (without argv[0]).
