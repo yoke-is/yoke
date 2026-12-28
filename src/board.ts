@@ -29,7 +29,7 @@ import { accountableChoices, accountableFor, accountablePeople, chosenOption, de
 import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
-import { keepingScroll } from "./scroll";
+import { keepingScroll, redrawing } from "./scroll";
 import { cardDraft, cardDraftsStand, cardFailure, cardPostGoing, clearCardFailure, keepCardDraft, setCardFailure } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
@@ -1555,18 +1555,11 @@ class Board {
     if (this.stopped) return;
     if (this.pressed) return void (this.pressedRedraw = true);
     this.pressedRedraw = false;
-    this.drawing = true;
-    try {
-      keepingScroll(this.el, () => this.renderContent());
-    } finally {
-      this.drawing = false;
-    }
+    keepingScroll(this.el, () => this.renderContent());
     this.followChat();
     // Again once the window's own redraw, which may be around this one, has put scrolling back.
     queueMicrotask(this.followChat);
   }
-
-  private drawing = false;
 
   /** Keep the open card at its newest message while the person reads there. A card just opened goes
    *  there once it has a message, unless it needs the person: that one opens at what it asks. */
@@ -1609,9 +1602,10 @@ class Board {
     }, { passive: true });
     const meta = list.querySelector<HTMLElement>(".task-meta");
     // Focus on something out of view scrolls up to it, and a redraw can come before that scroll's
-    // event. Focus a redraw gives back scrolls nothing.
+    // event. Chromium has already scrolled by now; WebKit hasn't. Focus a redraw gives back scrolls nothing.
     meta?.addEventListener("focusin", (ev) => {
-      if (!this.drawing && (ev.target as Element).getBoundingClientRect().top < list.getBoundingClientRect().top) this.chatAtEnd = false;
+      const scrolled = list.scrollTop < last && !shouldFollow(list.scrollTop, list.clientHeight, list.scrollHeight);
+      if (!redrawing() && (scrolled || (ev.target as Element).getBoundingClientRect().top < list.getBoundingClientRect().top)) this.chatAtEnd = false;
     });
     meta?.addEventListener("click", () => {
       const tall = this.pressedDetails = meta.offsetHeight;

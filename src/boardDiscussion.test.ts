@@ -5,6 +5,7 @@ import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures"
 import * as composers from "./cardComposer";
 import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
+import { keepingScroll } from "./scroll";
 const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
 afterEach(() => {
   vi.restoreAllMocks();
@@ -209,6 +210,21 @@ it("stays with a details control focused from out of view, though the page hasn'
   expect(arrives()).toBe(800);
   press("Chat");
   expect(scroller.scrollTop).toBe(900);
+  // Chromium scrolls first, then tells of the focus. A list still at its end, as when the message box shrank, follows.
+  above = false;
+  const focusAt = (top: number) => { scroller.dispatchEvent(new Event("scroll")); toggle().blur(); scroller.scrollTop = top; toggle().focus(); return arrives(); };
+  expect(focusAt(890)).toBe(1000);
+  // The window's own redraw puts the list at its top for a moment, and gives focus back then.
+  scroller.dispatchEvent(new Event("scroll"));
+  keepingScroll(document.body, () => { scroller.scrollTop = 0; toggle().blur(); toggle().focus(); });
+  expect(arrives()).toBe(1100);
+  // New messages can be drawn and not yet followed.
+  scroller.dispatchEvent(new Event("scroll"));
+  for (let i = 0; i < 4; i++) scroller.querySelector(".task-chat")!.append(Object.assign(document.createElement("p"), { className: "discussion-line" }));
+  toggle().blur();
+  toggle().focus();
+  expect(arrives()).toBe(1200);
+  expect(focusAt(300)).toBe(300);
   el.remove();
 });
 
