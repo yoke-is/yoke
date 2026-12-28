@@ -309,6 +309,8 @@ export function runButton(p: Project, block: string): HTMLButtonElement {
 
 /** The focus key of the composer's terminal icon, which opens the drawer and gets focus back as it goes. */
 const ICON = "terminal-icon";
+/** What gets focus as the drawer goes: that icon, or in Threads with no message box, its first filter. */
+const HANDS_TO = [ICON, "threads-pick:Unread", "threads-pick:All"];
 
 /** The composer's terminal icon; `project` is whichever the composer writes to. */
 export function terminalIcon(project: () => Project | null): HTMLButtonElement {
@@ -371,7 +373,7 @@ export function terminalDrawer(p: Project): HTMLElement | null {
         // On to the shell shown next, as its button goes.
         drawer.focus = true;
         closeTab(i);
-      }, "term-tab-x"), `term-close:${i}`, ICON));
+      }, "term-tab-x"), `term-close:${i}`, ...HANDS_TO));
     }),
     focusKeyed(iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"), "term-new"),
   );
@@ -401,7 +403,7 @@ function build() {
   const hide = focusKeyed(iconButton(ChevronDown, "Hide the terminal", () => {
     drawer.open = false;
     render();
-  }, "term-hide"), "term-hide", ICON);
+  }, "term-hide"), "term-hide", ...HANDS_TO);
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
   const head = h("header", { class: "term-head", "data-resize-handle": "" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide);

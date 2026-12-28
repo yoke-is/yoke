@@ -224,6 +224,13 @@ try {
       await page.locator('.term-drawer').waitFor();
       await page.waitForTimeout(300);
     }
+    // Threads has no message box while none is open.
+    await page.getByRole('button', { name: 'Threads', exact: true }).first().click();
+    await page.locator('.threads-picks').waitFor();
+    await page.locator('.term-hide').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.term-drawer').waitFor({ state: 'detached' });
+    await reaches(page, () => focusIn(page, '.threads-picks'), 'in Threads focus goes to its filter');
   });
 } finally {
   await browser.close();
