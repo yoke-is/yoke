@@ -114,6 +114,24 @@ try {
   assert.equal(await guestPanel.locator('h3').innerText(), 'Marlow');
   await dmRow.locator('.inbox-badge').waitFor({ state: 'detached', timeout: 15_000 });
   await guest.screenshot({ path: join(output, `dm-guest-open${tag}.png`) });
+
+  // A picture an older Yoke's receipt says nothing of isn't called Delivered; sent again to an
+  // updated one, it is.
+  await guest.evaluate(async () => {
+    const { dmOpen, sendPictureDm } = await import('/src/dm.ts');
+    const { state } = await import('/src/app.ts');
+    const p = state.projects.find((x) => dmOpen(x.id));
+    const c = Object.assign(document.createElement('canvas'), { width: 240, height: 120 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 240, 120);
+    g.strokeStyle = '#c60'; g.lineWidth = 4; g.strokeRect(20, 20, 200, 80);
+    await sendPictureDm(p.id, dmOpen(p.id), 'OLDER sketch', c.toDataURL('image/png'));
+  });
+  const unconfirmed = guestPanel.locator('.dm-line.mine', { hasText: 'OLDER sketch' }).locator('.dm-status');
+  await unconfirmed.getByText(/^Delivered, but the picture isn't confirmed\. If they don't see it, they need to update Yoke; then send it again\. Send again$/).waitFor({ timeout: 15_000 });
+  await guest.screenshot({ path: join(output, `dm-picture-unconfirmed${tag}.png`) });
+  await unconfirmed.locator('button', { hasText: 'Send again' }).click();
+  await unconfirmed.getByText(/^Delivered$/).waitFor({ timeout: 15_000 });
   assert.deepEqual(errors, []);
   console.log('dm check passed');
 } finally {
