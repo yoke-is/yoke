@@ -452,13 +452,13 @@ describe("who Send DM can write to", () => {
     app.state.projects = [{ id: "g", name: "Theirs" }];
     app.state.selected = "g";
     role.guest = ["g"];
-    const names = { user_me: "Me", user_kim: "Quiet Kim", user_lee: "Lee Park", user_x: "user_x" };
+    const names = { user_me: "Me", user_kim: "Quiet Kim", user_lee: "Lee Park", user_x: "user_x", user_y: "Someone with no name", user_ana: "Someone with no name" };
     app.state.joined = [{ room: "g", member: "user_me", host_id: "user_host", host: { name: "Mo" }, admitted: true, removed: false, channels: { channels: [{ id: "general", name: "General", at: 0 }], placed: {}, names } }];
-    // Lee wrote before taking a new name.
-    chat.turns = [{ author: { role: "guest", id: "user_lee", name: "Lee" } }];
+    // Lee wrote before taking a new name, and Ana while having one.
+    chat.turns = [{ author: { role: "guest", id: "user_lee", name: "Lee" } }, { author: { role: "guest", id: "user_ana", name: "Ana" } }];
     const { s, draw, pick } = await load();
     await s.writeToFounder(HEY);
-    expect(offered(draw()).find(([l]) => l === "People in your projects")?.[1]).toEqual(["Lee Park · Theirs", "Mo · Theirs", "Quiet Kim · Theirs"]);
+    expect(offered(draw()).find(([l]) => l === "People in your projects")?.[1]).toEqual(["Ana · Theirs", "Lee Park · Theirs", "Mo · Theirs", "Quiet Kim · Theirs"]);
     await pick("Quiet Kim · Theirs");
     expect(draw().querySelector("h3")!.textContent).toBe("Quiet Kim");
   });
