@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
+import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
@@ -12,10 +13,12 @@ import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
-import { autoRetire } from "./agents";
+import { agents, autoRetire } from "./agents";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
+import { agentLimits, agentLimitsList } from "./agentLimits";
+import { state } from "./app";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
 import { reloadAgentSessions } from "./components/shippingStats";
@@ -36,6 +39,7 @@ import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
+import { conciergeModelSection } from "./components/conciergeModel";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -314,11 +318,12 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
+  const conciergeModel = conciergeModelSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
-  });
+  }, (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec)));
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   const yourMacs = yourMacsSection(call);
@@ -774,9 +779,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       status ? h("p", { class: "notice" }, status) : null,
       keepImprovingSection(),
       autonomySection,
+      conciergeModel,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       readAloud.element,
+      sendKeySection(),
       h(
         "section",
         {},
