@@ -7,6 +7,7 @@ import { dmLists, dmName, openDm, sendPictureDm, UNNAMED } from "./dm";
 import { mayWrite } from "./dmLogic";
 import type { Project } from "./logic";
 import { projectPeople } from "./people";
+import { NO_NAME } from "./peopleMentionLogic";
 import { isGuestIn, joinedIn } from "./role";
 import { fitRoomImage } from "./roomImage";
 import { spelled } from "./spelledName";
@@ -39,7 +40,7 @@ export function dmPeople(p: Project): DmPerson[] {
   if (room && (!room.admitted || room.removed || room.not_let_in || room.other_account)) return [];
   const found = new Map<string, DmPerson>();
   const add = (id: string | null | undefined, name: string, photo?: string | null) => {
-    if (id && id !== room?.member && name.trim() && name !== UNNAMED && !found.has(id)) found.set(id, { id, name: spelled(name.trim()), photo });
+    if (id && id !== room?.member && ![UNNAMED, NO_NAME, ""].includes(name.trim()) && !found.has(id)) found.set(id, { id, name: spelled(name.trim()), photo });
   };
   if (room) add(room.host_id, dmName(p.id, room.host_id ?? ""), room.host?.photo);
   for (const x of projectPeople(p)) if (!x.self) add(x.id, x.name, x.photo);

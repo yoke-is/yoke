@@ -25,9 +25,9 @@ beforeEach(() => {
   Object.assign(app, { guest: false, joined: {}, people: [], list: undefined, channels: [] });
 });
 
-it("the host can pick everyone let in, not themselves, nor someone removed they once wrote to", () => {
+it("the host can pick everyone let in, not themselves, nor someone removed they once wrote to, nor someone with no name", () => {
   app.list = talk("gone");
-  app.people = [{ name: "Marlow", self: true }, ada, bo];
+  app.people = [{ name: "Marlow", self: true }, ada, bo, { id: "m3", name: "Someone with no name" }];
   expect(dmPeople(p).map((x) => x.name)).toEqual(["Ada", "Bo"]);
 });
 
