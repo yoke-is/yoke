@@ -385,7 +385,7 @@ describe("toolbar", () => {
       expect(bar.querySelector("h1")).toBeNull();
       expect(bar.querySelector(".view-toggle")).toBeNull();
       expect(bar.querySelector('[aria-label="Here or Away"], .availability')).not.toBeNull();
-      expect(bar.querySelector(".stop-act, [aria-label=\"Stop\"]")).toBeNull();
+      expect([bar.querySelector(".stop-act"), named(bar, "Stop")]).toEqual([null, undefined]);
       crumb.querySelector<HTMLButtonElement>("button")!.click();
       if (mode === "view") {
         expect(app.setView).toHaveBeenCalledWith("chat");
@@ -504,14 +504,14 @@ describe("toolbar", () => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
     const bar = (await import("./toolbar")).toolbar();
-    expect(bar.querySelector(".stop-act, [aria-label=\"Stop\"]")).toBeNull();
+    expect([bar.querySelector(".stop-act"), named(bar, "Stop")]).toEqual([null, undefined]);
     expect(bar.lastElementChild?.className).toBe("bar-side bar-end");
     stop.state = null;
   });
 
   it("leaves adding agents to the Agents heading, not the bar", async () => {
     const bar = (await import("./toolbar")).toolbar();
-    expect(byLabel(bar, "Add agents")).toBeFalsy();
+    expect([named(bar, "Add agents"), named(bar, "Add agents to Yoke")]).toEqual([undefined, undefined]);
     const add = (await addAgentsButton())!;
     expect([add.getAttribute("aria-label"), await drawn(add, "BotPlus"), add.getAttribute("aria-keyshortcuts")]).toEqual(["Add agents to Yoke", true, "Meta+Shift+A"]);
   });
@@ -1696,7 +1696,7 @@ describe("toolbar", () => {
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
     for (const label of ["Ship", "Use", "Invite people", "Here", "Away"]) {
-      expect(!!byLabel(bar, label), label).toBe(owner);
+      expect(!!named(bar, label), label).toBe(owner);
     }
     expect(!!(await addAgentsButton()), "Add agents").toBe(owner);
     expect(!!named(sidebar(), "People"), "People").toBe(owner);
