@@ -460,7 +460,6 @@ const HOST_ONLY: &[&str] = &[
     "set_plow_home",
     "set_tool_path",
     "setup_install",
-    "setup_open",
     "setup_status",
     "start_plow_chat",
     "sync_project_tasks",
@@ -3462,25 +3461,6 @@ async fn undo_project_action(
 #[tauri::command]
 async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
     blocking(&b, move |b| Ok(team::dismiss(b, &action)?)).await
-}
-
-/// Start the sous in `folder` and add it as a project.
-#[tauri::command]
-async fn setup_open(
-    b: State<'_, Bridge>,
-    folder: String,
-    storage: Option<storage::Setup>,
-) -> R<Project> {
-    blocking(&b, move |b| {
-        Ok(setup::open_with_storage(
-            b,
-            store::LOCAL,
-            &folder,
-            "",
-            storage.unwrap_or_default(),
-        )?)
-    })
-    .await
 }
 
 #[tauri::command]
@@ -11293,7 +11273,6 @@ pub fn run() {
             choose_host,
             setup_status,
             setup_install,
-            setup_open,
             guest_join,
             guest_view,
             guest_leave,

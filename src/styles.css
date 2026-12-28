@@ -1248,7 +1248,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
-.add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
+.add-form :is(.add-existing-toggle, .first-project-folder) { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
 .add-form .actions { gap: 10px; }
@@ -1280,11 +1280,26 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .bubble { opacity: 0.6; }
 .msg.pending .note { margin-top: 4px; }
 
-/* Host setup checklist */
+/* Host setup: one sentence and one button; the tools' own list is under Details */
+.form-view .setup h2 { font-size: 22px; }
+.setup-say { margin: 0; font-size: 17px; line-height: 1.45; }
+.setup-progress { display: flex; align-items: center; gap: 10px; }
+.setup-progress progress { flex: 1; accent-color: var(--amber); }
+.setup > p { margin: 0; }
+.setup > .actions { flex-wrap: wrap; }
+.setup > .actions button { white-space: nowrap; }
+.setup :is(.actions, .first-project) .btn { padding: 9px 18px; font-size: 15px; }
+.setup details { margin-top: 8px; }
+.setup summary { color: var(--muted); cursor: pointer; }
+.setup details[open] > summary { margin-bottom: 8px; }
 .setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
 .setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
 .setup-steps li.done .note { opacity: 0.7; }
 .setup-mark { text-align: center; }
+.first-project { display: grid; gap: 10px; justify-items: start; }
+.first-project label { width: 100%; }
+.first-project p { margin: 0; line-height: 1.4; }
+.first-project-existing { display: grid; gap: 4px; justify-items: start; margin-top: 6px; }
 .report .field { display: grid; gap: 4px; margin: 0 0 10px; font-weight: 500; }
 .report input:not([type=checkbox]), .report textarea { font: inherit; font-weight: 400; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .copy-logs .copy-logs-text { max-height: 320px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: rgb(var(--tint) / 0.05); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
