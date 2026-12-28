@@ -1,4 +1,4 @@
-import { call, inboxShown, render, select, setMode, setView, showNotice, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
 import { button, h } from "../dom";
@@ -19,6 +19,7 @@ import { landOn, openBead } from "../board";
 import { readTaskNews, seenTaskNews, type TaskNews } from "../taskNews";
 import { dmLists, dmName, openDm, refreshDms } from "../dm";
 import { unreadDms, type DmInboxItem } from "../dmLogic";
+import { showNotice } from "../app";
 import { markTicketsRead, moreTickets, unreadTickets, type TicketUpdate } from "../supportTickets";
 import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled } from "./hands";
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
