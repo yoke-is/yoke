@@ -5,7 +5,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
 import { spelled } from "./spelledName";
-import { authorName, beadMentions, isMine, leadingCook, leadingMention, mentionKey, namesBead, stripMarkers, type Author, type Mentionable, type Turn } from "./thread";
+import { authorName, beadMentions, isMine, leadingCook, leadingMention, mentionKey, namesBead, stripMarkers, withoutStatusLine, type Author, type Mentionable, type Turn } from "./thread";
 
 export interface DiscussionLine {
   /** The turn's id for the message sent, `turn#n` for its nth reply: what a msg pill opens. */
@@ -40,7 +40,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
   const ownRef = new RegExp(`^(?:(@\\S+) )?re: (?:${names})([ \\n])`);
   const agents = agentLines
     .filter((e) => namesBead(stripMarkers(e.text), id))
-    .map((e): DiscussionLine => ({ key: `${AGENT_LINE}${e.id}`, turn: e.id, who: e.from.name, at: e.at, text: stripMarkers(e.text), reply: false, agent: true }))
+    .map((e): DiscussionLine => ({ key: `${AGENT_LINE}${e.id}`, turn: e.id, who: e.from.name, at: e.at, text: withoutStatusLine(stripMarkers(e.text)), reply: false, agent: true }))
     .sort((a, b) => a.at - b.at);
   let next = 0;
   const out: DiscussionLine[] = [];
@@ -52,7 +52,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
     if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false, ...(viewer && isMine(t, viewer) ? { mine: true as const } : {}) });
     t.replies.forEach((r, n) => {
       if (r.note || !r.isFinal) return;
-      out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), reply: true });
+      out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: withoutStatusLine(stripMarkers(r.text)), reply: true });
     });
   }
   // Turns come oldest first with their replies in order: a late reply stays under its message.
@@ -73,7 +73,7 @@ export function sendingLines(messages: readonly { id: string; at: number; text: 
 export function withComments(lines: readonly DiscussionLine[], comments: readonly Comment[]): DiscussionLine[] {
   const timed = comments.map((c, n): DiscussionLine => {
     const at = Date.parse(c.created_at ?? "");
-    return { key: `comment|${n}`, turn: `comment|${n}`, who: spelled(c.author) || "someone", at: Number.isFinite(at) ? at : Number.POSITIVE_INFINITY, text: c.text, reply: false, comment: true };
+    return { key: `comment|${n}`, turn: `comment|${n}`, who: spelled(c.author) || "someone", at: Number.isFinite(at) ? at : Number.POSITIVE_INFINITY, text: withoutStatusLine(c.text), reply: false, comment: true };
   }).sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1));
   let next = 0;
   const out: DiscussionLine[] = [];
