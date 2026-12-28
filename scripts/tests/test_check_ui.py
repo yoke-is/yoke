@@ -231,6 +231,7 @@ server.serve_forever()
         ask = 'import os, sys, time, urllib.request\nfor _ in range(2): urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html", "/"), timeout=5).read()\n'
         with contextlib.redirect_stderr(error), contextlib.redirect_stdout(out):
             result = self.run_check(ask + code, **options)
+        self.server_script.write_text(script)
         self.assert_server_gone()
         return result, error.getvalue()
 
@@ -242,10 +243,15 @@ server.serve_forever()
                 self.assertRegex(error, r"INVALID RUN: .*\(src/main\.ts, src/styles\.css, src/board\.css\)")
                 self.port = self.free_port()
 
-    def test_a_vite_config_change_is_an_invalid_run_too(self):
-        result, error = self.run_while_vite_prints("10:22:31 AM [vite] vite.config.ts changed, restarting server...", "sys.exit(1)")
-        self.assertEqual(result, ui.INVALID)
-        self.assertIn("(vite.config.ts)", error)
+    def test_a_config_file_change_is_an_invalid_run_too(self):
+        for line, file in (("vite.config.ts changed, restarting server...", "vite.config.ts"),
+                           (f"changed tsconfig file detected: {self.repo}/tsconfig.json - Clearing cache and forcing full-reload to ensure "
+                            "TypeScript is compiled with updated config values.", "tsconfig.json")):
+            with self.subTest(file):
+                result, error = self.run_while_vite_prints(f"10:22:31 AM [vite] {line}", "sys.exit(1)")
+                self.assertEqual(result, ui.INVALID)
+                self.assertIn(f"({file})", error)
+                self.port = self.free_port()
 
     def test_a_check_that_passes_while_sources_change_still_passes_and_says_so(self):
         # A release capture writes the pictures the app imports as its last step, so it isn't a failure.

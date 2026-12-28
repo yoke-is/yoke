@@ -73,20 +73,23 @@ def server_log(log, limit=8192):
 INVALID = 75
 
 
-def source_changes(log):
+def source_changes(log, repo):
     """The files Vite named when it updated or reloaded pages, or itself, after a source file changed."""
     try:
         text = os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
     except OSError:
         return []
     text = re.sub(r"\x1b\[[0-9;]*m", "", text)
-    named = re.findall(r"\[vite\] (?:\(client\) )?(?:page reload|hmr update) (.+?)(?: \(x\d+\))?$|\[vite\] (.+) changed, restarting server", text, re.M)
-    return list(dict.fromkeys(file.split("?")[0].lstrip("/") for line, restart in named for file in (line or restart).split(", ")))
+    named = re.findall(r"\[vite\] (?:\(client\) )?(?:"
+                       r"(?:page reload|hmr update) (.+?)(?: \(x\d+\))?$"
+                       r"|(.+) changed, restarting server"
+                       r"|changed tsconfig file detected: (.+?) - )", text, re.M)
+    return list(dict.fromkeys(file.split("?")[0].removeprefix(f"{repo}/").lstrip("/") for found in named for file in "".join(found).split(", ")))
 
 
-def judged(result, log):
+def judged(result, log, repo):
     """The run's exit status, once it is known whether the page's sources changed under it."""
-    changed = source_changes(log)
+    changed = source_changes(log, repo)
     if not changed:
         return result
     files = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
@@ -263,11 +266,11 @@ def run_check(repo, command, timeout=120, startup_timeout=30, port=None, server_
         result = checker.wait(timeout=timeout)
         if result != 0:
             server_log(log)
-        return judged(result if result >= 0 else 128 - result, log), True
+        return judged(result if result >= 0 else 128 - result, log, repo), True
     except subprocess.TimeoutExpired:
         print("UI check timed out; stopping its owned children", file=sys.stderr)
         server_log(log)
-        return judged(124, log), True
+        return judged(124, log, repo), True
     except NotStarted as error:
         print(str(error), file=sys.stderr)
         server_log(log)
