@@ -1493,6 +1493,11 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
+    // The roster has a lead only as one that stays, so its move back is checked where it is made
+    // ([`Live::apply`]): whose it is, and which login it is on.
+    if last.cook == "sous" {
+        return attempt(m, back_from(last, None), "undo");
+    }
     let (cooks, _, me) = m.read()?;
     let cook = cooks
         .iter()
@@ -1512,21 +1517,26 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     if !mine {
         return Err(failed("the agent isn't yours"));
     }
-    let back = Move {
+    let back = back_from(last, cook.active.clone());
+    if m.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    attempt(m, back, "undo")
+}
+
+/// The move that undoes `last`.
+fn back_from(last: &Move, active: Option<String>) -> Move {
+    Move {
         project: last.project.clone(),
         cook: last.name_after().to_string(),
         from: last.to.clone(),
         from_label: last.to_label.clone(),
         to: last.from.clone(),
         to_label: last.from_label.clone(),
-        active: cook.active.clone(),
+        active,
         renamed: None,
         at_percent: None,
-    };
-    if m.stopped() {
-        return Ok(Outcome::Stopped);
     }
-    attempt(m, back, "undo")
 }
 
 /// Where a move that didn't happen leaves its agent.

@@ -604,7 +604,7 @@ fn a_move_kitchen_never_ends_starts_nothing_and_says_so() {
 }
 
 #[test]
-fn going_back_that_fails_says_there_is_no_working_lead_and_what_to_run() {
+fn going_back_that_fails_says_there_is_no_working_lead_and_what_to_do() {
     let s = Stand::new();
     s.set("on-press", "fails");
     s.set("no-resume", "");
@@ -613,9 +613,38 @@ fn going_back_that_fails_says_there_is_no_working_lead_and_what_to_run() {
         .unwrap_err();
     assert!(said.contains("the project has no working lead"), "{said}");
     assert!(
-        said.ends_with("Run kitchen open --resume --kitchen-id i1."),
+        said.ends_with("Stop everything, then Resume, to start it again."),
         "{said}"
     );
+}
+
+/// The old session didn't close, so Kitchen started no other.
+#[test]
+fn an_old_session_that_wont_close_is_named_as_the_one_still_there() {
+    let s = Stand::new();
+    s.set(
+        "on-status",
+        "[ \"$(cat phase)\" = awaiting_session ] && { echo e1 > execution; echo failed > phase; }",
+    );
+    let ms = Duration::from_millis;
+    let said = s
+        .run_within(s.known(), Duration::from_secs(20), ms(200))
+        .unwrap_err();
+    assert!(said.contains("Its session on Work didn't close"), "{said}");
+    assert!(!said.contains("second lead"), "{said}");
+    assert_eq!(s.did(), ["move"]);
+}
+
+#[test]
+fn stop_while_the_old_lead_starts_again_says_resume_starts_it() {
+    let s = Stand::new();
+    s.set("on-press", "fails");
+    s.set("no-resume", "");
+    let mut known = s.known();
+    known.stopped = Box::new(|| s.did().contains(&"open".to_string()));
+    let said = s.run(known).unwrap_err();
+    assert!(said.ends_with("Resume starts it again."), "{said}");
+    assert!(!said.contains("no working lead"), "{said}");
 }
 
 #[test]
@@ -729,6 +758,43 @@ fn the_move_and_how_it_ended_are_in_the_log() {
             assert_eq!(held.get(&key), Some(&None));
         }
     }
+}
+
+/// Move back, as the app asks for it: the roster never lists the lead.
+#[test]
+fn a_moved_lead_can_be_moved_back() {
+    use super::super::*;
+    let s = Stand::new();
+    let store = s.rig.bridge.store();
+    let stop = crate::stop::Stop::load(store.dir());
+    let m = to_other(&s.project.id);
+    log_move(store, &m, "auto", now_secs()).unwrap();
+    s.set("account", "\"other\"");
+    s.set("on-press", "takes_tickets; echo '\"work\"' > account");
+    s.set(
+        "dialog",
+        &DIALOG
+            .replace(OLD, "x")
+            .replace(NEW, OLD)
+            .replace("as x", &format!("as {NEW}")),
+    );
+    let t = Through {
+        live: Live {
+            b: &s.rig.bridge,
+            stop: &stop,
+            threads: None,
+        },
+        lead: s.lead(s.known(), Duration::from_secs(20), Duration::from_secs(20)),
+        project: &s.project,
+        under_way: RefCell::default(),
+    };
+    let last = last_move(store).unwrap().unwrap().moved;
+    assert!(matches!(move_back(&t, &last), Ok(Outcome::Moved { .. })));
+    assert_eq!(
+        (s.get("pressed"), s.get("account")),
+        ("3".into(), "\"work\"".into())
+    );
+    assert_eq!(last_move(store).unwrap(), None);
 }
 
 /// The app as built: nothing it reads on this Mac says a login is anyone's.

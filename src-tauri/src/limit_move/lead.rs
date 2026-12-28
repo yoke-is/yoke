@@ -7,7 +7,8 @@
 //! a second lead.
 //!
 //! No lead moves yet: [`WORDINGS`] is empty, and nothing records whose login is whose
-//! ([`Known::on_this_mac`]), so [`Lead::allowed`] refuses before the lead is touched.
+//! ([`Known::on_this_mac`]), so [`Lead::allowed`] refuses before the lead is touched. The planner
+//! doesn't offer one either ([`super::cooks_of`]).
 
 use super::{failed, Move, LEAD_PROBLEM};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
@@ -415,18 +416,26 @@ impl Lead<'_> {
     /// Bring the lead back on its old login once the session of `replaced` is gone, and say how it
     /// went.
     fn go_back(&self, m: &Move, before: &Look, replaced: &str) -> String {
-        let command = format!("kitchen open --resume --kitchen-id {}", self.kitchen_id);
+        const STOPPED: &str =
+            "Everything is stopped, so the lead isn't running. Resume starts it again.";
+        // Resume opens each project's agents again, which puts the lead back on its old login.
+        const START_IT: &str = "Stop everything, then Resume, to start it again.";
         let gone = self.wait(self.waits.gone, |l| {
             l.phase.as_deref() == Some("failed") && l.execution == replaced && !l.alive
         });
-        if !gone {
+        if (self.known.stopped)() {
+            return STOPPED.into();
+        }
+        if !gone && replaced == before.execution {
             return format!(
-                "The session it started is still running, so Yoke didn't start a second lead: the project has no working lead. Close that session in the lead's live screen, then run {command}."
+                "Its session on {} didn't close, and it may not take messages. {START_IT}",
+                m.from_label
             );
         }
-        if (self.known.stopped)() {
-            return "Everything is stopped, so the lead isn't running. Resume starts it again."
-                .into();
+        if !gone {
+            return format!(
+                "The session it started there is still running, so Yoke didn't start a second lead: the project has no working lead. {START_IT}"
+            );
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
         let _ = self.b.reopen_kitchen(self.kitchen, Some(&self.kitchen_id));
@@ -435,21 +444,24 @@ impl Lead<'_> {
         });
         if back {
             format!("It is back on {} with its conversation.", m.from_label)
+        } else if (self.known.stopped)() {
+            STOPPED.into()
         } else {
             format!(
-                "It didn't start again on {} either: the project has no working lead. Run {command}.",
+                "It didn't start again on {} either: the project has no working lead. {START_IT}",
                 m.from_label
             )
         }
     }
 
+    /// Whether the lead comes to be as `is` says within `limit`, looking no more after a Stop.
     fn wait(&self, limit: Duration, is: impl Fn(&Look) -> bool) -> bool {
         let began = Instant::now();
         loop {
             if self.look().is_some_and(|l| is(&l)) {
                 return true;
             }
-            if began.elapsed() >= limit {
+            if began.elapsed() >= limit || (self.known.stopped)() {
                 return false;
             }
             std::thread::sleep(self.waits.poll);
