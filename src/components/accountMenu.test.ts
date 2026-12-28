@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installControlKeys } from "./controlKeys";
+
+// The arrow keys are the app's shared handling of every menu.
+installControlKeys();
 
 const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host" } }));
 vi.mock("../app", () => app);
@@ -111,14 +115,19 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return"]);
     platform.browserGuest = true;
-    expect(labels(draw())).toEqual(["Turn on notifications"]);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    // Before a project is open the web app is no one's guest yet, and has no Settings either.
+    app.state.role = "host";
+    expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
+    app.state.role = "guest";
     expect(draw().querySelector(".account-more")!.getAttribute("aria-label")).toBe("More");
     press(draw(), "Turn on notifications");
     expect(browser.requestPermission).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-    // Nothing is left to choose, so no caret opens an empty menu.
+    // Signed out there, the key that sends is no reason for a menu: there is no box to send from.
     expect(draw().querySelector(".account-more")).toBeNull();
     browser.permission = "denied";
     expect(draw().querySelector(".account-more")).toBeNull();
@@ -158,10 +167,16 @@ describe("account menu", () => {
     }
   });
 
-  it("a guest gets no Settings", () => {
+  it("a guest gets no Settings, and picks the key that sends here", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual([]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return"]);
+    const tick = () => draw().querySelector<HTMLElement>("[role=menuitemcheckbox]")!;
+    expect(tick().getAttribute("aria-checked")).toBe("false");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("true");
+    tick().click();
+    expect(tick().getAttribute("aria-checked")).toBe("false");
     expect(draw().querySelector(".menu-version")).not.toBeNull();
   });
 
