@@ -90,7 +90,7 @@ describe("preview access", () => {
     const guest = `${owner}_guest`;
     const token = await meter().exchangeGrant((await meter().issueGrant(guest, false, link.secret))!);
     expect(await meter().keepSession(token!)).toBe(true);
-    await meter().removeLink(link.id);
+    await runInDurableObject(meter(), (_, state) => state.storage.delete("access_links"));
     expect(await meter().checkAccess(token!)).toBe(false);
     expect(await meter().keepSession(token!)).toBe(false);
   });

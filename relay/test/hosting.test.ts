@@ -126,6 +126,8 @@ describe("a hosted page installed as an app", () => {
     expect(await page("<html><head><title>Words</title></head><body><p>hi</p></body></html>")).toContain(`<title>Words</title>${LINK}</head>`);
     // Browsers read one only from the head, which a page may leave out.
     expect(await page("<!doctype html><title>Words</title><p>hi</p>")).toContain(`<title>Words</title>${LINK}<p>hi</p>`);
+    expect(await page("<head><title>Words</title><body><p>hi</p>")).toContain(`<title>Words</title>${LINK}<body>`);
+    expect(await page("<title>Words</title><noscript><img src=/x.gif></noscript><template><b>x</b></template><p>hi</p>")).toContain(`<b>x</b></template>${LINK}<p>hi</p>`);
     expect((await page('<head><title>A</title></head><body><svg><title>Close</title></svg></body>')).split(LINK)).toHaveLength(2);
   });
 
@@ -133,6 +135,7 @@ describe("a hosted page installed as an app", () => {
     const own = await page('<head><link rel="manifest" href="/site.webmanifest"></head>');
     expect(own).toContain('<link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">');
     expect(own).not.toContain("/__yoke/app.webmanifest");
+    for (const start of ["<title>Words</title>", "<head><title>Words</title>"]) expect(await page(`${start}<link rel=manifest href=/own.json><p>hi</p>`)).not.toContain("/__yoke/app.webmanifest");
     const elsewhere = await page('<head><link rel="manifest" href="https://cdn.example/site.webmanifest"></head>');
     expect(elsewhere).toContain('<link rel="manifest" href="https://cdn.example/site.webmanifest">');
     expect(elsewhere).not.toContain("/__yoke/app.webmanifest");
@@ -162,12 +165,21 @@ describe("a hosted page installed as an app", () => {
 
   it("opens a page's own manifest through Yoke, at the address it starts at", async () => {
     const f = fixture();
-    const read = async (body: string) => {
-      f.fetch.mockImplementation(async () => html(body, "application/manifest+json"));
-      return (await dispatcher.fetch(at("/site.webmanifest"), f.env)).text();
+    const read = async (body: string, path = "/site.webmanifest", type = "application/manifest+json", headers = {}) => {
+      f.fetch.mockImplementation(async () => html(body, type));
+      return (await dispatcher.fetch(at(path, headers), f.env)).text();
     };
-    expect(JSON.parse(await read('{"name":"Words","start_url":"/?from=home","display":"minimal-ui"}'))).toEqual({ name: "Words", display: "minimal-ui", id: "/?from=home", start_url: "/__yoke/open?to=%2F%3Ffrom%3Dhome" });
-    expect(JSON.parse(await read('{"id":"words"}'))).toEqual({ id: "words", start_url: "/__yoke/open" });
+    expect(JSON.parse(await read('{"name":"Words","start_url":"/?from=home","display":"minimal-ui"}'))).toEqual({ name: "Words", display: "minimal-ui", id: "/?from=home", start_url: "/__yoke/open?to=%2F%3Ffrom%3Dhome", scope: "/" });
+    expect(JSON.parse(await read('{"id":"words"}'))).toEqual({ id: "words", start_url: "/__yoke/open", scope: "/" });
+    // A folder of its own as scope would leave out where it opens.
+    expect(JSON.parse(await read('{"start_url":"/app/","scope":"/app/"}'))).toMatchObject({ start_url: "/__yoke/open?to=%2Fapp%2F", scope: "/" });
+    // Its start address is read from where the manifest is.
+    const opens = async (start: string) => JSON.parse(await read(JSON.stringify({ start_url: start }), "/app/site.webmanifest")).start_url;
+    expect([await opens("."), await opens("index.html"), await opens(`https://${host}/deck`)]).toEqual(["/__yoke/open?to=%2Fapp%2F", "/__yoke/open?to=%2Fapp%2Findex.html", "/__yoke/open?to=%2Fdeck"]);
+    // Many are served as plain JSON: then it is one only when asked for as one.
+    const json = '{"name":"Words"}';
+    expect(JSON.parse(await read(json, "/manifest.json", "application/json", { "sec-fetch-dest": "manifest" }))).toMatchObject({ start_url: "/__yoke/open" });
+    expect(await read(json, "/manifest.json", "application/json", { "sec-fetch-dest": "empty" })).toBe(json);
     for (const as of ["not json", "[]", '{"start_url":"https://elsewhere.example/"}']) expect(await read(as)).toBe(as);
   });
 

@@ -21,13 +21,16 @@ export function insidePath(path: string | null): string {
 
 const openAt = (path: string) => path === "/" ? OPEN : `${OPEN}?to=${encodeURIComponent(path)}`;
 
-/** A browser asks for a manifest without cookies unless its link says otherwise, and a private page
- *  answers nobody it doesn't know. */
+/** What may stand in a page's head; the first other tag ends one that isn't closed. */
+const IN_HEAD = ["html", "head", "title", "meta", "link", "base", "style", "script", "noscript", "template"];
+
+/** `page` with a manifest linked from its head, the only place browsers read one from. A browser asks for it
+ *  without cookies unless its link says otherwise, and a private page answers nobody it doesn't know. */
 export function installable(page: Response): Response {
-  let linked = false, head = false;
+  let linked = false, inert = 0; // Within a template, nothing is part of the page yet.
   const link = `<link rel="manifest" href="${MANIFEST}" crossorigin="use-credentials">`;
-  const add = (to: EndTag, side: "before" | "after") => { if (!linked) { linked = true; to[side](link, { html: true }); } };
   return new HTMLRewriter()
+    .on("template", { element(e) { inert++; e.onEndTag(() => { inert--; }); } })
     .on("link[rel]", { element(e) {
       if (!words(e.getAttribute("rel")).includes("manifest")) return;
       linked = true;
@@ -35,9 +38,9 @@ export function installable(page: Response): Response {
         if (new URL(e.getAttribute("href") ?? "", HERE).origin === HERE) e.setAttribute("crossorigin", "use-credentials");
       } catch { /* An address no browser can follow either. */ }
     } })
-    .on("head", { element(e) { head = true; e.onEndTag(end => add(end, "before")); } })
-    // A page may leave its head tag out; what follows its title is still in the head.
-    .on("title", { element(e) { if (!head) e.onEndTag(end => add(end, "after")); } })
+    // Only once the whole head has been read, so the page's own link is never missed.
+    .on("head", { element(e) { e.onEndTag(end => { if (!linked) { linked = true; end.before(link, { html: true }); } }); } })
+    .on("*", { element(e) { if (!linked && !inert && !IN_HEAD.includes(e.tagName)) { linked = true; e.before(link, { html: true }); } } })
     .transform(page);
 }
 
@@ -99,20 +102,27 @@ export async function manifestFor(page: Response, fallback: string): Promise<Rec
   };
 }
 
-/** The page's own manifest, opening through Yoke. One that can't be read goes as it is. */
-export async function throughYoke(manifest: Response): Promise<Response> {
+/** Whether `answer` to `request` is a manifest: many are served as plain JSON. */
+export function isManifest(request: Request, answer: Response): boolean {
+  const type = answer.headers.get("content-type")?.split(";")[0]!.trim().toLowerCase();
+  return answer.status === 200 && (type === "application/manifest+json" || (type === "application/json" && request.headers.get("sec-fetch-dest") === "manifest"));
+}
+
+/** The page's own manifest, which is at `at`, opening through Yoke. One that can't be read, or that starts on
+ *  another site, goes as it is. */
+export async function throughYoke(manifest: Response, at: URL): Promise<Response> {
   const text = await textWithin(manifest.clone());
   try {
     const own = JSON.parse(text ?? "") as Record<string, unknown> | null;
     if (!own || typeof own !== "object" || Array.isArray(own)) return manifest;
-    const said = typeof own.start_url === "string" ? own.start_url : "/";
-    const start = new URL(said, HERE);
-    if (start.origin !== HERE) return manifest;
+    const start = typeof own.start_url === "string" ? new URL(own.start_url, at) : new URL("/", at);
+    if (start.host !== at.host) return manifest;
     const path = insidePath(start.pathname + start.search + start.hash);
     const headers = new Headers(manifest.headers);
     headers.delete("content-length");
-    // Its id is its start address when it says none, and must stay that one.
-    return new Response(JSON.stringify({ ...own, id: own.id ?? path, start_url: openAt(path) }), { status: manifest.status, headers });
+    // Its id is its start address when it says none, and must stay that one. Its scope has to hold both
+    // where it opens and where that leads; without one it would be Yoke's own folder.
+    return new Response(JSON.stringify({ ...own, id: own.id ?? path, start_url: openAt(path), scope: "/" }), { status: manifest.status, headers });
   } catch { return manifest; }
 }
 

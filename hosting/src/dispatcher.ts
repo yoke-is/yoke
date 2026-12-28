@@ -1,5 +1,5 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
-import { ICON, insidePath, installable, letterIcon, MANIFEST, manifestFor, nameFromHost, OPEN, throughYoke } from "./install";
+import { ICON, insidePath, installable, isManifest, letterIcon, MANIFEST, manifestFor, nameFromHost, OPEN, throughYoke } from "./install";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
 export interface HostingEnv extends ViewsEnv {
@@ -88,7 +88,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       const worker = env.DISPATCHER.get(target.script, {}, { limits: { cpuMs: positive(env.CPU_MS, 50, 1000), subRequests: positive(env.SUBREQUESTS, 50, 1000) }, outbound: { tenant: { id: target.tenant!, domain: env.CONTENT_DOMAIN } } });
       if (url.pathname === MANIFEST) return own(JSON.stringify(await manifestFor(await worker.fetch(new Request(new URL("/", url), { headers })), nameFromHost(url.hostname))), "application/manifest+json");
       let response = await worker.fetch(new Request(request, { headers }));
-      if (response.status === 200 && response.headers.get("content-type")?.startsWith("application/manifest+json")) response = await throughYoke(response);
+      if (isManifest(request, response)) response = await throughYoke(response, url);
       if (counting) later!(countView(name, target.visitors, request, response, env));
       const result = new Response(response.body, response);
       result.headers.set("cache-control", "private, no-store"); result.headers.set("x-robots-tag", "noindex");

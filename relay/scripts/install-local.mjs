@@ -41,8 +41,8 @@ const png = async () => { const n = 192, head = new Uint8Array(13), v = new Data
 export default { async fetch(request) {
   const { pathname } = new URL(request.url), script = request.headers.get("x-local-script");
   if (pathname === "/icon.png") return new Response(await png(), { headers: { "content-type": "image/png" } });
-  if (pathname === "/site.webmanifest") return new Response(JSON.stringify({ name: "Own name", start_url: "/deck", display: "standalone", icons: [{ src: "/icon.png", sizes: "192x192", type: "image/png" }] }), { headers: { "content-type": "application/manifest+json" } });
-  const head = script.startsWith(${JSON.stringify(OWN)}) ? '<link rel="manifest" href="/site.webmanifest">' : script.startsWith(${JSON.stringify(DRAWN)}) ? '<title>Drawn</title><link rel="icon" sizes="192x192" type="image/png" href="/icon.png">' : "<title>Words &amp; Verbs</title>";
+  if (pathname === "/app/manifest.json") return new Response(JSON.stringify({ name: "Own name", start_url: "deck", scope: "/app/", display: "standalone", icons: [{ src: "/icon.png", sizes: "192x192", type: "image/png" }] }), { headers: { "content-type": "application/json" } });
+  const head = script.startsWith(${JSON.stringify(OWN)}) ? '<link rel="manifest" href="/app/manifest.json">' : script.startsWith(${JSON.stringify(DRAWN)}) ? '<title>Drawn</title><link rel="icon" sizes="192x192" type="image/png" href="/icon.png">' : "<title>Words &amp; Verbs</title>";
   return new Response("<!doctype html><html><head>" + head + "</head><body><h1>" + pathname + "</h1></body></html>", { headers: { "content-type": "text/html" } });
 } };`);
   const config = (name, main) => `name="${name}"\nmain="${main}"\ncompatibility_date="2026-12-01"\n`;
@@ -81,13 +81,13 @@ export default { async fetch(request) {
     assert.equal((await v.page.goto(v.base + v.manifest.start_url)).status(), 200);
     const cookie = (await v.context.cookies()).find(c => c.name === "__Host-yoke-preview");
     const days = Math.round((cookie.expires - Date.now() / 1000) / 86400);
-    seen[what] = { name: v.manifest.name, icon: v.manifest.icons[0].src, opens: new URL(v.page.url()).pathname, days };
+    seen[what] = { name: v.manifest.name, icon: v.manifest.icons[0].src, opens: new URL(v.page.url()).pathname, scope: v.manifest.scope, days };
     await v.context.close();
   }
   assert.deepEqual(seen, {
-    plain: { name: "Words & Verbs", icon: "/__yoke/icon.svg?letter=W", opens: "/", days: 30 },
-    own: { name: "Own name", icon: "/icon.png", opens: "/deck", days: 30 },
-    drawn: { name: "Drawn", icon: "/icon.png", opens: "/", days: 30 },
+    plain: { name: "Words & Verbs", icon: "/__yoke/icon.svg?letter=W", opens: "/", scope: "/", days: 30 },
+    own: { name: "Own name", icon: "/icon.png", opens: "/app/deck", scope: "/", days: 30 },
+    drawn: { name: "Drawn", icon: "/icon.png", opens: "/", scope: "/", days: 30 },
   });
   console.log("PASS Chromium can install a private page with its own manifest, its own icon or neither, and each opens signed in for 30 days.");
 } finally {
