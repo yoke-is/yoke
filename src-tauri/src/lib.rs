@@ -41,6 +41,7 @@ pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
 mod concierge_brief;
+pub mod concierge_model;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -64,7 +65,6 @@ pub mod hired_on;
 pub mod ideas;
 pub mod imessage_inbound;
 pub mod instant;
-pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 mod item_share_ids;
@@ -112,6 +112,7 @@ mod preview_cleanup;
 pub mod private_image;
 pub mod product_links;
 pub mod products;
+pub mod progress_pictures;
 pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
@@ -171,6 +172,8 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+#[cfg(test)]
+mod test_git;
 mod tracker_upkeep;
 mod transcripts;
 pub mod unblock_replacement;
@@ -282,6 +285,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_create",
     "stream_dismiss_ended",
     "stream_ended",
+    "stream_set_live",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -293,7 +297,6 @@ const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "worker_trust",
     // The host's own project kitchens.
-    "retry_kitchen_restart",
     "stop_retry_reopen",
     "stop_suspended_kitchens",
     // The host's window keeps the room's canvases and their files.
@@ -311,11 +314,9 @@ const HOST_ONLY: &[&str] = &[
     "sketch_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
-    // Reads an image out of the host's thread file; a guest's room sends its images inline.
-    "chat_agent_action",
     // The host posts into the agent thread as themself; a guest reads it only.
     "agent_thread_post",
-    "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
     "account_add",
@@ -380,6 +381,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
+    "concierge_model",
     "dismiss_project_action",
     "ensure_project_swarms",
     "epic_deploy_target_set",
@@ -387,7 +389,6 @@ const HOST_ONLY: &[&str] = &[
     "front_desks",
     "give_own_team",
     "host_name",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -413,6 +414,7 @@ const HOST_ONLY: &[&str] = &[
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "progress_pictures",
     "project_registry",
     "reading_answer",
     "reading_retry",
@@ -451,6 +453,7 @@ const HOST_ONLY: &[&str] = &[
     "set_agent_alias",
     "set_bot_alias",
     "set_chief",
+    "set_concierge_model",
     "set_default_instructions",
     "set_environment",
     "set_front_desk",
@@ -562,6 +565,11 @@ const GUEST_SAFE: &[&str] = &[
     "dm_resend",
     "dm_send",
     "dm_unforget",
+    // A person's notes to themselves: a file on this Mac.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Messages with Yoke's customer success group: the person's own account, in no project.
     "support_dm_block",
     "support_dm_list",
@@ -574,6 +582,7 @@ const GUEST_SAFE: &[&str] = &[
     "jobs_status",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -646,6 +655,7 @@ const GUEST_SAFE: &[&str] = &[
     // An Owner's or Collaborator's own message: the host's app checks both.
     "chat_cancel",
     "chat_history",
+    "chat_image",
     "chat_outbox",
     "chat_poll",
     "chat_send",
@@ -694,6 +704,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -739,6 +750,8 @@ fn sharing_error_kind(message: &str) -> &'static str {
         "sharing_throttled"
     } else if SIGN_IN_AGAIN.contains(&message) {
         "auth"
+    } else if [rooms::INVITE_NOT_EMAILED, rooms::REQUESTER_NOT_EMAILED].contains(&message) {
+        "invite_not_emailed"
     } else {
         "failed"
     }
@@ -1054,6 +1067,15 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
         kind: "stopped".into(),
         message: format!("Everything is stopped. Resume to {what}."),
     })
+}
+
+/// Why `cmd` sent no invite: that everything is stopped, if it is, or else `e`. An error that says
+/// the invite may still work stays as it is, since the host has to act on it.
+fn unsent_refusal(stopped: bool, cmd: &str, e: UiError) -> UiError {
+    if [rooms::INVITE_NOT_WITHDRAWN, rooms::REQUESTER_NOT_REOPENED].contains(&e.message.as_str()) {
+        return e;
+    }
+    stopped_refusal(stopped, cmd).unwrap_or(e)
 }
 
 /// The global stop's state, for the window's bar.
@@ -1418,7 +1440,7 @@ async fn on_support<T: Send + 'static>(
             message: e.to_string(),
         })?
         .map_err(|message| UiError {
-            kind: "support".into(),
+            kind: support_api::error_kind(&message).into(),
             message,
         })
 }
@@ -1445,16 +1467,38 @@ async fn support_ticket_create<Rt: tauri::Runtime>(
     .await
 }
 
-/// A ticket this Mac made, as yoke.is has it now.
+/// `expected_user`'s tickets on yoke.is, wherever they were made. Once someone else is signed in,
+/// nothing is asked: the window drew this for the person before.
 #[tauri::command]
-async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
-    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+async fn support_tickets_mine(expected_user: String) -> R<support_api::Mine> {
+    on_support(move |_| {
+        let token = match auth::token_of(&expected_user, support_api::SITE) {
+            Err(auth::AuthError::Account(_)) => None,
+            token => support_answer(token)?,
+        };
+        support_api::mine(support_api::SITE, token.as_deref())
+    })
+    .await
 }
 
-/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
+/// A ticket as yoke.is has it now: one this Mac made, or by `link`, as the person's list gave it.
 #[tauri::command]
-async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
-    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+async fn support_ticket_read(number: u64, link: Option<String>) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number, link.as_deref())).await
+}
+
+/// The person's reply on a ticket, found as [`support_ticket_read`] does; None when it went but
+/// couldn't be read back.
+#[tauri::command]
+async fn support_ticket_send(
+    number: u64,
+    link: Option<String>,
+    message: String,
+) -> R<Option<support_api::Ticket>> {
+    on_support(move |dir| {
+        support_api::send(support_api::SITE, dir, number, link.as_deref(), &message)
+    })
+    .await
 }
 
 /// The customer success group, by handle and name, for @mention and direct messages.
@@ -1997,6 +2041,32 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         Ok(b.set_front_desk(&project, cook.as_deref())?)
+    })
+    .await
+}
+
+/// What Settings offers for a project's Concierge to run on, and what it is on now.
+#[tauri::command]
+async fn concierge_model(b: State<'_, Bridge>, id: String) -> R<concierge_model::Offer> {
+    blocking(&b, move |b| {
+        Ok(concierge_model::offer(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Restart a project's Concierge on `pick`, the id of one of [`concierge_model`]'s picks, and save
+/// it. Answers once the Concierge has checked in, or after a minute; later if it had to be put back.
+#[tauri::command]
+async fn set_concierge_model(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pick: String,
+) -> R<concierge_model::Switch> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(concierge_model::switch(b, &stop, &project, &pick)?)
     })
     .await
 }
@@ -3060,7 +3130,7 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        let mut st = owners::for_window(b.store(), st, auth::known_person().as_ref())?;
+        let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -3070,10 +3140,14 @@ async fn kitchen_status(
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running (`not_running`), both with kitchen's words as the message, which the
-/// window keeps out of its own.
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
+        kitchen_revive::Down::Error(e) if kitchen_revive::not_open(&e).is_some() => UiError {
+            kind: "kitchen_closed".into(),
+            message: e.to_string(),
+        },
         kitchen_revive::Down::Error(e) => e.into(),
         kitchen_revive::Down::Starting => UiError {
             kind: "restarting".into(),
@@ -3088,21 +3162,6 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
             message: problem,
         },
     }
-}
-
-/// Try again on a kitchen Yoke couldn't start again by itself: why it didn't, or nothing.
-#[tauri::command]
-async fn retry_kitchen_restart(
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    id: String,
-) -> R<Option<String>> {
-    let (stop, bridge) = (Arc::clone(s.inner()), Arc::clone(b.inner()));
-    blocking(&b, move |b| {
-        let kitchen = b.store().get_project(&id)?.kitchen;
-        Ok(kitchen_revive::retry(&bridge, &stop, &kitchen).err())
-    })
-    .await
 }
 
 #[tauri::command]
@@ -3485,7 +3544,7 @@ async fn chat_history(
     since: Option<u64>,
 ) -> R<History> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| r.thread())).map(History::Events);
+        return from_room(g.window_thread(&id)).map(History::Events);
     }
     let t = Arc::clone(t.inner());
     if cursor == Some(true) {
@@ -3508,18 +3567,23 @@ async fn chat_image(
     id: String,
     reference: String,
 ) -> R<String> {
+    let not_here = || UiError {
+        kind: "invalid".into(),
+        message: "That image isn't in this project.".into(),
+    };
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.window_image(&id, &reference))?.ok_or_else(not_here);
+    }
     if !own_image(&g, &id, &reference) {
-        return Err(UiError {
-            kind: "invalid".into(),
-            message: "That image isn't in this project.".into(),
-        });
+        return Err(not_here());
     }
     let t = Arc::clone(t.inner());
     blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Whether `reference` names an image in project `id`'s own thread on this Mac. A message in a
-/// joined project can name any thread here, so the room's text never reads this Mac's files.
+/// joined project can name any thread here, so the room's text never reads this Mac's files: its
+/// own images come from the room (`Guest::window_image`).
 fn own_image(g: &guest::Guest, id: &str, reference: &str) -> bool {
     let thread = reference
         .strip_prefix(chat::IMAGE_REF)
@@ -3643,6 +3707,11 @@ async fn chat_send(
                 send(Some(m))
             }
             None => channels::send_placed(dir, &id, channel.as_deref(), send),
+        };
+        // One taken back out of the thread because it didn't go stays hidden, so it goes under a new id.
+        let message = match message {
+            Some(m) if t.taken_back(&id, &m)? => None,
+            message => message,
         };
         // A press sends once: a retry under the same id, or the same words while the first
         // still waits, sends nothing more. A steer and Yoke's setup message aren't waited on.
@@ -3779,15 +3848,19 @@ async fn channel_agents(
 }
 
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
+/// The channels after it, with the one `removed` as it was.
 #[tauri::command]
 async fn channel_remove(
     app: tauri::AppHandle,
     b: State<'_, Bridge>,
     id: String,
     channel: String,
-) -> R<channels::View> {
+) -> R<serde_json::Value> {
     change_channel(app, &b, id, move |dir, id, server, by| {
-        project_channels::remove(dir, id, server, &channel, by)
+        let (view, removed) = project_channels::remove(dir, id, server, &channel, by)?;
+        let mut answer = serde_json::json!(view);
+        answer["removed"] = serde_json::json!(removed);
+        Ok(answer)
     })
     .await
 }
@@ -3851,7 +3924,7 @@ fn steer_refusal(
         return Some(STEER_ONE_AGENT);
     }
     if context.is_some_and(|c| !c.trim().is_empty()) {
-        return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
+        return Some("A quote can't be steered. Remove it, or press Send to queue the message.");
     }
     None
 }
@@ -3922,7 +3995,7 @@ async fn chat_cancel(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
             from_room(g.cancel(&id, &message))?;
-            from_room(g.with(&id, |r| r.thread()))
+            from_room(g.window_thread(&id))
         })
         .await;
     }
@@ -4214,7 +4287,7 @@ async fn chat_poll(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -4238,7 +4311,7 @@ async fn chat_outbox(
     since: Option<u64>,
 ) -> R<Polled> {
     if g.mode_in(&id) != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
+        return from_room(g.window_thread(&id)).map(Polled::whole);
     }
     let t = Arc::clone(t.inner());
     let stop = Arc::clone(s.inner());
@@ -6118,7 +6191,13 @@ async fn library_change_in_room(
 ) -> R<library::Shown> {
     let g = Arc::clone(g.inner());
     blocking(b, move |_| {
-        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+        let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
+            library_room::Ask::Edit {
+                labels: Some(_), ..
+            } => library_room::labels_refusal(e),
+            _ => e,
+        });
+        from_room(answer.and_then(|r| match r {
             (library_room::Reply::Changed { item }, _) => Ok(item.shown(false)),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
@@ -6141,7 +6220,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
+/// Rename an item, set its labels, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
@@ -6157,6 +6236,7 @@ async fn library_edit(
             item,
             title: change.title,
             words,
+            labels: change.labels,
             expected: change.expected,
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
@@ -7163,6 +7243,53 @@ async fn agent_peek(
     .await
 }
 
+/// Each agent's newest progress picture; `have` is the stamps the window already holds.
+#[tauri::command]
+async fn progress_pictures(
+    b: State<'_, Bridge>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    blocking(&b, move |b| {
+        Ok(progress_pictures::latest(
+            b,
+            &b.store().get_project(&id)?,
+            &have,
+            None,
+        )?)
+    })
+    .await
+}
+
+/// For an admitted Owner in a project on someone else's Mac: the newest picture of each of its
+/// agents, read from the host's app over the room.
+#[tauri::command]
+async fn room_pictures(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    have: std::collections::BTreeMap<String, String>,
+) -> R<Vec<progress_pictures::Picture>> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's agents are on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(
+            match g.library(&id, &library_room::Ask::Pictures { have }, &[]) {
+                Ok((library_room::Reply::Pictures {}, sent)) => progress_pictures::from_host(&sent)
+                    .ok_or_else(|| library_room::OTHER_REPLY.into()),
+                Ok(_) => Err(library_room::OTHER_REPLY.into()),
+                Err(e) => Err(library_room::pictures_refusal(e)),
+            },
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| {
@@ -7304,7 +7431,7 @@ async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String,
     .await
 }
 
-/// Send `text` from this person directly to `to` in project `id`. It goes sealed through the
+/// Send `text`, with `picture` (a data URL) if given, from this person directly to `to` in project `id`. It goes sealed through the
 /// project's relay to that person's Mac alone; a sent one can't be recalled.
 #[tauri::command]
 async fn dm_send(
@@ -7313,12 +7440,13 @@ async fn dm_send(
     id: String,
     to: String,
     text: String,
+    picture: Option<String>,
 ) -> R<()> {
     on_dms(g, r, move |g, r| {
         if g.hosts(&id) {
-            r.dm_send(&id, &to, &text)
+            r.dm_send(&id, &to, &text, picture)
         } else {
-            g.dm_send(&id, &to, &text)
+            g.dm_send(&id, &to, &text, picture)
         }
     })
     .await
@@ -7365,6 +7493,61 @@ async fn dm_unforget(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: Str
     on_dms(g, r, move |g, r| {
         with_dms(g, r, &id, |store, _| store.unforget(&with, chat::now_ms()))?
             .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// The notes `expected_user` writes to themselves, refused once someone else is signed in: two
+/// people sharing this Mac never read each other's.
+async fn on_self_dms<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    f: impl FnOnce(&dm::Store, &str) -> Result<T, String> + Send + 'static,
+) -> R<T> {
+    let dir = b.store().dir().to_path_buf();
+    on_auth(move || {
+        auth::is_signed_in(&expected_user)?;
+        f(&dm::Store::to_self(&dir), &expected_user).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// The person's notes to themselves on this Mac, oldest first.
+#[tauri::command]
+async fn self_dm_list(b: State<'_, Bridge>, expected_user: String) -> R<Vec<dm::Shown>> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.conversation(me, me).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Keep `text` as a note to themselves. It stays on this Mac; nothing is sent.
+#[tauri::command]
+async fn self_dm_add(b: State<'_, Bridge>, expected_user: String, text: String) -> R<()> {
+    on_self_dms(b, expected_user, move |s, me| {
+        s.keep_note(me, &text, chat::now_ms())
+    })
+    .await
+}
+
+/// Delete the person's notes to themselves, kept a day for `self_dm_undelete`.
+#[tauri::command]
+async fn self_dm_delete(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    on_self_dms(b, expected_user, |s, me| {
+        match s.forget(me, chat::now_ms()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("There are no notes to delete.".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+}
+
+/// Undo: bring back the notes deleted within the day. False when there is nothing left to bring back.
+#[tauri::command]
+async fn self_dm_undelete(b: State<'_, Bridge>, expected_user: String) -> R<bool> {
+    on_self_dms(b, expected_user, |s, me| {
+        s.unforget(me, chat::now_ms()).map_err(|e| e.to_string())
     })
     .await
 }
@@ -7564,11 +7747,18 @@ async fn room_invite(
     id: String,
     name: Option<String>,
     bead: Option<String>,
+    canvas: Option<String>,
     role: Option<String>,
-) -> R<String> {
+) -> R<rooms::Invite> {
     let role = invite_role(role.as_deref())?;
     on_rooms(r, move |r| {
-        r.invite(&id, bead.as_deref(), None, role, name.as_deref())
+        r.invite(
+            &id,
+            bead.as_deref(),
+            canvas.as_deref(),
+            role,
+            name.as_deref(),
+        )
     })
     .await
 }
@@ -7957,6 +8147,33 @@ async fn stream_set_visibility(
     .await
 }
 
+/// Set stream `stream`, which something newer than this Mac's last Stop holds paused, live again.
+/// Refused while everything is stopped; one whose answer is lost is set live by the retry.
+#[tauri::command]
+async fn stream_set_live(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    stream: String,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        if !guest.hosts(&id) {
+            return Err("Only the project's owner can manage its live streams.".into());
+        }
+        let api = stream_api(&streams, &id, &stream)?;
+        let set = streams.set_live(&id, &stream, &api, &|| stop.is_stopped());
+        if set.is_err() && streams.pause_pending(stop.is_stopped()) {
+            retry_stream_stops(streams, stop);
+        }
+        set
+    })
+    .await
+}
+
 /// Project `id`'s live streams, from this Mac's file, with how many watch each. Each room's server
 /// is asked that at most every 30 s while a stream runs, never while everything is stopped; a read
 /// that fails keeps the last count.
@@ -8106,6 +8323,134 @@ async fn item_share_create(
     .await
 }
 
+/// Makes the secret links agents ask for through the outbox as the Share dialog makes the host's:
+/// same room, same sealing, same record on this Mac, so the dialog shows and revokes them.
+struct AgentLinks {
+    rooms: Arc<rooms::Rooms>,
+    shares: Arc<item_shares::Shares>,
+    bridge: Arc<KitchenBridge>,
+    stop: Arc<stop::Stop>,
+    guest: Arc<guest::Guest>,
+}
+
+/// Said to an agent whose item has a link that isn't the one asked for: changing the host's own
+/// link is the host's to do.
+const OTHER_LINK: &str = "it already has a link with other settings, or one still being changed. The owner can see and change it from its Secret link button";
+
+impl AgentLinks {
+    /// What the window would send for the item: who the project's names are now.
+    fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
+        let host = share_host_name(&self.bridge);
+        let store = self.bridge.store();
+        let project = store.get_project(&ask.project).ok();
+        let roster = (project.as_ref())
+            .and_then(|p| self.bridge.status(p).ok())
+            .map_or(Vec::new(), |s| s.agents);
+        let renamed = (agents::load_aliases(store).ok())
+            .and_then(|mut a| a.projects.remove(&ask.project))
+            .unwrap_or_default();
+        let agents = (roster.into_iter())
+            .map(|a| {
+                let shown = match &project {
+                    Some(p) if a.role == "sous" => Some(chat::lead_name(p).to_string()),
+                    _ => renamed.get(&a.name).cloned(),
+                };
+                let names = [Some(a.name), shown].into_iter().flatten().collect();
+                (names, a.backend)
+            })
+            .collect();
+        let members: Vec<_> = (self.rooms.members(&ask.project).into_iter())
+            .filter(|m| !m.name.trim().is_empty())
+            .collect();
+        let own = self.bridge.host_author().name;
+        let mut handled: Vec<_> = (!own.is_empty())
+            .then_some((own, None))
+            .into_iter()
+            .collect();
+        let admitted = members.iter().filter(|m| m.admitted);
+        handled.extend(admitted.map(|m| (m.name.clone(), m.photo.clone())));
+        ItemShareWords {
+            title: format!("Message from {}", ask.author),
+            text: ask.text.clone(),
+            who: Some(item_share_mentions::table(agents, &handled)),
+            author: Some(ask.author.clone()),
+            // Everyone the room lists, let in yet or not: Hide sensitive data hides them all.
+            people: Some(
+                (members.into_iter())
+                    .map(|m| m.name)
+                    .filter(|n| *n != host)
+                    .collect(),
+            ),
+        }
+    }
+
+    fn made(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, String> {
+        let (id, target) = (ask.project.as_str(), &ask.target);
+        let may_send = || !self.stop.is_stopped() && self.guest.hosts(id);
+        let as_asked = |link: &item_shares::LinkView| link.is_as_asked(ask.visibility, ask.hide);
+        let (mut existing, mut hide) = (false, ask.hide);
+        if let Some((room, _)) = self.rooms.item_share_room(id, false, &may_send)? {
+            if let Some(link) = self.shares.get(id, target, &room)? {
+                if !as_asked(&link) {
+                    return Err(OTHER_LINK.into());
+                }
+                existing = true;
+                // It changes nothing for members, but another one would replace an address the
+                // host copied whose item is still to go.
+                hide = link.hide;
+            }
+        }
+        let snapshot = item_share_snapshot(&self.bridge, id, target, self.words(ask))?;
+        let (room, api) = (self.rooms.item_share_room(id, true, &may_send)?)
+            .ok_or("this project’s sharing is unavailable")?;
+        let link = self.shares.create(
+            id,
+            target,
+            &snapshot,
+            ask.visibility,
+            hide,
+            &room,
+            &api,
+            &may_send,
+        )?;
+        // The host may have made or changed it since it was read above.
+        if !as_asked(&link) {
+            return Err(OTHER_LINK.into());
+        }
+        Ok(chat::LinkMade {
+            url: link.url,
+            existing,
+            owner_only: self.rooms.item_links_apart(id)?,
+        })
+    }
+}
+
+impl chat::Links for AgentLinks {
+    fn find(
+        &self,
+        project: &str,
+        kind: item_shares::Kind,
+        named: &str,
+    ) -> Result<item_shares::Target, String> {
+        item_share_snapshots::find_item(&self.bridge, project, kind, named)
+    }
+
+    fn make(&self, ask: &chat::LinkAsk) -> Result<chat::LinkMade, chat::LinkRefusal> {
+        if !self.guest.hosts(&ask.project) {
+            return Err(chat::LinkRefusal::No(
+                "only the project's owner's Mac makes its links".into(),
+            ));
+        }
+        self.made(ask).map_err(|why| {
+            if self.stop.is_stopped() {
+                chat::LinkRefusal::Stopped
+            } else {
+                chat::LinkRefusal::No(why)
+            }
+        })
+    }
+}
+
 /// The card preview a message's link is made with: its sender and opening words, redacted and cut
 /// on this Mac, which the relay keeps in plain text. None when the message has no words.
 fn message_preview(
@@ -8225,16 +8570,8 @@ pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError>
     }
 }
 
-/// How an email invite went out, and the invite's id, for `room_link_revoke` to withdraw it by.
-#[derive(Serialize)]
-struct InviteOut {
-    /// `emailed` by Yoke's relay, or left to the host in a `mail_app` message.
-    how: &'static str,
-    invite: String,
-}
-
-/// Email a single-use invite for `role` to `email`. Yoke's relay sends it when it can; otherwise a
-/// new message opens in the host's own mail app, addressed and filled in, for them to send.
+/// Have Yoke's relay email a single-use invite for `role` to `email`: the invite's id, for
+/// `room_link_revoke` to withdraw it by. One that doesn't go is withdrawn, and the error says so.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn room_invite_email(
@@ -8246,50 +8583,32 @@ async fn room_invite_email(
     bead: Option<String>,
     canvas: Option<String>,
     role: Option<String>,
-) -> R<InviteOut> {
+) -> R<String> {
     let email = email.trim().to_string();
     if !links::is_email(&email) {
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
     let stop = Arc::clone(&s);
-    let made = on_rooms(r, move |r| {
-        let stopped = || stop.is_stopped();
-        let made = r.invite_by_email(
+    on_rooms(r, move |r| {
+        r.invite_by_email(
             &id,
             &email,
             bead.as_deref(),
             canvas.as_deref(),
             role,
             &name,
-            stopped,
-        )?;
-        if !made.sent {
-            r.mail_or_withdraw(&id, &made.id, || {
-                // Stopped while the invite was being made: the mail app doesn't open either.
-                if stopped() {
-                    return Err("Everything is stopped.".into());
-                }
-                let (subject, body) = room::invite_mail(&name, role, &made.link);
-                links::open_mail(&email, &subject, &body).map_err(|_| {
-                    "Couldn't open your mail app. Use Copy invite link instead.".into()
-                })
-            })?;
-        }
-        Ok(made)
+            || stop.is_stopped(),
+        )
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_invite_email").unwrap_or(e))?;
-    Ok(InviteOut {
-        how: if made.sent { "emailed" } else { "mail_app" },
-        invite: made.id,
-    })
+    .map_err(|e| unsent_refusal(s.is_stopped(), "room_invite_email", e))
 }
 
-/// Answer someone's request to join project `id` from a shared item: `admit` emails them a
-/// single-use Viewer invite (through the relay when it can, otherwise from the host's own mail
-/// app) that lets them in once they use it; `dismiss`, `reopen`, or `uninvite` to undo Admit.
-/// Returns how Admit's invite went out, and nothing for the other answers.
+/// Answer someone's request to join project `id` from a shared item: `admit` has the relay email
+/// them a single-use Viewer invite that lets them in once they use it (one that doesn't go is
+/// withdrawn, the request stays open, and the error says so); `dismiss`, `reopen`, or `uninvite`
+/// to undo Admit.
 #[tauri::command]
 async fn room_join_request(
     r: RoomsState<'_>,
@@ -8298,38 +8617,16 @@ async fn room_join_request(
     member: String,
     act: String,
     name: String,
-) -> R<Option<InviteOut>> {
+) -> R<()> {
     let stop = Arc::clone(&s);
-    let out = on_rooms(r, move |r| {
+    on_rooms(r, move |r| {
         if act != "admit" {
-            return r.answer_request(&id, &member, &act).map(|()| None);
+            return r.answer_request(&id, &member, &act);
         }
-        let stopped = || stop.is_stopped();
-        let (made, email) = r.admit_request(&id, &member, &name, stopped)?;
-        if !made.sent {
-            let opened = if stopped() {
-                Err("Everything is stopped.".to_string())
-            } else {
-                let (subject, body) = room::invite_mail(&name, room::RoomRole::Viewer, &made.link);
-                links::open_mail(&email, &subject, &body)
-                    .map_err(|_| "Couldn't open your mail app, so no invite went.".to_string())
-            };
-            // An invite that went nowhere is withdrawn and the request opened again.
-            if let Err(e) = opened {
-                if let Err(w) = r.answer_request(&id, &member, "uninvite") {
-                    eprintln!("yoke: couldn't withdraw an invite that went nowhere: {w}");
-                }
-                return Err(e);
-            }
-        }
-        Ok(Some(InviteOut {
-            how: if made.sent { "emailed" } else { "mail_app" },
-            invite: made.id,
-        }))
+        r.admit_request(&id, &member, &name, || stop.is_stopped())
     })
     .await
-    .map_err(|e| stopped_refusal(s.is_stopped(), "room_join_request").unwrap_or(e))?;
-    Ok(out)
+    .map_err(|e| unsent_refusal(s.is_stopped(), "room_join_request", e))
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
@@ -9026,12 +9323,6 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
         Ok(instructions::set_default(b.store(), &text)?)
     })
     .await
-}
-
-/// Exa setup metadata only; never a credential value.
-#[tauri::command]
-async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::Status> {
-    blocking(&b, |_| Ok(instruction_scan::status())).await
 }
 
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
@@ -10002,6 +10293,13 @@ pub fn run() {
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    threads.make_links_with(Arc::new(AgentLinks {
+        rooms: Arc::clone(&rooms),
+        shares: Arc::clone(&item_shares),
+        bridge: Arc::clone(&bridge),
+        stop: Arc::clone(&stop),
+        guest: Arc::clone(&guest),
+    }));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
     let link_store = Arc::new(log_link::LogLinks::new(store_dir.clone()));
     // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
@@ -10115,12 +10413,10 @@ pub fn run() {
             };
             let source = imessage_inbound::PlowSource { b: &b };
             let mut deliver = |from: &chat::FromImessage, body: &str| {
-                // To the swarm the mark was saved for, without finding it again.
-                let pinned = b.hold_imessage_session(&project)?;
                 t.send_from_host(
                     &b,
                     &project.id,
-                    &pinned,
+                    &project,
                     None,
                     &chat::imessage_text(from, body),
                     None,
@@ -10498,8 +10794,8 @@ pub fn run() {
             ) {
                 Ok(reviews) => {
                     let reviews = Arc::new(reviews);
-                    app.manage(Arc::clone(&reviews));
-                    stop.govern(reviews);
+                    reviews.begin(&stop);
+                    app.manage(reviews);
                 }
                 Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
             }
@@ -10648,6 +10944,10 @@ pub fn run() {
             dm_resend,
             dm_forget,
             dm_unforget,
+            self_dm_list,
+            self_dm_add,
+            self_dm_delete,
+            self_dm_undelete,
             deploy_inspect,
             deploy_note_read,
             deploy_note_save,
@@ -10712,11 +11012,12 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
+            concierge_model,
+            set_concierge_model,
             set_improving,
             remove_project,
             list_kitchens,
             kitchen_status,
-            retry_kitchen_restart,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -10914,6 +11215,7 @@ pub fn run() {
             support_ticket_create,
             support_ticket_read,
             support_ticket_send,
+            support_tickets_mine,
             support_team,
             log_ui,
             updater::update_schedule,
@@ -10930,6 +11232,8 @@ pub fn run() {
             session_connect,
             session_disconnect,
             agent_peek,
+            progress_pictures,
+            room_pictures,
             agent_brief,
             agent_type,
             agent_press,
@@ -10965,7 +11269,6 @@ pub fn run() {
             request_cap_undo,
             agent_instructions_reset,
             set_default_instructions,
-            instruction_scan_status,
             instruction_updates,
             instruction_update_accept,
             instruction_update_skip,
@@ -10986,6 +11289,7 @@ pub fn run() {
             stream_create,
             stream_dismiss_ended,
             stream_ended,
+            stream_set_live,
             stream_set_visibility,
             stream_state,
             stream_stop,
@@ -11112,6 +11416,21 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
+        use super::{kitchen_revive::Down, BridgeError};
+        let kind = |down| super::revive_error(down).kind;
+        let hint = "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open";
+        assert_eq!(
+            [
+                kind(Down::NotRunning(format!("{hint} --resume in /x"))),
+                kind(Down::Error(BridgeError::Failed(format!("{hint} in /x")))),
+                kind(Down::Error(BridgeError::Failed("ERR_KITCHEN busy".into()))),
+            ],
+            ["not_running", "kitchen_closed", "failed"]
+        );
+    }
+
     #[test]
     fn a_sign_in_refused_for_its_server_reaches_the_window_in_its_own_words() {
         let e = super::UiError::from(super::auth::AuthError::NotCovered(
@@ -11264,6 +11583,384 @@ mod tests {
     }
 
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    /// A hosted project with a room on a stand-in relay, whose agents' links the app makes.
+    struct LinkDesk {
+        home: tempfile::TempDir,
+        bridge: std::sync::Arc<crate::bridge::KitchenBridge>,
+        threads: crate::chat::Threads,
+        shares: std::sync::Arc<crate::item_shares::Shares>,
+        p: crate::store::Project,
+        room: crate::room::Room,
+        relay: String,
+        requests: std::sync::mpsc::Receiver<String>,
+    }
+
+    impl LinkDesk {
+        const ROOM: &'static str = "0123456789abcdef0123456789abcdef";
+
+        /// `members` are who the room lists, let in.
+        fn new(members: &[&str]) -> LinkDesk {
+            use std::io::Write as _;
+            use std::sync::{mpsc, Arc};
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let relay = format!("http://{}", l.local_addr().unwrap());
+            let (seen, requests) = mpsc::channel();
+            std::thread::spawn(move || {
+                for socket in l.incoming() {
+                    let mut socket = socket.unwrap();
+                    let request = crate::relay::read_whole(&mut socket);
+                    let reply = crate::relay::json_reply("201 Created", "");
+                    let _ = socket.write_all(reply.as_bytes());
+                    if seen.send(request).is_err() {
+                        return;
+                    }
+                }
+            });
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+                    {"name":"sous","role":"sous","state":"idle","backend":"claude"},
+                    {"name":"eng1","role":"eng","state":"idle","backend":"codex"}]}"#,
+            );
+            // Its tasks are what `list.json` beside it says.
+            let folder = rig.dir.path().join("project");
+            std::fs::create_dir_all(folder.join(".beads")).unwrap();
+            std::fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
+            let folder = folder.to_str().unwrap();
+            let p = rig.project(crate::store::LOCAL, "ad", folder);
+            let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+            let crate::bridge::tests::Rig { dir: home, bridge } = rig;
+            let bridge = Arc::new(bridge);
+            let dir = bridge.store().dir().to_path_buf();
+            let mut room = crate::room::new_room(&p.id, &relay, Self::ROOM, "org_1", 0);
+            room.members = (members.iter())
+                .map(|name| crate::room::Member {
+                    id: format!("user_{}", name.len()),
+                    name: name.to_string(),
+                    admitted: true,
+                    ..Default::default()
+                })
+                .collect();
+            crate::room::HostRoom::new(&dir, room.clone()).unwrap();
+            let shares = Arc::new(crate::item_shares::Shares::new(dir.clone()));
+            let threads = crate::chat::Threads::new(&dir);
+            threads.make_links_with(Arc::new(super::AgentLinks {
+                rooms: Arc::new(crate::rooms::Rooms::at(&dir, Arc::clone(&bridge), &relay)),
+                shares: Arc::clone(&shares),
+                bridge: Arc::clone(&bridge),
+                stop: Arc::new(crate::stop::Stop::load(&dir)),
+                guest: Arc::new(crate::guest::Guest::new(dir)),
+            }));
+            LinkDesk {
+                home,
+                bridge,
+                threads,
+                shares,
+                p,
+                room,
+                relay,
+                requests,
+            }
+        }
+
+        /// The owner, Pat, writes `text` as message `id`.
+        fn say(&self, id: &str, text: &str) {
+            let event = serde_json::json!({
+                "type": "sent", "id": id, "at": crate::chat::now_ms(), "text": text,
+                "to": self.p.id, "label": "AD",
+                "author": crate::chat::Author { name: "Pat".into(), ..Default::default() },
+            });
+            let event = serde_json::from_value(event).unwrap();
+            self.threads.append(&self.p.id, &[event]).unwrap();
+        }
+
+        /// What an agent finds beside its request `file` for `what`, asked for in message `m2`: the
+        /// link's note, and why there is none.
+        fn ask(&self, file: &str, what: &str) -> (Option<String>, Option<String>) {
+            let outbox = self.home.path().join(".yoke/outbox").join(&self.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            let body = format!(r#"{{"from":"AD","asked":"msg-m2",{what}}}"#);
+            let text = format!("<!-- yoke:secret-link -->\n{body}");
+            std::fs::write(outbox.join(file), text).unwrap();
+            self.threads.outbox(&self.bridge, &self.p.id).unwrap();
+            let beside = |kind: &str| {
+                std::fs::read_to_string(outbox.join("sent").join(format!("{file}.{kind}"))).ok()
+            };
+            (beside("link"), beside("why"))
+        }
+
+        fn request(&self) -> String {
+            let soon = std::time::Duration::from_secs(4);
+            self.requests.recv_timeout(soon).unwrap()
+        }
+    }
+
+    /// The JSON the relay was sent in `request`.
+    fn sent_to_relay(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// The snapshot in what the relay was sent, opened with the key of `url`.
+    fn opened_with(url: &str, sent: &serde_json::Value) -> serde_json::Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine as _};
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+        let key = B64.decode(url.split_once("#k=").unwrap().1).unwrap();
+        let mut sealed = B64.decode(sent["sealed"].as_str().unwrap()).unwrap();
+        let nonce = Nonce::try_assume_unique_for_key(&sealed[..12]).unwrap();
+        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
+        let plain = key.open_in_place(nonce, Aad::empty(), &mut sealed[12..]);
+        serde_json::from_slice(plain.unwrap()).unwrap()
+    }
+
+    /// An agent's outbox file, read by the app's own code, puts one sealed message on the relay for
+    /// members only and gives the agent the link that opens it: the one the Share dialog then shows.
+    #[test]
+    fn an_agents_outbox_file_makes_the_link_the_share_dialog_shows() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        let url = link.unwrap().lines().next().unwrap().to_string();
+        let room = LinkDesk::ROOM;
+        assert!(url.starts_with(&format!("{}/s/{room}/", d.relay)));
+        let request = d.request();
+        assert!(request.starts_with(&format!("POST /api/rooms/{room}/shares/")));
+        let key = url.split_once("#k=").unwrap().1;
+        assert!(!request.contains(key), "the key stays here");
+        let sent = sent_to_relay(&request);
+        assert_eq!(sent["visibility"], "members");
+        let plain = opened_with(&url, &sent);
+        assert_eq!(plain["text"], "Ship it on Friday");
+        assert_eq!(plain["title"], "Message from Pat");
+
+        // What the Share dialog reads for that message.
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let shown = || d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
+
+        // Asked again, the same link; asked wider, the host's link is left as it is.
+        let (again, _) = d.ask("b.md", r#""message":"msg-m1""#);
+        assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
+        let (wider, why) = d.ask("c.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(wider, None);
+        assert!(why
+            .unwrap()
+            .contains("already has a link with other settings"));
+        assert!(shown().url == url && shown().visibility == Visibility::Members);
+        assert!(
+            d.requests.try_recv().is_err(),
+            "nothing more went to the relay"
+        );
+        let log = d
+            .bridge
+            .store()
+            .dir()
+            .join(format!("audit/{}.jsonl", d.p.id));
+        let log = std::fs::read_to_string(log).unwrap();
+        assert_eq!(log.matches("made a secret link to msg-m1").count(), 1);
+        assert_eq!(
+            log.matches("was given the secret link to msg-m1").count(),
+            1
+        );
+        assert!(!log.contains("#k="));
+    }
+
+    /// An address the owner has copied, whose item hasn't gone yet, is the one the agent is given,
+    /// though the owner had Hide off: it changes nothing for members.
+    #[test]
+    fn an_agent_is_given_the_address_the_owner_already_copied() {
+        use crate::item_shares::{Kind, Target, Visibility};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "Ship it on Friday");
+        d.say("m2", "Make me a link to that");
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1".into(),
+        };
+        let snapshot = crate::item_share_snapshots::message_snapshot(
+            &target,
+            "Message from Pat".into(),
+            "Ship it on Friday".into(),
+        )
+        .unwrap();
+        let api = crate::relay::Api::with_token(
+            &d.room,
+            std::sync::Arc::new(|_| Ok("host-token".into())),
+        );
+        let copied = (d.shares)
+            .address(
+                &d.p.id,
+                &target,
+                &snapshot,
+                Visibility::Members,
+                false,
+                &d.room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(copied.sending);
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1""#);
+        assert_eq!(why, None);
+        assert_eq!(link.unwrap().lines().next(), Some(copied.url.as_str()));
+        let request = d.request();
+        assert!(request.starts_with("POST "), "sent, not revoked: {request}");
+    }
+
+    /// A link anyone can open, made by the app for an agent, hides the project's people however the
+    /// message names them, in the sealed item and in the card chat apps show, and not its agents.
+    #[test]
+    fn an_agents_link_for_anyone_hides_the_projects_people() {
+        let d = LinkDesk::new(&["Dana Whitfield"]);
+        crate::agents::set_alias(d.bridge.store(), &d.p.id, "eng1", "Rowan").unwrap();
+        // Someone the owner hasn't let in yet is hidden too.
+        let mut room = d.room.clone();
+        room.members.push(crate::room::Member {
+            id: "user_w".into(),
+            name: "Marcus Oyelaran".into(),
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(d.bridge.store().dir(), room).unwrap();
+        d.say(
+            "m1",
+            "Dana Whitfield said yes, Marcus Oyelaran too. Ask Dana, @dana-whitfield, @AD or @Rowan",
+        );
+        d.say("m2", "Make me a link to that anyone can open");
+        let (link, why) = d.ask("a.md", r#""message":"msg-m1","visibility":"anyone""#);
+        assert_eq!(why, None);
+        let link = link.unwrap();
+        assert!(link.contains("anyone with it can open, with sensitive data hidden"));
+        let sent = sent_to_relay(&d.request());
+        assert_eq!(sent["visibility"], "anyone");
+        let plain = opened_with(link.lines().next().unwrap(), &sent);
+        for (what, shown) in [
+            ("the item", plain.to_string()),
+            ("the card", sent.to_string()),
+        ] {
+            let low = shown.to_lowercase();
+            for name in ["dana", "whitfield", "marcus", "oyelaran"] {
+                assert!(!low.contains(name), "{name} in {what}: {shown}");
+            }
+        }
+        let text = plain["text"].as_str().unwrap();
+        assert!(text.contains("@AD or @Rowan"), "{plain}");
+        let drawn = serde_json::json!([
+            { "name": "AD", "agent": "claude" }, { "name": "Rowan", "agent": "codex" }
+        ]);
+        assert_eq!(
+            plain["mentions"], drawn,
+            "the lead and a renamed agent, as shown"
+        );
+        assert!(
+            sent.to_string().contains("said yes"),
+            "the card has its words: {sent}"
+        );
+    }
+
+    /// Tasks and epics are found in the project's own tracker by the ids people see, each as what
+    /// it is.
+    #[test]
+    fn an_agents_link_finds_a_task_or_an_epic_by_the_id_people_see() {
+        let d = LinkDesk::new(&[]);
+        let beads = r#"[{"id":"yoke-7k2","title":"Paint it","status":"open","issue_type":"task"},
+            {"id":"yoke-e01","title":"The house","status":"open","issue_type":"epic"}]"#;
+        std::fs::write(d.home.path().join("list.json"), beads).unwrap();
+        d.say("m2", "Send me secret links to those");
+        for (n, (what, title)) in [
+            (r#""task":"task-7k2""#, "Paint it"),
+            (r#""epic":"epic-e01""#, "The house"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("ok{n}.md"), what);
+            assert_eq!(why, None, "{what}");
+            let link = link.unwrap();
+            let plain = opened_with(link.lines().next().unwrap(), &sent_to_relay(&d.request()));
+            assert_eq!(plain["title"], title);
+        }
+        for (n, (what, said)) in [
+            (
+                r#""task":"epic-e01""#,
+                r#"there is no task "epic-e01" in this project"#,
+            ),
+            (
+                r#""task":"task-e01""#,
+                r#"there is no task "task-e01" in this project"#,
+            ),
+            (
+                r#""task":"yoke-e01""#,
+                r#"there is no task "yoke-e01" in this project"#,
+            ),
+            (
+                r#""epic":"task-7k2""#,
+                r#"there is no epic "task-7k2" in this project"#,
+            ),
+            (
+                r#""task":"task-nope""#,
+                r#"there is no task "task-nope" in this project"#,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (link, why) = d.ask(&format!("no{n}.md"), what);
+            assert_eq!(link, None, "{what}");
+            assert_eq!(
+                why.unwrap(),
+                format!("No link was made: {said}.\n"),
+                "{what}"
+            );
+        }
+    }
+
+    /// On a Mac that joined someone's project, an agent gets no link to anything in it.
+    #[test]
+    fn an_agent_gets_no_link_in_a_project_someone_else_hosts() {
+        use crate::chat::{LinkAsk, LinkRefusal, Links};
+        use crate::item_shares::{Kind, Shares, Target, Visibility};
+        use std::sync::Arc;
+        let d = tempfile::tempdir().unwrap();
+        let (guest, dir) = crate::guest::tests::host_that_joined(d.path());
+        let joined = crate::guest::tests::ROOM;
+        assert!(
+            guest.hosts("01JF0000000000000000000000"),
+            "it hosts its own"
+        );
+        let store = crate::store::Store::new(dir.clone());
+        let bridge = Arc::new(crate::bridge::KitchenBridge::open_unresolved(store));
+        let links = super::AgentLinks {
+            rooms: Arc::new(crate::rooms::Rooms::at(
+                &dir,
+                Arc::clone(&bridge),
+                "http://127.0.0.1:9",
+            )),
+            shares: Arc::new(Shares::new(dir.clone())),
+            bridge,
+            stop: Arc::new(crate::stop::Stop::load(&dir)),
+            guest: Arc::new(guest),
+        };
+        let ask = LinkAsk {
+            project: joined.into(),
+            target: Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            },
+            visibility: Visibility::Members,
+            hide: true,
+            author: "Pat".into(),
+            text: "Ship it".into(),
+        };
+        let said = links.make(&ask).err();
+        let want = "only the project's owner's Mac makes its links";
+        assert_eq!(said, Some(LinkRefusal::No(want.into())));
+        assert!(!dir.join("item-shares.json").exists());
+    }
 
     #[test]
     fn undoing_an_add_closes_what_the_project_shared_and_undoing_a_move_doesnt() {
@@ -13427,6 +14124,28 @@ mod tests {
     }
 
     #[test]
+    fn while_stopped_an_invite_that_couldnt_be_withdrawn_is_still_told() {
+        let told = |stopped, message: &str| {
+            let e = super::UiError {
+                kind: "failed".into(),
+                message: message.into(),
+            };
+            super::unsent_refusal(stopped, "room_invite_email", e).message
+        };
+        for left in [
+            super::rooms::INVITE_NOT_WITHDRAWN,
+            super::rooms::REQUESTER_NOT_REOPENED,
+        ] {
+            assert_eq!(told(true, left), left);
+        }
+        assert_eq!(
+            told(true, super::rooms::INVITE_NOT_EMAILED),
+            "Everything is stopped. Resume to invite someone."
+        );
+        assert_eq!(told(false, "other"), "other");
+    }
+
+    #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
         for cmd in [
             "room_link_revoke",
@@ -13631,6 +14350,7 @@ mod tests {
         assert!(super::host_only_refusal(&only_host, "deploy_inspect", &bytes).is_none());
         // What a guest may run answers for either project, and Mac-wide commands still run.
         assert_eq!(refused(&g, "chat_history", json!({ "id": room })), None);
+        assert_eq!(refused(&g, "chat_image", json!({ "id": room })), None);
         assert_eq!(refused(&g, "accounts_list", json!({})), None);
         // A Mac that doesn't host runs none of them, whatever they name.
         let fresh = crate::guest::Guest::new(d.path().join("fresh"));
@@ -13930,7 +14650,13 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
+                [
+                    "room_accountable",
+                    "room_memory",
+                    "room_pictures",
+                    "room_task_changes"
+                ]
+                .contains(cmd),
                 "{cmd}"
             );
         }

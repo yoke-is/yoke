@@ -1,72 +1,72 @@
 {
-  "version": "0.1.38",
-  "source": "1417c8a465de9418345d9743034f1d870cef304d",
+  "version": "0.1.48",
+  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
   "images": [
     {
-      "id": "choose-option",
-      "file": "choose-option.png",
-      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
+      "id": "sketch-send",
+      "file": "sketch-send.png",
+      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
       "steps": [
         {
-          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
-          "x": 66.8,
-          "y": 40.4
+          "text": "Send the sketch and its note to the chat.",
+          "x": 79.8,
+          "y": 77.3
         },
         {
-          "text": "Or press Annotate to draw on it. Your reply names that option too.",
-          "x": 73.8,
-          "y": 40.4
+          "text": "Or pick one or more people to send it to as a DM.",
+          "x": 21.1,
+          "y": 85.4
         }
       ]
     },
     {
-      "id": "keep-your-place",
-      "file": "keep-your-place.png",
-      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
+      "id": "agent-queue",
+      "file": "agent-queue.png",
+      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
       "steps": [
         {
-          "text": "Come back to the Board, and the card you had open is open.",
-          "x": 71.7,
-          "y": 23.8
+          "text": "Approved once, this agent starts by itself when it’s its turn.",
+          "x": 46.1,
+          "y": 41.6
         },
         {
-          "text": "The message you hadn’t sent is still in its box.",
-          "x": 68.7,
-          "y": 86.7
+          "text": "Changed your mind? Deny it before it starts.",
+          "x": 92.3,
+          "y": 36.4
         }
       ]
     },
     {
-      "id": "epic-deploy",
-      "file": "epic-deploy.png",
-      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
+      "id": "reply-model",
+      "file": "reply-model.png",
+      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
       "steps": [
         {
-          "text": "Choose which preview this epic goes to.",
-          "x": 32.6,
-          "y": 35
+          "text": "The Concierge’s reply, in the message’s thread.",
+          "x": 58.6,
+          "y": 41.9
         },
         {
-          "text": "Read who can open it and what it costs, then deploy.",
-          "x": 14.3,
-          "y": 72.7
+          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
+          "x": 61.7,
+          "y": 38.4
         }
       ]
     },
     {
-      "id": "paired-macs",
-      "file": "paired-macs.png",
-      "alt": "Paired Macs in Settings, with this Mac first and two others",
+      "id": "selection-help",
+      "file": "selection-help.png",
+      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
       "steps": [
         {
-          "text": "Each Mac shows whether it’s online, or when it was last seen.",
-          "x": 10.3,
-          "y": 82.2
+          "text": "Drag over any part of Yoke to select it.",
+          "x": 50,
+          "y": 48.6
         },
         {
-          "text": "Unpair the Mac you’re using here.",
-          "x": 7.7,
-          "y": 56.6
+          "text": "Press Help to ask about it.",
+          "x": 63.2,
+          "y": 77.6
         }
       ]
     }
