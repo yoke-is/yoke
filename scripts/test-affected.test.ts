@@ -196,7 +196,36 @@ describe("the browser checks a change may break", () => {
   it("don't use a file they name only in a comment or a label, or one with the same name in another folder", () => {
     for (const f of ["src/noted.ts", "AGENTS.md", "src/room.ts", "web/app.ts"]) expect(found("", f), f).toEqual([]);
   });
+  it("include one that finds a control on a changed line by a pattern", () => {
+    checks["dev/pattern.check.mjs"] = `${opens} page.getByRole('button', { name: /^Open the box/ });`;
+    expect(found(diffOf("src/side.ts", '-  button("Open the box…")', '+  ready ? button("Open the box…") : null'))).toEqual([{ check: "dev/pattern.check.mjs", why: ["/^Open the box/"] }]);
+  });
+  it("that still name a label or class the change took out of src/ are told apart, whatever way they name it", () => {
+    const pressing: Record<string, string> = {
+      "src/side.ts": 'button("Zap", open, "zap-row"); button("Undo the box");',
+      "src/side.test.ts": 'getByText("Zip it all"); // zip-row',
+      "dev/whole.check.mjs": "page.getByText('Zip it all');",
+      "dev/part.check.mjs": "page.getByRole('button', { name: 'Zip it' });",
+      "dev/pattern.check.mjs": "page.getByRole('button', { name: /^zip/i });",
+      "dev/kept.check.mjs": "page.getByText('Zap'); page.getByText('Undo the box'); page.getByText(/the box/); page.getByText('Undo'); // Zip it all",
+      "scripts/check-first-run.mjs": "page.locator('.zip-row');",
+      "scripts/check-web-build.test.mjs": "page.locator('.zip-row');",
+      "scripts/screenshots/release-scenes.mjs": "page.getByLabel('Zip it all');",
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/many${n}.check.mjs`, "page.getByText('Zip it all');"])),
+    };
+    const diff = diffOf("src/side.ts", '-button("Zip it all", open, "zip-row"); button("Undo the box"); button("Open the box");', '+button("Zap", open, "zap-row"); button("Undo the box");');
+    const left = pick(Object.keys(pressing), (f: string) => pressing[f] ?? "", ["src/side.ts", "dev/whole.check.mjs"], diff).leftBehind;
+    expect(left.filter(({ check }) => !check.startsWith("dev/many"))).toEqual([
+      { check: "dev/whole.check.mjs", why: ["Zip it all"] },
+      { check: "dev/part.check.mjs", why: ["Zip it"] },
+      { check: "dev/pattern.check.mjs", why: ["/^zip/i"] },
+      { check: "scripts/check-first-run.mjs", why: [".zip-row"] },
+      { check: "scripts/screenshots/release-scenes.mjs", why: ["Zip it all"] },
+    ]);
+    expect(left).toHaveLength(13);
+  });
   it("come with the command that runs each", () => {
+    expect(checkCommand("scripts/screenshots/release-scenes.mjs", "export const SCENES = {};")).toBe('python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"');
     expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
     for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
@@ -595,10 +624,36 @@ describe("on a real checkout", () => {
   it("names at most six browser checks, and how many more there are", () => {
     const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, "process.env.YOKE_MOCK_URL; page.locator('.share-badge');"])) });
     expect(list(dir).stdout).not.toContain("Browser checks");
-    write(dir, { "src/side.ts": "" });
+    write(dir, { "src/side.ts": 'button("share-badge", open);\n' });
     const { stdout } = list(dir);
     expect(stdout.match(/^  \.share-badge: python3 scripts\/check-ui\.py -- node dev\/side\d\.check\.mjs$/gm)).toHaveLength(6);
-    expect(stdout).toContain("(1 more share less with it)");
+    expect(stdout).toContain("(1 more share less with it: side7)");
+    write(dir, { ".github/workflows/ci.yml": "run: node dev/side7.check.mjs" });
+    expect(list(dir).stdout).toContain("-- node dev/side7.check.mjs  (CI runs it)");
+  });
+  it("names every check that presses a button the branch took away, with the command, and none twice", () => {
+    const presses = (name: string) => `process.env.YOKE_MOCK_URL; page.getByRole('button', { name: '${name}' }).click();`;
+    const numbers = [1, 2, 3, 4, 5, 6, 7];
+    const dir = checkout({ "src/side.ts": 'button("Zap it all");\n', "scripts/check-first-run.mjs": presses("Zap it all"), ...Object.fromEntries(numbers.map((n) => [`dev/zap${n}.check.mjs`, presses("Zap it all")])) });
+    write(dir, { "src/side.ts": 'button("Begin");\n' });
+    const { stdout } = list(dir);
+    expect(stdout).toContain("  scripts/check-first-run.mjs names Zap it all: python3 scripts/check-ui.py -- node scripts/check-first-run.mjs\n");
+    for (const n of numbers) expect(stdout.split(`node dev/zap${n}.check.mjs`)).toHaveLength(2);
+    expect(stdout).not.toContain("that use or name what you did");
+  });
+  it("after merging main, names the branch's own check that presses a button main took away", () => {
+    const dir = checkout({ "src/side.ts": 'button("Zap it all");\n' });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    commit("own", { "dev/zap.check.mjs": "process.env.YOKE_MOCK_URL; page.getByText('Zap it all');" });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/side.ts": 'button("Begin");\n', "dev/old.check.mjs": "page.getByText('Zap it all');" });
+    git(dir, "switch", "-q", "work");
+    expect(list(dir).stdout).not.toContain("no longer has");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "main");
+    expect(list(dir).stdout).toContain("dev/zap.check.mjs names Zap it all:");
+    git(dir, "commit", "-q", "--no-edit");
+    expect(list(dir).stdout).toContain("dev/zap.check.mjs names Zap it all:");
+    expect(list(dir).stdout).not.toContain("dev/old.check.mjs");
   });
 
   it("stops, and says what to do, when there is nothing to compare with", () => {
