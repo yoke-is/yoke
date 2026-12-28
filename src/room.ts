@@ -1,6 +1,7 @@
 // The host's Share this Project dialog: secret links per role, email invites, and the people in
 // the project's room.
 
+import type { SharedMac } from "./memberMacsLogic";
 import type { SharedOwnerAgent } from "./ownerAgentsLogic";
 import { listen } from "@tauri-apps/api/event";
 import { tellAboutRequest } from "./attention";
@@ -101,6 +102,8 @@ export interface RoomView {
   added?: AddedHire[];
   /** Owners' own agents: those the host approved, and those waiting for Approve. */
   owner_agents?: SharedOwnerAgent[];
+  /** The invited people's Macs, each under its person. */
+  member_macs?: SharedMac[];
   requests?: JoinRequest[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
@@ -1313,6 +1316,15 @@ export function hostOwnerAgents(p: Project): SharedOwnerAgent[] {
   const r = rooms.get(p.id);
   if (r === undefined && state.relayUp) void peek(p.id);
   return r?.owner_agents ?? [];
+}
+
+/** The invited people's Macs in the host's project `p`; none in a project the viewer joined, whose
+ *  list comes with the host's agents. */
+export function hostMemberMacs(p: Project): SharedMac[] {
+  if (isGuestIn(p.id)) return [];
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.member_macs ?? [];
 }
 
 /** The host's Remove of an Owner's approved agent: it leaves the project's agents for everyone.

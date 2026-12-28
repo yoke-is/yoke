@@ -361,7 +361,7 @@ pub(crate) fn percent_encode(s: &str) -> String {
 }
 
 /// This Mac's name as its owner set it (System Settings, General, About).
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
         .output()

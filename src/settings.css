@@ -133,3 +133,9 @@
 .fleet-mac h3 { margin: 0 0 2px; font-size: 13px; }
 .settings .fleet-mac p { margin: 0; }
 .fleet-claims { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; }
+/* The Macs a person lists by name: each with what it does and Remove on one line. */
+.listed-macs { list-style: none; margin: 0 0 10px; padding: 0; }
+.listed-macs[hidden] { display: none; }
+.listed-macs li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.listed-macs li strong { min-width: 0; overflow-wrap: anywhere; }
+.listed-macs li .btn { margin-inline-start: auto; }

@@ -282,6 +282,9 @@ pub struct RoomView {
     /// Owners' own agents, each under its person: those the host approved, and those waiting
     /// for Approve.
     pub owner_agents: Vec<room::SharedOwnerAgent>,
+    /// The invited people's Macs, each under its person.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub member_macs: Vec<crate::member_macs::SharedMac>,
     /// People a domain let in whom the relay took out when their mailbox there lapsed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_domain: Vec<room::LeftDomain>,
@@ -1134,6 +1137,11 @@ impl Rooms {
         )
     }
 
+    /// Whether a room of this Mac's is running.
+    pub fn any(&self) -> bool {
+        !self.live.lock().unwrap().is_empty()
+    }
+
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());
@@ -1151,6 +1159,7 @@ impl Rooms {
             held: h.room.held.iter().map(Held::for_window).collect(),
             added: h.added_hires(),
             owner_agents: h.shared_owner_agents(true),
+            member_macs: h.shared_member_macs(crate::chat::now_ms()),
             left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {

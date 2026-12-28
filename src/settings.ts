@@ -19,6 +19,7 @@ import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
+import { listedMacsSection } from "./components/listedMacs";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -325,6 +326,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   const yourMacs = yourMacsSection(call);
+  // Part of Macs rather than an entry of its own in the index.
+  macs.element.append(listedMacsSection(call));
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);

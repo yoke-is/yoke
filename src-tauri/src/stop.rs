@@ -1406,6 +1406,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "list_projects",
     // Reading pairings; Unpair only revokes and removes, and starts nothing.
     "machine_state",
+    // The list of the person's own Macs: a file here. What changes in it goes out after Resume.
+    "mac_list",
+    "mac_unlist",
+    "macs_listed",
     "machine_unpair",
     "notify",
     "project_registry",

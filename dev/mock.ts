@@ -83,6 +83,8 @@
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
+//   membermacs          with relay=up: everyone's Macs in the agents panel: the host's Studio (the project's agents run there), Bravo
+//                       (listed by hand, runs CI) and Attic iMac; Sam's MacBook and Priya's three. With mode=guest, as Sam sees them
 //   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
@@ -451,6 +453,20 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
+// `?membermacs`: the Macs of everyone in the project, as member_macs.rs shares them.
+const hostMacs = [
+  { name: "Studio", agents: { working: 3, idle: 2, blocked: 1, other: 0 }, here: true },
+  { name: "Attic iMac", agents: { working: 1, idle: 1, blocked: 0, other: 0 } },
+  { name: "Bravo", role: "ci", by_hand: true },
+];
+const memberMacs = [
+  { member: "m0", owner: "Priya Nair", name: "Priya's MacBook Pro with a name long enough to be cut", agents: { working: 2, idle: 0, blocked: 0, other: 1 } },
+  { member: "m0", owner: "Priya Nair", name: "Render Mini", role: "ci", agents: { working: 0, idle: 0, blocked: 0, other: 0 } },
+  { member: "m0", owner: "Priya Nair", name: "Old iMac" },
+  { member: "user_sam", owner: "Sam Ortiz", name: "Sam's MacBook", agents: { working: 0, idle: 0, blocked: 0, other: 0 } },
+];
+const macsListed: { name: string; role?: string }[] = params.has("membermacs") ? [{ name: "Bravo", role: "ci" }] : [];
+if (params.has("membermacs")) rooms.set("01SEEDLOCAL", { ...(rooms.get("01SEEDLOCAL") as object ?? { online: true, held: [], members: [] }), member_macs: memberMacs });
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {
@@ -2173,6 +2189,16 @@ mockIPC(async (cmd, args) => {
       return { repo, url: `https://github.com/${repo}/pull/${number}`, state, live: state === "merged" && number < 300 ? "release v0.1.12" : null };
     }
     // Settings → Macs: each other Mac's pairing with Yoke's node (`?machines=`).
+    case "macs_listed": return [...macsListed];
+    case "mac_list": {
+      const name = String(a.name ?? "").trim();
+      if (!name) throw { kind: "refused", message: "Type the Mac's name." };
+      const at = macsListed.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+      const next = { name, ...(a.role ? { role: a.role } : {}) };
+      if (at < 0) macsListed.push(next); else macsListed[at] = next;
+      return [...macsListed];
+    }
+    case "mac_unlist": macsListed.splice(0, macsListed.length, ...macsListed.filter((x) => x.name !== a.name)); return [...macsListed];
     case "machine_state": {
       const flag = params.get("machines");
       if (!mockMachines && flag && flag !== "unavailable") {
@@ -2344,7 +2370,8 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      const macs = params.has("membermacs") && a.id === "01SEEDLOCAL" ? { macs: guestIn(a.id) ? [...hostMacs, ...memberMacs] : [...hostMacs.filter((x) => !x.by_hand), ...macsListed.map((x) => ({ ...x, by_hand: true }))] } : {};
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...macs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
