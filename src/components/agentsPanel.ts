@@ -138,12 +138,15 @@ function swarmAgents(p: Project): HTMLElement {
       // counts; a person's keeps the rows that need them too, except those on a folded Mac, which hides every
       // agent on it.
       const personShut = !!person && isFolded(p.id, `person:${g.key}`);
-      const theirMacs = macsOf.get(g.key) ?? [];
       // The Mac the project's agents run on heads them once anyone's Macs are listed.
       const here = everyMac.find((m) => !m.member && m.here);
       const hostsHere = !guest && g.you && (macs.length > 0 || myMacs.length > 0 || members.length > 0);
       const onMacs = hostsHere || (g.key === hosts && !!here);
-      const mac = !onMacs || !(g.agents.length || note) ? null : hostsHere ? thisMacHead(p, here?.role) : sharedMacRow(here!, false);
+      const heads = g.agents.length > 0 || !!note;
+      // With none of its agents to head, it is a row like the rest, unless it has one already.
+      const alone = onMacs && !heads && here && !(hostsHere && macs.some((r) => r.name === here.name)) ? [hostsHere && p.kitchen.host === "local" ? { ...here, name: "This Mac" } : here] : [];
+      const theirMacs = [...alone, ...(macsOf.get(g.key) ?? [])];
+      const mac = !onMacs || !heads ? null : hostsHere ? thisMacHead(p, here?.role) : sharedMacRow(here!, false);
       if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", hostsHere ? "the agents on this Mac" : `the agents on ${here!.name}`, person ? `person:${g.key}` : undefined));
       const macShut = !!mac && isFolded(p.id, "mac:this");
       const shown = macShut ? [] : personShut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;

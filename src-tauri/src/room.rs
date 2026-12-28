@@ -3818,6 +3818,14 @@ impl HostRoom {
             .collect()
     }
 
+    /// When some of the counts in `shared_member_macs` stop holding with no more word: its reader
+    /// asks again then.
+    pub fn member_macs_until(&self, now: u64) -> Option<u64> {
+        let told = self.room.member_macs.values();
+        told.filter_map(|t| crate::member_macs::holds_until(t, now))
+            .min()
+    }
+
     /// The host's Remove of `member`'s agent `name`, the undo of its joining: it leaves
     /// the project's agents for everyone, and a line in `room-owner-actions.jsonl` says so. The
     /// Owner can offer it again, which asks the host again.

@@ -104,6 +104,8 @@ export interface RoomView {
   owner_agents?: SharedOwnerAgent[];
   /** The invited people's Macs, each under its person. */
   member_macs?: SharedMac[];
+  /** When some of those Macs' counts stop holding, if no more word of them comes. */
+  member_macs_until?: number;
   requests?: JoinRequest[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
   left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
@@ -123,6 +125,8 @@ function setRoom(id: string, view: RoomView | null) {
     const left = a.at + ADDED_SHOWN_MS - Date.now();
     if (left > 0) setTimeout(render, left + 50);
   }
+  // Someone whose Yoke went quiet sends nothing to redraw on.
+  if (view?.member_macs_until) setTimeout(() => { if (rooms.get(id) === view) void load(id); }, Math.max(0, view.member_macs_until - Date.now()) + 50);
   // Any change to the room may be someone joining, leaving or being removed, or an Owner making
   // or revoking a link: the invites are read again the next time Share draws (only it reads them).
   staleInvites.add(id);

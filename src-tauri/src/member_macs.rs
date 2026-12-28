@@ -13,8 +13,11 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+/// How often to look whether the counts are due, so the first read comes soon after a project is
+/// shared or joined.
+pub const LOOK: Duration = Duration::from_secs(15);
 /// How often the counts are read again while a project is shared or joined.
-pub const EVERY: Duration = Duration::from_secs(5 * 60);
+const EVERY_MS: u64 = 5 * 60_000;
 /// Counts read longer ago than this say nothing of now, so the Mac is listed without them.
 const FRESH_MS: u64 = 20 * 60_000;
 /// How often an invited person's Yoke says its list again when nothing in it changed.
@@ -241,6 +244,17 @@ pub fn hear(told: &mut Vec<Told>, yoke: &str, macs: Vec<Mac>, now: u64) {
     told.truncate(YOKES_MAX);
 }
 
+/// When the next of the counts `told` still shows stop holding; none when it shows none.
+pub fn holds_until(told: &[Told], now: u64) -> Option<u64> {
+    let counted = told
+        .iter()
+        .filter(|t| t.macs.iter().any(|m| m.agents.is_some()));
+    counted
+        .map(|t| t.at + HEARD_MS)
+        .filter(|at| *at > now)
+        .min()
+}
+
 /// One person's Macs from all their Yokes, each once: as the Yoke heard last says, but for its
 /// counts, which come from whichever Yoke knows them.
 pub fn of_member(told: &[Told], now: u64) -> Vec<Mac> {
@@ -286,13 +300,14 @@ fn is_mac(p: &Project) -> bool {
 }
 
 /// Read every Mac `r` reaches, once each, and keep what was read. `this_mac` is this Mac's name;
-/// `node`: how many agents its node runs, which no swarm lists.
+/// `node`: how many agents its node runs, which no swarm lists; none when it didn't say, which leaves
+/// this Mac's count unknown.
 fn read(
     dir: &Path,
     r: &dyn Reach,
     projects: &[Project],
     this_mac: &str,
-    node: usize,
+    node: Option<usize>,
     now: u64,
 ) -> io::Result<()> {
     let mut hosts: BTreeMap<&str, String> = BTreeMap::new();
@@ -317,9 +332,10 @@ fn read(
                 s.spawn(move || {
                     let mut agents = crate::fleet::agents(r, host);
                     if host == LOCAL {
-                        if let Some(c) = &mut agents {
+                        agents = agents.zip(node).map(|(mut c, node)| {
                             c.working += node;
-                        }
+                            c
+                        });
                     }
                     ReadMac {
                         host: host.into(),
@@ -350,12 +366,21 @@ fn write(dir: &Path, name: &str, what: &impl Serialize) -> io::Result<()> {
     crate::yoked::pairing::write_atomic(dir, name, &bytes)
 }
 
-/// Read this person's Macs again.
+/// Whether the last read is old enough for another.
+fn due(dir: &Path, now: u64) -> bool {
+    now.abs_diff(kept(dir).at) >= EVERY_MS
+}
+
+/// Read this person's Macs again, once the last read is old.
 pub fn tick(bridge: &crate::bridge::KitchenBridge) -> io::Result<()> {
+    if !due(bridge.store().dir(), crate::chat::now_ms()) {
+        return Ok(());
+    }
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     let node = crate::node_local::live_agents(&crate::store::home())
         .map_err(|e| eprintln!("yoke: counting this Mac's node agents: {e}"))
-        .map_or(0, |a| a.len());
+        .map(|a| a.len())
+        .ok();
     read(
         bridge.store().dir(),
         &crate::fleet::Live(bridge),

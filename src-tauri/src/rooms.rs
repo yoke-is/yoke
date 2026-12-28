@@ -285,6 +285,9 @@ pub struct RoomView {
     /// The invited people's Macs, each under its person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub member_macs: Vec<crate::member_macs::SharedMac>,
+    /// When some of their counts stop holding unless more word comes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_macs_until: Option<u64>,
     /// People a domain let in whom the relay took out when their mailbox there lapsed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_domain: Vec<room::LeftDomain>,
@@ -1160,6 +1163,7 @@ impl Rooms {
             added: h.added_hires(),
             owner_agents: h.shared_owner_agents(true),
             member_macs: h.shared_member_macs(crate::chat::now_ms()),
+            member_macs_until: h.member_macs_until(crate::chat::now_ms()),
             left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {

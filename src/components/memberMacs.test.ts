@@ -38,7 +38,7 @@ const guest = () => { app.state.joined = [{ room: "p", member: "m1", name: "Sam"
 
 it("shows the host each invited person's Macs under that person, one with no agents too", async () => {
   app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: hosts }]]);
-  expect(await tree()).toEqual(["# You", "Bravo Runs CI", "# Sam 2 working, 0 idle", "Sam's Mac 2 working, 0 idle", "# Priya", "Mini No agents"]);
+  expect(await tree()).toEqual(["# You", "This Mac No agents", "Bravo Runs CI", "# Sam 2 working, 0 idle", "Sam's Mac 2 working, 0 idle", "# Priya", "Mini No agents"]);
 });
 
 it("shows an invited person everyone's Macs, the project's agents under the host's", async () => {
@@ -51,6 +51,24 @@ it("names the host's Macs under them even with no agent in the project", async (
   guest();
   app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: [hosts[1]] }]]);
   expect(await tree()).toEqual(["# Hana", "Bravo Runs CI"]);
+});
+
+it("keeps the Mac the project runs on under the host with no agent in the project", async () => {
+  guest();
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: hosts }]]);
+  expect(await tree()).toEqual(["# Hana", "Studio No agents", "Bravo Runs CI"]);
+});
+
+it("reads the room again once a quiet person's counts stop holding", async () => {
+  let reads = 0;
+  app.call.mockImplementation(async (cmd: unknown) => cmd !== "room_view" ? null : ++reads === 1
+    ? { online: true, held: [], members: [], member_macs: others, member_macs_until: Date.now() + 100 }
+    : { online: true, held: [], members: [], member_macs: others.map(({ agents: _, ...m }) => m) });
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: hosts }]]);
+  expect(await tree()).toContain("Sam's Mac 2 working, 0 idle");
+  await vi.waitFor(() => expect(reads).toBe(2));
+  expect(await tree()).toContain("Sam's Mac Agents unknown");
+  expect(reads).toBe(2);
 });
 
 it("keeps the others' Macs in the host's panel while the project's agents can't be read", async () => {

@@ -286,6 +286,10 @@ impl Reach for Live<'_> {
     }
 
     fn rosters(&self, host: &str, by: Instant) -> Result<Vec<KitchenStatus>, String> {
+        // Yoke runs no swarm on a Mac that only joined other people's projects, nor asks for one.
+        if host == LOCAL && self.0.guest_on() {
+            return Ok(Vec::new());
+        }
         let kitchens = self
             .0
             .list_kitchens_by(host, left(host, by)?)

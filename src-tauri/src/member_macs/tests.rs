@@ -82,7 +82,7 @@ fn each_mac_yoke_reaches_is_listed_once_with_its_counts_and_never_its_address() 
         project("docs", "attic", None),
         project("Attic iMac", "attic", Some(true)),
     ];
-    read(d.path(), &macs, &projects, "Sam's  MacBook\n", 3, NOW).unwrap();
+    read(d.path(), &macs, &projects, "Sam's  MacBook\n", Some(3), NOW).unwrap();
     let (yoke, own) = own(d.path(), Some("attic"), NOW);
     assert!(!yoke.is_empty());
     let attic = Mac {
@@ -105,7 +105,7 @@ fn each_mac_yoke_reaches_is_listed_once_with_its_counts_and_never_its_address() 
         assert!(!sent.contains(hidden), "{hidden} in {sent}");
     }
     // The same Yoke keeps its word from one read to the next.
-    read(d.path(), &macs, &projects, "Sam's MacBook", 0, NOW).unwrap();
+    read(d.path(), &macs, &projects, "Sam's MacBook", Some(0), NOW).unwrap();
     assert_eq!(super::own(d.path(), None, NOW).0, yoke);
 }
 
@@ -115,7 +115,7 @@ fn a_mac_without_the_swarm_engine_has_no_agents_but_another_one_is_unknown() {
     let missing = "tool not found: kitchen";
     let macs = Macs(vec![(LOCAL, Err(missing)), ("attic", Err(missing))]);
     let projects = [project("docs", "attic", None)];
-    read(d.path(), &macs, &projects, "Mini", 0, NOW).unwrap();
+    read(d.path(), &macs, &projects, "Mini", Some(0), NOW).unwrap();
     assert_eq!(
         own(d.path(), None, NOW).1,
         [mac("Mini", Some(counts(0, 0))), mac("attic", None)]
@@ -123,10 +123,68 @@ fn a_mac_without_the_swarm_engine_has_no_agents_but_another_one_is_unknown() {
 }
 
 #[test]
+fn a_mac_whose_node_doesnt_say_what_it_runs_is_unknown_not_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let macs = Macs(vec![(LOCAL, Ok(vec!["busy"]))]);
+    read(d.path(), &macs, &[], "Mini", None, NOW).unwrap();
+    assert_eq!(own(d.path(), None, NOW).1, [mac("Mini", None)]);
+}
+
+#[test]
+fn a_mac_that_only_joined_projects_counts_its_nodes_agents() {
+    let d = tempfile::tempdir().unwrap();
+    let bridge =
+        crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(d.path().into()));
+    bridge.set_guest(true);
+    let live = crate::fleet::Live(&bridge);
+    read(d.path(), &live, &[], "Mini", Some(2), NOW).unwrap();
+    assert_eq!(
+        own(d.path(), None, NOW).1,
+        [mac("Mini", Some(counts(2, 0)))]
+    );
+}
+
+#[test]
+fn the_first_read_is_due_at_once_and_the_next_five_minutes_later() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(due(d.path(), NOW));
+    read(
+        d.path(),
+        &Macs(vec![(LOCAL, Ok(vec![]))]),
+        &[],
+        "Mini",
+        Some(0),
+        NOW,
+    )
+    .unwrap();
+    assert!(!due(d.path(), NOW + 5 * 60_000 - 1));
+    assert!(due(d.path(), NOW + 5 * 60_000));
+}
+
+#[test]
+fn counts_hold_until_the_first_yoke_heard_goes_quiet() {
+    let mut told = Vec::new();
+    hear(&mut told, "y0", vec![mac("Bravo", None)], NOW - 60_000);
+    assert_eq!(holds_until(&told, NOW), None, "no counts to outlive");
+    hear(&mut told, "y1", vec![mac("Mini", Some(counts(1, 0)))], NOW);
+    hear(
+        &mut told,
+        "y2",
+        vec![mac("Attic", Some(counts(1, 0)))],
+        NOW + 60_000,
+    );
+    let quiet = NOW + 40 * 60_000;
+    assert_eq!(holds_until(&told, NOW + 60_000), Some(quiet));
+    assert_eq!(of_member(&told, quiet)[1], mac("Mini", None));
+    assert_eq!(holds_until(&told, quiet), Some(quiet + 60_000));
+    assert_eq!(holds_until(&told, quiet + 60_000), None);
+}
+
+#[test]
 fn counts_read_too_long_ago_are_left_out() {
     let d = tempfile::tempdir().unwrap();
     let macs = Macs(vec![(LOCAL, Ok(vec!["busy"]))]);
-    read(d.path(), &macs, &[], "Mini", 0, NOW).unwrap();
+    read(d.path(), &macs, &[], "Mini", Some(0), NOW).unwrap();
     let at = |now| own(d.path(), None, now).1;
     assert_eq!(at(NOW + 19 * 60_000), [mac("Mini", Some(counts(1, 0)))]);
     assert_eq!(at(NOW + 20 * 60_000), [mac("Mini", None)]);
@@ -137,7 +195,7 @@ fn the_persons_own_window_keeps_only_what_they_listed_once_a_read_is_old() {
     let d = tempfile::tempdir().unwrap();
     let r = Macs(vec![(LOCAL, Ok(vec!["busy"])), ("attic.local", Ok(vec![]))]);
     let projects = [project("app", "attic.local", None)];
-    read(d.path(), &r, &projects, "Studio", 0, NOW).unwrap();
+    read(d.path(), &r, &projects, "Studio", Some(0), NOW).unwrap();
     list(d.path(), "attic", Some("ci".into())).unwrap();
     list(d.path(), "Bravo", None).unwrap();
     let names = |now| -> Vec<(String, bool)> {
@@ -155,7 +213,7 @@ fn the_persons_own_window_keeps_only_what_they_listed_once_a_read_is_old() {
 fn a_mac_listed_by_hand_shows_with_what_it_is_for_and_each_change_says_its_undo() {
     let d = tempfile::tempdir().unwrap();
     let macs = Macs(vec![(LOCAL, Ok(vec!["idle"]))]);
-    read(d.path(), &macs, &[], "Mini", 0, NOW).unwrap();
+    read(d.path(), &macs, &[], "Mini", Some(0), NOW).unwrap();
     list(d.path(), " Bravo ", Some("ci".into())).unwrap();
     // A Mac Yoke reaches is not listed twice: it only gets its role.
     list(d.path(), "mini", Some("ci".into())).unwrap();

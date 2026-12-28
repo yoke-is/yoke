@@ -10652,7 +10652,7 @@ pub fn run() {
     let member_macs_loop = {
         let b = Arc::clone(&bridge);
         let (s, g, r) = (Arc::clone(&stop), Arc::clone(&guest), Arc::clone(&rooms));
-        presence::PresenceLoop::new(member_macs::EVERY, move || {
+        presence::PresenceLoop::new(member_macs::LOOK, move || {
             if s.is_stopped() || !(r.any() || g.any()) {
                 return;
             }

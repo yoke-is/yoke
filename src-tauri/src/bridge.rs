@@ -656,7 +656,7 @@ impl KitchenBridge {
         self.guest.store(on, Ordering::SeqCst);
     }
 
-    #[cfg(test)]
+    /// Whether this Mac only joined other people's projects, so no tool runs here.
     pub(crate) fn guest_on(&self) -> bool {
         self.guest.load(Ordering::SeqCst)
     }
