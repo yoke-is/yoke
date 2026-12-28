@@ -1,0 +1,104 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+// relay/scripts/build-redact.mjs in a small copy of the repo, with stand-ins for cargo-slot.sh and rustc.
+const repoRoot = join(__dirname, "..");
+let repo: string;
+const at = (file: string) => join(repo, file);
+const put = (file: string, text: string) => writeFileSync(at(file), text);
+const wasm = () => readFileSync(at("relay/src/redact.wasm"), "utf8");
+const builds = () => (existsSync(at("builds")) ? readFileSync(at("builds"), "utf8").trim().split("\n") : []);
+
+function run(env: Record<string, string> = {}) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, [at("relay/scripts/build-redact.mjs")], {
+    cwd: tmpdir(), encoding: "utf8", env: { ...process.env, RUSTC: at("rustc"), RUST_IS: "rustc 1.0.0", ...env },
+  });
+  return { status, out: stdout + stderr };
+}
+
+beforeEach(() => {
+  // A folder name with a space, which Cargo's dependency file escapes.
+  repo = join(realpathSync(mkdtempSync(join(tmpdir(), "yoke-redact-"))), "my yoke");
+  for (const dir of ["scripts", "relay/scripts", "relay/src", "relay/redact-wasm/src", "src-tauri/src"]) mkdirSync(at(dir), { recursive: true });
+  cpSync(join(repoRoot, "relay/scripts/build-redact.mjs"), at("relay/scripts/build-redact.mjs"));
+  put("relay/redact-wasm/Cargo.toml", "toml");
+  put("relay/redact-wasm/Cargo.lock", "lock");
+  put("relay/redact-wasm/src/lib.rs", "lib");
+  put("src-tauri/src/redact.rs", "redact");
+  put("scripts/cargo-slot.sh", `#!/bin/bash
+echo "$*" >> "${repo}/builds"
+[ -z "$FAIL" ] || exit 7
+out=redact-wasm/target/wasm32-unknown-unknown/release; mkdir -p "$out"
+cat redact-wasm/src/lib.rs ../src-tauri/src/redact.rs > "$out/yoke_redact_wasm.wasm"
+[ -z "$EDIT" ] || echo edited > "${repo}/src-tauri/src/redact.rs"
+r="${repo.replace(/ /g, "\\\\ ")}"
+echo "$r/$out/yoke_redact_wasm.wasm: $r/relay/redact-wasm/src/lib.rs $r/src-tauri/src/redact.rs" > "$out/yoke_redact_wasm.d"
+`);
+  put("rustc", `#!/bin/bash\necho "$RUST_IS"\n`);
+  for (const file of ["scripts/cargo-slot.sh", "rustc"]) chmodSync(at(file), 0o755);
+  // Older than the build, as a checkout's files are.
+  for (const file of ["relay/scripts/build-redact.mjs", "relay/redact-wasm/Cargo.toml", "relay/redact-wasm/Cargo.lock", "relay/redact-wasm/src/lib.rs", "src-tauri/src/redact.rs"]) utimesSync(at(file), 1, 1);
+});
+afterEach(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
+
+describe("npm run build:redact", () => {
+  it("builds once, then asks for no build slot while the source is the same", () => {
+    expect(run().status).toBe(0);
+    expect(wasm()).toBe("libredact");
+    expect(builds()).toEqual(["build --release --locked --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml --target-dir redact-wasm/target"]);
+    const again = run();
+    expect(again.status).toBe(0);
+    expect(again.out).toContain("already built");
+    expect(builds()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the app's redactor", "src-tauri/src/redact.rs"],
+    ["the redactor's own source", "relay/redact-wasm/src/lib.rs"],
+    ["its manifest", "relay/redact-wasm/Cargo.toml"],
+    ["its lock file", "relay/redact-wasm/Cargo.lock"],
+    ["the built file itself", "relay/src/redact.wasm"],
+  ])("builds again when %s changed", (_, file) => {
+    run();
+    put(file, "changed");
+    utimesSync(at(file), 1, 1); // told by what it holds, not by its date
+    run();
+    expect(builds()).toHaveLength(2);
+  });
+
+  it("builds again when the script, which holds Cargo's arguments, changed", () => {
+    run();
+    put("relay/scripts/build-redact.mjs", `${readFileSync(at("relay/scripts/build-redact.mjs"), "utf8")}\n`);
+    run();
+    expect(builds()).toHaveLength(2);
+  });
+
+  it("builds again when the compiler changed, the built file is gone, or a source is gone", () => {
+    run();
+    run({ RUST_IS: "rustc 2.0.0" });
+    expect(builds()).toHaveLength(2);
+    rmSync(at("relay/src/redact.wasm"));
+    run({ RUST_IS: "rustc 2.0.0" });
+    expect(builds()).toHaveLength(3);
+    rmSync(at("src-tauri/src/redact.rs"));
+    run({ RUST_IS: "rustc 2.0.0" });
+    expect(builds()).toHaveLength(4);
+  });
+
+  it("doesn't take a build for current when its source changed while it ran", () => {
+    expect(run({ EDIT: "1" }).status).toBe(0);
+    run();
+    expect(builds()).toHaveLength(2);
+    expect(wasm()).toBe("libedited\n");
+  });
+
+  it("fails as Cargo did, and the next run tries again", () => {
+    expect(run({ FAIL: "1" }).status).toBe(7);
+    expect(existsSync(at("relay/src/redact.wasm"))).toBe(false);
+    run();
+    expect(builds()).toHaveLength(2);
+  });
+});
