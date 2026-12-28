@@ -60,3 +60,13 @@ it("keeps the selected period's count when an older request resolves later", asy
   await vi.waitFor(() => expect(view().textContent).toContain("Merged count unavailable"));
   expect(view().textContent).toContain("No open pull requests.");
 });
+
+it("spells an author's name as they do, and still filters by their login", () => {
+  vi.mocked(call).mockResolvedValue(1);
+  const view = () => pullRequestSection("spelled", "example/project", [...pulls, { number: 9, title: "Ship search", author: "drodio", created_at: "2026-12-16T09:00:00Z" }]);
+  expect(view().textContent).toContain("@DROdio");
+  change(view(), "Author", "drodio");
+  expect(rows(view())).toEqual([9]);
+  expect(view().textContent).not.toMatch(/drodio/);
+  expect(pullRequestSection("spelled", "example/project", []).textContent).toContain("No open pull requests from @DROdio.");
+});

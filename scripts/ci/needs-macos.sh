@@ -7,8 +7,8 @@
 set -euo pipefail
 
 full='^(src-tauri/|\.cargo/)'
-# Cargo manifests anywhere, and the toolchain pin.
-full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
+# Cargo manifests anywhere, a rustup toolchain file, and the Rust version CI is pinned to.
+full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$|^\.github/actions/rust/'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
 full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
