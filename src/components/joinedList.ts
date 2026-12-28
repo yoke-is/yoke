@@ -62,13 +62,13 @@ export function joinedList(person: Person | null): HTMLElement | null {
   const mine = listed;
   const section = (...body: (Node | null)[]) => h("section", { class: "joined-list", "aria-label": "Your projects" }, h("h2", {}, "Your projects"), ...body);
   const again = (label = "Try again") => {
-    const b = focusKeyed(button(mine.reading ? "Checking…" : label, () => { void read(mine); render(); }, "link"), "check-projects");
+    const b = focusKeyed(button(mine.reading ? "Checking…" : label, () => { void read(mine); render(); }, "link"), "check-projects", "setup-next");
     // Not disabled, which would drop its focus to the page; `read` ignores a press meanwhile.
     if (mine.reading) b.setAttribute("aria-disabled", "true");
     return b;
   };
   const { error, projects } = mine;
-  const failed = error && h("p", { class: "error", role: "alert" }, `Yoke couldn't load your projects. ${error.message} `,
+  const failed = error && h("p", { class: "error", role: "alert" }, `${projects ? "Yoke couldn't check again, so this list may be out of date." : "Yoke couldn't load your projects."} ${error.message} `,
     error.kind === "auth" ? button("Log in again", () => void signInAgain(error, "see your projects", () => {}), "link") : again());
   if (!projects) return section(failed ?? h("p", { class: "note", role: "status" }, "Looking for projects you're in…"));
   // One way to read the list again is enough: beside the error, else beside why it may have changed.

@@ -91,7 +91,7 @@ it("checks again for someone still waiting to be let in, and offers that to nobo
   fail({ kind: "account", message: "Too many tries." });
   await settled();
   expect(joinedList(person("u"))!.querySelectorAll("li")).toHaveLength(1);
-  expect(joinedList(person("u"))!.querySelector(".error")!.textContent).toContain("Too many tries.");
+  expect(joinedList(person("u"))!.querySelector(".error")!.textContent).toContain("Yoke couldn't check again, so this list may be out of date. Too many tries.");
   app.call.mockResolvedValue({ projects: [project()], incomplete: false });
   press("Try again");
   await settled();
