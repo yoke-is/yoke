@@ -594,6 +594,8 @@ impl Event {
 /// plus the messages whose replies couldn't be checked this time (message id → why).
 #[derive(Debug, Serialize)]
 pub struct Polled {
+    /// How each message the front line took and nobody has answered stands; empty in a guest's room.
+    pub handoffs: Vec<HandoffLine>,
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
     /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
@@ -603,8 +605,6 @@ pub struct Polled {
     pub still_asking: Vec<String>,
     /// Those of `still_asking` that wait for their agent's prompt to be answered.
     pub at_prompt: Vec<String>,
-    /// How each message the front line took and nobody has answered stands; empty in a guest's room.
-    pub handoffs: Vec<HandoffLine>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -2161,8 +2161,11 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            // One with a saved handoff can still be on its way.
-            if !(aged && recorded) {
+            // One with a saved handoff can still be on its way, and one that never went is only
+            // the person's to drop.
+            let unsent = deliver::handoff_of(&events, message)
+                .is_some_and(|h| h.state == Delivered::Refused);
+            if !(aged && (recorded || unsent)) {
                 let why = if aged {
                     "that message is more than a day old"
                 } else {
@@ -7695,6 +7698,28 @@ exit 5
             "{}",
             err("01COOK")
         );
+        // One that never went is only the person's to drop, however old. One sent again since isn't.
+        let step = |state: Delivered, attempt: u32| Event::Delivery {
+            id: "01OLD".into(),
+            at: now,
+            attempt,
+            state,
+            ticket: None,
+            lead: None,
+        };
+        t.append(
+            &p.id,
+            &[step(Delivered::Refused, 1), step(Delivered::Queued, 2)],
+        )
+        .unwrap();
+        assert!(err("01OLD").contains("more than a day old"));
+        t.append(&p.id, &[step(Delivered::Refused, 3)]).unwrap();
+        t.cancel(&rig.bridge, &p.id, "01OLD").unwrap();
+        let gone = t.load(&p.id).unwrap();
+        assert!(gone
+            .iter()
+            .any(|e| matches!(e, Event::Cancelled { id, deleted: false, .. } if id == "01OLD")));
+        assert!(rig.calls().is_empty(), "no agent has it, so none is told");
         let done = |id: &str| Event::Cancelled {
             id: id.into(),
             at: now,

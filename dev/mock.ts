@@ -2561,6 +2561,11 @@ mockIPC(async (cmd, args) => {
       if (guestIn(a.id) && (sent?.type !== "sent" || sent.author?.id !== "user_sam")) throw { kind: "invalid", message: "you can cancel only your own messages" };
       const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
       const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
+      for (const id of ids) {
+        const old = thread(a.id).some((e) => e.type === "sent" && e.id === id && e.at < Date.now() - 24 * 3600_000);
+        const last = thread(a.id).filter((e) => e.type === "delivery" && e.id === id).at(-1);
+        if (old && !(last?.type === "delivery" && last.state === "refused")) throw { kind: "invalid", message: "that message is more than a day old" };
+      }
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });
       return referImages(a.id, thread(a.id));
     }

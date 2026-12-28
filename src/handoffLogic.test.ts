@@ -17,6 +17,12 @@ describe("the line under a message the front line took", () => {
     expect(words({ stage: "unanswered" })).toBe("Researcher 1 had it and didn't answer");
   });
 
+  it("claims no more than Yoke knows of who had it", () => {
+    // Its ticket holds the words, so nothing tells Yoke of the pickup.
+    expect(words({ stage: "sent", unseen: true })).toBe("Sent to Researcher 1");
+    expect(words({ stage: "unanswered", to: undefined })).toBe("It was picked up, but no answer came");
+  });
+
   it("says the lead is finishing only while it is on the ticket that asks it to", () => {
     const found = { stage: "findings_in", lead_ticket: "t2" } as const;
     expect(words(found)).toBe("Findings are in, waiting for Dragon");
@@ -44,6 +50,13 @@ describe("Received", () => {
     expect(shows([delivery("refused")])).toBe(false);
     expect(shows([{ type: "cancelled", id: "m1", at: 1_500 }])).toBe(false);
     expect(shows([], 1_000 + 24 * 3600_000)).toBe(false);
+  });
+
+  it("isn't said of what waits for no answer", () => {
+    expect(isReceived({ ...turns([sent])[0], steered: true } as never, 2_000)).toBe(false);
+    expect(isReceived({ ...turns([sent])[0], bot: true } as never, 2_000)).toBe(false);
+    expect(isReceived({ ...turns([sent])[0], posted: true } as never, 2_000)).toBe(false);
+    expect(isReceived({ ...turns([sent])[0], interrupted: true } as never, 2_000)).toBe(false);
   });
 
   it("on the project server, only of a message to an agent", () => {

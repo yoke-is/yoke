@@ -82,3 +82,50 @@ it("offers Ask again when Yoke does no more by itself, and Cancel beside it on o
   expect(buttons(el)).toEqual(["Ask again", "Cancel"]);
   expect(el.querySelector(".received")).toBeNull();
 });
+
+it("keeps what a person has to act on in view of the handoff", () => {
+  Object.assign(sent, { cook: "eng1", label: "eng1" });
+  const roster = state.status.get("p") as { agents: object[] };
+  roster.agents.push({ name: "eng1", role: "eng", state: "busy", active: "t5" });
+  stands({ stage: "picked_up", to: "eng1", at });
+  const line = (el: HTMLElement) => el.querySelector(".working")?.textContent;
+  try {
+    expect(line(draw())).toMatch(/^With eng1 · picked up .+ · Interrupt$/);
+    chat.atPrompt.set("p", new Set(["m1"]));
+    expect(line(draw())).toContain("Waiting for eng1, who is stopped at a prompt");
+    chat.atPrompt.delete("p");
+    chat.pollError.set("m1", "the Mac didn't answer");
+    expect(line(draw())).toContain("can't check for a reply right now (the Mac didn't answer)");
+    chat.pollError.delete("m1");
+    const el = draw({ type: "interrupted", id: "i1", at: at + 1, to: "p", label: "eng1", cook: "eng1" });
+    expect(line(el)).toContain("eng1 was interrupted, so no answer will come until it's told to go on.");
+    expect(el.textContent).not.toContain("With eng1");
+  } finally {
+    Object.assign(sent, { cook: undefined, label: "Dragon" });
+    chat.atPrompt.delete("p");
+    chat.pollError.delete("m1");
+  }
+});
+
+it("offers nothing to press on someone else's message", () => {
+  const theirs = { ...sent, id: "m2", author: { id: "g", name: "Sam", role: "guest" } };
+  tookHandoffs("p", [{ id: "m2", stage: "unconfirmed", to: "sous", ask: true }]);
+  chat.threads.set("p", [theirs] as never);
+  const el = chatView(p as never);
+  expect(lines(el)).toEqual(["May not have reached Dragon"]);
+  expect(el.querySelectorAll(".working button")).toHaveLength(0);
+  expect(el.querySelector(".received")).toBeNull();
+});
+
+it("says Received while any of the agents asked has yet to answer", () => {
+  const both = ["m1", "m2"].map((id, i) => ({ ...sent, id, group_id: "g1", cook: `eng${i + 1}`, label: `eng${i + 1}` }));
+  const done = (id: string) => ({ ...reply(`${id}.md`, true, "Done."), id });
+  const received = (...events: object[]) => {
+    chat.threads.set("p", [...both, ...events] as never);
+    return chatView(p as never).querySelectorAll(".received").length;
+  };
+  expect(received()).toBe(1);
+  expect(received(done("m1"))).toBe(1);
+  expect(received(done("m2"))).toBe(1);
+  expect(received(done("m1"), done("m2"))).toBe(0);
+});

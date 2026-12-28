@@ -13,12 +13,14 @@ const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|fo
 const QUESTION = /\?[*_~`"'\u201d\u2019)\]]*(\s|$)/;
 
 /** Whether a reply is a routine progress update, which folds away while the work runs: not a
- *  final answer or status line, not the front line's first word, not edited by a reviewer, and carrying nothing that asks for a
+ *  final answer or status line, not edited by a reviewer, and carrying nothing that asks for a
  *  person's attention (a question, an urgent or needs-answer mark, an @-mention, a blocker or an
  *  approval). One that may ask or warn of something stays even once the answer is in, since the
  *  answer might not repeat it, or might have come before it. */
 export function routine(r: ReplyPart): boolean {
-  if (r.isFinal || r.note || r.front || r.review || needsAnswer(r.text) || isUrgent(r.text)) return false;
+  // The front line's first word on a message is no update on the work.
+  if (r.front) return false;
+  if (r.isFinal || r.note || r.review || needsAnswer(r.text) || isUrgent(r.text)) return false;
   // Any other mark is for Yoke to act on, so it isn't routine.
   if (/<!--\s*yoke:/.test(r.text)) return false;
   const text = stripMarkers(r.text);

@@ -45,13 +45,15 @@ const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "
 export function chatLines(events: unknown[], now = Date.now()): Line[] {
   const out: Line[] = [];
   const groups = new Set<string>();
-  for (const t of turns(withParents(once(events)))) {
+  const all = turns(withParents(once(events)));
+  const waiting = new Set(all.filter((t) => isReceived(t, now)).map((t) => t.group_id ?? t.id));
+  for (const t of all) {
     // A message to several agents is one turn for each: its words show once.
     const repeat = !!t.group_id && groups.has(t.group_id);
     if (t.group_id) groups.add(t.group_id);
     if (!t.posted && !t.interrupted && !repeat && t.text.trim()) {
       const mine = t.author.role === "host";
-      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}), ...(mine && isReceived(t, now) ? { received: true } : {}) });
+      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}), ...(mine && waiting.has(t.group_id ?? t.id) ? { received: true } : {}) });
     }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;

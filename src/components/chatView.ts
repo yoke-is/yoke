@@ -70,7 +70,7 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, replyInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
@@ -292,7 +292,8 @@ channelsFrom({
       const group = groups.find((g) => g.some((t) => t.id === id));
       if (!group) return false;
       const root = threads.top(id);
-      const inThread = root !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
+      const asked = group.find((t) => t.id === id)!;
+      const inThread = root !== group[0].id || (answer !== null && replyInThread(asked, asked.replies.find((r) => r.key === answer)));
       return inThread && open !== root;
     };
   },
@@ -466,7 +467,7 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
+    if (t && (jump.key.includes("#") ? replyInThread(t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
@@ -517,7 +518,7 @@ export function chatView(p: Project): HTMLElement {
   // some of it holds fields kept across redraws, which making it takes off the page.
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
-  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => r.front || !answersInThread(t)).map((r) => r.key)])) };
+  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
@@ -938,7 +939,7 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
     const [first] = group;
     if (group !== top && !first.posted) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
-      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
+      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && (group !== top || replyInThread(t, r))) : [];
       const answered = said.some((r) => r.isFinal);
       for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
@@ -1848,7 +1849,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         ) : null,
         isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,
       ),
-      mine && isReceived(t, Date.now(), !!onServer(p.id)) ? receivedLine(p) : null,
+      mine && group.some((x) => isReceived(x, Date.now(), !!onServer(p.id))) ? receivedLine(p) : null,
       reactionRow(p, t.id),
     );
     after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
@@ -1880,7 +1881,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
-      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal || r.front ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${namesYou(p, display, false, true)}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
+      { class: `msg spoken${needsPerson(r.text) ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${namesYou(p, display, false, true)}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
       h("div", { class: "who" },
         help ? asFace(helpFace())
           // A Plow chat can answer with a person's words, and nothing here says which it was.
@@ -1918,6 +1919,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const stands = !!t.bot && piece.kind === "reply" && piece.at === t.replies.length - 1 && !!t.replies[piece.at].note;
     const front = piece.kind === "reply" && !!t.replies[piece.at].front;
     if (answersInThread(t) && !stands && !front) for (const node of nodes) inThread.add(node);
+    // An ordinary message there, not an update on the work.
+    if (front) for (const node of nodes) if (node instanceof Element) node.classList.remove("progress");
     f.append(...nodes);
   }
   const partial = beingWritten(t);
@@ -1973,7 +1976,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
-  const handoff = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t);
+  const handoff = target && !server && !interrupted && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
   if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped));
   else if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
@@ -1991,7 +1995,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       f.append(h("div", { class: "working" }, cancel));
     }
   }
-  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
+  else if (interrupted) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (told && none?.over) f.append(told);
   // While Yoke looks for the answer, the wait goes on, with its Cancel.
   else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
@@ -2245,12 +2249,15 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const has = roster.find((a) => a.name === line.to);
   const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
   const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
-  const words = handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time);
+  const words = chat.atPrompt.get(p.id)?.has(t.id) ? `Waiting for ${to}, who is stopped at a prompt` : handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time);
+  const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
   const ask = line.ask && own ? askAgainButton(p, t, name, grouped) : null;
   const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
-  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask);
+  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
+    err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
+    t.cook && line.to === t.cook && has?.state === "busy" ? interruptControl(p, t, name) : null);
 }
 
 /** Cancel in words, for a message with no dots to hover: nothing sends it until the person asks. */

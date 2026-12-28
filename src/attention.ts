@@ -245,9 +245,9 @@ export interface Channels {
   /** Where the list of threads is shown instead of a channel: whether message `id` is in the thread open
    *  beside it. Null where a channel is shown. */
   listed?(project: string): ((id: string) => boolean) | null;
-  /** Tells whether message `id` of the channel on screen, or with `answer` what answers it, is in a
-   *  thread that isn't open, so only the thread's line shows. */
-  folded?(project: string): (id: string, answer: boolean) => boolean;
+  /** Tells whether message `id` of the channel on screen, or with `answer` the reply to it with that
+   *  event key, is in a thread that isn't open, so only the thread's line shows. */
+  folded?(project: string): (id: string, answer: string | null) => boolean;
   name(project: string, channel: string): string;
   /** Read the channels again. */
   refresh(project: string): Promise<void>;
@@ -271,7 +271,7 @@ const onScreen = (thread: string): OnScreen => {
   let folded: ReturnType<NonNullable<Channels["folded"]>> | undefined;
   return (i) => {
     const shown = channels?.shown(thread) ?? null;
-    const drawn = () => !(folded ??= channels?.folded?.(thread))?.(idOf(i), !i.key.startsWith("sent|"));
+    const drawn = () => !(folded ??= channels?.folded?.(thread))?.(idOf(i), i.key.startsWith("sent|") ? null : i.key);
     if (shown === null) return drawn();
     const place = placeOf(thread, i);
     if (place === undefined) return undefined;

@@ -236,7 +236,6 @@ impl Threads {
         if r.waits_on_session() && waited < SESSION_MS {
             return Ok(());
         }
-        self.front_text_over(reach.thread, &id, r.reply.written);
         let cancelled = front_desk::cancelled(&reach.events()?, &id);
         // The person's Cancel is saved in the thread first.
         if cancelled && !r.is_settled() && r.state() != Some(State::Ended) {
@@ -247,6 +246,8 @@ impl Threads {
         reach.take_in_findings(r)?;
         let had = r.state();
         r.tick(reach)?;
+        // Whether the whole reply may show is asked once more just before it does.
+        self.front_text_over(reach.thread, &id, r.reply.shown && r.reply.written);
         // The lead can take it and answer between two looks.
         let had_by_agent = |state: Option<State>| {
             matches!(
@@ -1266,6 +1267,7 @@ mod crash {
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
+    use crate::chat::live_line::Stage;
     use crate::instant::record::Progress;
     use crate::instant::steps::{Line, MAX_ATTEMPTS, SEND_WITHIN};
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -2412,6 +2414,98 @@ mod tests {
             assert_eq!(shown, [Some("Half a rep".into()), None], "{how}");
             assert!(!writes_so_far(&w, "Half a reply"), "{how}");
             assert_eq!(told.try_iter().count(), 0, "{how}");
+        }
+    }
+
+    #[test]
+    fn a_reply_that_may_not_show_after_all_is_taken_back() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        assert!(writes_so_far(&w, PROMISE));
+        w.word(|r, h| {
+            r.finish(FL, PROMISE, h)?;
+            // Whoever wrote the message has lost access since.
+            r.scope.author = crate::instant::scope::Writer::Guest {
+                id: "gone".into(),
+                name: "Sam".into(),
+            };
+            Ok(())
+        });
+        assert!(w.replies().iter().all(|(_, text, _)| text != PROMISE));
+        assert_eq!(told.try_iter().last(), Some(None));
+    }
+
+    #[test]
+    fn a_piece_that_may_not_show_or_fails_leaves_nothing_wrong_on_screen() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        // Nothing said yet, and a second decision.
+        assert!(writes_so_far(&w, " \n"));
+        assert!(writes_so_far(&w, "I'm passing\nHANDOFF lead"));
+        assert_eq!(told.try_iter().count(), 0);
+        assert!(writes_so_far(&w, "I'm passing"));
+        let record = (w.rig.bridge.store().dir()).join(format!("front-line/{}.json", w.id));
+        fs::write(record, "{").unwrap();
+        let (b, t) = (&w.rig.bridge, &w.project.id);
+        assert!((w.threads.front_line_text(b, t, &w.id, FL, "I'm passing it")).is_err());
+        let shown: Vec<_> = told.try_iter().collect();
+        assert_eq!(shown, [Some("I'm passing".into()), None]);
+    }
+
+    /// Every state of the attempt under the line, with what else it depends on.
+    #[test]
+    fn the_line_claims_only_what_the_record_shows() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("sous");
+        let sent = w.record().unwrap();
+        // state, attention, had before, this agent took it, its ticket holds the words
+        let says = |state, attention, had, took: bool, words| {
+            let mut r = sent.clone();
+            (r.attention, r.had) = (attention, had || took);
+            let a = r.handoff.as_mut().unwrap();
+            (a.state, a.taken_at, a.to.words) = (state, took.then_some(5), words);
+            HandoffLine::of(&r).map(|l| (l.stage, l.to.is_some(), l.unseen, l.ask))
+        };
+        use Stage::*;
+        let (n, y) = (false, true);
+        for state in [
+            State::Saved,
+            State::Sending,
+            State::Refused,
+            State::Withdrawn,
+        ] {
+            assert_eq!(says(state, n, n, n, n), Some((Saved, y, n, n)), "{state:?}");
+            assert_eq!(says(state, n, y, n, n), Some((Saved, y, n, n)), "{state:?}");
+            // The thread says that it wasn't sent.
+            assert_eq!(says(state, y, n, n, n), None, "{state:?}");
+            assert_eq!(says(state, y, n, y, n), Some((Unanswered, y, n, y)));
+            // The agent before had it, so this one isn't named.
+            assert_eq!(says(state, y, y, n, n), Some((Unanswered, n, n, y)));
+        }
+        assert_eq!(says(State::Held, n, n, n, n), Some((Held, y, n, n)));
+        assert_eq!(says(State::Queued, n, n, n, n), Some((Sent, y, n, n)));
+        assert_eq!(says(State::Queued, n, n, n, y), Some((Sent, y, y, n)));
+        assert_eq!(says(State::Queued, y, n, n, y), Some((Sent, y, y, y)));
+        assert_eq!(
+            says(State::Unconfirmed, n, n, n, n),
+            Some((Unconfirmed, y, n, y))
+        );
+        assert_eq!(says(State::Taken, n, n, y, n), Some((PickedUp, y, n, n)));
+        assert_eq!(says(State::Taken, y, n, y, n), Some((PickedUp, y, n, y)));
+        assert_eq!(
+            says(State::FindingsIn, n, n, y, n),
+            Some((FindingsIn, y, n, n))
+        );
+        assert_eq!(
+            says(State::FindingsIn, y, n, y, n),
+            Some((FindingsIn, y, n, y))
+        );
+        for state in [State::Answered, State::Ended] {
+            assert_eq!(says(state, n, y, y, n), None, "{state:?}");
         }
     }
 }

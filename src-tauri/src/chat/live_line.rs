@@ -29,9 +29,13 @@ pub enum Stage {
 pub struct HandoffLine {
     pub id: String,
     pub stage: Stage,
-    /// The agent that has it, or gets it next, by name.
+    /// The agent that has it, or gets it next, by name. None for `Unanswered` when that one never
+    /// had it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// Its ticket holds the words, so nothing says when it is picked up.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unseen: bool,
     /// When its agent picked it up.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
@@ -64,6 +68,7 @@ impl HandoffLine {
             id: r.id.clone(),
             stage,
             to,
+            unseen: false,
             at: None,
             lead_ticket: None,
             words: None,
@@ -82,14 +87,20 @@ impl HandoffLine {
         let a = r.handoff.as_ref()?;
         let to = Some(a.to.name.clone());
         Some(match r.progress()? {
-            Progress::Saved if r.attention && r.had => line(Stage::Unanswered, to),
+            // An agent before this one may be who had it.
+            Progress::Saved if r.attention && r.had => {
+                line(Stage::Unanswered, to.filter(|_| a.taken_at.is_some()))
+            }
             Progress::Saved if r.attention => return None,
             Progress::Saved => line(Stage::Saved, to),
             Progress::Held => HandoffLine {
                 words: r.waiting.as_ref().map(|w| w.line.clone()),
                 ..line(Stage::Held, to)
             },
-            Progress::Sent => line(Stage::Sent, to),
+            Progress::Sent => HandoffLine {
+                unseen: a.to.words,
+                ..line(Stage::Sent, to)
+            },
             Progress::Unconfirmed => HandoffLine {
                 ask: true,
                 ..line(Stage::Unconfirmed, to)

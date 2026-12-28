@@ -7,8 +7,10 @@ import { lookedFor, type Turn } from "./thread";
 export interface HandoffLine {
   id: string;
   stage: "replying" | "saved" | "held" | "sent" | "unconfirmed" | "picked_up" | "findings_in" | "unanswered";
-  /** The agent that has it or gets it next, by name. */
+  /** The agent that has it or gets it next, by name. None when it went unanswered and that one never had it. */
   to?: string;
+  /** Its ticket holds the words, so nothing says when it is picked up. */
+  unseen?: boolean;
   /** When its agent picked it up. */
   at?: number;
   /** The ticket that asks the lead to answer from the findings. */
@@ -30,7 +32,7 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
     case "held":
       return (h.words ?? "This waits for the owner's Approve.").replace(/\.$/, "");
     case "sent":
-      return `Sent to ${to} · not picked up yet`;
+      return h.unseen ? `Sent to ${to}` : `Sent to ${to} · not picked up yet`;
     case "unconfirmed":
       return `May not have reached ${to}`;
     case "picked_up":
@@ -39,7 +41,7 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
       if (h.lead_ticket && active === h.lead_ticket) return `${lead} is finishing the answer`;
       return h.ask ? `Findings are in, but ${lead} hasn't answered` : `Findings are in, waiting for ${lead}`;
     case "unanswered":
-      return `${to} had it and didn't answer`;
+      return h.to ? `${to} had it and didn't answer` : "It was picked up, but no answer came";
   }
 }
 

@@ -18,6 +18,10 @@ describe("routine", () => {
     expect(routine({ ...progress("Reading it."), review: { note: "tone", original: "Reading" } })).toBe(false);
   });
 
+  it("never folds the front line's first word on a message", () => {
+    expect(routine({ ...progress("Passing it to a researcher."), front: true })).toBe(false);
+  });
+
   it("never folds a question, a mention, a blocker or an approval", () => {
     expect(routine(progress("Should the pricing page say monthly or yearly?"))).toBe(false);
     expect(routine(progress("Asked @Priya for the logo files."))).toBe(false);
