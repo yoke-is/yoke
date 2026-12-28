@@ -26,6 +26,24 @@ it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bu
   expect(featureDemos(notes)).toEqual({ ids: ["task-pills"], missing: ["- **No picture:** yet."] });
 });
 
+it("takes release pictures with a made-up name for the sample data's other Mac", async () => {
+  const { madeUpMac, openMock } = await import("./screenshots/release-features.mjs");
+  const code = readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "dev/mock.ts"), "utf8");
+  const words = code.match(/id: "01SEEDREMOTE", name: "([^"]+)"/)![1].split(" ");
+  const routes = new Map<string, (route: unknown) => Promise<void>>();
+  const page = {
+    setDefaultTimeout() {}, goto: async () => {}, locator: () => ({ waitFor: async () => {} }),
+    route: async (url: string, answer: (route: unknown) => Promise<void>) => { routes.set(url, answer); },
+  };
+  await openMock({ newContext: async () => ({ newPage: async () => page }) }, new URL("http://127.0.0.1/dev/mock.html"), "");
+  let sent = "";
+  await routes.get("**/dev/mock.ts*")!({ fetch: async () => ({ text: async () => code }), fulfill: async (answer: { body: string }) => { sent = answer.body; } });
+  expect(sent).toContain('id: "01SEEDREMOTE", name: "Sunroom iMac"');
+  expect(sent).toContain('name: "sunroom-imac"');
+  if (words.join(" ") !== "Sunroom iMac") expect(sent).not.toMatch(new RegExp(words.join("[ -]?"), "i"));
+  expect(() => madeUpMac("no sample Mac here")).toThrow(/could show in a picture/);
+});
+
 it("points each step at the middle of what shows of its control, in percent of the picture", async () => {
   const { pointIn } = await import("./screenshots/release-features.mjs");
   const clip = { x: 100, y: 50, width: 800, height: 450 };
@@ -198,7 +216,7 @@ it("points every scene at classes the app still draws", async () => {
   const path = join(root, "scripts/screenshots/release-scenes.mjs");
   const selectors = [
     ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
-    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !/^(\.\.?)?\//.test(l.text)).map((l) => l.text),
   ];
   const missing = new Set<string>();
   for (const at of selectors) {

@@ -55,11 +55,11 @@ To give an agent the ID, send it a message from Yoke. Or open the project's chat
 
 ## When a message isn't picked up
 
-Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
+Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on a person's message for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
 
 When the agent's Mac can't be read for 5 minutes, or its swarm doesn't say whether it took the message, the note says **Can't tell whether** it was picked up.
 
-A message gets one such note. It closes when the message is answered, cancelled or picked up, or when you write to that agent or the Concierge. An agent's request keeps the note in the chat log of the project that sent it, where its answer would appear. Yoke never sends the message again by itself.
+A message gets one such note. It closes when the message is answered, cancelled or picked up, or when you write to that agent or the Concierge. An agent's request gets its note only in the **Agent-to-agent chat log** of the project that sent it, where its answer would appear: it isn't marked **Needs you**, and Yoke never notifies or texts you about it. Yoke never sends the message again by itself.
 
 ## Connected sessions
 
@@ -88,7 +88,7 @@ When Yoke can't send a session's own request, the session gets a file with the t
 
 While everything is stopped, requests and answers to a session wait, and go out after Resume.
 
-When a request has been in the inbox for 5 minutes, the chat shows the **Not picked up** note. An answer to the session's own request gets no note.
+When a request has been in the inbox for 5 minutes, the **Agent-to-agent chat log** shows the **Not picked up** note, or the chat does if you sent the request. An answer to the session's own request gets no note.
 
 Disconnecting a session leaves its inbox as it is. Nothing new goes there unless you connect a session with that name again.
 
