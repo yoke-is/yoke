@@ -320,8 +320,10 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   async eraseAppData(user: string): Promise<void> {
     await this.ctx.blockConcurrencyWhile(() => eraseAppData(this.ctx.storage, user));
   }
-  /** Once the app is down there is nothing to renew: the alarm, if any, is for deleting its data. */
-  private async wakeForData(): Promise<void> {
+  /** Once the app is down there is nothing to renew: the alarm, if any, is for deleting its data. The time to
+   * keep it starts when a live app goes down (`fresh`), and a deploy that fails after that doesn't move it. */
+  private async wakeForData(fresh = false): Promise<void> {
+    if (fresh) await this.ctx.storage.delete("app_data_until");
     if (!await hasAppData(this.ctx.storage)) { await this.ctx.storage.deleteAlarm(); return; }
     const until = await this.ctx.storage.get<number>("app_data_until") ?? Date.now() + APP_DATA_KEEP_MS;
     await this.ctx.storage.put("app_data_until", until);
@@ -366,7 +368,6 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (was === "none" || was === "down") { await this.ctx.storage.delete("access"); await this.clearAccess(); }
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
-      await this.ctx.storage.delete("app_data_until");
       await this.wakeFor(meter.paid_until);
       return { ok: true as const, was };
     });
@@ -404,7 +405,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
       await this.clearAccess();
       await this.ctx.storage.delete("visitor_day");
-      await this.wakeForData();
+      await this.wakeForData(meter?.state !== "down");
     });
   }
 
@@ -454,7 +455,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
           await this.ctx.storage.put("meter", { ...meter, state: "down" });
           await this.clearAccess();
           await this.ctx.storage.delete("visitor_day");
-          await this.wakeForData();
+          await this.wakeForData(true);
           return;
         }
         if (await this.charge(meter, now)) {

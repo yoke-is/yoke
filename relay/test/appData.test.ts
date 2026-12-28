@@ -192,14 +192,17 @@ describe("when a hosted app's data goes", () => {
     expect(await alarm()).toBeGreaterThan(Date.now() + APP_DATA_KEEP_MS - 5000);
     await meter().beforeDeploy(owner, "site", name);
     expect(await (await (await browser(owner))("GET", "words")).json()).toBe(1);
-    // A second takedown starts a new 30 days, and a failed deploy in between leaves the data its alarm.
+    // A second takedown starts a new 30 days, and a failed deploy in between leaves them as they were.
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * DAY });
     await meter().takenDown();
     const again = (await alarm())!;
     expect(again).toBeGreaterThan(Date.now() + APP_DATA_KEEP_MS - 5000);
+    vi.setSystemTime(Date.now() + 10 * DAY);
     const paid = await meter().beforeDeploy(owner, "site", name);
     await meter().uploadFailed(paid.ok ? paid.was : "none");
-    expect(await alarm()).toBeGreaterThanOrEqual(again);
+    expect(await alarm()).toBe(again);
+    await meter().takenDown();
+    expect(await alarm()).toBe(again);
     vi.setSystemTime(again - 1000);
     expect(await runDurableObjectAlarm(meter())).toBe(true);
     expect(await stored()).toContain(`app_value:${owner}:words`);
