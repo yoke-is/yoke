@@ -257,14 +257,14 @@ const NAMING_LOGS: [(&str, &str); 3] = [
 ];
 
 /// Every account Yoke's files on this Mac show was signed in here: those recorded since owners were,
-/// and those that left Memory, notes to themselves, a joined project or a logged action before that.
+/// and those that left Memory, direct messages, a joined project or a logged action before that.
 fn signed_in_here(store: &Store, all: &Owners) -> std::io::Result<BTreeSet<String>> {
     let current = all.projects.values().flat_map(BTreeMap::values);
     let owners = current.chain(all.past.values().flatten().map(|p| &p.owner));
     let mut ids: BTreeSet<String> = owners.filter_map(|o| o.who.user_id.clone()).collect();
     ids.extend(all.accounts.keys().chain(all.claims.keys()).cloned());
     ids.extend(crate::memory_store::people(store.dir())?);
-    ids.extend(crate::dm::Store::to_self(store.dir()).people()?);
+    ids.extend(crate::dm::accounts(store.dir())?);
     ids.extend(crate::guest::joined_as(store.dir())?);
     for (log, account) in NAMING_LOGS {
         let lines = match std::fs::read_to_string(store.dir().join(log)) {
@@ -1415,6 +1415,35 @@ pub(crate) mod tests {
         }));
         assert!(asks(&|s| write(s, "memory-accounts/user_pat/m.json", "")));
         assert!(asks(&|s| write(s, "dm/self/user_pat.jsonl", "")));
+        // Notes deleted since: the log of deletes stays once the copy kept for Undo is gone.
+        let notes = |s: &Store| crate::dm::Store::to_self(s.dir());
+        assert!(asks(&|s| {
+            notes(s).keep_note("user_pat", "zqxv", 1).unwrap();
+            assert!(notes(s).forget("user_pat", 2).unwrap());
+            std::fs::remove_file(s.dir().join("dm/self/deleted/user_pat.2.jsonl")).unwrap();
+        }));
+        // A direct message, each way, and the copy a delete keeps for a day.
+        let dm = |from: &str, to: &str| {
+            let sent =
+                serde_json::json!({"id": "d1", "from": from, "to": to, "text": "zqxv", "at": 1});
+            format!("{sent}\n{{\"delivered\":\"d1\"}}\n")
+        };
+        let file = "dm/p/user_bo.jsonl";
+        assert!(asks(&|s| write(s, file, &dm("user_pat", "user_bo"))));
+        assert!(asks(&|s| write(s, file, &dm("user_bo", "user_pat"))));
+        assert!(asks(&|s| {
+            write(s, file, &dm("user_pat", "user_bo"));
+            let kept = crate::dm::Store::new(s.dir(), "p");
+            assert!(kept.forget("user_bo", 2).unwrap());
+        }));
+        // Whoever they write to never signed in here.
+        assert!(!asks(&|s| {
+            write(s, file, &dm("user_now", "user_bo"));
+            write(s, "dm/.DS_Store", "");
+            let kept = crate::dm::Store::new(s.dir(), "p");
+            assert!(kept.forget("user_bo", 2).unwrap());
+            write(s, file, &dm("user_bo", "user_now"));
+        }));
         assert!(asks(&|s| write(s, "guest.json", &joined("user_pat"))));
         assert!(asks(&|s| write(
             s,
@@ -1435,7 +1464,15 @@ pub(crate) mod tests {
             assert!(!asks(&|s| write(s, log, &line("user_now"))), "{log}");
         }
         // What can't be read may name someone else.
-        for path in ["guest.json", aside, "deploys.jsonl", "guest-rooms"] {
+        for path in [
+            "guest.json",
+            aside,
+            "deploys.jsonl",
+            "guest-rooms",
+            "dm",
+            "dm/self/deleted/changes.jsonl",
+            file,
+        ] {
             assert!(asks(&|s| write(s, path, "{")), "{path}");
         }
         // Their own traces, and a room joined under no account, name nobody else.

@@ -404,6 +404,60 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// The accounts this Mac's direct messages were sent or received as: who each note to self is by, its
+/// deletes included, and in each project the one of a message's two people its file isn't named for.
+/// Only the ids are taken from a line. Anything that can't be read fails it.
+pub fn accounts(app_dir: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    #[derive(Deserialize)]
+    struct Between {
+        from: Option<String>,
+        to: Option<String>,
+    }
+    let list = |dir: &Path| match std::fs::read_dir(dir) {
+        Ok(entries) => entries
+            .map(|e| e.map(|e| e.path()))
+            .collect::<io::Result<Vec<_>>>(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    };
+    let mut found = std::collections::BTreeSet::new();
+    for project in list(&app_dir.join("dm"))? {
+        // A stray file, such as Finder's .DS_Store, holds no conversation.
+        if !project.is_dir() {
+            continue;
+        }
+        let to_self = project.file_name().is_some_and(|n| n == SELF);
+        let deleted = list(&project.join("deleted"))?;
+        for path in list(&project)?.into_iter().chain(deleted) {
+            let name = path.file_name().and_then(|n| n.to_str());
+            let Some(name) = name.and_then(|n| n.strip_suffix(".jsonl")) else {
+                continue;
+            };
+            let changes = name == "changes";
+            // A deleted copy is named for the person and when: `user_2abc.1700000000000`.
+            let other = name.split('.').next().unwrap_or(name);
+            if to_self && !changes {
+                found.insert(other.to_string());
+                continue;
+            }
+            // A project's own log of deletes names only the other person.
+            if changes && !to_self {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path)?.lines() {
+                if changes {
+                    found.insert(serde_json::from_str::<Change>(line)?.with);
+                    continue;
+                }
+                let Between { from, to } = serde_json::from_str(line)?;
+                let mine = [from, to].into_iter().flatten().filter(|id| id != other);
+                found.extend(mine.filter(|id| id.starts_with("user_")));
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn file_name_ok(id: &str) -> bool {
     crate::seal::valid_id(id)
 }
@@ -419,22 +473,6 @@ impl Store {
     /// The notes people signed in on this Mac write to themselves, a file each.
     pub fn to_self(app_dir: &Path) -> Store {
         Store::new(app_dir, SELF)
-    }
-
-    /// Who has written to themselves on this Mac, for the notes in [`Store::to_self`].
-    pub fn people(&self) -> io::Result<Vec<String>> {
-        let entries = match std::fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
-        let mut found = Vec::new();
-        for entry in entries {
-            let name = entry?.file_name();
-            let id = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
-            found.extend(id.map(String::from));
-        }
-        Ok(found)
     }
 
     /// Keeps `text` as a note from `me` to themselves on this Mac. Nothing is sent.
