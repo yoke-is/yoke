@@ -81,7 +81,7 @@ export default { async fetch(request) {
     assert.equal((await v.page.goto(v.base + v.manifest.start_url)).status(), 200);
     const cookie = (await v.context.cookies()).find(c => c.name === "__Host-yoke-preview");
     const days = Math.round((cookie.expires - Date.now() / 1000) / 86400);
-    seen[what] = { name: v.manifest.name, icon: v.manifest.icons[0].src, opens: new URL(v.page.url()).pathname, scope: v.manifest.scope, days };
+    seen[what] = { name: v.manifest.name, icon: v.manifest.icons[0].src.replace(v.base, ""), opens: new URL(v.page.url()).pathname, scope: v.manifest.scope, days };
     await v.context.close();
   }
   assert.deepEqual(seen, {

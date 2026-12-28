@@ -107,10 +107,10 @@ describe("hosting egress", () => {
 describe("a hosted page installed as an app", () => {
   const html = (body: string, type = "text/html; charset=utf-8") => new Response(body, { headers: { "content-type": type } });
   const at = (path: string, headers: Record<string, string> = {}) => new Request(`https://${host}${path}`, { headers: { cookie: `__Host-yoke-preview=${grant}`, ...headers } });
-  const page = async (body: string) => {
+  const page = async (body: string, path = "/", headers = {}) => {
     const f = fixture();
     f.fetch.mockImplementation(async () => html(body));
-    return (await dispatcher.fetch(at("/"), f.env)).text();
+    return (await dispatcher.fetch(at(path, headers), f.env)).text();
   };
   const manifest = async (body: string) => {
     const f = fixture();
@@ -122,26 +122,20 @@ describe("a hosted page installed as an app", () => {
   };
   const LINK = '<link rel="manifest" href="/__yoke/app.webmanifest" crossorigin="use-credentials">';
 
-  it("links a manifest that is asked for with the page's cookie, once, in the head", async () => {
-    expect(await page("<html><head><title>Words</title></head><body><p>hi</p></body></html>")).toContain(`<title>Words</title>${LINK}</head>`);
-    // Browsers read one only from the head, which a page may leave out.
-    expect(await page("<!doctype html><title>Words</title><p>hi</p>")).toContain(`<title>Words</title>${LINK}<p>hi</p>`);
-    expect(await page("<head><title>Words</title><body><p>hi</p>")).toContain(`<title>Words</title>${LINK}<body>`);
-    expect(await page("<title>Words</title><script src=/app.js></script>")).toContain(`</script>${LINK}`);
-    expect(await page("<html><title>Words</title><script src=/app.js></script></html>")).toContain(`</script>${LINK}</html>`);
-    expect(await page("<title>Words</title><noscript><img src=/x.gif></noscript><template><b>x</b></template><p>hi</p>")).toContain(`<b>x</b></template>${LINK}<p>hi</p>`);
-    expect((await page('<head><title>A</title></head><body><svg><title>Close</title></svg></body>')).split(LINK)).toHaveLength(2);
+  it("links a manifest that is asked for with the page's cookie, first in the head", async () => {
+    expect(await page("<html><head><title>Words</title></head><body><p>hi</p></body></html>")).toContain(`<head>${LINK}<title>`);
+    // The page's own comes after it, and browsers use the first.
+    expect(await page('<head><link rel="manifest" href="/own.json"></head>')).toContain(`<head>${LINK}<link rel="manifest" href="/own.json">`);
+    // Browsers read one only from the head, which a page may leave out, or not close.
+    expect(await page("<!doctype html><title>Words</title>Loading<p>hi</p>")).toContain(`${LINK}<title>Words</title>Loading<p>hi</p>`);
+    expect(await page("<html><title>Words</title><script src=/app.js></script></html>")).toContain(`<html>${LINK}<title>`);
+    expect((await page("<head><title>Words</title><body><p>hi</p>")).split(LINK)).toHaveLength(2);
+    expect(await page("<head></head>", "/deck?n=2")).toContain('<head><link rel="manifest" href="/__yoke/app.webmanifest?page=%2Fdeck%3Fn%3D2" crossorigin="use-credentials">');
   });
 
-  it("leaves a page's own manifest in place, asked for with the cookie too, unless it is on another site", async () => {
-    const own = await page('<head><link rel="manifest" href="/site.webmanifest"></head>');
-    expect(own).toContain('<link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">');
-    expect(own).not.toContain("/__yoke/app.webmanifest");
-    expect(await page("<title>Words</title><link rel=manifest href=/own.json><script src=/app.js></script>")).not.toContain("/__yoke/app.webmanifest");
-    for (const start of ["<title>Words</title>", "<head><title>Words</title>"]) expect(await page(`${start}<link rel=manifest href=/own.json><p>hi</p>`)).not.toContain("/__yoke/app.webmanifest");
-    const elsewhere = await page('<head><link rel="manifest" href="https://cdn.example/site.webmanifest"></head>');
-    expect(elsewhere).toContain('<link rel="manifest" href="https://cdn.example/site.webmanifest">');
-    expect(elsewhere).not.toContain("/__yoke/app.webmanifest");
+  it("leaves a piece of a page that a script asks for as it is", async () => {
+    expect(await page("<li>row</li>", "/rows", { "sec-fetch-dest": "empty" })).toMatch(/^<li>row<\/li><p>Hosted/);
+    expect(await page("<p>hi</p>", "/", { "sec-fetch-dest": "document" })).toContain(LINK);
   });
 
   it("installs under the page's title and its own icons, opening through Yoke", async () => {
@@ -166,25 +160,34 @@ describe("a hosted page installed as an app", () => {
     expect(f.get).not.toHaveBeenCalled();
   });
 
-  it("opens a page's own manifest through Yoke, at the address it starts at", async () => {
-    const f = fixture();
-    const read = async (body: string, path = "/site.webmanifest", type = "application/manifest+json", headers = {}) => {
-      f.fetch.mockImplementation(async () => html(body, type));
-      return (await dispatcher.fetch(at(path, headers), f.env)).text();
+  it("is the page's own manifest when it has one, opening through Yoke at the address it starts at", async () => {
+    const read = async (own: string, { href = "/site.webmanifest", from = "/__yoke/app.webmanifest" } = {}) => {
+      const f = fixture(), asked: string[] = [];
+      f.fetch.mockImplementation(async (r: Request) => {
+        const { pathname, search } = new URL(r.url);
+        asked.push(pathname + search);
+        return pathname.endsWith("manifest") || pathname.endsWith(".json") ? html(own, "application/json") : html(`<title>Page</title><link rel=manifest href="${href}">`);
+      });
+      return { asked, own: await (await dispatcher.fetch(at(from), f.env)).json<Record<string, unknown>>() };
     };
-    expect(JSON.parse(await read('{"name":"Words","start_url":"/?from=home","display":"minimal-ui"}'))).toEqual({ name: "Words", display: "minimal-ui", id: "/?from=home", start_url: "/__yoke/open?to=%2F%3Ffrom%3Dhome", scope: "/" });
-    expect(JSON.parse(await read('{"id":"words"}'))).toEqual({ id: "words", start_url: "/__yoke/open", scope: "/" });
-    // A folder of its own as scope would leave out where it opens.
-    expect(JSON.parse(await read('{"start_url":"/app/","scope":"/app/"}'))).toMatchObject({ start_url: "/__yoke/open?to=%2Fapp%2F", scope: "/" });
-    // Its start address is read from where the manifest is.
-    const opens = async (start: string) => JSON.parse(await read(JSON.stringify({ start_url: start }), "/app/site.webmanifest")).start_url;
-    expect(await opens("")).toBe("/__yoke/open");
-    expect([await opens("."), await opens("index.html"), await opens(`https://${host}/deck`)]).toEqual(["/__yoke/open?to=%2Fapp%2F", "/__yoke/open?to=%2Fapp%2Findex.html", "/__yoke/open?to=%2Fdeck"]);
-    // Many are served as plain JSON: then it is one only when asked for as one.
-    const json = '{"name":"Words"}';
-    expect(JSON.parse(await read(json, "/manifest.json", "application/json", { "sec-fetch-dest": "manifest" }))).toMatchObject({ start_url: "/__yoke/open" });
-    expect(await read(json, "/manifest.json", "application/json", { "sec-fetch-dest": "empty" })).toBe(json);
-    for (const as of ["not json", "[]", '{"start_url":"https://elsewhere.example/"}']) expect(await read(as)).toBe(as);
+    expect(await read('{"name":"Words","start_url":"/?from=home","display":"minimal-ui"}')).toEqual({
+      asked: ["/", "/site.webmanifest"],
+      own: { name: "Words", display: "minimal-ui", id: "/?from=home", start_url: "/__yoke/open?to=%2F%3Ffrom%3Dhome", scope: "/" },
+    });
+    expect((await read('{"id":"words"}')).own).toEqual({ id: "words", start_url: "/__yoke/open", scope: "/" });
+    // Its addresses are read from where it is, and it from where its page is.
+    const deep = await read('{"start_url":"index.html","scope":"/app/","icons":[{"src":"i.png","sizes":"192x192"}],"shortcuts":[{"name":"New","url":"new"}]}', { href: "m/own.json", from: "/__yoke/app.webmanifest?page=%2Fapp%2F" });
+    expect(deep).toEqual({ asked: ["/app/", "/app/m/own.json"], own: {
+      id: "/app/m/index.html", start_url: "/__yoke/open?to=%2Fapp%2Fm%2Findex.html", scope: "/",
+      icons: [{ src: `https://${host}/app/m/i.png`, sizes: "192x192" }], shortcuts: [{ name: "New", url: `https://${host}/app/m/new` }],
+    } });
+    const opens = async (start: string) => (await read(JSON.stringify({ start_url: start }))).own.start_url;
+    // One on another site isn't this page's, as browsers have it too.
+    expect([await opens(""), await opens(`https://${host}/deck`), await opens("https://elsewhere.example/x")]).toEqual(["/__yoke/open", "/__yoke/open?to=%2Fdeck", "/__yoke/open"]);
+    // One that can't be read, or is on another site, leaves the page's title.
+    for (const bad of ["not json", "[]", "null"]) expect((await read(bad)).own.name).toBe("Page");
+    const elsewhere = await read("{}", { href: "https://cdn.example/site.webmanifest" });
+    expect([elsewhere.asked, elsewhere.own.name]).toEqual([["/"], "Page"]);
   });
 
   it("stays signed in from each time it is opened, and goes on to the page", async () => {

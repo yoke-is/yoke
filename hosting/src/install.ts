@@ -21,29 +21,20 @@ export function insidePath(path: string | null): string {
 
 const openAt = (path: string) => path === "/" ? OPEN : `${OPEN}?to=${encodeURIComponent(path)}`;
 
-/** What may stand in a page's head; the first other tag ends one that isn't closed. */
-const IN_HEAD = ["html", "head", "title", "meta", "link", "base", "style", "script", "noscript", "template"];
-
-/** `page` with a manifest linked from its head, the only place browsers read one from. A browser asks for it
- *  without cookies unless its link says otherwise, and a private page answers nobody it doesn't know. */
-export function installable(page: Response): Response {
-  let linked = false, inert = 0; // Within a template, nothing is part of the page yet.
-  const link = `<link rel="manifest" href="${MANIFEST}" crossorigin="use-credentials">`;
-  return new HTMLRewriter()
-    .on("template", { element(e) { inert++; e.onEndTag(() => { inert--; }); } })
-    .on("link[rel]", { element(e) {
-      if (!words(e.getAttribute("rel")).includes("manifest")) return;
-      linked = true;
-      try {
-        if (new URL(e.getAttribute("href") ?? "", HERE).origin === HERE) e.setAttribute("crossorigin", "use-credentials");
-      } catch { /* An address no browser can follow either. */ }
-    } })
-    // Only once the whole head has been read, so the page's own link is never missed.
-    .on("head, html", { element(e) { e.onEndTag(end => { if (!linked) { linked = true; end.before(link, { html: true }); } }); } })
-    .on("*", { element(e) { if (!linked && !inert && !IN_HEAD.includes(e.tagName)) { linked = true; e.before(link, { html: true }); } } })
-    // A page of nothing but a title and scripts never leaves its head.
-    .onDocument({ end(end) { if (!linked) end.append(link, { html: true }); } })
-    .transform(page);
+/** `response` with Yoke's manifest linked, when it is a page the person opened rather than a piece of one that a
+ *  script asked for. The link goes first in the head: browsers use the first one, and only from there. The
+ *  page's own manifest is still what it is installed as, since [`manifestFor`] answers with that. */
+export function installable(request: Request, response: Response): Response {
+  if (!["document", null].includes(request.headers.get("sec-fetch-dest"))) return response;
+  const { pathname, search } = new URL(request.url), page = insidePath(pathname + search);
+  // With the cookie, which a browser leaves out unless told: a private page answers nobody it doesn't know.
+  const link = `<link rel="manifest" href="${MANIFEST}${page === "/" ? "" : `?page=${encodeURIComponent(page)}`}" crossorigin="use-credentials">`;
+  let linked = false;
+  return new HTMLRewriter().on("*", { element(e) {
+    if (linked || e.tagName === "html") return;
+    linked = true;
+    if (e.tagName === "head") e.prepend(link, { html: true }); else e.before(link, { html: true });
+  } }).transform(response);
 }
 
 const words = (value: string | null) => (value ?? "").toLowerCase().split(/\s+/).filter(Boolean);
@@ -72,8 +63,11 @@ function icon(rel: string[], href: string | null, sizes: string | null, type: st
   return { src: url.origin === HERE ? url.pathname + url.search : url.href, sizes: size, ...(svg ? { type: "image/svg+xml" } : type ? { type } : {}) };
 }
 
-/** What a page that has no manifest is installed as: its title, or `fallback`, and its own icons. */
-export async function manifestFor(page: Response, fallback: string): Promise<Record<string, unknown>> {
+/** What the page at `at` is installed as: its own manifest, else its title, or `fallback`, and its own icons. `get`
+ *  asks the hosted site for an address. */
+export async function manifestFor(at: URL, get: (at: URL) => Promise<Response>, fallback: string): Promise<Record<string, unknown>> {
+  const page = await get(at);
+  let manifest = "";
   let title = "", within = false, done = false, drawing = 0;
   const icons: Icon[] = [];
   if (page.ok && page.headers.get("content-type")?.startsWith("text/html")) {
@@ -89,12 +83,16 @@ export async function manifestFor(page: Response, fallback: string): Promise<Rec
         text(t) { if (within) { title += t.text; if (t.lastInTextNode) within = false; } },
       })
       .on("link[rel]", { element(e) {
-        const found = icon(words(e.getAttribute("rel")), e.getAttribute("href"), e.getAttribute("sizes"), e.getAttribute("type"));
+        const rel = words(e.getAttribute("rel"));
+        if (rel.includes("manifest")) manifest ||= e.getAttribute("href") ?? "";
+        const found = icon(rel, e.getAttribute("href"), e.getAttribute("sizes"), e.getAttribute("type"));
         if (found && icons.length < 10) icons.push(found);
       } })
       .transform(page);
     await textWithin(read);
   }
+  const own = manifest && await ownManifest(manifest, at, get);
+  if (own) return own;
   const name = [...(plain(title) || fallback)].slice(0, MOST_NAME).join("");
   const letter = /[\p{L}\p{N}]/u.exec(name)?.[0] ?? "Y";
   return {
@@ -104,28 +102,29 @@ export async function manifestFor(page: Response, fallback: string): Promise<Rec
   };
 }
 
-/** Whether `answer` to `request` is a manifest: many are served as plain JSON. */
-export function isManifest(request: Request, answer: Response): boolean {
-  const type = answer.headers.get("content-type")?.split(";")[0]!.trim().toLowerCase();
-  return answer.status === 200 && (type === "application/manifest+json" || (type === "application/json" && request.headers.get("sec-fetch-dest") === "manifest"));
-}
+/** The addresses in a manifest, which are read from where it is. */
+const ADDRESSES = ["src", "url", "action"];
 
-/** The page's own manifest, which is at `at`, opening through Yoke. One that can't be read, or that starts on
- *  another site, goes as it is. */
-export async function throughYoke(manifest: Response, at: URL): Promise<Response> {
-  const text = await textWithin(manifest.clone());
+/** The manifest the page at `page` links as `href`, opening through Yoke; null when it is on another site or can't
+ *  be read. */
+async function ownManifest(href: string, page: URL, get: (at: URL) => Promise<Response>): Promise<Record<string, unknown> | null> {
   try {
-    const own = JSON.parse(text ?? "") as Record<string, unknown> | null;
-    if (!own || typeof own !== "object" || Array.isArray(own)) return manifest;
-    const start = own.start_url && typeof own.start_url === "string" ? new URL(own.start_url, at) : new URL("/", at);
-    if (start.host !== at.host) return manifest;
+    const at = new URL(href, page);
+    if (at.origin !== page.origin) return null;
+    const answer = await get(at);
+    if (!answer.ok) return null;
+    const own = JSON.parse(await textWithin(answer) ?? "", (key, value) => ADDRESSES.includes(key) && typeof value === "string" ? new URL(value, at).href : value) as Record<string, unknown> | null;
+    if (!own || typeof own !== "object" || Array.isArray(own)) return null;
+    let start = new URL("/", at);
+    if (own.start_url && typeof own.start_url === "string") {
+      const asked = new URL(own.start_url, at);
+      if (asked.origin === at.origin) start = asked;
+    }
     const path = insidePath(start.pathname + start.search + start.hash);
-    const headers = new Headers(manifest.headers);
-    headers.delete("content-length");
     // Its id is its start address when it says none, and must stay that one. Its scope has to hold both
-    // where it opens and where that leads; without one it would be Yoke's own folder.
-    return new Response(JSON.stringify({ ...own, id: own.id ?? path, start_url: openAt(path), scope: "/" }), { status: manifest.status, headers });
-  } catch { return manifest; }
+    // where it opens and where that leads.
+    return { ...own, id: own.id ?? path, start_url: openAt(path), scope: "/" };
+  } catch { return null; }
 }
 
 /** All of `body`, or null past the most that is read. */

@@ -1,5 +1,5 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
-import { ICON, insidePath, installable, isManifest, letterIcon, MANIFEST, manifestFor, nameFromHost, OPEN, throughYoke } from "./install";
+import { ICON, insidePath, installable, letterIcon, MANIFEST, manifestFor, nameFromHost, OPEN } from "./install";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
 export interface HostingEnv extends ViewsEnv {
@@ -86,14 +86,16 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     if (cookies.some(s => s.trim())) headers.set("cookie", cookies.join(";")); else headers.delete("cookie");
     try {
       const worker = env.DISPATCHER.get(target.script, {}, { limits: { cpuMs: positive(env.CPU_MS, 50, 1000), subRequests: positive(env.SUBREQUESTS, 50, 1000) }, outbound: { tenant: { id: target.tenant!, domain: env.CONTENT_DOMAIN } } });
-      if (url.pathname === MANIFEST) return own(JSON.stringify(await manifestFor(await worker.fetch(new Request(new URL("/", url), { headers })), nameFromHost(url.hostname))), "application/manifest+json");
-      let response = await worker.fetch(new Request(request, { headers }));
-      if (isManifest(request, response)) response = await throughYoke(response, url);
+      if (url.pathname === MANIFEST) {
+        const page = new URL(insidePath(url.searchParams.get("page")), url);
+        return own(JSON.stringify(await manifestFor(page, at => worker.fetch(new Request(at, { headers })), nameFromHost(url.hostname))), "application/manifest+json");
+      }
+      const response = await worker.fetch(new Request(request, { headers }));
       if (counting) later!(countView(name, target.visitors, request, response, env));
       const result = new Response(response.body, response);
       result.headers.set("cache-control", "private, no-store"); result.headers.set("x-robots-tag", "noindex");
       result.headers.append("link", '<https://yoke.is/support/>; rel="report"');
-      if (response.status !== 206 && response.headers.get("content-type")?.startsWith("text/html")) return new HTMLRewriter().onDocument({ end(end) { end.append('<p>Hosted with Yoke · <a href="https://yoke.is/support/" rel="nofollow">Report abuse</a></p>', { html: true }); } }).transform(installable(result));
+      if (response.status !== 206 && response.headers.get("content-type")?.startsWith("text/html")) return new HTMLRewriter().onDocument({ end(end) { end.append('<p>Hosted with Yoke · <a href="https://yoke.is/support/" rel="nofollow">Report abuse</a></p>', { html: true }); } }).transform(installable(request, result));
       return result;
     } catch { return denied(502, "Preview could not answer. Try again shortly."); }
 }

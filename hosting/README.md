@@ -56,7 +56,7 @@ In a minute and Cloudflare location, about 60 views from one address count, 300 
 
 ## Installed pages
 
-Every HTML page gets a link to a manifest in its head, so a phone or a browser can install it (`src/install.ts`). The link asks for the manifest with cookies: without that a private page's manifest is refused, and the page can't be installed. A page's own manifest is kept, with its start address sent through `/__yoke/open`, where the relay keeps the session for 30 days from then. A person not signed in goes from there to the relay's sign-in and back, once. The dispatcher answers `/__yoke/open`, `/__yoke/app.webmanifest` and `/__yoke/icon.svg` itself, after the access check, so a page can't use those paths.
+Every HTML page gets a link to a manifest in its head, so a phone or a browser can install it (`src/install.ts`). The link asks for the manifest with cookies: without that a private page's manifest is refused, and the page can't be installed. That address answers with the page's own manifest when it has one, with its start address sent through `/__yoke/open`, where the relay keeps the session for 30 days from then. A person not signed in goes from there to the relay's sign-in and back, once. The dispatcher answers `/__yoke/open`, `/__yoke/app.webmanifest` and `/__yoke/icon.svg` itself, after the access check, so a page can't use those paths.
 
 From `relay/`, `npm run test:install` has Chromium check that a private page can be installed, on the real dispatcher in local Wrangler. It doesn't cover Safari on an iPhone. Deploy the relay before the dispatcher: with an older relay an installed page opens but stays signed in for eight hours only.
 
