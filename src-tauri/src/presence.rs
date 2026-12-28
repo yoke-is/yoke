@@ -39,6 +39,9 @@ enum Attempt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Job {
     id: String,
+    /// Queued before the host's account name was known: it may be an agent's alone.
+    #[serde(default)]
+    host_unknown: bool,
     project: String,
     name: String,
     index: usize,
@@ -47,9 +50,6 @@ struct Job {
     dismissed: bool,
     parts: Vec<Attempt>,
     error: Option<String>,
-    /// Queued before the host's account name was known: it may be an agent's alone.
-    #[serde(default)]
-    host_unknown: bool,
 }
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
@@ -80,6 +80,10 @@ impl Job {
         self.error = Some(format!(
             "Yoke couldn't confirm an iMessage copy{rest}. Check iMessage; your next reply in Yoke clears this."
         ));
+    }
+    /// Whether no part of this has gone or may have gone.
+    fn nothing_sent(&self) -> bool {
+        (self.parts.iter()).all(|p| matches!(p, Attempt::Pending | Attempt::Failed))
     }
     fn finished(&self) -> bool {
         self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
@@ -419,6 +423,7 @@ impl Presence {
                             {
                                 s.jobs.push(Job {
                                     id: store::new_id(),
+                                    host_unknown: names.host_unknown(),
                                     project: p.id.clone(),
                                     name: p.name.clone(),
                                     index,
@@ -427,7 +432,6 @@ impl Presence {
                                     dismissed: false,
                                     parts: Vec::new(),
                                     error: None,
-                                    host_unknown: names.host_unknown(),
                                 });
                             }
                         }
@@ -438,7 +442,7 @@ impl Presence {
                     let open = |j: &&mut Job| j.project == p.id && !j.finished();
                     for job in s.jobs.iter_mut().filter(open) {
                         let known_now =
-                            job.host_unknown && !names.host_unknown() && job.parts.is_empty();
+                            job.host_unknown && !names.host_unknown() && job.nothing_sent();
                         job.dismissed |= (known_now || job.key.starts_with(NOTE_KEY))
                             && job.feedback(&events, &names).is_none();
                         job.host_unknown &= names.host_unknown();
@@ -2168,6 +2172,19 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(for_agent, (0, Mode::Here, 0));
         let for_both = later("@Dragon, @Quillon: should I ship #12?");
         assert_eq!(for_both, (1, Mode::Away, 1));
+    }
+
+    #[test]
+    fn a_copy_that_failed_before_the_hosts_account_name_was_known_is_judged_again_too() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        crate::auth::tests::stand(Standing::NotYet);
+        post_as_written(&s, "o1", 2_000, "@all-agents: should we ship #12?");
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        assert!(tick(&s, 3_000, true).can_retry);
+        crate::auth::tests::stand(crate::auth::tests::someone("Quillon"));
+        let snap = tick(&s, 8_000, true);
+        assert_eq!((snap.can_retry, snap.problem), (false, None));
     }
 
     #[test]
