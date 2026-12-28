@@ -199,3 +199,53 @@ it("draws what arrived and still waits when the window is hidden, and nothing wh
   frame();
   expect(draws).toHaveBeenCalledTimes(2);
 });
+
+it("draws a line just saved within a tenth of a second of the last redraw, even with a background one waiting", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const draws = vi.fn();
+  onRender(draws);
+  render();
+  draws.mockClear();
+  render(SOON);
+  render(new Arrival("a", true));
+  vi.advanceTimersByTime(60);
+  frame();
+  expect(draws).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1000);
+  frame();
+  expect(draws).toHaveBeenCalledTimes(1);
+});
+
+it("leaves time between redraws for saved lines when each redraw is slow", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const draws = vi.fn(() => void vi.advanceTimersByTime(80));
+  onRender(draws);
+  render();
+  draws.mockClear();
+  render(new Arrival("a", true));
+  vi.advanceTimersByTime(70);
+  frame();
+  expect(draws).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(20);
+  frame();
+  expect(draws).toHaveBeenCalledTimes(1);
+});
+
+it("spaces the redraws for saved lines while the window is hidden, where no frame comes", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const draws = vi.fn();
+  onRender(draws);
+  render();
+  vi.advanceTimersByTime(1000);
+  draws.mockClear();
+  render(SOON);
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    for (let i = 0; i < 10; i++) render(new Arrival("a", true));
+    expect(draws).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60);
+    expect(draws).toHaveBeenCalledTimes(2);
+  } finally {
+    hidden.mockRestore();
+  }
+});

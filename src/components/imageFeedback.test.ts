@@ -11,7 +11,8 @@ vi.mock("../chat", () => ({ chat, sendMessage }));
 const replyTo = vi.fn();
 vi.mock("./composer", () => ({ replyTo }));
 const draw = vi.fn(async (..._: unknown[]) => true);
-vi.mock("./attachments", () => ({ draw }));
+const moveSketch = vi.fn();
+vi.mock("./attachments", () => ({ draw, moveSketch }));
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
@@ -90,6 +91,7 @@ describe("an image's feedback toolbar", () => {
     el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
     await flush();
     expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }), "general");
+    expect(moveSketch).toHaveBeenCalledWith("p", "");
     expect(draw).toHaveBeenCalledOnce();
     const [project, scene] = draw.mock.calls[0] as unknown as [unknown, string];
     expect(project).toBe(p);

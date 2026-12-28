@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Project } from "./logic";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: true, projects: [] } }));
 vi.mock("./app", () => app);
 const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
@@ -12,6 +12,7 @@ vi.mock("./signin", () => ({
   signedIn: (_purpose: string, action: () => void) => action(),
   signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
   awaitsSignIn: () => false,
+  signedInPerson: () => null,
 }));
 const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
 const { controlContext } = await import("./context");
@@ -830,8 +831,30 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
 });
 
+it("keeps each press on the invite history when a redraw comes before the browser's toggle", async () => {
+  const invite = { id: "a1", role: "viewer", reusable: true, created: 1, expires: null, status: "active", revoked: null, by: "host", revoked_by: null, people: [] };
+  answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_history" ? [invite] : null));
+  mount(project("sharing-history-press"));
+  const fold = () => document.querySelector<HTMLDetailsElement>(".share-history")!;
+  await vi.waitFor(() => expect(fold()).not.toBeNull());
+  // Browsers send toggle in a later task than the click, by when the redraw has replaced the fold.
+  const late = (e: Event) => e.stopImmediatePropagation();
+  document.addEventListener("toggle", late, true);
+  try {
+    const before = fold().open;
+    for (const open of [!before, before]) {
+      fold().querySelector<HTMLElement>("summary")!.click();
+      app.render();
+      expect(fold().open).toBe(open);
+    }
+  } finally { document.removeEventListener("toggle", late, true); }
+});
+
 it("makes a link that lasts the length picked, shows when it stops, and changes or renews one from the history", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  // Late enough that an hour ends tomorrow, which the line then says.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 14, 23, 30) });
+  onTestFinished(() => void vi.useRealTimers());
   const hour = 3_600_000;
   const soon = Date.now() + hour;
   const entry = (id: string, status: string, expires: number | null) => ({ id, role: "viewer", reusable: true, created: 1, expires, status, revoked: null, by: "host", revoked_by: null, people: [] });
@@ -852,7 +875,7 @@ it("makes a link that lasts the length picked, shows when it stops, and changes 
   pick.value = String(hour);
   pick.dispatchEvent(new Event("change"));
   inCard("Viewer", "Create secret link")!.click();
-  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-expiry")?.textContent).toMatch(/^Expires \d/));
+  await vi.waitFor(() => expect(card("Viewer").querySelector(".share-expiry")?.textContent).toMatch(/^Expires Dec 15, 12:30/));
   expect(app.call).toHaveBeenCalledWith("room_link", { id: p.id, role: "viewer", name: p.name, lasts: hour });
   // The choice stays for the next link, across the redraw.
   expect(document.querySelector<HTMLSelectElement>('select[aria-label="New links last"]')!.value).toBe(String(hour));

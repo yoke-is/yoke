@@ -16,8 +16,7 @@ const QUIET_MS = 300;
 const LAST = 'The last thing said in the large project.';
 const task = (i) => `yoke-big${i}`;
 const events = Array.from({ length: 1500 }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}: where is ${task(i % 600)}, and who has it?` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: i === 1499 ? LAST : `**${task(i % 600)}** is under way, after ${task((i + 7) % 600)}.\n\n- The first part is done.\n- The second waits on \`${task((i + 11) % 600)}\`.\n\nMore when it lands.` },
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: i === 1499 ? LAST : `**${task(i % 600)}** is under way, after ${task((i + 7) % 600)}.\n\n- The first part is done.\n- The second waits on \`${task((i + 11) % 600)}\`.\n\nMore when it lands.` },
 ]).flat();
 const tasks = Array.from({ length: 600 }, (_, i) => ({ id: task(i), title: `Task number ${i}`, status: ['open', 'in_progress', 'closed'][i % 3], issue_type: 'task', priority: i % 4, labels: [], dependencies: [], created_at: '2026-12-01T10:00:00Z' }));
 

@@ -3,6 +3,7 @@
 //   python3 scripts/check-ui.py -- node dev/barePrPills.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
@@ -13,7 +14,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none&bareprs`);
   await page.locator('html[data-mock-ready]').waitFor();
-  const reply = page.locator('.msg', { hasText: 'Both need a merge with main' }).last();
+  const reply = (await openReplies(page, 'Both need a merge with main')).locator('.msg', { hasText: 'Both need a merge with main' }).last();
   await reply.waitFor();
   await page.waitForTimeout(800);
   const pills = await reply.locator('.pr-pill').evaluateAll((els) => els.map((el) => ({

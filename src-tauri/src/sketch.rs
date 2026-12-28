@@ -17,6 +17,10 @@ const KEEP_UNSENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub struct Draft {
     pub scene: String,
     pub note: String,
+    /// The chat channel the sketch was drawn in. A draft kept before channels were saved with it
+    /// has none, and Send asks where it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// The sketch history entry this draft was kept as, so keeping it again updates that entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
@@ -68,6 +72,15 @@ pub fn draft(
         if value.note.len() > 4000 {
             return Err(BridgeError::Invalid(
                 "Keep the sketch note under 4,000 bytes.".into(),
+            ));
+        }
+        if value
+            .channel
+            .as_ref()
+            .is_some_and(|c| c.is_empty() || c.len() > 200)
+        {
+            return Err(BridgeError::Invalid(
+                "That sketch's channel couldn't be read.".into(),
             ));
         }
         crate::store::write_json(&path, &value)?;
@@ -133,6 +146,27 @@ pub(crate) fn sent_pictures(root: &Path, ids: &[String]) -> Vec<PathBuf> {
         }
     }
     pictures
+}
+
+/// Keep the saved picture at `path` in project `project`'s Library, named `title`, once: None when
+/// the Library already took it, even if it was removed there since.
+pub(crate) fn keep_in_library(
+    store: &crate::store::Store,
+    project: &str,
+    path: &Path,
+    title: &str,
+    by: &str,
+    now: u64,
+) -> std::io::Result<Option<crate::library::Item>> {
+    let picture = crate::library::Artifact::Picture {
+        path,
+        source: "sketch",
+        title: Some(title.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Sketch"),
+        limit: MAX_DRAWING as u64,
+    };
+    crate::library::Library::keep_artifact(store, project, picture, by, now)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -271,6 +305,7 @@ mod tests {
         let value = Draft {
             scene: SCENE.into(),
             note: "Move the heading".into(),
+            channel: Some("c1".into()),
             entry: Some("01JF0000000000000000000000".into()),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
@@ -285,6 +320,24 @@ mod tests {
             .is_some());
         draft(root.path(), "project-a", None, true).unwrap();
         assert_eq!(draft(root.path(), "project-a", None, false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_draft_kept_before_channels_were_saved_reopens_with_none() {
+        let root = tempfile::tempdir().unwrap();
+        let path = directory(root.path())
+            .unwrap()
+            .join(format!("draft-{}.json", crate::canvas::scene_sha("p")));
+        let old = serde_json::json!({ "scene": SCENE, "note": "Move the heading" });
+        fs::write(&path, old.to_string()).unwrap();
+        let saved = draft(root.path(), "p", None, false).unwrap().unwrap();
+        assert_eq!(saved.channel, None);
+        assert_eq!(saved.note, "Move the heading");
+        let unnamed = Draft {
+            channel: Some(String::new()),
+            ..saved
+        };
+        assert!(draft(root.path(), "p", Some(unnamed), false).is_err());
     }
 
     #[test]

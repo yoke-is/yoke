@@ -44,7 +44,7 @@ export function knightwatchSection(call: Call, projects: () => Project[]): HTMLE
       h("h2", {}, "Knightwatch reviews"),
       h("p", { class: "help" }, `Reviews each PR on this Mac. ${COST}`),
       settingsHelp(
-        "Automatic reviews every new head of an open PR. On request reviews only when you ask. Off never starts a review and stops retries.",
+        "Automatic reviews every new head of an open PR. On request reviews only when you ask. Off never starts a review and stops retries. A pull request from a fork is never reviewed.",
         "Knightwatch uses your Codex and Claude Code sign-ins on this Mac. Reviews also need this Mac connected to GitHub and the tools that run your agents updated to version 29 or later. Until setup is ready it shows Setup needed, never a passing review.",
       ),
       h("p", { class: "setup", role: "status" }, "Setup needed"),

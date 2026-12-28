@@ -2,10 +2,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ state: { role: "host", mode: { kind: "inbox" }, projects: [{ id: "p", name: "Project" }] }, call: vi.fn(), render: vi.fn(), select: vi.fn(), setMode: vi.fn(), setView: vi.fn() }));
 vi.mock("../app", () => app);
-const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
+const live = vi.hoisted(() => ({ open: new Map(), closed: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
-vi.mock("../agentPrompts", () => ({ prompts: live, realPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).filter((x) => !x.optional) }));
+vi.mock("../agentPrompts", () => ({ prompts: live, realPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).filter((x) => !x.optional), listsPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).some((x) => !x.optional) || live.closed.has(id) }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
 vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
@@ -14,7 +14,7 @@ vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createT
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
 const snap = (items: (typeof item & { settled?: string })[] = [{ ...item }]) => ({ items });
-beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
+beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.closed.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();
   document.body.replaceChildren(...(s ? [s] : []));
@@ -219,4 +219,23 @@ it("keeps a checklist error in sight while the section is closed, where no count
   const section = document.querySelector("section")!;
   expect(section.classList.contains("collapsed")).toBe(true);
   expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("Your checklist couldn't be fully checked. Try again shortly.");
+});
+
+it("keeps a project's place in the Inbox when its only question closes, and leaves it out of the count", async () => {
+  const hands = await import("./hands");
+  app.call.mockResolvedValue({ items: [] });
+  app.state.projects.push({ id: "q", name: "Other" });
+  try {
+    live.closed.set("p", [{ id: "gone" }]);
+    live.open.set("q", [{ id: "prompt" }]);
+    await hands.refreshHands(true); draw(hands);
+    expect([...document.querySelectorAll(".hands-live h3")].map((x) => x.textContent)).toEqual(["Project", "Other"]);
+    expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
+    expect(hands.handsIn("p", () => null)).toHaveLength(1);
+    live.closed.clear(); live.open.clear(); draw(hands);
+    expect(document.querySelector(".hands-live")).toBeNull();
+    expect(hands.handsIn("p", () => null)).toHaveLength(0);
+  } finally {
+    app.state.projects.pop();
+  }
 });

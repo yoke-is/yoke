@@ -2,17 +2,17 @@
 .yk-dragging, .yk-dragging * { cursor: crosshair !important; user-select: none !important; -webkit-user-select: none !important; }
 /* The box is a spotlight: clear inside, and its spread shadow dims the rest of the window
    (100vmax reaches every edge from anywhere). The popover's z-index puts it above the dim. */
-.yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--white); border-radius: 4px; background: transparent; box-shadow: 0 0 0 100vmax rgba(21, 20, 15, 0.5); }
+.yk-box { position: fixed; z-index: 50; pointer-events: none; border: 1.5px dashed var(--on-colour); border-radius: 4px; background: transparent; box-shadow: 0 0 0 100vmax rgb(var(--shade) / 0.5); }
 /* A capture failure shows where the box was drawn, then clears. */
 .yk-box.capture-failed { display: flex; align-items: center; justify-content: center; box-shadow: none; border-color: var(--faint); animation: yk-fade 1.6s ease-in forwards; }
-.yk-box-note { padding: 3px 8px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 12px; white-space: nowrap; }
+.yk-box-note { padding: 3px 8px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 12px; white-space: nowrap; }
 @keyframes yk-fade { 0%, 70% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .yk-box.capture-failed { animation: none; } }
 
 .yk-pop {
   position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 10px;
   background: var(--white); border: 1px solid var(--rule); border-radius: 12px;
-  box-shadow: 0 12px 32px rgba(21, 20, 15, 0.14), 0 2px 6px rgba(21, 20, 15, 0.06);
+  box-shadow: 0 12px 32px rgb(var(--shade) / 0.14), 0 2px 6px rgb(var(--shade) / 0.06);
   padding: 12px 14px 12px; overflow: hidden auto;
 }
 .yk-pop-head { display: flex; align-items: center; justify-content: space-between; }
@@ -35,11 +35,11 @@
 .yk-pop .vc-row { flex-wrap: nowrap; }
 
 /* A native text selection keeps its highlight; only its explicit Ask button sends it. */
-.yk-copy { position: fixed; z-index: 61; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 16px); padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 16px rgba(21, 20, 15, 0.14); font-size: 12px; user-select: none; -webkit-user-select: none; }
+.yk-copy { position: fixed; z-index: 61; display: flex; align-items: center; gap: 12px; max-width: calc(100vw - 16px); padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 16px rgb(var(--shade) / 0.14); font-size: 12px; user-select: none; -webkit-user-select: none; }
 .yk-copy-status { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--ink); }
 .yk-copy-ask, .yk-copy-retry { padding: 5px 8px; border-radius: 4px; background: var(--ink); color: var(--white); white-space: nowrap; }
 .yk-copy-ask:hover, .yk-copy-retry:hover { background: var(--ink-2); }
-.yk-quote-reply { position: fixed; z-index: 61; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: var(--ink); box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); user-select: none; -webkit-user-select: none; }
+.yk-quote-reply { position: fixed; z-index: 61; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: var(--ink); box-shadow: 0 2px 8px rgb(var(--shade) / 0.12); user-select: none; -webkit-user-select: none; }
 .yk-quote-reply:hover { background: var(--side); }
 
 /* The ? beside a control: shown while the pointer is over the control, in one colour everywhere. */

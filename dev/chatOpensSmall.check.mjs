@@ -12,8 +12,7 @@ const ID = '01SEEDLOCAL';
 const TURNS = 250;
 const UP = 1500;
 const events = Array.from({ length: TURNS }, (_, i) => [
-  { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
-  { type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true, text: `Answer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
+  { type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, text: `Question ${i}\n\nAnswer ${i}.\n\n${'A long paragraph of the answer. '.repeat(20)}` },
 ]).flat();
 
 for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.name() === process.env.ENGINE)) {
@@ -28,12 +27,12 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     await page.locator(`.thread [data-msg="q${TURNS - 1}#0"]`).waitFor({ state: 'attached' });
     await page.waitForTimeout(1500);
-    const drawn = () => page.evaluate(() => document.querySelectorAll('.thread .msg.me[data-msg]').length);
+    const drawn = () => page.evaluate(() => document.querySelectorAll('.thread .msg[data-msg]').length);
     assert.equal(await drawn(), 30, `${name}: opens with 30`);
 
     const glide = await page.evaluate(async (up) => {
       const t = document.querySelector('.thread');
-      const count = () => t.querySelectorAll('.msg.me[data-msg]').length;
+      const count = () => t.querySelectorAll('.msg[data-msg]').length;
       const from = t.scrollTop;
       const frames = [];
       t.scrollBy({ top: -up, behavior: 'smooth' });
@@ -61,7 +60,7 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     for (let i = 0; i < 20; i++) { await page.mouse.wheel(0, -60); await page.waitForTimeout(30); }
     const held = await page.evaluate(async () => {
       const t = document.querySelector('.thread');
-      const count = () => t.querySelectorAll('.msg.me[data-msg]').length;
+      const count = () => t.querySelectorAll('.msg[data-msg]').length;
       let last = -1;
       while (last !== t.scrollTop) { last = t.scrollTop; await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); }
       const start = count();
@@ -90,7 +89,7 @@ for (const engine of [chromium, webkit].filter((e) => !process.env.ENGINE || e.n
     await page.waitForTimeout(400);
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 10; });
     await page.waitForTimeout(1200);
-    const atTop = await page.evaluate(() => { const t = document.querySelector('.thread'); return { top: t.scrollTop, drawn: t.querySelectorAll('.msg.me[data-msg]').length, details: t.querySelector('.facts-box').getBoundingClientRect().bottom > t.getBoundingClientRect().top }; });
+    const atTop = await page.evaluate(() => { const t = document.querySelector('.thread'); return { top: t.scrollTop, drawn: t.querySelectorAll('.msg[data-msg]').length, details: t.querySelector('.facts-box').getBoundingClientRect().bottom > t.getBoundingClientRect().top }; });
     assert.deepEqual(atTop, { top: 10, drawn: 30, details: true }, `${name}: by the top the project's details stay in view`);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/opens-small-${name}.png` });
     assert.deepEqual(errors, [], `${name}: no page errors`);

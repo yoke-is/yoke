@@ -14,4 +14,4 @@ Stop retains prior swarm references from routing repair history for projects tha
 
 ## Concierge
 
-A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version still takes chat that names no agent first; the Agents panel says so, and Send them to the Concierge sends it to the lead again. Reports, reply checks, work-order sweeps and lead timers keep their operations route.
+A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version still takes chat that names no agent first; the Agents panel says so, and Send them to the Concierge sends it to the lead again. Reports, work-order sweeps and lead timers keep their operations route.

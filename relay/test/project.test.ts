@@ -1,7 +1,7 @@
 import { SELF, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAGE_CHARS, PAGE_EVENTS, days } from "../src/projectLog";
-import { BASE, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg } from "./projectFixture";
+import { BASE, call, clerk, gone, joinTeam, mockClerk, person, project, requestId, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => vi.restoreAllMocks());
@@ -515,13 +515,23 @@ describe("who may read and write", () => {
 
   it("has no log for a phone's control room, or a project that is gone", async () => {
     const host = await person("host");
-    const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", kind: "control" });
+    joinTeam("org_t", host);
+    const { status, body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", kind: "control" });
+    expect(status).toBe(201);
     expect((await call(host, "GET", `/api/projects/${room}/tasks`)).status).toBe(404);
     const p = await project();
     await p.api(p.host, "POST", "/tasks", { title: "T" });
     expect((await p.rooms("DELETE", "?erase=project")).status).toBe(204);
     expect((await p.api(p.host, "GET", "/tasks")).body).toEqual({ error: "no_room" });
     expect(await (await socket(p.room, p.host)).closed).toBe(4005);
+  });
+
+  it("lets only someone on the team make a room in it", async () => {
+    const eve = await person("eve");
+    const make = () => call(eve, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
+    expect(await make()).toMatchObject({ status: 403, body: { error: "not_member" } });
+    joinTeam("org_t", eve);
+    expect((await make()).status).toBe(201);
   });
 });
 

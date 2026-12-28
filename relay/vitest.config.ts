@@ -14,11 +14,16 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const apns = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
 export default defineConfig({
+  // In its default place, node_modules/.vite, every worktree that links one shared copy of
+  // node_modules would overwrite the same record of the last run's failures and timings.
+  cacheDir: ".vite",
   test: { testTimeout: timeout, hookTimeout: timeout },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {
+        // Not in wrangler.toml until its bucket exists.
+        r2Buckets: ["VIDEOS"],
         bindings: {
           SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
           SPARKLE_API_URL: "https://sparkle.test/public/v1",

@@ -58,7 +58,7 @@ try {
   await openProjects();
   await side.locator('.proj', { has: page.locator('.name', { hasText: 'Launch' }) }).click();
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
-  assert.ok((await page.locator('.app-bar .meta').textContent()).includes("you're Sam"), 'still a guest in Launch');
+  assert.ok((await page.locator('.app-bar .meta').textContent()).includes("You're Sam"), 'still a guest in Launch');
   await shot('7-still-joined');
   assert.deepEqual(errors, []);
   console.log(`${kind}: a joined-only Mac added a local project and kept the joined one`);

@@ -117,6 +117,28 @@ describe("the rail", () => {
     expect(line.querySelectorAll("i.cur")).toHaveLength(1);
   });
 
+  it("ends the line at its lowest mark only near the end of the chat, and runs it past one far up", () => {
+    // The chat is 100 views tall, so a message's place on the 400 px rail is a hundredth of its place there.
+    const at = (top: number, answer?: number) => {
+      const place = (y: number) => {
+        const el = document.createElement("div");
+        Object.defineProperty(el, "offsetTop", { get: () => y * 100 });
+        return el;
+      };
+      const r = promptRail(thread, []);
+      r.update([{ el: place(top), text: "hello", at: 0, who: "Ada" }], answer === undefined ? [] : [{ el: place(answer), label: "Needs you", open: () => {} }]);
+      r.layout();
+      return r.el.querySelector<HTMLElement>(".rail-line")!.style.getPropertyValue("--rail-end");
+    };
+    expect(at(120)).toBe("");
+    expect(at(331)).toBe("");
+    expect(at(332)).toBe("328px");
+    expect(at(360)).toBe("356px");
+    // A waiting question's mark counts as one too, near the end or not.
+    expect(at(40, 120)).toBe("");
+    expect(at(40, 360)).toBe("358.5px");
+  });
+
   it("draws a dot per prompt (or cluster) and fills the current one", () => {
     const rail = mount();
     const dots = rail.querySelectorAll<HTMLElement>(".rail-line i");

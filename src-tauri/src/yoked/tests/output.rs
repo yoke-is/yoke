@@ -214,6 +214,30 @@ impl Sender {
         write(&self.n, id, text);
     }
 
+    /// The node stops and starts again on its own folder, while the app stays open and isn't told.
+    fn restart(&mut self) {
+        self.cut();
+        let key = match &self.n.shared.lock().node_key {
+            super::super::server::KeyState::Ready(k) => k.clone(),
+            _ => panic!("the node had its key"),
+        };
+        let n = node(self._home.path(), Arc::default(), Timing::default());
+        n.shared.lock().node_key = super::super::server::KeyState::Ready(key);
+        self.c = Client::connected(&n);
+        self.n = n;
+        self.quit = Arc::new(AtomicBool::new(false));
+        let waits = super::super::uplink::Waits {
+            drop: (Duration::from_millis(50), Duration::from_millis(100)),
+            ..Default::default()
+        };
+        let (s, q) = (self.n.shared.clone(), self.quit.clone());
+        // one-shot: ends when the test drops this.
+        std::thread::spawn(move || super::super::uplink::uplink_with(&s, &q, waits));
+        let (s, q) = (self.n.shared.clone(), self.quit.clone());
+        // one-shot: ends when the test drops this.
+        std::thread::spawn(move || super::super::data::data_with(&s, &q, waits));
+    }
+
     /// End both connections. From here the server has only what the test says it has.
     fn cut(&self) -> super::super::pairing::Paired {
         let shared = &self.n.shared;
@@ -496,6 +520,94 @@ fn another_account_gets_nothing_until_followed_and_nothing_from_before() {
     d.sent("b", &[(&a, 27, "the second's")]);
 }
 
+#[test]
+fn what_is_written_while_the_apps_project_list_cant_be_read_goes_once_it_can() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    let app = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::new(app.path().to_path_buf());
+    let kitchen = crate::store::KitchenRef {
+        host: "local".into(),
+        name: "alpha".into(),
+    };
+    let id = store.add_project("Demo", "/f", kitchen).unwrap().id;
+    let saved = crate::room::path(app.path(), &id);
+    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    let server = "https://yoke.is";
+    fs::write(&saved, json!({"room": a, "relay": server}).to_string()).unwrap();
+    // As the app tells the node, from its own files. `z` has a project apart from the list.
+    let mut asked = 0;
+    let mut tell = |d: &mut Sender| {
+        let mut rooms = crate::node_server::hosted_rooms(app.path(), server);
+        assert_eq!(rooms, [a.as_str()], "followed all along");
+        let mut ids = crate::node_server::project_ids(app.path(), &rooms);
+        rooms.push(SEEN.1.into());
+        ids.insert(SEEN.1.into(), SEEN.0.into());
+        asked += 1;
+        let r = d.c.ask(
+            &format!("t{asked}"),
+            "node.follow",
+            json!({"projects": rooms, "project_ids": ids}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+    };
+    d.agent("b", &id);
+    d.write("b", "before,");
+    tell(&mut d);
+    d.write("b", "one,");
+    d.arrives("b", &a, 7, "one,");
+
+    let list = app.path().join("projects.json");
+    let whole = fs::read(&list).unwrap();
+    fs::remove_file(&list).unwrap();
+    tell(&mut d);
+    d.write("b", "two,");
+    d.agent("c", &id);
+    d.write("c", "began meanwhile");
+    d.looked();
+    // Cut short, and told again: still nothing goes, and no place is lost.
+    fs::write(&list, &whole[..whole.len() / 2]).unwrap();
+    tell(&mut d);
+    d.looked();
+    d.sent("b", &[(&a, 7, "one,")]);
+    d.sent("c", &[]);
+    // A node that restarts now has it saved.
+    let kept = super::super::uplink::Follow::read(&d.n.dir);
+    assert_eq!(kept, d.n.shared.lock().follow);
+
+    fs::write(&list, &whole).unwrap();
+    tell(&mut d);
+    d.arrives("b", &a, 11, "two,");
+    d.arrives("c", &a, 0, "began meanwhile");
+    d.sent("b", &[(&a, 7, "one,"), (&a, 11, "two,")]);
+}
+
+#[test]
+fn a_room_that_comes_back_as_another_project_sends_only_what_is_written_since() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.agent("c", "01OTHER");
+    d.write("c", "before,");
+    let r = d.c.ask(
+        "unnamed",
+        "node.follow",
+        json!({"projects": [&a, SEEN.1], "project_ids": {SEEN.1: SEEN.0}}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    d.write("b", "stays,");
+    d.write("c", "meanwhile,");
+    d.follow(&[("01OTHER", &a)]);
+    d.looked();
+    d.sent("c", &[]);
+    d.write("c", "after");
+    d.arrives("c", &a, 17, "after");
+    d.sent("b", &[]);
+}
+
 /// Agent `b`, as the node lists it before reading its output.
 fn listed(shared: &Shared, p: &super::super::pairing::Paired) -> super::super::data::Sending {
     let mut all = super::super::data::sending(shared, p);
@@ -601,4 +713,99 @@ fn a_part_read_as_everything_stops_isnt_sent() {
     assert_eq!(read(next), None, "stopped after the agent was listed");
     d.c.ask("s2", "resume", json!({}));
     assert_eq!(read(listed(&shared, &p)).unwrap().bytes, b"text");
+}
+
+#[test]
+fn a_restarted_node_sends_nothing_until_the_app_says_again_what_it_follows() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    // The project is removed from the app while the node is down, so the node isn't told.
+    d.restart();
+    d.write("b", "two,");
+    let shared = &d.n.shared;
+    wait_for("the server to have the project again", &|| {
+        (shared.lock().live.as_ref()).is_some_and(|(_, live)| live.contains(&a))
+    });
+    let paired = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let b = shared.lock().agents.get("b").cloned().unwrap();
+    assert_eq!(shared.lock().sends(&paired, &b), None);
+    // Told again, without the project: none of what was written since goes.
+    d.follow(&[]);
+    d.looked();
+    d.sent("b", &[(&a, 0, "one,")]);
+}
+
+#[test]
+fn a_restarted_node_told_its_projects_again_sends_what_was_written_meanwhile() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    d.restart();
+    d.write("b", "two");
+    d.follow(&[("01APP", &a)]);
+    d.arrives("b", &a, 4, "two");
+}
+
+#[test]
+fn a_follow_that_fails_sends_nothing_until_one_is_saved() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    // The app drops the project, but what the node follows can't be saved.
+    let path = super::super::uplink::Follow::path(&d.n.dir);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir_all(path.join("in-the-way")).unwrap();
+    let r = d.c.ask(
+        "f-unsaved",
+        "node.follow",
+        json!({"projects": [SEEN.1], "project_ids": {}}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    d.write("b", "two,");
+    let paired = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let b = d.n.shared.lock().agents.get("b").cloned().unwrap();
+    assert_eq!(d.n.shared.lock().sends(&paired, &b), None);
+    fs::remove_dir_all(&path).unwrap();
+    d.follow(&[]);
+    d.looked();
+    d.sent("b", &[(&a, 0, "one,")]);
+}
+
+#[test]
+fn a_follow_the_node_cant_read_sends_nothing() {
+    let mut d = Sender::new();
+    let a = room('a');
+    d.relay.answer(&a, "live");
+    d.follow(&[("01APP", &a)]);
+    d.agent("b", "01APP");
+    d.write("b", "one,");
+    d.arrives("b", &a, 0, "one,");
+    let paired = super::super::pairing::Paired::unverified(&d.n.dir).unwrap();
+    let b = d.n.shared.lock().agents.get("b").cloned().unwrap();
+    for (n, params) in [
+        json!({"projects": "not a list"}),
+        json!({"projects": [&a], "project_ids": ["not", "a", "map"]}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        d.follow(&[("01APP", &a)]);
+        assert!(d.n.shared.lock().sends(&paired, &b).is_some());
+        let r = d.c.ask(&format!("f-bad{n}"), "node.follow", params);
+        assert_eq!(body(&r)["ok"], false, "{r:?}");
+        assert_eq!(d.n.shared.lock().sends(&paired, &b), None, "{r:?}");
+    }
 }

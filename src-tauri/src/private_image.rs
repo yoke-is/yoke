@@ -27,6 +27,11 @@ const MARK: &str = ".yoke-image";
 /// The format of the images made here. A later one is refused, not guessed at.
 const FORMAT: u32 = 1;
 
+/// A second copy of the data folder's id beside it, there once an image was made: a lost id comes
+/// back from it. Without it, losing both that id and the images would look like a data folder that
+/// never had any.
+const MADE: &str = "made";
+
 /// How long one `hdiutil` run may take before it is ended.
 const HDIUTIL_LIMIT: Duration = Duration::from_secs(120);
 
@@ -251,6 +256,8 @@ pub enum Step {
     Checked,
     /// The key is saved as the image's own, and read back.
     KeyKept,
+    /// The data folder's id has its second copy.
+    Noted,
     /// The image has its own name: it is made.
     Named,
 }
@@ -370,37 +377,76 @@ fn private_folder(at: &Path) -> Result<(), String> {
 }
 
 /// The id of the data folder `private` is in, made up when it is first needed. It goes with the
-/// folder when that is moved. Lost while images are there, it isn't made anew: their keys are named
-/// by it.
+/// folder when that is moved. Lost once an image was made, it isn't made anew, since it names that
+/// image's key and the image may come back from a backup: it is put back from its copy ([`MADE`]).
 fn folder_id(private: &Path) -> Result<String, String> {
-    use std::io::Write;
     let file = private.join("id");
-    let failed = |e: std::io::Error| format!("couldn't keep {}: {e}", file.display());
-    // Looked for again after the images: another maker may have made it, and one, in between.
-    if !there(&file)? && any_image(private)? && !there(&file)? {
-        return Err(format!(
-            "{} is gone, and it names the keys of the images beside it",
-            file.display()
-        ));
-    }
     if !there(&file)? {
+        let copy = private.join(MADE);
+        let id = if there(&copy)? {
+            read_id(&copy)?
+        // Looked for again after the images: another maker may have made it, and one, in between.
+        } else if any_image(private)? && !there(&file)? {
+            return Err(format!(
+                "{} is gone, and it names the keys of the images beside it: put it back from a backup",
+                file.display()
+            ));
+        } else {
+            String::from_utf8_lossy(&new_key()?[..32]).into_owned()
+        };
         private_folder(private)?;
-        let mut new = tempfile::NamedTempFile::new_in(private).map_err(failed)?;
-        new.write_all(&new_key()?[..32]).map_err(failed)?;
-        new.as_file().sync_all().map_err(failed)?;
         // Another copy of this code may have made it meanwhile: then that one stands.
-        if let Err(e) = new.persist_noclobber(&file) {
+        if let Err(e) = write_id(private, &id)?.persist_noclobber(&file) {
             if e.error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(failed(e.error));
+                return Err(format!("couldn't keep {}: {}", file.display(), e.error));
             }
         }
-        (std::fs::File::open(private).and_then(|f| f.sync_all())).map_err(failed)?;
+        flush_names(private)?;
     }
-    let id = std::fs::read_to_string(&file).map_err(failed)?;
+    read_id(&file)
+}
+
+fn read_id(file: &Path) -> Result<String, String> {
+    let id = std::fs::read_to_string(file)
+        .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
     match id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
         true => Ok(id),
         false => Err(format!("{} can't be read as an id", file.display())),
     }
+}
+
+/// `id` in a file of its own in `private`, on the disk, to be given its name.
+fn write_id(private: &Path, id: &str) -> Result<tempfile::NamedTempFile, String> {
+    use std::io::Write;
+    tempfile::NamedTempFile::new_in(private)
+        .and_then(|mut new| {
+            new.write_all(id.as_bytes())?;
+            new.as_file().sync_all()?;
+            Ok(new)
+        })
+        .map_err(|e| format!("couldn't write in {}: {e}", private.display()))
+}
+
+/// The names in `folder` are on the disk.
+fn flush_names(folder: &Path) -> Result<(), String> {
+    (std::fs::File::open(folder).and_then(|f| f.sync_all()))
+        .map_err(|e| format!("couldn't flush {}: {e}", folder.display()))
+}
+
+/// Keeps `id`'s copy ([`MADE`]), for good. A copy of another id may be the last word on what names
+/// the keys of the images here, so it is never written over; a damaged one is.
+fn note_made(private: &Path, id: &str) -> Result<(), String> {
+    let copy = private.join(MADE);
+    if there(&copy)? && read_id(&copy).is_ok_and(|kept| kept != id) {
+        return Err(format!(
+            "{} names different keys than {}: put back the right one from a backup",
+            private.join("id").display(),
+            copy.display()
+        ));
+    }
+    (write_id(private, id)?.persist(&copy))
+        .map_err(|e| format!("couldn't keep {}: {}", copy.display(), e.error))?;
+    flush_names(private)
 }
 
 /// Whether a made image is in `folder` or below it. One still being made isn't.
@@ -536,8 +582,12 @@ fn steps(
     disk: &dyn Disk,
     stop: &dyn Fn(Step) -> Result<(), String>,
 ) -> Result<(), String> {
+    // Read once: were it lost partway, what is made here still goes by one id.
+    let folder = folder_id(&place.private)?;
+    let id = format!("{folder}/{}", place.whose);
+    let making_id = format!("{id}/making");
     let key = new_key()?;
-    save_key(keys, &place.making_id()?, &key)?;
+    save_key(keys, &making_id, &key)?;
     stop(Step::KeySaved)?;
 
     let making = place.making();
@@ -551,9 +601,7 @@ fn steps(
     unmount(place, disk, &making, true).map_err(|e| format!("{e:?}"))?;
     stop(Step::Marked)?;
 
-    let again = keys
-        .get(&place.making_id()?)?
-        .ok_or("the Keychain lost the key")?;
+    let again = keys.get(&making_id)?.ok_or("the Keychain lost the key")?;
     mount(place, disk, &making, &again)?;
     stop(Step::Reopened)?;
     check_mark(place).map_err(Mark::words)?;
@@ -561,8 +609,11 @@ fn steps(
     flush(&making).map_err(|e| format!("couldn't flush the image to the disk: {e}"))?;
     stop(Step::Checked)?;
 
-    save_key(keys, &place.id()?, &again)?;
+    save_key(keys, &id, &again)?;
     stop(Step::KeyKept)?;
+
+    note_made(&place.private, &folder)?;
+    stop(Step::Noted)?;
 
     std::fs::rename(&making, &place.bundle).map_err(|e| e.to_string())?;
     std::fs::File::open(place.bundle.parent().expect("in a folder"))
@@ -617,83 +668,38 @@ pub fn open(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<(), Strin
     check_mark(place).map_err(|e| shut(place, disk, &place.bundle, e.words()))
 }
 
-/// Opens `bundle` at `place`, and locks the folder it covers: that one shows again the moment the
-/// image closes, before `hdiutil` is done, and a program that opens its file afresh for each line
-/// would make a readable one there. It is held from before it is covered, since its path then leads
-/// into the image. It is locked whatever `hdiutil` says: one that was given up on may open later.
+/// Opens `bundle` at `place`. The folder it covers is locked before, under and after it: that one
+/// shows again the moment the image closes, before `hdiutil` is done, and a program that opens its
+/// file afresh for each line would make a readable one there. `hdiutil` opens an image at a folder
+/// nobody can write to; should a macOS refuse, the image stays closed.
 ///
-/// Such a program can also write while the image is opening. What it left is never covered up, nor
-/// deleted, since it may be the only copy: the image is closed again and the file is named. Bringing
-/// such a file into the image is for the piece that moves files in.
+/// A file found there is never covered up, nor deleted, since it may be the only copy: the image
+/// isn't opened and the file is named. Bringing such a file into the image is for the piece that
+/// moves files in.
 fn mount(place: &Place, disk: &dyn Disk, bundle: &Path, key: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    open_at(&place.at)?;
-    let covered = std::fs::File::open(&place.at).map_err(|e| e.to_string())?;
-    let opened = disk.attach(bundle, &place.at, key);
-    let locked = covered
-        .set_permissions(std::fs::Permissions::from_mode(0o500))
-        .map_err(|e| format!("couldn't lock the folder the image opens at: {e}"));
-    let empty = || {
-        match first_in(&covered) {
-        Ok(None) => Ok(()),
-        Ok(Some(name)) => Err(format!(
+    locked_folder(&place.at)?;
+    // Looked for once it is locked, so nothing can appear after.
+    let left = first_in(&place.at)
+        .map_err(|e| format!("couldn't look in the folder the image opens at: {e}"))?;
+    if let Some(name) = left {
+        return Err(format!(
             "{} is where the image opens, and a file was written there outside it: {name}. The folder is locked",
             place.at.display()
-        )),
-        Err(e) => Err(format!(
-            "couldn't look in the folder the image opens at: {e}"
-        )),
+        ));
     }
-    };
-    (opened.and(locked).and_then(|()| empty())).map_err(|e| shut(place, disk, bundle, e))
+    (disk.attach(bundle, &place.at, key)).map_err(|e| shut(place, disk, bundle, e))
 }
 
-/// The name of something in the folder `dir` is, if anything is there. Read through the handle: its
-/// path may lead into an image that covers it.
-fn first_in(dir: &std::fs::File) -> std::io::Result<Option<String>> {
-    use std::io::Error;
-    use std::os::fd::IntoRawFd;
-    let fd = dir.try_clone()?.into_raw_fd();
-    // SAFETY: `fdopendir` takes over the descriptor, which nothing else owns, and `closedir` closes
-    // it. An entry is read before the next call that could replace it.
-    unsafe {
-        let all = libc::fdopendir(fd);
-        if all.is_null() {
-            let e = Error::last_os_error();
-            libc::close(fd);
-            return Err(e);
+/// The name of something in the folder `dir`, if anything is there.
+fn first_in(dir: &Path) -> std::io::Result<Option<String>> {
+    for e in std::fs::read_dir(dir)? {
+        let name = e?.file_name();
+        // Finder leaves this where someone looks: how its window was, never a file's words.
+        if name != ".DS_Store" {
+            return Ok(Some(name.to_string_lossy().into_owned()));
         }
-        let found = loop {
-            *errno() = 0;
-            let entry = libc::readdir(all);
-            if entry.is_null() {
-                break match Error::last_os_error() {
-                    e if e.raw_os_error() == Some(0) => Ok(None),
-                    e => Err(e),
-                };
-            }
-            let name = std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()).to_string_lossy();
-            // Finder leaves the last where someone looks: how its window was, never a file's words.
-            if ![".", "..", ".DS_Store"].contains(&name.as_ref()) {
-                break Ok(Some(name.into_owned()));
-            }
-        };
-        libc::closedir(all);
-        found
     }
-}
-
-/// Where this thread's last error number is kept.
-fn errno() -> *mut libc::c_int {
-    // SAFETY: the address is this thread's own and always valid.
-    #[cfg(target_os = "macos")]
-    unsafe {
-        libc::__error()
-    }
-    #[cfg(not(target_os = "macos"))]
-    unsafe {
-        libc::__errno_location()
-    }
+    Ok(None)
 }
 
 /// Closes `bundle`, open at `place` or not, and locks its folder. What `hdiutil` says doesn't settle
@@ -768,31 +774,28 @@ pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing>
     unmount(place, disk, &place.bundle, force)
 }
 
-/// While closed, the folder the image opens at is an ordinary one: make it unwritable, so nothing
-/// can leave a readable file where the image's files belong.
+/// The folder the image opens at is an ordinary one while nothing is open there: make it unwritable,
+/// so nothing can leave a readable file where the image's files belong. Only the folder itself: a link
+/// there would have the mode changed on, and the image opened at, wherever it points.
 fn lock_folder(at: &Path) -> Result<(), String> {
-    match there(at)? {
-        true => set_mode(at, 0o500),
-        false => Ok(()),
-    }
-}
-
-fn open_at(at: &Path) -> Result<(), String> {
-    if !there(at)? {
-        std::fs::create_dir(at).map_err(|e| e.to_string())?;
-    }
-    set_mode(at, 0o700)
-}
-
-/// Only on a folder itself: a link there would have the mode changed on, and the image opened at,
-/// wherever it points.
-fn set_mode(at: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
+    if !there(at)? {
+        return Ok(());
+    }
     let is = std::fs::symlink_metadata(at).map_err(|e| e.to_string())?;
     if !is.is_dir() {
         return Err(format!("{} isn't a folder", at.display()));
     }
-    std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())
+}
+
+/// [`lock_folder`], making it, locked from the start, when it isn't there.
+fn locked_folder(at: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    if !there(at)? {
+        (std::fs::DirBuilder::new().mode(0o500).create(at)).map_err(|e| e.to_string())?;
+    }
+    lock_folder(at)
 }
 
 /// 32 random bytes, as hex: `hdiutil` reads the key as a passphrase, which stops at a zero byte.

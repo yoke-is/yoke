@@ -2,7 +2,8 @@
 //! GitHub CLI.
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::exec::{self, Output, Spec};
-use serde::Serialize;
+use crate::store::Project;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
@@ -103,6 +104,125 @@ fn pick(reference: Option<&str>, folder: &str, inside: &[String]) -> Option<Stri
     }
 }
 
+fn run_in(bridge: &KitchenBridge, project: &Project, argv: &[&str]) -> Result<Output, BridgeError> {
+    let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
+    let (host, folder) = (&project.kitchen.host, &project.folder);
+    bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
+}
+
+/// What git says the origin of the project's folder is.
+fn own_origin(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    let argv = ["/usr/bin/git", "remote", "get-url", "origin"];
+    run_in(bridge, project, &argv)
+}
+
+/// The origins of the repositories cloned inside the project's folder, one a line. It exits 1 when
+/// git failed on any of them, other than one with no origin (git's exit 1), and still lists the
+/// rest.
+fn inner_origins(bridge: &KitchenBridge, project: &Project) -> Result<Output, BridgeError> {
+    run_in(
+        bridge,
+        project,
+        &[
+            "/bin/sh",
+            "-c",
+            r#"bad=0; for c in */.git/config; do [ ! -e "$c" ] || /usr/bin/git config -f "$c" remote.origin.url || [ $? -eq 1 ] || bad=1; done; exit $bad"#,
+        ],
+    )
+}
+
+fn github_repos(origins: &Output) -> Vec<String> {
+    let origins = origins.stdout.lines();
+    origins.filter_map(|o| origin_repo(o).ok()).collect()
+}
+
+/// An open pull request, as `gh pr list --json number,headRefName` reports it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OpenPr {
+    pub number: u64,
+    #[serde(rename = "headRefName")]
+    pub head: String,
+}
+
+/// The most open pull requests read from one repository. A list this long may be cut short, so it
+/// counts as unread.
+const MOST_OPEN: usize = 1000;
+
+/// Every open pull request of the GitHub repositories in the project's folder, or an error when one can't be
+/// read whole. A project with no such repository has none.
+pub fn open_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<OpenPr>, BridgeError> {
+    let mut open = Vec::new();
+    for repo in &repos_in(bridge, project)? {
+        open.extend(open_lately(repo, open_prs)?);
+    }
+    Ok(open)
+}
+
+/// The project folder's own GitHub repository and the ones cloned inside it, each once. An error
+/// when git can't say, which isn't the same as there being none.
+fn repos_in(bridge: &KitchenBridge, project: &Project) -> Result<Vec<String>, BridgeError> {
+    let (own, inner) = (
+        own_origin(bridge, project)?,
+        inner_origins(bridge, project)?,
+    );
+    let none = |o: &Output| {
+        ["not a git repository", "No such remote"]
+            .iter()
+            .any(|said| o.stderr.contains(said))
+    };
+    if let Some(failed) = [&own, &inner]
+        .into_iter()
+        .find(|o| !o.success() && !none(o))
+    {
+        return Err(BridgeError::Failed(failed.stderr.trim().into()));
+    }
+    let mut repos = github_repos(&inner);
+    repos.extend(github_repos(&own));
+    repos.sort_by_key(|r| r.to_lowercase());
+    repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(repos)
+}
+
+fn open_prs(repo: &str) -> Result<Vec<OpenPr>, BridgeError> {
+    let args = ["pr", "list", "--repo", &format!("github.com/{repo}")]
+        .into_iter()
+        .chain(["--state", "open", "--json", "number,headRefName"])
+        .chain(["--limit", &MOST_OPEN.to_string()])
+        .map(String::from)
+        .collect::<Vec<_>>();
+    whole_list(gh(&args).as_deref())
+        .ok_or_else(|| BridgeError::Failed(format!("Couldn't read {repo}'s open pull requests.")))
+}
+
+fn whole_list(json: Option<&str>) -> Option<Vec<OpenPr>> {
+    let list: Vec<OpenPr> = serde_json::from_str(json?).ok()?;
+    (list.len() < MOST_OPEN).then_some(list)
+}
+
+/// A repository's open pull requests, kept a minute so looking at several agents asks GitHub once.
+fn open_lately(
+    repo: &str,
+    read: impl FnOnce(&str) -> Result<Vec<OpenPr>, BridgeError>,
+) -> Result<Vec<OpenPr>, BridgeError> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    type Read = (Instant, Vec<OpenPr>);
+    static LISTS: Mutex<Option<HashMap<String, Read>>> = Mutex::new(None);
+    // A poisoned lock still holds whole entries: each is written in one insert.
+    let lock = || LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = lock().get_or_insert_default().get(repo) {
+        if at.elapsed() < Duration::from_secs(60) {
+            return Ok(list.clone());
+        }
+    }
+    let list = read(repo)?;
+    lock()
+        .get_or_insert_default()
+        .insert(repo.into(), (Instant::now(), list.clone()));
+    Ok(list)
+}
+
 /// The repository a reference means in project `id`. A folder of agents' work often isn't a
 /// repository itself but holds clones of the ones they work on; those count when it has no
 /// GitHub origin of its own.
@@ -114,26 +234,11 @@ fn repo_in_project(
     let project = bridge
         .store()
         .get_project(id.ok_or_else(|| BridgeError::Invalid("No project repository".into()))?)?;
-    let run = |argv: &[&str]| -> Result<Output, BridgeError> {
-        let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        let (host, folder) = (&project.kitchen.host, &project.folder);
-        bridge.run(host, Some(folder), &argv, Duration::from_secs(10))
-    };
-    let own = run(&["/usr/bin/git", "remote", "get-url", "origin"])?;
-    let none = match origin_repo(&own.stdout) {
+    let none = match origin_repo(&own_origin(bridge, &project)?.stdout) {
         Ok(origin) => return resolve_repo(reference, Some(&origin)),
         Err(none) => none,
     };
-    let clones = run(&[
-        "/bin/sh",
-        "-c",
-        r#"for c in */.git/config; do /usr/bin/git config -f "$c" remote.origin.url; done"#,
-    ])?;
-    let inside: Vec<String> = clones
-        .stdout
-        .lines()
-        .filter_map(|origin| origin_repo(origin).ok())
-        .collect();
+    let inside = github_repos(&inner_origins(bridge, &project)?);
     pick(reference, &project.folder, &inside).ok_or(none)
 }
 
@@ -228,27 +333,46 @@ fn is_sha(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The latest production deployment when the repository records deployments, else its latest
-/// published release. Recent deployments with no production one among them, or a production one
-/// that didn't succeed, leave it unknown: the release says nothing of what is deployed.
+/// Whether a repository has any deployment, and its latest 30 to production, each with its newest
+/// status. GitHub matches the environment's name in any capitals. Asking for that environment
+/// alone keeps a run of staging deployments from pushing it out of the 30.
+const DEPLOYMENTS: &str = r#"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){any:deployments{totalCount} production:deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{commitOid latestStatus{state}}}}}"#;
+
+/// What a repository shipped last: its newest production deployment that GitHub still marks a
+/// success, since a failed or unfinished one leaves the one before it live, and one that was
+/// replaced or rolled back is marked inactive. Only a repository with no deployment anywhere is
+/// known by its latest published release: beside deployments, a release says nothing of what is
+/// deployed, so without a successful production one, or when the read fails, it is unknown.
 fn shipped_point(repo: &str, gh: Gh) -> Option<Point> {
-    let latest = gh(&api(
-        format!("repos/{repo}/deployments?per_page=30"),
-        r#"if length == 0 then null else ([.[] | select(.environment | ascii_downcase == "production")][0] | if . then {sha, id} else {} end) end"#,
-    ))?;
-    let latest: serde_json::Value = serde_json::from_str(latest.trim()).ok()?;
-    if let (Some(sha), Some(id)) = (latest["sha"].as_str(), latest["id"].as_u64()) {
-        let state = gh(&api(
-            format!("repos/{repo}/deployments/{id}/statuses?per_page=1"),
-            ".[0].state",
-        ))?;
-        return (is_sha(sha) && state.trim() == "success").then(|| Point {
+    let (owner, name) = repo.split_once('/')?;
+    let answer = gh(&[
+        "api".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={DEPLOYMENTS}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ])?;
+    let answer: serde_json::Value = serde_json::from_str(&answer).ok()?;
+    let found = &answer["data"]["repository"];
+    let production = found["production"]["nodes"].as_array()?;
+    if found["any"]["totalCount"].as_u64()? > 0 {
+        let live = production
+            .iter()
+            .position(|d| d["latestStatus"]["state"] == "SUCCESS")?;
+        let sha = production[live]["commitOid"].as_str()?;
+        let words = match live {
+            0 => "the latest production deployment",
+            _ => "the latest successful production deployment",
+        };
+        return is_sha(sha).then(|| Point {
             at: sha.into(),
-            words: "the latest production deployment".into(),
+            words: words.into(),
         });
-    }
-    if !latest.is_null() {
-        return None;
     }
     let tag = gh(&api(format!("repos/{repo}/releases/latest"), ".tag_name"))?;
     let tag = tag.trim();
@@ -312,6 +436,36 @@ fn stage_with(
     }
 }
 
+/// How many pull requests wait in the merge queue of project `id`'s repository, and its latest
+/// published release. None when GitHub couldn't be read.
+pub(crate) fn shipping(bridge: &KitchenBridge, id: &str) -> Option<crate::front_facts::Shipping> {
+    shipping_with(&repo_in_project(bridge, Some(id), None).ok()?, &gh)
+}
+
+fn shipping_with(repo: &str, gh: Gh) -> Option<crate::front_facts::Shipping> {
+    let (owner, name) = repo.split_once('/')?;
+    let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name)\
+        {mergeQueue{entries{totalCount}} latestRelease{tagName}}}";
+    let args = [
+        "api".into(),
+        "graphql".into(),
+        "--hostname".into(),
+        "github.com".into(),
+        "-f".into(),
+        format!("query={query}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ];
+    let said: serde_json::Value = serde_json::from_str(&gh(&args)?).ok()?;
+    let repo = &said["data"]["repository"];
+    Some(crate::front_facts::Shipping {
+        queue: repo["mergeQueue"]["entries"]["totalCount"].as_u64(),
+        release: repo["latestRelease"]["tagName"].as_str().map(String::from),
+    })
+}
+
 fn gh(args: &[String]) -> Option<String> {
     let output = exec::run(Spec {
         program: "gh",
@@ -364,6 +518,31 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::store::LOCAL;
+
+    #[test]
+    fn shipping_reads_the_queue_and_the_release_in_one_query() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let says = |answer: &'static str| {
+            let asked = &asked;
+            move |args: &[String]| {
+                asked.borrow_mut().push(args.to_vec());
+                Some(answer.to_string())
+            }
+        };
+        let both = says(
+            r#"{"data":{"repository":{"mergeQueue":{"entries":{"totalCount":12}},"latestRelease":{"tagName":"v0.1.33"}}}}"#,
+        );
+        let s = shipping_with("team/app", &both).unwrap();
+        assert_eq!((s.queue, s.release.as_deref()), (Some(12), Some("v0.1.33")));
+        let sent = asked.borrow();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(&"owner=team".into()) && sent[0].contains(&"name=app".into()));
+        drop(sent);
+        let neither = says(r#"{"data":{"repository":{"mergeQueue":null,"latestRelease":null}}}"#);
+        let s = shipping_with("team/app", &neither).unwrap();
+        assert_eq!((s.queue, s.release), (None, None));
+        assert!(shipping_with("team/app", &|_| None).is_none());
+    }
 
     /// A project folder called `yoke` that holds these clones. It is a repository itself only when
     /// one is named "".
@@ -436,6 +615,87 @@ mod tests {
             ("clone", "https://github.com/someone/app.git"),
         ]);
         assert_eq!(found(LOCAL, &dir, Some("app")), own("someone/app"));
+    }
+
+    #[test]
+    fn a_projects_open_prs_come_from_its_own_repository_and_every_clone_inside() {
+        let dir = folder_with(&[
+            ("", "https://github.com/team/app.git"),
+            ("one", "https://github.com/yoke-is/yoke.git"),
+            ("again", "git@github.com:Yoke-is/Yoke.git"),
+            ("elsewhere", "https://example.com/yoke-is/tools.git"),
+        ]);
+        let rig = Rig::new();
+        for host in [LOCAL, "box"] {
+            let project = rig.project(host, "k", dir.path().join("yoke").to_str().unwrap());
+            let repos = repos_in(&rig.bridge, &project).unwrap();
+            let repos: Vec<_> = repos.iter().map(|r| r.to_lowercase()).collect();
+            assert_eq!(repos, ["team/app", "yoke-is/yoke"], "{host}");
+        }
+        let away = rig.project("down", "k", "/");
+        assert!(repos_in(&rig.bridge, &away).is_err());
+        // Nothing to list isn't a failure: no repository, or one with no origin, clones included.
+        let bare = tempfile::tempdir().unwrap();
+        for dir in ["yoke", "yoke/clone"] {
+            let dir = bare.path().join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let project = rig.project(LOCAL, "k", bare.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+            let git = std::process::Command::new("/usr/bin/git")
+                .args(["init", "-q", dir.to_str().unwrap()])
+                .status();
+            assert!(git.unwrap().success());
+            assert!(repos_in(&rig.bridge, &project).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_git_that_fails_isnt_read_as_a_project_with_no_repository() {
+        let rig = Rig::new();
+        for broken in ["", "clone"] {
+            let dir = folder_with(&[(broken, "https://github.com/team/app.git")]);
+            let config = dir.path().join("yoke").join(broken).join(".git/config");
+            std::fs::write(config, "[remote \"origin\nurl").unwrap();
+            let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+            assert!(repos_in(&rig.bridge, &project).is_err(), "{broken}");
+        }
+        // A reference to a clone that can be read still finds it.
+        let dir = folder_with(&[
+            ("a-broken", "https://github.com/team/app.git"),
+            ("tools", "https://github.com/team/tools.git"),
+        ]);
+        let config = dir.path().join("yoke/a-broken/.git/config");
+        std::fs::write(config, "[remote \"origin\nurl").unwrap();
+        let project = rig.project(LOCAL, "k", dir.path().join("yoke").to_str().unwrap());
+        assert!(repos_in(&rig.bridge, &project).is_err());
+        assert_eq!(
+            found(LOCAL, &dir, Some("tools")).unwrap(),
+            "https://github.com/team/tools/pull/952"
+        );
+    }
+
+    #[test]
+    fn a_list_of_open_prs_that_may_be_cut_short_counts_as_unread() {
+        let one = r#"{"headRefName":"ph-74/fix-map","number":12}"#;
+        let read = |n: usize| whole_list(Some(&format!("[{}]", vec![one; n].join(","))));
+        let list = read(999).unwrap();
+        assert_eq!((list.len(), list[0].number), (999, 12));
+        assert_eq!(list[0].head, "ph-74/fix-map");
+        assert!(read(1000).is_none());
+        assert!(whole_list(Some("not json")).is_none());
+        assert!(whole_list(None).is_none());
+    }
+
+    #[test]
+    fn open_prs_are_read_once_a_minute_and_a_failed_read_isnt_kept() {
+        let unread = |_: &str| Err(BridgeError::Failed("gh".into()));
+        assert!(open_lately("test/once", unread).is_err());
+        let pr = OpenPr {
+            number: 12,
+            head: "fix".into(),
+        };
+        assert!(open_lately("test/once", |_| Ok(vec![pr])).is_ok());
+        assert_eq!(open_lately("test/once", unread).unwrap()[0].number, 12);
     }
 
     #[test]
@@ -534,7 +794,42 @@ mod tests {
         "pr view 7",
         r#"{"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}"#,
     );
-    const NO_DEPLOYS: (&str, &str) = ("deployments?per_page", "null");
+    /// GitHub's answer for a repository with no deployment anywhere.
+    const NO_DEPLOYS: (&str, &str) = (
+        "deployments(environments",
+        r#"{"data":{"repository":{"any":{"totalCount":0},"production":{"nodes":[]}}}}"#,
+    );
+
+    /// GitHub's answer with `any` deployments in all, and these to production, newest first: each
+    /// one's commit, as a digit repeated, and its newest status.
+    fn deploys(any: u64, production: &[(char, Option<&str>)]) -> String {
+        let nodes: Vec<_> = production
+            .iter()
+            .map(|(c, state)| {
+                serde_json::json!({
+                    "commitOid": c.to_string().repeat(40),
+                    "latestStatus": state.map(|s| serde_json::json!({ "state": s })),
+                })
+            })
+            .collect();
+        serde_json::json!({ "data": { "repository": {
+            "any": { "totalCount": any }, "production": { "nodes": nodes },
+        } } })
+        .to_string()
+    }
+
+    /// Where PR 7 is live given that deployments answer, when every comparison but one with `at`
+    /// fails, and there is a release that would hold it.
+    fn live_with(answer: &str, at: &str) -> Option<String> {
+        let compare = format!("compare/{at}...{}", "1".repeat(40));
+        staged(&[
+            MERGED,
+            ("deployments(environments", answer),
+            ("releases/latest", "v0.1.12"),
+            (&compare, "behind"),
+        ])
+        .live
+    }
 
     #[test]
     fn a_merged_pr_inside_the_latest_release_is_live_there() {
@@ -576,43 +871,88 @@ mod tests {
     }
 
     #[test]
-    fn a_production_deployment_wins_over_the_release_only_when_it_succeeded() {
-        let deployment = (
-            "deployments?per_page",
-            r#"{"sha":"2222222222222222222222222222222222222222","id":5}"#,
+    fn the_newest_production_deployment_that_succeeded_is_what_shipped() {
+        let newest = Some("the latest production deployment".to_string());
+        let earlier = Some("the latest successful production deployment".to_string());
+        let two = "2".repeat(40);
+        let live = |production: &[(char, Option<&str>)]| live_with(&deploys(40, production), &two);
+        assert_eq!(
+            live(&[('2', Some("SUCCESS")), ('3', Some("SUCCESS"))]),
+            newest
         );
-        let release = ("releases/latest", "v0.1.12");
-        let compare = (
-            "compare/2222222222222222222222222222222222222222...1111111111111111111111111111111111111111",
-            "behind",
-        );
-        // Deployments, none of them to production: neither they nor the release say it is live.
-        let elsewhere = staged(&[
+        // A failed or unfinished deployment leaves the one before it live, and one marked
+        // inactive was replaced or rolled back.
+        for state in ["FAILURE", "ERROR", "IN_PROGRESS", "QUEUED", "INACTIVE"] {
+            let after = [('3', Some(state)), ('2', Some("SUCCESS"))];
+            assert_eq!(live(&after), earlier, "{state}");
+        }
+        let started = [('3', None), ('4', Some("FAILURE")), ('2', Some("SUCCESS"))];
+        assert_eq!(live(&started), earlier);
+        // A rollback deploys an older commit again: what it left isn't live any more.
+        let rollback = [
+            ('2', Some("SUCCESS")),
+            ('3', Some("INACTIVE")),
+            ('2', Some("INACTIVE")),
+        ];
+        assert_eq!(live(&rollback), newest);
+        assert_eq!(live_with(&deploys(3, &rollback), &"3".repeat(40)), None);
+    }
+
+    #[test]
+    fn a_release_never_stands_in_for_what_is_deployed() {
+        let none_worked = [('2', Some("FAILURE")), ('3', Some("INACTIVE")), ('4', None)];
+        for (why, answer) in [
+            (
+                "every production deployment failed",
+                deploys(3, &none_worked),
+            ),
+            (
+                "only other environments have deployments",
+                deploys(643, &[]),
+            ),
+            ("half an answer", r#"{"data":{"repository":null}}"#.into()),
+            ("not an answer", "gh: rate limited".into()),
+        ] {
+            assert_eq!(live_with(&answer, "v0.1.12"), None, "{why}");
+        }
+        // A commit that isn't one never goes into a request.
+        let odd = deploys(1, &[('x', Some("SUCCESS"))]);
+        assert_eq!(live_with(&odd, &"x".repeat(40)), None);
+        // The deployments couldn't be read at all.
+        let s = staged(&[
             MERGED,
-            ("deployments?per_page", "{}"),
-            release,
+            ("releases/latest", "v0.1.12"),
             ("compare/", "behind"),
         ]);
-        assert_eq!(elsewhere.live, None);
-        let ok = staged(&[
-            MERGED,
-            deployment,
-            ("deployments/5/statuses", "success"),
-            release,
-            compare,
-        ]);
-        assert_eq!(ok.live.as_deref(), Some("the latest production deployment"));
-        // Production is somewhere GitHub can't say; the release says nothing about it.
-        for state in ["failure", "in_progress", ""] {
-            let s = staged(&[
-                MERGED,
-                deployment,
-                ("deployments/5/statuses", state),
-                release,
-                ("compare/", "behind"),
-            ]);
-            assert_eq!(s.live, None, "{state}");
-        }
+        assert_eq!(s.live, None);
+        // With no deployment anywhere, an empty production environment included, it is the release.
+        let release = Some("release v0.1.12".to_string());
+        assert_eq!(live_with(NO_DEPLOYS.1, "v0.1.12"), release);
+    }
+
+    #[test]
+    fn production_is_asked_for_by_name_so_other_deployments_cant_hide_it() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let answer = deploys(16_320, &[('2', Some("SUCCESS"))]);
+        let point = shipped_point("team/app", &|args| {
+            asked.borrow_mut().push(args.to_vec());
+            Some(answer.clone())
+        });
+        assert_eq!(point.unwrap().at, "2".repeat(40));
+        let asked = asked.into_inner();
+        // One request, of github.com, whatever the number of deployments before the one that worked.
+        assert_eq!(asked.len(), 1);
+        let args: Vec<&str> = asked[0].iter().map(String::as_str).collect();
+        assert_eq!(args[..4], ["api", "--hostname", "github.com", "graphql"]);
+        assert!(
+            args.contains(&"owner=team") && args.contains(&"name=app"),
+            "{args:?}"
+        );
+        let query = args.iter().find(|a| a.starts_with("query=")).unwrap();
+        assert!(
+            query.contains(r#"deployments(environments:["production"],first:30,orderBy:{field:CREATED_AT,direction:DESC})"#),
+            "{query}"
+        );
     }
 
     #[test]

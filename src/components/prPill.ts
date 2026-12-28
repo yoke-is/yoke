@@ -121,7 +121,13 @@ function confirmed(ref: Extract<PrRun, { kind: "pr" }>, project: string | null, 
   const check = async (retries: number) => {
     const info = await read(project, ref.repo, ref.number, invoke);
     if (!text.parentNode) return;
-    if (info?.state) text.replaceWith(prPill(ref, project, invoke));
+    if (info?.state) {
+      const pill = prPill(ref, project, invoke);
+      // A closed line is one stop for the Tab key. chatView.ts sets that for the pills a line is
+      // drawn with, and again for all of them when it opens or closes; this one came in between.
+      if (text.parentElement?.closest("details:not([open]) > summary")) pill.tabIndex = -1;
+      text.replaceWith(pill);
+    }
     // A failed read looks the same as no such pull request; try again while it is shown.
     else if (retries > 0) setTimeout(() => { if (text.isConnected) void check(retries - 1); }, RETRY_MS);
   };

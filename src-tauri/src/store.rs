@@ -123,7 +123,8 @@ pub struct Config {
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
-    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    /// Escape hatch for the check of tasks that need the person, which is on by default. Replies
+    /// aren't checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_reply_review: bool,
     /// Project id to the existing cook the owner picked to handle incoming chat.
@@ -559,20 +560,12 @@ impl Store {
     ) -> crate::bridge::Result<()> {
         let _guard = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
-        let project = file
-            .projects
-            .iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| not_found(id))?;
+        if !file.projects.iter().any(|p| p.id == id) {
+            return Err(not_found(id).into());
+        }
         let old = file.storage.get(id).copied().unwrap_or_default();
         let plan = select(old)?;
         let (from, to) = (old.tasks, plan.tasks);
-        if project.improving && to != crate::storage::Tasks::Beads {
-            return Err(crate::bridge::BridgeError::Refused(
-                "Turn off Keep improving before changing trackers. Its schedule needs Beads."
-                    .into(),
-            ));
-        }
         if plan == Default::default() {
             file.storage.remove(id);
         } else {

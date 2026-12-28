@@ -623,8 +623,8 @@ export class ProjectLog {
         if (status !== "open") throw new Refused("not_open", 409);
         return { status: 200, body: this.work.take(by, task, agent, this.asker(task)) };
       }
-      if (type === "finish") this.work.finish(by, task, fence);
-      else this.work.stopped(by, task, fence, outcome);
+      if (type === "finish") return { status: 200, body: { task, ...(this.work.finish(by, task, fence) && { stopped: true }) } };
+      this.work.stopped(by, task, fence, outcome);
       return { status: 200, body: { task } };
     });
     // A take sent again after its answer was lost may since have been stopped, or taken over: the
@@ -643,6 +643,11 @@ export class ProjectLog {
   /** Renews what a node says it holds. `lost` are the tasks it no longer does. */
   renew(by: Node, held: readonly Pick<Lease, "task" | "fence">[]) {
     return this.commit(() => this.work.renew(by, held));
+  }
+
+  /** Whether a node has unfinished work or an unanswered Stop here. */
+  holding(by: Node): boolean {
+    return this.commit(() => this.work.holding(by));
   }
 
   /** The Stops a node hasn't answered. */

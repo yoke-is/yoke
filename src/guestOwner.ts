@@ -9,6 +9,7 @@ import { icon } from "./components/icons";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
+import { askMembers } from "./ownerRoster";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLES, type Member, type RoomRole } from "./room";
 import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
@@ -97,7 +98,7 @@ const invite = (at: At) =>
 
 const members = (key: string, at: At, act: "list" | "admit" | "remove", member?: string) =>
   ask(key, async (s) => {
-    s.people = await call<Member[]>("guest_members", { id: at.room, act, ...(member ? { member } : {}) });
+    s.people = await askMembers(at.room, act, member);
   });
 
 /** People the host lists for an Owner. The Mac app also offers membership controls. */

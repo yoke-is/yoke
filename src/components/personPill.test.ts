@@ -11,7 +11,7 @@ vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const sam = { id: "g1", name: "Sam", role: "guest" as const };
 
-vi.mock("../role", () => ({ isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
+vi.mock("../role", () => ({ admittedOwner: () => null, isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
 // The panel's sections read the chat, the Inbox's lists and the Library, which these tests don't.
 vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => [], writableAgents: () => new Set(), beadPriority: () => null }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => {
   const state = { role: "host", projects: [{ id: "remote", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house", kitchen: { host: "imac", name: "pool-house" } }], status: new Map<string, unknown>() };
-  return { state, call: vi.fn(), render: vi.fn(), statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
+  return { state, call: vi.fn(), render: vi.fn(), swarmPreparing: () => false, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock('./app', () => app);
 vi.mock('./agentPrompts', () => ({ readPrompts: vi.fn(), tipAgents: () => [], waitingAgents: () => new Set(), waitingNames: () => new Set() }));

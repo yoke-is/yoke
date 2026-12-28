@@ -76,8 +76,9 @@ try {
     }
     assert.equal(await visibility.inputValue(), 'anyone');
     assert.equal(await hide.isChecked(), true, `${name}: ticked by default for anyone with the link`);
-    await dialog.getByText('It can miss some.', { exact: false }).waitFor();
     await shot(`hide-sensitive-${name}-anyone.png`);
+    await button('What Hide sensitive data hides').click();
+    await dialog.getByText('It can miss some.', { exact: false }).waitFor();
     await button('Close').click();
   }
 

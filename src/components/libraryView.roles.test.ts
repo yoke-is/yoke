@@ -180,6 +180,16 @@ describe("the Library's items for another view", () => {
     expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(2);
   });
 
+  it("takes an answer that isn't a list as a failed read, which other views say", async () => {
+    vi.resetModules();
+    app.state.role = "host";
+    app.state.joined = null;
+    call.mockImplementation(async () => null);
+    const { libraryItemsIn } = await import("./libraryView");
+    libraryItemsIn(p as never);
+    await vi.waitFor(() => expect(libraryItemsIn(p as never)).toBe("Yoke couldn't read the Library."));
+  });
+
   it("never asks the host's app from an invited person's window, where the Library isn't open", async () => {
     vi.resetModules();
     app.state.role = "guest";

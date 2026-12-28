@@ -25,6 +25,7 @@ pub mod tree;
 pub mod uplink;
 pub mod watch;
 pub mod wip;
+pub mod work;
 
 use crate::adapters::{self, Event, Live, Session};
 use crate::risk::Autonomy;
@@ -192,6 +193,10 @@ pub fn run(
                     Err(why) => (Vec::new(), Vec::new(), Some(why)),
                 }
             };
+            // Before the kitchens, which can take a while.
+            if let Some(why) = unlisted {
+                shared.lock().work.keep_ending_stopped(why);
+            }
             // one-shot: one scoped thread per agent, all joined before the scope ends.
             let ended: Vec<(&Agent, Option<String>)> = std::thread::scope(|scope| {
                 let ending: Vec<_> = running
@@ -207,14 +212,12 @@ pub fn run(
                     })
                     .collect()
             });
-            let left = |life: Life| -> Vec<&str> {
-                ended
-                    .iter()
-                    .filter(|(a, outcome)| a.life == life && outcome.is_none())
-                    .map(|(a, _)| a.name.as_str())
-                    .collect()
-            };
-            let (still, may) = (left(Life::Running), left(Life::Unconfirmed));
+            // Seen running still, or not known to have ended.
+            let left: Vec<&str> = ended
+                .iter()
+                .filter(|(_, outcome)| outcome.is_none())
+                .map(|(a, _)| a.name.as_str())
+                .collect();
             // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
             let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
                 (State::Done, String::new())
@@ -232,7 +235,7 @@ pub fn run(
                 .iter()
                 .filter(|(_, outcome)| outcome.as_deref() == Some("cancelled"))
                 .count();
-            let (all, text) = stopped_text(text, stopped, &still, &may);
+            let (all, text) = stopped_text(text, stopped, &left);
             (if all { state } else { State::Failed }, text)
         }
         other => server::run(other, shared.kitchen.as_ref()),
@@ -463,9 +466,10 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         found
     };
     let found = found.map(|a| confirmed(shared, a));
-    let (outcome, ended) = match agents::stop(found.as_ref(), shared.grace) {
+    let listed = shared.lock().agents.listing();
+    let (outcome, ended) = match agents::stop_listing(found.as_ref(), shared.grace, listed) {
         Ok(stopped) => stopped,
-        Err(why) => return (State::Failed, why.into()),
+        Err(why) => return not_ended(shared, id, why),
     };
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
@@ -475,8 +479,14 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     if ended {
         (State::Done, name.to_string())
     } else {
-        (State::Failed, contract::STILL_RUNNING.into())
+        not_ended(shared, id, contract::STILL_RUNNING)
     }
+}
+
+/// A Stop of agent `id` that couldn't end it, for `why`: a task it has goes on being ended.
+fn not_ended(shared: &Shared, id: &str, why: &str) -> (State, String) {
+    shared.lock().work.keep_ending(id, why);
+    (State::Failed, why.into())
 }
 
 /// `a`, recorded as running first when it was unconfirmed and a process shows it did start.
@@ -541,17 +551,14 @@ fn record_stop(shared: &Shared, a: &Agent, outcome: Outcome, ended: bool) {
 }
 
 /// What global Stop answers about the node's agents, after `text` about the kitchens: how many it
-/// stopped, or, failing, which still run or may.
-fn stopped_text(text: String, stopped: usize, still: &[&str], may: &[&str]) -> (bool, String) {
+/// stopped, or, failing, which in `left` may still run.
+fn stopped_text(text: String, stopped: usize, left: &[&str]) -> (bool, String) {
     let mut text = text;
-    let all = still.is_empty() && may.is_empty();
+    let all = left.is_empty();
     if all {
         text.push_str(&format!(" Stopped {stopped} agents."));
-    }
-    for (what, names) in [("Still running", still), ("May still be running", may)] {
-        if !names.is_empty() {
-            text.push_str(&format!(" {what}: {}.", names.join(", ")));
-        }
+    } else {
+        text.push_str(&format!(" May still be running: {}.", left.join(", ")));
     }
     (all, text.trim_start().to_string())
 }
@@ -759,6 +766,14 @@ impl agents::Tools for NodeTools {
 
     fn autonomy(&self, id: &str) -> Option<Autonomy> {
         self.0.lock().agents.get(id).and_then(|a| a.autonomy)
+    }
+
+    fn take(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::take(&self.0, by, task)
+    }
+
+    fn finish(&self, by: &Agent, task: &str) -> Result<(), String> {
+        work::finish(&self.0, by, task)
     }
 
     fn used(&self, by: &Agent, id: &str) -> Option<bool> {

@@ -8,7 +8,7 @@ import { SaveQueue, type SaveState } from "./canvasLogic";
 import { canvasBrief, hasDrawing } from "./brief";
 import { blobToBase64 } from "../base64";
 import { ExportIcon, iconButton } from "../components/icons";
-import { plainWords } from "../logic";
+import { isUnconfirmed, plainWords } from "../logic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -36,6 +36,7 @@ export interface LivePanel {
 }
 
 const SAVED = "Saved in the project folder.";
+const ADDING = "Adding…";
 const SHARED = "Shared live with the project. The project owner's Mac keeps the file.";
 /** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
 const PICTURE_PX = 2400;
@@ -103,6 +104,8 @@ export class CanvasPanel {
   private attached: boolean;
   /** The newest scene of a canvas not added yet. */
   private draft: { text: string; empty: boolean } | null = null;
+  /** What was drawn when it was saved with nobody able to tell whether the bead links to it. */
+  private unlinked: string | null = null;
   private adding = false;
   private readonly live: LivePanel | null;
   /** Stops hearing the room's problems. */
@@ -202,9 +205,7 @@ export class CanvasPanel {
         return false;
       }
       if (this.draft && !this.draft.empty && !this.forcing) {
-        this.status.textContent = `Not added yet. Add it to the ${this.opts.kind} to keep it, or close without adding.`;
-        this.status.classList.remove("error");
-        this.discard.textContent = "Close without adding";
+        this.sayUnadded(this.draft);
         this.discard.hidden = false;
         this.closing = null;
         return false;
@@ -230,6 +231,24 @@ export class CanvasPanel {
     return this.closing;
   }
 
+  /** Say what closing now would leave behind of `drawn`, which isn't added, and word the button for
+   *  it. Only a try to close shows that button, and the next edit or Add takes it away again, so it
+   *  never speaks of an older drawing. */
+  private sayUnadded(drawn: { text: string; empty: boolean }) {
+    const { kind } = this.opts;
+    const [says, leave] =
+      this.unlinked === null
+        ? [`Not added yet. Add it to the ${kind} to keep it, or close without adding.`, "Close without adding"]
+        : drawn.empty
+          ? [`It was saved before you erased it, and the ${kind} may link to it.`, "Close"]
+          : this.unlinked === drawn.text
+            ? [`It was saved, but the ${kind} may not link to it. Press Add to ${kind} to finish, or close it.`, "Close"]
+            : [`What you drew since it was saved isn't kept yet. Press Add to ${kind} to keep it, or close without it.`, "Close without saving"];
+    this.status.textContent = says;
+    this.status.classList.remove("error");
+    this.discard.textContent = leave;
+  }
+
   private edited(s: { text: string; empty: boolean }) {
     this.scene = s.text;
     // A guest's edit reaches the host's file through the room.
@@ -237,6 +256,11 @@ export class CanvasPanel {
     if (this.attached) return this.queue.push(s);
     this.draft = s;
     this.add.disabled = s.empty || this.adding;
+    const asked = !this.discard.hidden;
+    this.discard.hidden = true;
+    if (this.adding) this.status.textContent = ADDING;
+    else if (this.unlinked !== null) this.sayUnadded(s);
+    else if (asked) this.status.textContent = "";
   }
 
   /** Add a new canvas to the bead: saved with its picture, and named in a comment on the bead. */
@@ -245,7 +269,8 @@ export class CanvasPanel {
     if (this.attached || this.adding || !draft || draft.empty) return;
     this.adding = true;
     this.add.disabled = true;
-    this.status.textContent = "Adding…";
+    this.discard.hidden = true;
+    this.status.textContent = ADDING;
     this.status.classList.remove("error");
     try {
       await this.call<Saved>("canvas_save", { ...this.key(), scene: draft.text, empty: false, linked: false });
@@ -261,9 +286,16 @@ export class CanvasPanel {
       this.status.textContent = SAVED;
       (this.opts.onAttached ?? (() => {}))();
     } catch (e) {
-      this.status.textContent = `Couldn't add it: ${this.why(e)}`;
+      // The file is written before the task's comment and label, which are all that can be unconfirmed.
+      if (isUnconfirmed(e)) this.unlinked = draft.text;
+      this.discard.hidden = true;
+      this.status.textContent = isUnconfirmed(e)
+        ? `It was saved, but Yoke can't tell whether the ${this.opts.kind} links to it yet. Press Add to ${this.opts.kind} again to finish.`
+        : `Couldn't add it: ${this.why(e)}`;
       this.status.classList.add("error");
-      this.add.disabled = false;
+      const now = this.draft ?? draft;
+      this.add.disabled = now.empty;
+      if (isUnconfirmed(e) && now.text !== draft.text) this.sayUnadded(now);
     } finally {
       this.adding = false;
     }

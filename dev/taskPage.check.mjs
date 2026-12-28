@@ -53,7 +53,7 @@ async function checkNarrowTaskHeader(browser) {
     await page.route('**/dev/beads.local.json*', route => route.fulfill({ json: [task] }));
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.getByRole('button', { name: 'Board', exact: true }).click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.getByRole('button', { name: task.title, exact: true }).click();
     const drawer = page.locator('.drawer');
     const header = drawer.locator('.drawer-head');
@@ -129,7 +129,7 @@ try {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?media=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.getByText('Board', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     const card = page.locator('.board-view .card', { hasText: 'Ask for microphone access' });
     await card.waitFor();
     const shot = name => page.screenshot({ path: `${out}/${tag}${name}-${width}.png` });
@@ -224,7 +224,7 @@ try {
       await canvas.waitFor({ state: 'hidden' });
     }
 
-    await page.getByText('Chat', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label="Discuss"]').click();
     const chat = page.locator('main.chat');
     const taskPill = chat.locator('.bead-pill[data-bead-id="yoke-7k2.4"] .pill-open').first();
     await taskPill.waitFor();

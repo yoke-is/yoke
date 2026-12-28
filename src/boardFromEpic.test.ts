@@ -92,6 +92,35 @@ it("shows a task its epic, the epic's Discussion and the epic's canvases", async
   expect(el.querySelector('.drawer .canvases .canvas-thumb[data-canvas="own"]')).not.toBeNull();
 });
 
+it("lists the epic's files with the epic, apart from the task's own, and shows one added while the card is open", async () => {
+  const files: Record<string, string[]> = { "e-1": ["plan.png", "brief.pdf"], "t-1": ["own.png"] };
+  const tile = (title: string) => Object.assign(document.createElement("button"), { className: "lib-tile", textContent: title });
+  const section = () => Object.assign(document.createElement("section"), { className: "card-files", textContent: "own files" });
+  const links: Partial<ChatLinks> = {
+    discussion: () => [],
+    cardFiles: section,
+    cardFilesKey: (id) => (files[id] ?? []).join(),
+    cardTiles: (id) => (files[id] ?? []).map(tile),
+  };
+  const el = await openCard("t-1", links);
+  const names = () => [...fromEpic(el)!.querySelectorAll(".lib-tile")].map((t) => t.textContent);
+  expect(fromEpic(el)!.querySelector(".from-epic-files")?.textContent).toBe("Its files (2)");
+  expect(names()).toEqual(["plan.png", "brief.pdf"]);
+  // The epic's read and the people load are done, so only the new file can redraw the card.
+  await new Promise((r) => setTimeout(r, 50));
+  files["e-1"].unshift("later.png");
+  expect(names()).toEqual(["plan.png", "brief.pdf"]);
+  view(links);
+  expect(fromEpic(el)!.querySelector(".from-epic-files")?.textContent).toBe("Its files (3)");
+  expect(names()).toEqual(["later.png", "plan.png", "brief.pdf"]);
+});
+
+it("says nothing of files under an epic with none", async () => {
+  const el = await openCard("t-1", { discussion: () => [], cardFiles: () => null, cardFilesKey: () => "", cardTiles: () => [] });
+  expect(fromEpic(el)!.querySelector("h3")?.textContent).toBe("From its epic");
+  expect(fromEpic(el)!.querySelector(".from-epic-files, .card-files-tiles")).toBeNull();
+});
+
 it("opens the epic's card from its Discussion, and the epic's canvas as the epic's", async () => {
   added("e-1", "plan");
   const el = await openCard("t-1", { discussion: () => [] });

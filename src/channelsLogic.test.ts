@@ -1,6 +1,6 @@
 import { channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -26,9 +26,14 @@ describe("channels", () => {
     expect(all).toEqual(turns.map((t) => t.id).sort());
   });
 
-  it("puts unplaced and posted messages, and ones whose channel is gone, in General", () => {
+  it("puts unplaced messages, and ones whose channel is gone, in General", () => {
     expect(inChannel(turns, view, GENERAL).map((t) => t.id)).toEqual(["m1", "m4", "m6"]);
-    expect(channelOf({ id: "m2", posted: true }, view)).toBe(GENERAL);
+  });
+
+  it("keeps what an agent posted unasked in the channel it named", () => {
+    const posts = [{ id: "m2", posted: true }, { id: "m4", posted: true }];
+    expect(inChannel(posts, view, launch.id).map((t) => t.id)).toEqual(["m2"]);
+    expect(inChannel(posts, view, GENERAL).map((t) => t.id)).toEqual(["m4"]);
   });
 
   it("shows the whole thread in General before channels are read", () => {
