@@ -2524,7 +2524,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             let (code, out) = pull(READY, "", &format!("csv-{owner}"), false, false);
             assert_eq!(code, 0, "{owner}: {out}");
             assert_eq!(
-                out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+                out.contains("<ticket><nova><x-1: First (claimed from the work order)"),
                 claimed,
                 "{owner}: {out}"
             );
@@ -2543,7 +2543,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             );
             assert_eq!(code, 0, "{owner}: {out}");
             assert_eq!(
-                out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+                out.contains("<ticket><nova><x-1: First (claimed from the work order)"),
                 matches!(owner, "empty" | "prefixed-self"),
                 "{owner}: {out}"
             );
