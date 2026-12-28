@@ -33,7 +33,7 @@ vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), o
 vi.mock("./inboxCard", () => ({ openInboxCard: vi.fn() }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: () => false }));
 vi.mock("../statusLights", () => ({ lightOf: () => null, lightBesidesInbox: () => null }));
-vi.mock("../room", () => ({ heldRequests: () => [], answerHeld: vi.fn() }));
+vi.mock("../room", () => ({ heldRequests: () => [], addedHires: () => [], answerHeld: vi.fn() }));
 
 const bead = (id: string, title: string): Bead => ({ id, title, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
 const HANDLED_AT = Date.parse("2026-12-24T10:00:00Z");
