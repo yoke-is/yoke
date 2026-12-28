@@ -862,7 +862,8 @@ describe("messages that wait on the person's answer", () => {
     const box: ChatEvent = { type: "agent_chat", id: "h1", at: 4, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
     const steer: ChatEvent = { type: "steered", id: "s1", at: 4, text: "go on", to: "p", label: "app", cook: "app", entered: true };
     const toBot: ChatEvent = { type: "bot", id: "b1", at: 4, alias: "grok", role: "me", from: "", text: "go on" };
-    for (const e of [sent("n", 4), box, steer, toBot]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
+    const toPerson = { ...sent("d", 4), text: "@Dana look at this", unwatched: true } as ChatEvent;
+    for (const e of [sent("n", 4), box, steer, toBot, toPerson]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
     // Not by a guest, an agent, a bot, Yoke's own setup message or its handoff to Plow for the Concierge.
     const guest: Author = { id: "g", name: "Guest", role: "guest" };
     const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];
@@ -1247,6 +1248,24 @@ describe("Yoke's notes that a message didn't get through", () => {
     expect(waiting(...all, sent("n0", "fern", { group_id: "h" }), ...notes, idle("n0"))).toBe(2);
     const posts = [request("r0", "fern", { thread: "t" }), request("r1", "basil", { thread: "t" })];
     expect(waiting(...posts, lost("r0"), lost("r1"))).toBe(1);
+  });
+});
+
+describe("Yoke's note that a request wasn't delivered or picked up", () => {
+  const note = (to: { name: string; project: string; person?: boolean }): ChatEvent => ({
+    type: "agent_chat", id: "not-delivered-r1", at: 2, from: { name: "Yoke", project: "p" }, to, reply_to: "r1", is_final: true,
+    text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.`,
+  });
+  it.each(["not-picked-up", "cut-short"])("a %s note waits on the person about their own message only", (kind) => {
+    const pickup = (to: { name: string; project: string; person?: boolean }) => ({ ...note(to), id: `${kind}-r1`, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: AP is busy.` }) as ChatEvent;
+    expect(waitingAsks([pickup({ name: "sous", project: "p" })], HOST, new Set(["sous"]))).toEqual([]);
+    for (const to of [{ name: "you", project: "p" }, { name: "DROdio", project: "p", person: true }]) expect(waitingAsks([pickup(to)], HOST, new Set())).toHaveLength(1);
+  });
+  it("waits on no one when an agent sent the request, even saved marked before the upgrade", () => {
+    expect(waitingAsks([note({ name: "Dragon", project: "p" })], HOST, new Set(["Dragon"]))).toEqual([]);
+  });
+  it("still waits on the person when the person sent it", () => {
+    expect(waitingAsks([note({ name: "DROdio", project: "p", person: true })], HOST, new Set()).map((e) => e.id)).toEqual(["not-delivered-r1"]);
   });
 });
 
