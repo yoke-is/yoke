@@ -50,10 +50,18 @@ export async function resumeSetup() {
   if (localStorage.getItem(PENDING)) await startSetup();
 }
 
+/** The check itself failed, so whether this is done isn't known. */
+const unchecked = (s: Step) => s.detail.startsWith("couldn't check");
+let logged = "";
+
 export async function refreshSetup(): Promise<boolean> {
   try {
     steps = await call<Step[]>("setup_status");
     checkError = null;
+    // The screen says it in plain words; the reason goes in the log, once for each new one.
+    const why = steps.filter(unchecked).map((s) => `${s.id}: ${s.detail}`).join("; ");
+    if (why && why !== logged) void call("log_ui", { line: `setup ${why}` }).catch(() => {});
+    logged = why;
     return true;
   } catch (e) {
     checkError = (e as UiError).message;
@@ -164,7 +172,7 @@ function partRow(s: Step, busy: boolean): HTMLElement {
     { class: s.done ? "done" : "" },
     h("span", { class: "first-run-mark", "aria-hidden": "true" }, s.done ? icon(Check, 14) : now ? "…" : null),
     h("div", {}, h("h2", {}, name), h("span", { class: "note" }, tool), h("p", {}, why),
-      !s.done && s.detail.startsWith("couldn't check") ? h("p", { class: "error", title: s.detail }, "Yoke couldn't check whether you're signed in. Sign in, or come back to this window to check again.") : null),
+      !s.done && unchecked(s) ? h("p", { class: "error" }, "Yoke couldn't check whether you're signed in. Sign in, or come back to this window to check again.") : null),
     s.done ? h("span", { class: "note", title: s.detail }, "Ready") : now ? h("span", { class: "note" }, "Working…") : busy ? null : add(),
   );
 }

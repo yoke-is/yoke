@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { installAll, resumeSetup, setupView, startSetup } = await import("./setup");
+const { installAll, refreshSetup, resumeSetup, setupView, startSetup } = await import("./setup");
 
 const steps = (done: Record<string, boolean>) =>
   ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => ({ id, done: !!done[id], detail: done[id] ? `/x/${id}` : "not installed" }));
@@ -96,6 +96,10 @@ describe("host setup", () => {
     await startSetup();
     expect(setupView().querySelector("li .error")!.textContent).toContain("Yoke couldn't check whether you're signed in.");
     expect(setupView().textContent).not.toContain("/x/");
+    expect(setupView().querySelector("li .error")!.outerHTML).not.toContain("/x/");
+    await refreshSetup();
+    // Logged once, not at each look back at the window.
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "log_ui")).toEqual([["log_ui", { line: "setup sign_in: couldn't check: /x/claude: timed out after 20s" }]]);
   });
 
   it("gives the keyboard back to a part's button when adding it failed", async () => {
