@@ -5,12 +5,12 @@ GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. O
 ## When a job goes there
 
 `own-mac-leg.sh` decides, in `ci.yml`'s `changes` job. All of these must hold, and any doubt means GitHub's Macs:
-- It changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
 
 - the event is `merge_group`;
 - the repository variable `YOKE_OWN_MAC` is `on`;
 - the entry is first in the queue, so there is one job at a time and it holds one pull request;
-- that pull request comes from a branch of this repository, not a fork.
+- that pull request comes from a branch of this repository, not a fork;
+- it changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
 
 The leg with the script tests never goes there: it mounts disk images, which must not happen on a person's Mac.
 
