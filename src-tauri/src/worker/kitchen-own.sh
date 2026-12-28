@@ -22,8 +22,8 @@ close_in() {
   dir="$root/kitchen/$2"
   for d in "$root" "$root/bin" "$root/kitchen" "$dir"; do [ ! -L "$d" ] || exit 22; done
   mkdir -p "$dir"
-  chmod 700 "$dir"
   if ! [ "$1" -ef "$dir/kitchen" ]; then
+    chmod 700 "$dir"
     # Links beside and renames over, so the path is never missing between.
     rm -f "$dir/new"
     ln "$1" "$dir/new"

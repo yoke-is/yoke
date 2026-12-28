@@ -355,9 +355,29 @@ fn any_swarm_runs(listed: Result<Vec<crate::bridge::KitchenInfo>>) -> bool {
         Err(e) => !matches!(e, BridgeError::MissingTool(_)),
     }
 }
+/// `check`, after closing in Yoke's own kitchen there (`close_own`) when nothing needs installing.
+/// Checking a Mac changes nothing on it, so this is for Install and Start. A copy that couldn't be
+/// closed in works as it did, so that stops neither.
+fn close_when_usable(remote: &impl Remote, target: &Target, check: Check) -> Check {
+    if matches!(check.phase, "ready" | "signin") {
+        let _ = remote.run(
+            &script(target, &with_own_kitchen("set -eu\nclose_own\n")),
+            Duration::from_secs(30),
+        );
+    }
+    check
+}
+/// What Start goes by: the check, with Yoke's own kitchen there closed in.
+fn check_to_start(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Check> {
+    Ok(close_when_usable(
+        remote,
+        target,
+        inspect_with(remote, target, mac)?,
+    ))
+}
 /// Puts the latest of Yoke's tools in Yoke's own folder, whatever else that Mac has.
 fn prepare_with(remote: &impl Remote, target: &Target, mac: &Mac) -> Result<Check> {
-    let before = inspect_with(remote, target, mac)?;
+    let before = close_when_usable(remote, target, inspect_with(remote, target, mac)?);
     if before.phase != "missing" {
         return Ok(before);
     }
@@ -1667,7 +1687,7 @@ pub fn act(
             let step = std::cell::Cell::new("checking your worker Mac");
             let started = (|| -> Result<Check> {
                 let _connection = CONNECTION_LOCK.lock().unwrap();
-                let mut check = inspect_with(&remote, &target, &mac)?;
+                let mut check = check_to_start(&remote, &target, &mac)?;
                 if check.phase != "ready" {
                     return Ok(check);
                 }
@@ -2725,6 +2745,7 @@ mod tests {
         let f = fake(vec![
             out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_stale=1")),
             out(facts(true, true)),
+            out(String::new()),
         ]);
         assert_eq!(prepare(&f, &target()).unwrap().phase, "ready");
         assert_eq!(*f.forgot.lock().unwrap(), 1);
@@ -4746,7 +4767,7 @@ esac
         assert!(!actions.lines().any(|l| l == "open"), "{actions}");
     }
     /// Start hires with the kitchen the app lists swarms with, even when the worker's own copy,
-    /// first on the scripts' PATH, is another one.
+    /// first on the scripts' PATH, is another one. That copy is only asked its version.
     #[test]
     fn start_hires_through_the_kitchen_the_app_lists_with() {
         use std::os::unix::fs::PermissionsExt;
@@ -4755,7 +4776,7 @@ esac
         std::fs::create_dir_all(&own).unwrap();
         let wrong = format!(
             "#!/bin/sh
-echo wrong-kitchen >> {}
+[ \"$1\" = --version ] || echo wrong-kitchen >> {}
 ",
             sh_quote(&log.display().to_string())
         );
@@ -5912,6 +5933,39 @@ chmod 755 "$root/bin/$t""#,
                 assert_eq!(mac.mac.read("restarted"), "");
                 // Someone opened the folder: the next setup closes it again.
                 open_up(&mac.mac.root());
+            }
+        }
+    }
+    /// Setup has nothing to install on a Mac in use, and goes straight to Start.
+    #[test]
+    fn a_mac_that_needs_no_install_gets_yokes_kitchen_closed_in_by_install_and_by_start() {
+        let ours = kitchen_saying(&named_build(), "");
+        let engine = Mac {
+            running_engine: &|_| true,
+            ..Mac::default()
+        };
+        let connected = Mac {
+            connected: true,
+            ..Mac::default()
+        };
+        // A running engine needs no Claude sign-in for its supervisor.
+        for (mac, phase) in [(&engine, "ready"), (&connected, "signin")] {
+            for start in [false, true] {
+                let there = Added::with(Some(&ours), &ours);
+                let own = there.mac.root().join("bin/kitchen");
+                // Checking alone changes nothing there.
+                inspect_with(&there, &there.target(), mac).unwrap();
+                assert!(!own.is_symlink());
+                let check = if start {
+                    check_to_start(&there, &there.target(), mac)
+                } else {
+                    prepare_with(&there, &there.target(), mac)
+                };
+                assert_eq!(check.unwrap().phase, phase);
+                assert_eq!(there.mac.read("npm-ran"), "", "installed something");
+                assert_eq!(there.own(), ours);
+                let folder = std::fs::canonicalize(&own).unwrap();
+                assert!(std::fs::write(folder.with_file_name(".kitchen.update.lock"), "").is_err());
             }
         }
     }
