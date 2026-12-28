@@ -118,7 +118,8 @@ const QUOTE_END: &str = "\n[End quoted Yoke message]";
 /// The message `context` quotes, as `encodeReply` in src/replyLogic.ts writes it.
 fn quoted(context: &str) -> Option<serde_json::Value> {
     let quote = (context.trim().strip_prefix(QUOTE_START))?.strip_suffix(QUOTE_END)?;
-    serde_json::from_str(quote).ok()
+    let quote: serde_json::Value = serde_json::from_str(quote).ok()?;
+    quote.is_object().then_some(quote)
 }
 
 /// What an agent reads in place of the words of a message no agent was given.
@@ -669,6 +670,9 @@ mod tests {
             assert!(words.contains(WORDS_LEFT_OUT) && !words.contains("old bucket"));
             assert_eq!(read(&cut("m9"), author), cut("m9"));
         }
+        // Nor one that isn't an object.
+        let list = quoted_as(serde_json::json!(["w1", "the old bucket"]));
+        assert!(!read(&list, &guest()).contains("old bucket"));
         let selected = "[Selected in Yoke]\nmsg-w1";
         assert_eq!(read(selected, &guest()), selected);
     }
