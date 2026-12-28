@@ -1,82 +1,111 @@
 {
-  "version": "0.1.46",
-  "source": "c29fd6609ebbfa15c41515cc2581089726a4389a",
+  "version": "0.1.50",
+  "source": "5e7d22bb2fe1c28843a7eeb5b094721664d379ee",
   "images": [
     {
-      "id": "mention-tint",
-      "file": "mention-tint.png",
-      "alt": "Two chat messages that mention you, tinted blue across their width, and one between them that isn’t",
+      "id": "task-chat",
+      "file": "task-chat.png",
+      "alt": "A task open on the Board: its conversation fills the panel, with Details and Chat at the top and the message box at the bottom",
       "steps": [
         {
-          "text": "This message mentions you, so it’s tinted.",
-          "x": 56.1,
-          "y": 30
+          "text": "It opens at the newest message, and the conversation fills the panel.",
+          "x": 70,
+          "y": 72.2
         },
         {
-          "text": "Your name stands out in it.",
-          "x": 42.1,
-          "y": 30.3
-        },
-        {
-          "text": "@all reaches you too.",
-          "x": 41.4,
-          "y": 60.9
+          "text": "Press Details for what the task is about, and Chat to come back.",
+          "x": 54.3,
+          "y": 33.3
         }
       ]
     },
     {
-      "id": "agents-panel-layout",
-      "file": "agents-panel-layout.png",
-      "alt": "The Agents panel of a project whose agents aren’t running: the note sits under This Mac, with the other Mac’s agents in their usual place below",
+      "id": "picture-take-back",
+      "file": "picture-take-back.png",
+      "alt": "A picture in a thread, with your thumbs up counted and the feedback buttons under the picture",
       "steps": [
         {
-          "text": "What’s wrong, under the Mac those agents run on.",
-          "x": 88.5,
-          "y": 27.4
+          "text": "A click anywhere on the picture opens it, and does nothing else.",
+          "x": 65.5,
+          "y": 34.8
         },
         {
-          "text": "Your other Macs stay where they always are.",
-          "x": 89.3,
-          "y": 52.6
+          "text": "The buttons are under it now. Press your thumb again to take it back.",
+          "x": 66,
+          "y": 56
         }
       ]
     },
     {
-      "id": "library-labels",
-      "file": "library-labels.png",
-      "alt": "The Library showing only items labelled Launch, with the list of labels open and labels on each item",
+      "id": "thread-new-replies",
+      "file": "thread-new-replies.png",
+      "alt": "An open thread, scrolled up, with a button at its foot that says 2 new replies came in below",
       "steps": [
         {
-          "text": "Open Labels to find one, or press a label on any item.",
-          "x": 50,
-          "y": 29.7
+          "text": "Scrolled up, the thread stays where you’re reading.",
+          "x": 75,
+          "y": 58.8
         },
         {
-          "text": "Choose a label to see only the items that have it.",
-          "x": 77.8,
-          "y": 43.4
-        },
-        {
-          "text": "This gives an item labels of your own.",
-          "x": 96.3,
-          "y": 51.5
+          "text": "Press this to go to the first new reply.",
+          "x": 75,
+          "y": 75.4
         }
       ]
     },
     {
-      "id": "short-links",
-      "file": "short-links.png",
-      "alt": "A chat where long web addresses show their site and the start of their path",
+      "id": "groups",
+      "file": "groups.png",
+      "alt": "The Groups list with a group called Engineering, and its name offered after typing @ in the message box",
       "steps": [
         {
-          "text": "A long address shows its site and the start of its path. Click to open it.",
-          "x": 54.9,
-          "y": 31.7
+          "text": "Groups sit above your channels. Press New group to make one.",
+          "x": 24,
+          "y": 38.2
         },
         {
-          "text": "Rest your pointer on one to see the whole address.",
-          "x": 56.4,
-          "y": 54.5
+          "text": "Type @ and the group’s name to mention everyone in it.",
+          "x": 44.7,
+          "y": 59.2
+        }
+      ]
+    },
+    {
+      "id": "new-chat",
+      "file": "new-chat.png",
+      "alt": "New chat, with two people chosen and a message written to them",
+      "steps": [
+        {
+          "text": "Pick a channel, a group, or one or more people.",
+          "x": 36.5,
+          "y": 46.3
+        },
+        {
+          "text": "It says who gets it, and how, before you send.",
+          "x": 49.5,
+          "y": 57.8
+        }
+      ]
+    },
+    {
+      "id": "get-support",
+      "file": "get-support.png",
+      "alt": "A support ticket about a selected part of Yoke: a thank-you, the ticket’s number and the picture that was sent",
+      "steps": [
+        {
+          "text": "One press on Get support sent this ticket. Here is its number.",
+          "x": 76.4,
+          "y": 26.1
+        },
+        {
+          "text": "This is the picture that went with it.",
+          "x": 82.5,
+          "y": 50.1
+        },
+        {
+          "text": "Add anything else here, if you like.",
+          "x": 82.5,
+          "y": 82.3
         }
       ]
     }

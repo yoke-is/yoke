@@ -106,7 +106,8 @@ impl Drop for Turn<'_> {
 /// How a message that is in the thread stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
-    /// Sent, or saved and about to be.
+    /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
+    /// counts against its sender's day as any other.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,
@@ -212,12 +213,16 @@ impl Threads {
         let Ok(events) = self.load(thread) else {
             return Some(Fate::Sent);
         };
-        sent_with_id(&events, id)?;
+        let sent = sent_with_id(&events, id)?;
         if !handoff_of(&events, id).is_some_and(|h| h.state == Delivered::Refused) {
             return Some(Fate::Sent);
         }
         let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
-        (!over).then_some(Fate::NotSent)
+        // One to people reached them in the chat, whether or not the lead got it too.
+        (!over).then_some(match people::to_people(sent) {
+            true => Fate::Sent,
+            false => Fate::NotSent,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -259,6 +264,15 @@ impl Threads {
             }
             (None, None) => lead_label(to),
         };
+        // `cook` can be an agent the person didn't name: one of the channel's, or the last to ask
+        // something, which the window puts in the lead's place.
+        let named =
+            cook.is_some_and(|c| people::says_name(text, c) || people::says_name(text, &label));
+        let unwatched = unwatched
+            || (intake
+                && !named
+                && group_id.is_none()
+                && people::only_people(bridge, to, text, context, author));
         let id = id.unwrap_or_else(crate::store::new_id);
         let at = now_ms();
         let mut e = Event::Sent {
@@ -342,7 +356,8 @@ impl Threads {
 
     /// Hand the saved message `e` to `to`'s swarm: to `desk` when it is routed there, else to the
     /// agent it names or the lead. Saves each step, fills in `e`'s ticket, and says whether the
-    /// swarm confirmed it. `may_hand_off`: the lead is told it can have a researcher look into it.
+    /// swarm confirmed it, or it is for people, who have it. `may_hand_off`: the lead is told it can
+    /// have a researcher look into it.
     #[allow(clippy::too_many_arguments)]
     fn hand_over(
         &self,
@@ -450,7 +465,9 @@ impl Threads {
             ticket: ticket.clone(),
             lead: lead.clone(),
         }];
-        if state == Delivered::Unconfirmed {
+        // The people it names read it in the chat, whether or not the lead got it too.
+        let to_people = people::to_people(e);
+        if state == Delivered::Unconfirmed && !to_people {
             came.push(maybe_sent_note(&id, &label));
         }
         // It went, or may have: failing to record that mustn't invite sending it twice. The next
@@ -476,7 +493,7 @@ impl Threads {
         if let Some(desk) = left {
             self.note_desk_left(bridge, thread, to, desk);
         }
-        Ok(state == Delivered::Queued)
+        Ok(state == Delivered::Queued || to_people)
     }
 
     /// Say in `thread`, once, that `desk` has left the swarm and the lead takes its messages.
@@ -593,6 +610,10 @@ impl Threads {
         let Some(_turn) = self.take_turn(thread, id)? else {
             return Ok(false);
         };
+        // Its sender saved a handoff before it let the turn go: that sends it.
+        if self.handoff_records().has(id) {
+            return Ok(true);
+        }
         let events = self.load(thread)?;
         let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
         let Some(mut e) = sent_with_id(&events, id).filter(|_| !over).cloned() else {
@@ -624,7 +645,7 @@ impl Threads {
         };
         // A day on, what it asks for may be done or no longer wanted: the person says.
         if now.saturating_sub(e.at()) >= POLL_FOR_MS {
-            self.not_sent(thread, id, &label, attempt, &author)?;
+            self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
             return Ok(true);
         }
         if waits || crate::remote_recovery::running(bridge).is_err() {
@@ -639,7 +660,7 @@ impl Threads {
         if author.role == Role::Guest {
             let room = crate::room::HostRoom::load(bridge.store().dir(), thread)?;
             if !room.is_some_and(|r| r.may_send(&author.id, id, cook.as_deref())) {
-                self.not_sent(thread, id, &label, attempt, &author)?;
+                self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
                 return Ok(true);
             }
         }
@@ -693,14 +714,15 @@ impl Threads {
                 if asked || matches!(error, BridgeError::Refused(_)) =>
             {
                 eprintln!("yoke: message {id} in {thread} couldn't be sent: {error}");
-                self.not_sent(thread, id, &label, attempt, &author)?;
+                self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
                 Ok(true)
             }
             Err(Undelivered { error, .. }) => Err(error),
         }
     }
 
-    /// Record that nobody knows whether message `id` went, with the note saying so, once.
+    /// Record that nobody knows whether message `id` went, with the note saying so, once. One for
+    /// people gets no note: they read it in the chat.
     pub(super) fn unconfirmed(
         &self,
         thread: &str,
@@ -713,7 +735,7 @@ impl Threads {
         let said =
             (events.iter()).any(|e| matches!(e, Event::Posted { file: f, .. } if *f == file));
         let mut lines = vec![delivery(id, attempt, Delivered::Unconfirmed, None)];
-        if !said {
+        if !said && !sent_with_id(events, id).is_some_and(people::to_people) {
             lines.push(maybe_sent_note(id, label));
         }
         self.note(thread, &lines)
@@ -728,7 +750,13 @@ impl Threads {
         label: &str,
         attempt: u32,
         author: &Author,
+        to_people: bool,
     ) -> io::Result<()> {
+        let refused = delivery(id, attempt, Delivered::Refused, None);
+        // They read it in the chat: there is nothing for its sender to do.
+        if to_people {
+            return self.note(thread, &[refused]);
+        }
         // Only the host's own can be asked again.
         let (what, next) = match author.role {
             Role::Guest => ("an invited person's message", "They can send it again."),
@@ -737,7 +765,7 @@ impl Threads {
         self.note(
             thread,
             &[
-                delivery(id, attempt, Delivered::Refused, None),
+                refused,
                 Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),

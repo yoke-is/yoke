@@ -136,6 +136,14 @@ export function modelLabel(id: string): string {
   return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
 }
 
+/** A model as a runtime's session log names it, short: "claude-opus-5-5" → "Opus 5.5", any of
+ *  OpenAI's → "Codex"; one it doesn't know stays as it is. */
+export function writtenBy(id: string): string {
+  const claude = /^(?:.*[./])?claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?![\d])/.exec(id);
+  if (claude) return `${modelLabel(claude[1])} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
+  return /^(?:gpt|codex|o\d)\b/.test(id) ? "Codex" : id;
+}
+
 export function effortLabel(id: string): string {
   return EFFORT_WORDS[id] ?? id;
 }
