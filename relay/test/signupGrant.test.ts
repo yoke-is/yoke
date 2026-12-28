@@ -116,8 +116,9 @@ describe("the sign-up grant", () => {
 
   it("says on every route that a new account needs a verified address, and only then", async () => {
     const user = "user_grant_unverified";
+    const unlimited = { limit: async () => ({ success: true }) };
     const settings = {
-      ...env, SPEECH_RL: { limit: async () => ({ success: true }) }, SPEECH_ENABLED: "true",
+      ...env, ROOMS_RL: unlimited, SPEECH_RL: unlimited, SPEECH_ENABLED: "true",
       SPEECH_MONTHLY_CHARS: "1000000", SPEECH_UNITS_PER_CHAR: "3200", GOOGLE_TTS_API_KEY: "test-only",
       DEPLOY_ENABLED: "1", DEPLOY_ALLOWED_USERS: user, CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_DEPLOY_TOKEN: "test-only",
       DEPLOY_HOSTING_CHECK_KEY: "local-only-test-key-not-a-real-secret",
