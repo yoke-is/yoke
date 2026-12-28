@@ -68,42 +68,49 @@ export function installControlKeys() {
   });
 }
 
-/** What has focus in the page itself, not in a window over it; null for nothing. */
-export function pageFocus(): HTMLElement | null {
+/** A window's name, which it keeps when a redraw builds it anew. */
+const nameOf = (el: Element) => el.getAttribute("aria-label") ?? el.className;
+
+/** Where focus is before a draw: `page`, what has it outside every window, and `x`, the name of the
+ *  window whose X has it. */
+export interface FocusBefore { page: HTMLElement | null; x: string | null }
+
+export function focusBefore(): FocusBefore {
   const at = document.activeElement;
-  return at instanceof HTMLElement && at !== document.body && !at.closest('[aria-modal="true"], dialog[open]:not([aria-modal="false"])') ? at : null;
+  if (!(at instanceof HTMLElement) || at === document.body) return { page: null, x: null };
+  const own = at.closest('[aria-modal="true"], dialog[open]:not([aria-modal="false"])');
+  return { page: own ? null : at, x: own && at.matches(".dialog-x") ? nameOf(own) : null };
 }
 
 /** What had focus in the page when a window opened over it. */
 let opener: HTMLElement | null = null;
-let shown = false;
+/** The name of the window on top at the last draw. */
+let shown: string | null = null;
 
 /**
- * Called after each draw, with the `pageFocus` from `before` it. A modal window that has just opened takes
- * focus, unless it gave it to one of its fields, and focus goes back once the last one closes, unless
+ * Called after each draw, with the `focusBefore` it. A modal window that has just opened takes focus,
+ * unless it gave it to one of its fields, and focus goes back once the last one closes, unless
  * something else took it. The window itself is focused and not its first button, so a screen reader
  * starts with its name and a key meant for the page behind presses nothing.
  */
-export function followModal(before: HTMLElement | null) {
+export function followModal({ page, x }: FocusBefore) {
   const top = topWindow();
   // A native dialog opened over the window: that one still has the opener to go back to.
-  const closed = !top && shown && !document.querySelector('dialog[open]:not([aria-modal="false"])');
-  // What had focus as the window opened is behind it, wherever it is drawn.
-  const behind = shown ? null : before;
+  const closed = !top && shown !== null && !document.querySelector('dialog[open]:not([aria-modal="false"])');
+  // What had focus as a window opened is behind it, wherever it is drawn.
+  const behind = top && nameOf(top) !== shown ? page : null;
   if (top) {
-    if (before && (behind || !over(top, before))) opener = before;
-    shown = true;
+    // Over a window already open, it isn't what that one goes back to.
+    if (page && (shown === null || !over(top, page))) opener = page;
+    shown = nameOf(top);
   }
   const back = closed ? opener : null;
-  if (closed) {
-    shown = false;
-    opener = null;
-  }
+  if (closed) shown = opener = null;
   // Focus moves once what drew this is done: it may place focus itself, there or in a microtask of its own.
-  if (top || back) queueMicrotask(() => settle(back, behind));
+  if (top || back) queueMicrotask(() => settle(back, behind, x));
 }
 
-function settle(back: HTMLElement | null, behind: HTMLElement | null) {
+function settle(back: HTMLElement | null, behind: HTMLElement | null, x: string | null) {
   const top = topWindow();
   const at = document.activeElement;
   if (!top) {
@@ -111,6 +118,9 @@ function settle(back: HTMLElement | null, behind: HTMLElement | null) {
     return;
   }
   if (top.contains(at) || (at !== behind && over(top, at)) || top.matches(".inline-sketch")) return;
+  // A redraw built the window anew under a press of its X.
+  const again = x === nameOf(top) ? top.querySelector<HTMLElement>(".dialog-x") : null;
+  if (again) return again.focus({ preventScroll: true });
   if (!top.hasAttribute("tabindex")) top.tabIndex = -1;
   top.focus({ preventScroll: true });
 }

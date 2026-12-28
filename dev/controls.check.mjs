@@ -34,6 +34,8 @@ const windows = [
   ['invite', BASE, enter('.side button.people-invite'), '[role=dialog][aria-label^="Share the"]', '.side button.people-invite'],
   ['add-agents', BASE, enter('.panel-add-agent'), '[role=dialog][aria-label^="Add agents"]', '.panel-add-agent'],
   ['shortcuts', BASE, async (p) => { await p.locator(MESSAGE).first().focus(); await p.keyboard.press('Meta+Slash'); }, '.shortcut-sheet', MESSAGE],
+  // The Update ready prompt, which has an X of its own, is up too.
+  ['shortcuts-over-update', 'relay=up&signedin=1&silent=1&update=ready', async (p) => { await p.locator('.update-prompt').waitFor(); await p.locator(MESSAGE).first().focus(); await p.keyboard.press('Meta+Slash'); }, '.shortcut-sheet', MESSAGE],
   ['edit-profile', BASE, accountItem('Edit profile'), '.edit-profile', '.side .account-row'],
   ['delete-account', BASE, accountItem('Delete account', true), '.account-confirm', '.side .account-row'],
   ['record-a-short', BASE, palette('Record a short'), '.short-clip', MESSAGE],

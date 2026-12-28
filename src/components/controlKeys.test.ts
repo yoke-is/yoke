@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { followModal, installControlKeys, pageFocus } from "./controlKeys";
+import { focusBefore, followModal, installControlKeys, type FocusBefore } from "./controlKeys";
 
 beforeAll(installControlKeys);
 afterEach(() => {
   document.body.replaceChildren();
-  followModal(null);
+  followModal({ page: null, x: null });
 });
 
 const at = () => document.activeElement?.id;
@@ -82,7 +82,7 @@ describe("the arrows", () => {
 
 describe("followModal", () => {
   /** A draw that was given `before`, and what it queued. */
-  const drawn = async (before: HTMLElement | null) => (followModal(before), await Promise.resolve());
+  const drawn = async (before: FocusBefore | HTMLElement | null) => (followModal(before && "page" in before ? before : { page: before, x: null }), await Promise.resolve());
 
   it("moves focus into a window that opened, and back to what opened it once it closes", async () => {
     page('<button id="behind"></button>');
@@ -110,7 +110,7 @@ describe("followModal", () => {
     page('<button id="item"></button><button id="row"></button>');
     const item = document.getElementById("item");
     item!.remove();
-    followModal(item);
+    followModal({ page: item, x: null });
     document.body.insertAdjacentHTML("beforeend", '<div role="dialog" aria-modal="true" id="w"></div>');
     await drawn(document.getElementById("row"));
     document.getElementById("w")!.remove();
@@ -121,14 +121,14 @@ describe("followModal", () => {
   it("goes back to the page when a redraw had already met another window, such as the search palette", async () => {
     page('<button id="behind"></button><div role="dialog" aria-modal="true" id="palette"><input id="search"></div>');
     focus("search");
-    await drawn(pageFocus());
+    await drawn(focusBefore());
     document.getElementById("palette")!.remove();
     focus("behind");
-    const before = pageFocus();
+    const before = focusBefore();
     document.body.insertAdjacentHTML("beforeend", '<div role="dialog" aria-modal="true" id="w"></div>');
     await drawn(before);
     document.getElementById("w")!.remove();
-    await drawn(pageFocus());
+    await drawn(focusBefore());
     expect(at()).toBe("behind");
   });
 
@@ -137,26 +137,58 @@ describe("followModal", () => {
     await drawn(document.getElementById("behind"));
     document.body.insertAdjacentHTML("beforeend", '<dialog open aria-modal="false"><input id="live"></dialog>');
     focus("live");
-    await drawn(pageFocus());
+    await drawn(focusBefore());
     expect(at()).toBe("live");
     expect(press("Tab").defaultPrevented).toBe(false);
     // The window still goes back to what opened it.
     document.querySelector("dialog")!.remove();
     document.getElementById("w")!.remove();
-    await drawn(pageFocus());
+    await drawn(focusBefore());
     expect(at()).toBe("behind");
   });
 
   it("takes focus from a live preview the window opened over, and gives it back", async () => {
     page('<div id="app"></div><dialog open aria-modal="false"><input id="live"></dialog>');
     focus("live");
-    const before = pageFocus();
+    const before = focusBefore();
     document.getElementById("app")!.innerHTML = '<div role="dialog" aria-modal="true" id="w"></div>';
     await drawn(before);
     expect(at()).toBe("w");
     document.getElementById("w")!.remove();
-    await drawn(pageFocus());
+    await drawn(focusBefore());
     expect(at()).toBe("live");
+  });
+
+  it("a second window takes focus from a preview over the first, which still goes back to its opener", async () => {
+    page('<button id="behind"></button><div id="app"><div role="dialog" aria-modal="true" aria-label="Card" id="w"></div></div>');
+    await drawn(document.getElementById("behind"));
+    document.body.insertAdjacentHTML("beforeend", '<dialog open aria-modal="false"><button id="reload"></button></dialog>');
+    focus("reload");
+    const before = focusBefore();
+    document.getElementById("app")!.insertAdjacentHTML("beforeend", '<div role="dialog" aria-modal="true" aria-label="Shortcuts" id="sheet"></div>');
+    await drawn(before);
+    expect(at()).toBe("sheet");
+    document.getElementById("sheet")!.remove();
+    await drawn(focusBefore());
+    document.querySelector("dialog")!.remove();
+    document.getElementById("w")!.remove();
+    await drawn(focusBefore());
+    expect(at()).toBe("behind");
+  });
+
+  it("a redraw that builds a window anew leaves focus on its X, and closing it goes to no other window's X", async () => {
+    const sheet = '<div role="dialog" aria-modal="true" aria-label="Sheet" id="w"><button class="dialog-x" id="x"></button></div>';
+    page(`<button id="behind"></button><div role="dialog" aria-label="Update ready"><button class="dialog-x" id="update"></button></div><div id="app">${sheet}</div>`);
+    await drawn(document.getElementById("behind"));
+    focus("x");
+    const before = focusBefore();
+    document.getElementById("app")!.innerHTML = sheet;
+    await drawn(before);
+    expect(at()).toBe("x");
+    const last = focusBefore();
+    document.getElementById("app")!.replaceChildren();
+    await drawn(last);
+    expect(at()).toBe("behind");
   });
 
   it("keeps the first opener while one window gives way to a native dialog", async () => {

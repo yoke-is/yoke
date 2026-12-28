@@ -74,7 +74,7 @@ import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
-import { followModal, installControlKeys, pageFocus } from "./components/controlKeys";
+import { focusBefore, followModal, installControlKeys } from "./components/controlKeys";
 import { agentsPanelCollapsed, loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
@@ -160,7 +160,7 @@ let builtAt = 0;
 
 function render(came?: ReadonlySet<string>) {
   const began = performance.now();
-  const focused = pageFocus();
+  const focused = focusBefore();
   let building = 0;
   keepingScroll(root, () => {
     const start = performance.now();
