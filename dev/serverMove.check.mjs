@@ -42,7 +42,7 @@ try {
   await press.click();
   await dialog.getByRole('button', { name: 'Move it for good' }).click();
   await page.locator('button.server-move:disabled', { hasText: 'Moving…' }).waitFor();
-  await page.locator('dd', { hasText: 'DROdio moved it on' }).waitFor();
+  await page.locator('dd', { hasText: 'Marlow moved it on' }).waitFor();
   assert.equal(await press.count(), 0, 'a moved project has nothing to press');
   await page.locator('.project-facts').screenshot({ path: `${out}/moved.png` });
 

@@ -3169,7 +3169,7 @@ mockIPC(async (cmd, args) => {
     case "server_move": {
       await new Promise((r) => setTimeout(r, 400));
       if (params.get("servermove") === "fails") throw { kind: "failed", message: "Yoke can't reach the project server: it answered 503." };
-      return (mockServerMove = { state: "moved", by: "DROdio", at: Date.UTC(2026, 11, 20, 12) });
+      return (mockServerMove = { state: "moved", by: "Marlow", at: Date.UTC(2026, 11, 20, 12) });
     }
     case "room_move": {
       const r = rooms.get(a.id) as Record<string, unknown> | undefined;
