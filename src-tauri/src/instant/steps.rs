@@ -8,6 +8,7 @@
 use std::io;
 
 use super::files::Place;
+use super::follow_up::Ahead;
 use super::record::{
     Choice, Decision, DecisionState, Handoff, Leftover, Record, Reply, State, Target, Tell,
     Waiting, Why, GIVEN_ON,
@@ -112,6 +113,28 @@ pub trait Hands {
     fn type_take(&mut self, to: &str, id: &str, n: u32);
     /// The lead isn't blocked or at a question.
     fn lead_can_be_steered(&mut self) -> bool;
+
+    // What following up asks (`Record::follow_up`).
+
+    /// Everything is stopped.
+    fn is_stopped(&mut self) -> bool;
+    /// What a person calls `agent`.
+    fn name(&mut self, agent: &str) -> String;
+    /// A researcher other than `than` with nothing in hand or waiting.
+    fn free_researcher(&mut self, than: &str) -> Option<Target>;
+    /// What keeps `agent` from a message in its queue.
+    fn ahead(&mut self, agent: &str) -> Ahead;
+    /// Whether the lead's turn on the findings is still to start, as far as Yoke can tell.
+    fn lead_waits(&mut self, record: &Record) -> bool;
+    /// Put the findings the lead was asked to answer from ahead of its other tickets. Fine to
+    /// repeat. False: it couldn't.
+    fn move_up(&mut self, record: &Record) -> bool;
+    /// Tell the lead that another agent hasn't taken it, and that it is still that agent's.
+    fn tell_lead(&mut self, record: &Record) -> Sent;
+    /// Ask the agent that has it for a line on how it stands.
+    fn ask_update(&mut self, record: &Record) -> Sent;
+    /// The last note an agent wrote on its way to the answer, and when.
+    fn latest_note(&mut self, record: &Record) -> Option<(u64, String)>;
 }
 
 /// A session's first line, read and checked.
@@ -161,6 +184,7 @@ impl Record {
             asked_again_at: 0,
             asked_at: None,
             leftovers: Vec::new(),
+            follow: None,
         }
     }
 
@@ -641,6 +665,7 @@ impl Record {
             n,
             state: State::Saved,
             at: Some(now),
+            sent_at: None,
             slot: to.researcher.then(crate::store::new_id),
             to,
             ticket: None,
@@ -648,6 +673,7 @@ impl Record {
             taken_at: None,
             next: None,
             lead_asked: None,
+            lead_ticket: None,
             why: None,
         });
     }
@@ -974,6 +1000,9 @@ impl Record {
             Sent::Refused => State::Refused,
             Sent::Unknown => State::Unconfirmed,
         };
+        if let Some(a) = self.handoff.as_mut().filter(|_| state != State::Saved) {
+            a.sent_at = Some(h.now());
+        }
         self.to(state, h)
     }
 
@@ -1095,13 +1124,15 @@ impl Record {
             Outcome::Nothing => {}
         }
         if turn != Turn::Over {
-            let since = a.taken_at.unwrap_or(0);
+            // A note on its way to the answer shows it was on it then.
+            let posted = h.latest_note(self).map(|(at, _)| at);
+            let since = a.taken_at.max(posted).unwrap_or(0);
             let quiet = turn == Turn::Unknown && h.now() >= since.saturating_add(TAKEN_QUIET);
             if quiet && !self.last_turn && !self.attention {
                 self.attention = true;
                 return h.save(self);
             }
-            if turn == Turn::Running && self.attention {
+            if !quiet && self.attention {
                 self.attention = false;
                 return h.save(self);
             }
@@ -1186,7 +1217,13 @@ impl Record {
             self.lead_asked(Some(now));
             h.save(self)?;
             match h.ask_lead(self) {
-                Sent::Ticket(_) | Sent::Unknown => {}
+                Sent::Ticket(id) => {
+                    if let Some(a) = self.handoff.as_mut() {
+                        a.lead_ticket = Some(id);
+                    }
+                    h.save(self)?;
+                }
+                Sent::Unknown => {}
                 Sent::NotDelivered => {
                     self.lead_asked(None);
                     h.save(self)?;
@@ -1215,6 +1252,7 @@ impl Record {
     fn lead_asked(&mut self, at: Option<u64>) {
         if let Some(a) = self.handoff.as_mut() {
             a.lead_asked = at;
+            a.lead_ticket = None;
         }
     }
 

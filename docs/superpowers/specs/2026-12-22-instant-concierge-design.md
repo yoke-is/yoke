@@ -324,6 +324,8 @@ Yoke checks every open handoff. The status line is built from real state, with n
 | 5 min | Say what's ahead of it and what Yoke did about it | Show the agent's latest progress note |
 | 15 min | Mark it as needing attention and tell the lead | Ask the agent for a one-line update |
 
+Each column counts from when it began: the handoff, or the pickup. Time while everything is stopped doesn't count, and a person who asks again starts it over. A question moves once, to a researcher with nothing in hand, and never when the person chose the agent. When it waits for the lead itself, the lead isn't told again. These lines are for a person's own message: one agent's request to another shows none of them to a person.
+
 Before moving a handoff to another agent, withdraw it from the first and confirm that worked. If that can't be confirmed, don't move it. This prevents duplicate work. Kitchen can't cancel a queued ticket, so section 16.5 says how a withdrawal is confirmed.
 
 If a person asks "any update?", the front line answers from the open-handoff facts.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::follow_up::FollowUp;
 use super::scope::{Approved, Counted, Hold, Scope};
 use crate::store::{read_json, write_json};
 
@@ -157,6 +158,9 @@ pub struct Handoff {
     /// When it was saved, in epoch ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
+    /// When it was given to kitchen, or may have been.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
     /// The reply file its researcher writes findings in, apart from the lead's answer, which goes
     /// under the message's own id. Saved with the attempt, so a restart looks in the same place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +181,9 @@ pub struct Handoff {
     /// gone counts as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_asked: Option<u64>,
+    /// The ticket that asked it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_ticket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
 }
@@ -264,6 +271,9 @@ pub struct Record {
     pub asked_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<Leftover>,
+    /// None while it has no handoff to follow up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<FollowUp>,
 }
 
 /// How far a handoff has got, as a person is told it.

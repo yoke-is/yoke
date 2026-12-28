@@ -9,10 +9,12 @@
 //! - [`settle`]: who gets a message, before a model is asked, and which questions are open.
 //! - [`said`]: a session's instructions, each message as it gets it, and its decision line.
 //! - [`steps`]: what Yoke does next from a saved record, whatever stopped it before.
+//! - [`follow_up`]: what Yoke does and says about a handoff that waits.
 //! - [`files`]: the files an agent takes a handoff by, which go to one side only.
 //! - [`notes`]: what the front line answered by itself, for the lead to read.
 
 pub mod files;
+pub mod follow_up;
 pub mod notes;
 pub mod record;
 pub mod said;

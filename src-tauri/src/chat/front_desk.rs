@@ -108,7 +108,7 @@ pub(super) fn researcher_of(b: &KitchenBridge, id: &str) -> Option<String> {
 const JUST_GIVEN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Researchers handed a message in the last [`JUST_GIVEN`], by the lead or by Yoke.
-fn recently_given(b: &KitchenBridge) -> Vec<String> {
+pub(super) fn recently_given(b: &KitchenBridge) -> Vec<String> {
     let mut given = super::saved_handoff::given_since(
         b.store().dir(),
         now_ms().saturating_sub(JUST_GIVEN.as_millis() as u64),
@@ -161,29 +161,35 @@ fn takes_work(a: &crate::bridge::AgentState) -> bool {
 /// The researcher to give a message: the lowest-numbered idle one not in `taken`, else the one
 /// with the fewest tickets. Never one that is held or paused.
 pub(crate) fn pick_researcher(roster: &KitchenStatus, taken: &[String]) -> Option<String> {
-    let number = |name: &str| {
-        let n = name.trim_start_matches(|c: char| !c.is_ascii_digit());
-        (n.parse::<u64>().unwrap_or(u64::MAX), name.to_string())
-    };
-    let free = roster.agents.iter().filter(|a| takes_work(a));
-    let idle = free
-        .clone()
-        .filter(|a| {
-            !taken.contains(&a.name)
-                && a.state == "idle"
-                && a.active.is_none()
-                && a.queued.unwrap_or(0) == 0
-        })
-        .min_by_key(|a| number(&a.name));
-    idle.or_else(|| {
+    idle_researcher(roster, taken).or_else(|| {
+        let free = roster.agents.iter().filter(|a| takes_work(a));
         free.min_by_key(|a| {
             let load = a.queued.unwrap_or(0) + u64::from(a.active.is_some());
             // Its ticket may not show in the roster yet, so it counts as one more.
             let given = u64::from(taken.contains(&a.name));
             (load + given, number(&a.name))
         })
+        .map(|a| a.name.clone())
     })
-    .map(|a| a.name.clone())
+}
+
+/// The lowest-numbered researcher with nothing in hand or waiting that isn't in `taken`.
+pub(super) fn idle_researcher(roster: &KitchenStatus, taken: &[String]) -> Option<String> {
+    (roster.agents.iter())
+        .filter(|a| {
+            takes_work(a)
+                && !taken.contains(&a.name)
+                && a.state == "idle"
+                && a.active.is_none()
+                && a.queued.unwrap_or(0) == 0
+        })
+        .min_by_key(|a| number(&a.name))
+        .map(|a| a.name.clone())
+}
+
+fn number(name: &str) -> (u64, String) {
+    let n = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+    (n.parse::<u64>().unwrap_or(u64::MAX), name.to_string())
 }
 
 /// Shown when the lead's handoff found no researcher to take the message.
