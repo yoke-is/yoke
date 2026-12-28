@@ -366,6 +366,10 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
         ), by_concierge: false, answers: None, })
 }
 
+pub(super) fn cancelled(events: &[Event], id: &str) -> bool {
+    (events.iter()).any(|e| matches!(e, Event::Cancelled { id: original, .. } if original == id))
+}
+
 pub(super) fn ended(events: &[Event], id: &str) -> bool {
     events.iter().any(|e| {
         matches!(

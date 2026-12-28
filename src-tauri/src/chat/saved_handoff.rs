@@ -15,6 +15,7 @@ use crate::instant::files::{self, Files, Place};
 use crate::instant::notes::{self, Note};
 use crate::instant::record::{
     reply_file, Choice, DecisionState, Handoff, Locked, Record, Records, State, Target, Why,
+    GIVEN_ON,
 };
 use crate::instant::scope::{
     self, Act, Ask, Counted, Desk, Epochs, Scope, Switches, Verdict, Writer, LEAD,
@@ -234,8 +235,7 @@ impl Threads {
         if r.waits_on_session() && waited < SESSION_MS {
             return Ok(());
         }
-        let cancelled = (reach.events()?.iter())
-            .any(|e| matches!(e, Event::Cancelled { id: i, .. } if *i == id));
+        let cancelled = front_desk::cancelled(&reach.events()?, &id);
         // The person's Cancel is saved in the thread first.
         if cancelled && !r.is_settled() && r.state() != Some(State::Ended) {
             r.cancel(reach)?;
@@ -970,6 +970,10 @@ impl Hands for Reach<'_> {
             )?;
         }
         let _w = (self.threads.write.lock()).unwrap_or_else(|e| e.into_inner());
+        // Cancelled since: a late reply isn't shown.
+        if front_desk::cancelled(&self.events()?, id) {
+            return Ok(());
+        }
         let e = Event::Reply {
             id: id.into(),
             at: now_ms(),
@@ -1161,16 +1165,38 @@ impl Hands for Reach<'_> {
         pickup::turn_of(self.bridge, self.project, LEAD, None)
     }
 
+    fn given_on(&mut self) -> io::Result<Option<Target>> {
+        // Held while the lead's request is carried out, so one on its way out is known.
+        let _route = front_desk::lock_route(self.bridge, self.id).map_err(io_error)?;
+        let helper = front_desk::queued_helper(self.bridge, self.id).map_err(io_error)?;
+        Ok(helper.map(|name| Target {
+            name,
+            researcher: false,
+            words: true,
+        }))
+    }
+
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent {
-        if self.stopped() || self.roster().is_none() {
+        if self.stopped() {
             return Sent::NotDelivered;
+        }
+        let Some(roster) = self.roster() else {
+            return Sent::NotDelivered;
+        };
+        // One that left the swarm has nothing to stop.
+        if n == GIVEN_ON && !roster.agents.iter().any(|a| a.name == to) {
+            return Sent::Refused;
         }
         let why = match self.last.as_ref().and_then(|r| r.handoff.as_ref()?.why) {
             Some(Why::Denied) => "The project's owner turned down",
             _ => "The person cancelled",
         };
+        let took = match n {
+            GIVEN_ON => String::new(),
+            _ => format!(", which you took as {id}.{n}"),
+        };
         let notice = format!(
-            "{why} msg-{id}, which you took as {id}.{n}. Stop work on it and write no answer. If you have finished with it, there is nothing to do."
+            "{why} msg-{id}{took}. Stop work on it and write no answer. If you have finished with it, there is nothing to do."
         );
         let sent = self.bridge.send_notice(self.project, to, &notice);
         self.asked(sent, "saying it is cancelled")
@@ -1787,8 +1813,8 @@ mod tests {
         assert!(!text.contains("do its work once"), "{text}");
     }
 
-    #[test]
-    fn a_cancel_reaches_the_researcher_the_lead_gave_it_to() {
+    /// The lead took the message and gave it to a researcher itself.
+    fn given_on_by_the_lead() -> World {
         let mut w = World::on(LOCAL);
         w.hand_to("sous");
         w.agents_run();
@@ -1801,11 +1827,141 @@ mod tests {
             given.to_string(),
         )
         .unwrap();
-        w.threads
-            .cancel(&w.rig.bridge, &w.project.id, &w.id)
-            .unwrap();
-        assert!(w.tickets().iter().any(|(_, t)| t.contains("researcher-1")));
+        w
+    }
+
+    impl World {
+        fn cancel(&self) -> Result<()> {
+            (self.threads)
+                .cancel(&self.rig.bridge, &self.project.id, &self.id)
+                .map(drop)
+        }
+
+        fn cancelled(&self) -> bool {
+            (self.events().iter()).any(|e| matches!(e, Event::Cancelled { .. }))
+        }
+
+        /// Who was told that the message is cancelled.
+        fn told(&self) -> Vec<String> {
+            (self.tickets().into_iter())
+                .filter(|(_, text)| text.contains("cancelled"))
+                .map(|(agent, _)| agent)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_cancel_reaches_the_researcher_the_lead_gave_it_to() {
+        let w = given_on_by_the_lead();
+        w.cancel().unwrap();
+        assert_eq!(w.told(), ["sous", "researcher-1"]);
         assert_eq!(w.progress(), Some(Progress::Ended));
+    }
+
+    #[test]
+    fn a_cancel_is_saved_before_the_lead_s_researcher_hears_of_it() {
+        // It may have been told: it isn't told again, and the message is cancelled all the same.
+        let mut w = given_on_by_the_lead();
+        w.flag("unsure", true);
+        w.cancel().unwrap();
+        assert!(w.cancelled());
+        w.flag("unsure", false);
+        w.later(AGAIN_MS);
+        assert_eq!(w.told(), ["sous", "researcher-1"]);
+        // It certainly wasn't: it is still owed that, once.
+        let mut w = given_on_by_the_lead();
+        w.flag("down", true);
+        w.cancel().unwrap();
+        assert!(w.cancelled() && w.told().is_empty());
+        w.restart();
+        w.flag("down", false);
+        w.later(AGAIN_MS);
+        w.later(AGAIN_MS);
+        assert_eq!(w.told(), ["sous", "researcher-1"]);
+        assert!(w.record().unwrap().is_settled());
+    }
+
+    #[test]
+    fn stopped_at_any_save_of_a_cancel_no_one_is_told_twice() {
+        for at in 0.. {
+            let mut reached = false;
+            for written in [false, true] {
+                let mut w = given_on_by_the_lead();
+                crash::SAVES.set(0);
+                crash::AT.set(Some((at, written)));
+                w.go(|w| w.cancel().unwrap());
+                crash::AT.set(None);
+                reached |= w.crashed;
+                assert!(w.cancelled());
+                w.later(AGAIN_MS);
+                w.later(AGAIN_MS);
+                assert!(w.record().unwrap().is_settled(), "{at} {written}");
+                let told = w.told();
+                for agent in ["sous", "researcher-1"] {
+                    let times = told.iter().filter(|a| *a == agent).count();
+                    assert!(times <= 1, "{at} {written}: {told:?}");
+                }
+                // Only a stop just after a note was saved as going may lose it.
+                assert!(!told.is_empty(), "{at} {written}: {told:?}");
+            }
+            if !reached {
+                assert!(at > 2, "a cancel saves what it owes");
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_read_before_a_cancel_isn_t_shown_after_it() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let mut w = World::on("box");
+        w.hand_to("sous");
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.writes(&w.id, "Too late.");
+        // The first command that reaches the other Mac after `hold` is there has its answer kept
+        // back until `go` is.
+        let dir = w.rig.dir.path();
+        fs::rename(dir.join("ssh"), dir.join("ssh-now")).unwrap();
+        let ssh = "#!/bin/sh\nd=$(dirname \"$0\")\nout=$(\"$d/ssh-now\" \"$@\"; echo \"$?\")\nif mv \"$d/hold\" \"$d/held\" 2>/dev/null; then while [ ! -e \"$d/go\" ]; do sleep 0.05; done; fi\nrc=$(printf '%s\\n' \"$out\" | tail -n 1)\nprintf '%s\\n' \"$out\" | sed '$d'\nexit \"$rc\"\n";
+        fs::write(dir.join("ssh"), ssh).unwrap();
+        fs::set_permissions(dir.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        w.rig.start_scripts();
+        w.flag("hold", true);
+        std::thread::scope(|s| {
+            let polling = s.spawn(|| {
+                let (b, t) = (&w.rig.bridge, &w.project.id);
+                w.threads.poll_message(b, t, &w.id, t)
+            });
+            let since = Instant::now();
+            while !dir.join("held").exists() {
+                assert!(!polling.is_finished() && since.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let cancelled = w.cancel();
+            w.flag("go", true);
+            cancelled.unwrap();
+            polling.join().unwrap().unwrap();
+        });
+        assert!(w.cancelled());
+        assert_eq!(w.replies().len(), 1, "{:?}", w.replies());
+    }
+
+    #[test]
+    fn a_front_line_reply_saved_before_a_cancel_isn_t_shown_after_it() {
+        let w = World::on(LOCAL);
+        w.message("sous", true);
+        w.word(|_, h| {
+            let cancelled = Event::Cancelled {
+                id: w.id.clone(),
+                at: now_ms(),
+                deleted: false,
+            };
+            w.threads.note(&w.project.id, &[cancelled])?;
+            h.show(&w.id, PROMISE)
+        });
+        assert!(w.replies().is_empty(), "{:?}", w.replies());
     }
 
     #[test]

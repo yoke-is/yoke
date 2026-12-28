@@ -2136,11 +2136,6 @@ impl Threads {
             }
         }
         if recorded {
-            // The record tells the agents it went to, not one the lead then gave it to.
-            if let Some(helper) = front_desk::queued_helper(bridge, message)? {
-                let project = bridge.store().get_project(to)?;
-                bridge.cancel_to_sous(&project, message, text, Some(&helper), None)?;
-            }
             let e = Event::Cancelled {
                 id: message.to_string(),
                 at: now_ms(),
@@ -2950,6 +2945,10 @@ impl Threads {
             let route = front_desk::lock_route(bridge, id)?;
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            // It may have been cancelled since its replies were read.
+            if front_desk::cancelled(&events, id) {
+                return Ok(());
+            }
             if route.is_some() {
                 if front_desk::ended(&events, id) {
                     return Ok(());

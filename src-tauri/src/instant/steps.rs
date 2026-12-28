@@ -10,7 +10,7 @@ use std::io;
 use super::files::Place;
 use super::record::{
     Choice, Decision, DecisionState, Handoff, Leftover, Record, Reply, State, Target, Tell,
-    Waiting, Why,
+    Waiting, Why, GIVEN_ON,
 };
 use super::scope::{Act, Approved, Counted, Hold, Refusal, Scope, Verdict, LEAD};
 
@@ -102,6 +102,8 @@ pub trait Hands {
     fn ask_lead(&mut self, record: &Record) -> Sent;
     /// Whether the lead is working on the answer it was asked for.
     fn lead_turn(&mut self, id: &str) -> Turn;
+    /// The agent that the message's agent gave it on to by itself, outside this record.
+    fn given_on(&mut self) -> io::Result<Option<Target>>;
     /// Tell an agent to stop, naming the message and attempt. Asked again only after
     /// `NotDelivered`, which is also the answer while everything is stopped.
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent;
@@ -578,6 +580,10 @@ impl Record {
 
     /// End the handoff. The same save lists what is left to do.
     fn end(&mut self, why: Why, h: &mut dyn Hands) -> io::Result<()> {
+        let given_on = match why {
+            Why::Unanswered => None,
+            Why::Cancelled | Why::Denied => h.given_on()?,
+        };
         if let Some(a) = self.handoff.as_mut() {
             let tell = match a.state.is_out() && why != Why::Unanswered {
                 true => Tell::Due,
@@ -602,6 +608,11 @@ impl Record {
                     tell: Tell::Due,
                 });
             }
+            self.leftovers.extend(given_on.map(|to| Leftover {
+                n: GIVEN_ON,
+                to,
+                tell: Tell::Due,
+            }));
         }
         self.waiting = None;
         self.attention = false;

@@ -204,6 +204,10 @@ pub enum Tell {
     Sending,
 }
 
+/// The `n` of a leftover for an agent that was never sent an attempt: another agent gave it the
+/// message. Attempts count from 1.
+pub const GIVEN_ON: u32 = 0;
+
 /// An attempt that is over, whose file is still to be removed and whose agent may still have to
 /// be told. Tried until it is done, after a restart too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
