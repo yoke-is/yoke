@@ -63,9 +63,9 @@ it("makes one message again for a reaction, with 3,000 events drawn", () => {
   keepTurns.check = false;
   const turns = 1500;
   const c = chatOf(null, ...Array.from({ length: turns }, (_, i) => [asked(`t${i}`, i * 2, `Question ${i}`), answer(`t${i}`, i * 2 + 1, `Answer ${i} from @AD`)]).flat());
-  for (let press = 0; press < 20; press++) {
-    [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))?.click();
-  }
+  // Each press shows 100 more. Drawn once after them all: a draw between presses costs as much as all it shows.
+  const earlier = [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))!;
+  for (let press = 0; press < turns / 100; press++) earlier.click();
   const { el } = c.draw();
   expect(el.querySelectorAll(".msg.me")).toHaveLength(turns);
   const other = c.msg("t9", el);
