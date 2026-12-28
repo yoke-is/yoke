@@ -11,13 +11,13 @@ const project = { id: "p", name: "Project", folder: "/project", kitchen: { host:
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null as string | null, labels: [], dependencies: [] };
 afterEach(() => { stopBoard(); document.body.replaceChildren(); openDialog.mockClear(); });
 
-async function setup(over: Partial<typeof task> = {}, members: { id: string; name: string; admitted: boolean }[] = [], guest = false) {
+async function setup(over: Partial<typeof task> = {}, members: { id: string; name: string; admitted: boolean }[] = [], guest = false, host = "DROdio") {
   let bead = { ...task, ...over };
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     // Copies, as a reply over IPC is: the board's own edits never reach "bd".
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return host;
     if (cmd === "room_view") return members.length ? { online: true, members, held: [] } : null;
     if (cmd === "bead_write") {
       const write = args!.write as { kind: string; assignee: string };
@@ -149,6 +149,15 @@ it("the host can pick an assignee for a task already in progress", async () => {
 it("shows an assignee whose name differs only in case as the person it is", async () => {
   const { pick } = await setup({ assignee: "drodio" });
   await vi.waitFor(() => expect(selectedPerson(pick())).toBe("DROdio"));
+});
+
+it("spells a member's name as they do, and gives the task to the name the project has", async () => {
+  const { pick, call } = await setup({}, [{ id: "1", name: "Bo", admitted: true }, { id: "2", name: "drodio", admitted: true }], false, "Ana");
+  await vi.waitFor(() => expect(optionTexts(pick())).toEqual(["Ana", "Bo", "DROdio"]));
+  selectPerson(pick(), "DROdio");
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "drodio" } }));
+  await vi.waitFor(() => expect(pick()?.textContent).toContain("DROdio"));
+  expect(pick()?.textContent).not.toMatch(/drodio/);
 });
 
 it("an epic can be given someone Responsible, and has them taken off again, with no Start now", async () => {

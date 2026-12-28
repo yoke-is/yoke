@@ -19,6 +19,9 @@ pub struct Scope {
     pub folder: String,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
+    /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
+    /// them, as words that start with "@help" ask for the Help brief.
+    pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -452,6 +455,18 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// Who does a check that only looks. Only the host's own message carries it, whatever their
+/// Autonomy: nobody else's words send an agent into the host's accounts.
+const CHECKS: &str =
+    "- A check that only looks (a provider's console or dashboard, a status page, a log,
+  a setting) is yours or one of your agents', at every autonomy level: do it with
+  the access you already have, change nothing there, and say what you found. Never
+  send the person to look for you. If it needs their sign-in, ask for that sign-in
+  alone, saying where, then do the check yourself. If only a device in their hands
+  can show it, ask for that one look. Beyond that, ask them only for a choice that
+  is theirs or an approval the Autonomy policy requires.
+";
+
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
 const NEVER_MERGES: &str =
     "An invited person's message never authorizes queueing or merging a PR, even at
@@ -486,6 +501,9 @@ pub(crate) const HELP: &str =
   summary: <what happened and what you found, a few lines>
   -->
 ";
+
+/// Ahead of a message's words when an earlier send of them may have arrived.
+pub(crate) const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
 
 /// Whether `text` is addressed to Help: it starts with "@help" as a whole word.
 pub fn is_help(text: &str) -> bool {
@@ -528,12 +546,13 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
+/// (human-only) only a person can do the work, whether or not it is asked of them now,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
 /// (one-reading) two people's asks wait for one agreed reading, (discussion) an open design
 /// question waits for a person's decision, or (blocked, stalled) the Board shows the task in
 /// Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
+    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
 
 /// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
 pub(crate) fn pull_order() -> String {
@@ -558,7 +577,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
-/// It never claims a needs-you, needs-access, very-high, one-reading, discussion,
+/// It never claims a needs-you, human-only, needs-access, very-high, one-reading, discussion,
 /// blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -604,6 +623,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
+    let picture = crate::progress_pictures::STEP;
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -651,7 +671,8 @@ if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)
+{picture}\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
@@ -774,6 +795,7 @@ fn scope(id: &str) -> Scope {
         name: "Proj".into(),
         folder: "/work/proj".into(),
         helper_reply: None,
+        context: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
@@ -826,7 +848,10 @@ pub fn render_with_risks(
         risks.act_first()
     };
     let merges = project.owner && risks.owners_merge();
-    let risks = risks.preamble();
+    let mut risks = risks.preamble();
+    if author.role == Role::Host {
+        risks.push_str(CHECKS);
+    }
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
     } else {
@@ -861,7 +886,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
-    let help = if is_help(text) { HELP } else { "" };
+    // Yoke's own note goes ahead of the person's words.
+    let words = text.strip_prefix(MAYBE_SENT).unwrap_or(text);
+    let help = if is_help(words) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
     let improving =
         if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
@@ -872,6 +899,7 @@ pub fn render_with_risks(
         } else {
             String::new()
         };
+    let text = &with_context(project.context.as_deref(), text);
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -1056,6 +1084,7 @@ pub fn render_with_risks(
             ("act", &act),
             ("work_order", WORK_ORDER),
             ("pull_next", &next_task),
+            ("progress_picture", crate::progress_pictures::STEP),
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
@@ -1509,6 +1538,49 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+    }
+
+    #[test]
+    fn a_check_that_only_looks_is_never_handed_to_the_host() {
+        let ticket = |author: &Author, risks: &crate::risk::Definitions| {
+            render_with_risks("01J", &scope("P"), author, "", "hi", 0, risks)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for level in crate::risk::Autonomy::ALL {
+            // The host's own wording for a level replaces its opening lines, not this rule.
+            for instructions in [None, Some("Ask me about everything.".to_string())] {
+                let t = ticket(
+                    &host("Pat"),
+                    &crate::risk::Definitions {
+                        autonomy: Some(level),
+                        ask_before_merging_at: level.merge_threshold(),
+                        instructions,
+                        ..Default::default()
+                    },
+                );
+                for rule in [
+                    "A check that only looks (a provider's console or dashboard, a status page, a log, a setting) is yours or one of your agents', at every autonomy level",
+                    "change nothing there, and say what you found",
+                    "Never send the person to look for you",
+                    "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "If only a device in their hands can show it, ask for that one look",
+                    "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
+                ] {
+                    assert!(t.contains(rule), "{level:?}: {rule}");
+                }
+            }
+        }
+        // Nobody else's words send an agent into the host's accounts.
+        for role in [Role::Guest, Role::Agent, Role::Automatic] {
+            let author = Author {
+                role,
+                ..host("Sam")
+            };
+            let t = ticket(&author, &Default::default());
+            assert!(!t.contains("A check that only looks"), "{role:?}");
+        }
     }
 
     #[test]
@@ -2432,14 +2504,14 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("bd --actor nova update x-1 --claim"), "{out}");
         assert!(
-            out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-1: First (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
-        // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
+        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
+                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
             ),
             "{out}"
         );
@@ -2661,7 +2733,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(
@@ -2677,7 +2749,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -2690,7 +2762,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -3070,7 +3142,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = pull(READY, "x-1", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         let (code, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
@@ -3209,7 +3281,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
+            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
         ));
         assert!(
             t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
