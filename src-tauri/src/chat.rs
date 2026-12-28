@@ -422,7 +422,8 @@ pub enum Event {
         at: u64,
         file: String,
         text: String,
-        /// The Concierge wrote it. Yoke's own notes are recorded as posts too, without this.
+        /// It came from the project's outbox: the Concierge's, or another agent's that signed it
+        /// (`channel_post::author`). Yoke's own notes are recorded as posts too, without this.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         by_concierge: bool,
         /// The id of the message it answers, whose thread and channel it is in.
@@ -2811,7 +2812,10 @@ impl Threads {
                         }
                     };
                 }
-                post.text = text;
+                post.text = match from {
+                    Some(_) => text,
+                    None => channel_post::unsigned(text),
+                };
                 ordinary.push(post.clone());
                 files.push(post.file);
             }
@@ -6442,6 +6446,39 @@ exit 5
         let reply = serde_json::json!({"type": "reply", "id": "H", "at": 2, "file": "r.md", "seq": null, "is_final": true, "text": "<!-- yoke:needs-answer -->\n**Now:**\n\nShip it?"});
         let replied = [sent("H", 1), serde_json::from_value(reply).unwrap()];
         assert_eq!(crate::hands::open_questions(&replied)[0].from, None);
+    }
+
+    #[test]
+    fn only_a_post_another_agent_sent_reads_as_signed_however_the_leads_own_starts() {
+        let (rig, p, outbox, t) = channel_rig();
+        rig.kitchen_cases(r#"  status) echo '{"agents":[{"name":"sous"},{"name":"birch"}]}' ;;"#);
+        let ask = |from| serde_json::json!({"from": from, "channel": "product", "text": "**Key:**\n\nIt's in."});
+        let by = |text: String| {
+            // Read twice, as after a failed move: it is still one post.
+            for _ in 0..2 {
+                fs::write(outbox.join("q.md"), &text).unwrap();
+                t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                    .unwrap();
+            }
+            let events = t.load(&p.id).unwrap();
+            let Some(Event::Posted {
+                at,
+                by_concierge,
+                text,
+                ..
+            }) = events.last()
+            else {
+                panic!("{events:?}")
+            };
+            let by = channel_post::author(*at, *by_concierge, text, "AD");
+            (events.len(), by.map(str::to_string))
+        };
+        let lead = Some("AD".to_string());
+        let plain = "<!-- yoke:needs-answer -->\n**birch:**\n\nShip it?";
+        assert_eq!(by(plain.into()), (1, lead.clone()));
+        assert_eq!(by(format!("{}\n{}", agent::MARKER, ask("sous"))), (2, lead));
+        let birch = by(format!("{}\n{}", agent::MARKER, ask("birch")));
+        assert_eq!(birch, (3, Some("birch".into())));
     }
 
     #[test]

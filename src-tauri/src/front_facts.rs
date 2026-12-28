@@ -443,8 +443,9 @@ impl Chat {
                 by_concierge,
                 ..
             } => {
-                let by = if *by_concierge { lead } else { "Yoke" };
-                (at, by.to_string(), None, None, text, false)
+                let by = crate::chat::channel_post::author(*at, *by_concierge, text, lead);
+                let by = display_name(by.unwrap_or("Yoke"));
+                (at, by, None, None, text, false)
             }
             Event::Bot { at, from, text, .. } => (at, display_name(from), None, None, text, false),
             _ => return,
@@ -1597,6 +1598,28 @@ mod tests {
         assert!(note(&mine));
         facts.set_note("P", " ");
         assert!(!note(&mine));
+    }
+
+    #[test]
+    fn a_post_is_told_under_the_name_of_the_agent_that_signed_it() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        kept(&facts, json!([]), json!([]), &[]);
+        let post = |id: &str, by_concierge: bool, text: &str| -> Event {
+            serde_json::from_value(json!({"type": "posted", "id": id, "at": now_ms(),
+                "file": format!("{id}.md"), "text": text, "by_concierge": by_concierge}))
+            .unwrap()
+        };
+        let posts = [
+            post("a", true, "**birch:**\n\nMerged it"),
+            post("b", false, "Held a request"),
+        ];
+        record(d.path(), "P", &posts);
+        facts.look_at_chat(&project(&facts)).unwrap();
+        let text = whole(&facts.snapshot(&asked(GENERAL, &host(), "hi")).unwrap());
+        for line in ["birch: **birch:** Merged it", "Yoke: Held a request"] {
+            assert!(text.contains(line), "{text}");
+        }
     }
 
     #[test]

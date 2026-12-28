@@ -942,6 +942,23 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
   });
 
+  it("credits a post to the agent that signed it, and Yoke's notes to no one", () => {
+    const at = Date.UTC(2026, 11, 28);
+    const post = (id: string, n: number, text: string, by_concierge = true): ChatEvent => ({ type: "posted", id, at: at + n, file: `${id}.md`, text, ...(by_concierge && { by_concierge }) });
+    const signed = (id: string, n: number, name: string, text: string) => post(id, n, `${NEEDS_ANSWER_MARKER}\n**${name}:**\n\n${text}`);
+    const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\n`;
+    const asked = [signed("b", 1, "birch", "Which key?"), signed("c", 2, "cedar", "Which port?"), post("o", 3, ask), post("y", 4, ask, false)];
+    const by = asksByAsker(asked, HOST, new Set());
+    expect([...by].map(([who, es]) => [who, es.map((e) => e.id)]).sort()).toEqual([[CONCIERGE, ["o"]], ["birch", ["b"]], ["cedar", ["c"]]]);
+    const settled = (e: ChatEvent) => [[...settledAsks([...asked, e]).keys()], waitingAsks([...asked, e], HOST, new Set()).map((w) => w.id).reverse()];
+    // An agent settles its own question, not another's nor the Concierge's.
+    expect(settled(post("r", 5, `${done("b")}${done("c")}${done("o")}**birch:**\n\nSorted.`))).toEqual([["posted|b"], ["c", "o", "y"]]);
+    // The Concierge settles any, or one whose agent is gone would wait for good; not Yoke's note.
+    expect(settled(post("r", 5, `${done("b")}${done("o")}${done("y")}No answer is needed any more.`))).toEqual([["posted|o", "posted|b"], ["c", "y"]]);
+    // The Concierge's own bold label, as Yoke stores it.
+    expect([...asksByAsker([post("d", 1, `${NEEDS_ANSWER_MARKER}\n**Decision:** \n\nShip it?`)], HOST, new Set()).keys()]).toEqual([CONCIERGE]);
+  });
+
   it("names the message that settled a question on the question itself", () => {
     const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
     const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\nWithdrawn: I sorted it myself.`;

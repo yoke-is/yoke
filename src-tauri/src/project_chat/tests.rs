@@ -1608,6 +1608,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
                     true,
                     Author::default(),
                 ),
+                post("01POST00000000000000000004", "**birch:**\n\nMerged", true),
                 steer(
                     "01STEER0000000000000000002",
                     "left in the input",
@@ -1628,7 +1629,12 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
     }
     assert_eq!(
         posted_texts(&log),
-        ["Hi", "The build is green", "@ada use main"]
+        [
+            "Hi",
+            "The build is green",
+            "@ada use main",
+            "**birch:**\n\nMerged"
+        ]
     );
     let posted = log.posted.borrow().clone();
     assert_eq!(
@@ -1636,6 +1642,7 @@ fn what_the_concierge_posts_and_the_host_types_to_an_agent_go_and_yokes_notes_st
         (&json!("Remy"), &json!("general"))
     );
     assert!(posted[2].get("agent").is_none());
+    assert_eq!(posted[3]["agent"], "birch");
     // Read back, none of it is shown twice.
     assert_eq!(texts(&threads), ["Hi"]);
 }
