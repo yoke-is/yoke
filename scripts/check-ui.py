@@ -83,7 +83,7 @@ def source_changes(log, repo):
     named = re.findall(r"\[vite\] (?:\(client\) )?(?:"
                        r"(?:page reload|hmr update) (.+?)(?: \(x\d+\))?$"
                        r"|(.+) changed, restarting server"
-                       r"|changed tsconfig file detected: (.+?) - )", text, re.M)
+                       r"|changed tsconfig file detected: (.+) - Clearing cache)", text, re.M)
     return list(dict.fromkeys(file.split("?")[0].removeprefix(f"{repo}/").lstrip("/") for found in named for file in "".join(found).split(", ")))
 
 
