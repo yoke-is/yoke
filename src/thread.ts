@@ -393,7 +393,7 @@ export function busyLeadLine(name: string, queued: number | null | undefined): s
 export const AUTO_RETRIES = 13;
 /** The `retry` of a message that joined another's ticket and went again as its own (`FROM_LIST` in
  *  src-tauri/src/chat.rs): no retry, and not a person asking. */
-const FROM_LIST = 0;
+export const FROM_LIST = 0;
 /** After this many the thread says there is no answer: about five minutes after the message. */
 const TELL_AFTER = 5;
 
