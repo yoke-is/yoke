@@ -248,7 +248,8 @@ fn only_person(store: &Store, all: &Owners, me: &Person, theirs: &Earlier) -> bo
         }
 }
 
-/// Logs in the app's folder that name the account signed in when each line was written, and where.
+/// Logs in the app's folder whose lines name an account that has been signed in on this Mac, and the
+/// field it is in: whoever acted, or for `memory-removals.jsonl` whose folder went to the Trash.
 const NAMING_LOGS: [(&str, &str); 3] = [
     ("deploys.jsonl", "account"),
     ("node-pairing.jsonl", "user"),
@@ -1424,7 +1425,11 @@ pub(crate) mod tests {
         for path in ["guest.unreadable.json", aside] {
             assert!(asks(&|s| write(s, path, &joined("user_pat"))), "{path}");
         }
-        for (log, key) in NAMING_LOGS {
+        for (log, key) in [
+            ("deploys.jsonl", "account"),
+            ("node-pairing.jsonl", "user"),
+            ("memory-removals.jsonl", "user"),
+        ] {
             let line = |who: &str| format!("{{\"at\":1}}\n{{\"{key}\":\"{who}\"}}\n");
             assert!(asks(&|s| write(s, log, &line("user_pat"))), "{log}");
             assert!(!asks(&|s| write(s, log, &line("user_now"))), "{log}");
