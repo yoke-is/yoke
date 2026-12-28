@@ -2,6 +2,7 @@
 // No DOM, no Tauri.
 
 import type { Bead, Column } from "./boardLogic";
+import { inBrackets, kitchenPlain } from "./kitchenWords";
 import type { AgentState, Project } from "./logic";
 import { waitingWhy } from "./promptLogic";
 
@@ -12,7 +13,11 @@ export function conciergeName(p: Pick<Project, "chief">): string {
 
 /** An agent's shown name: the Concierge for the sous, else its Yoke name or kitchen name. */
 export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: string }, aliases: Record<string, string> | undefined): string {
-  return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
+  if (a.role === "sous") return conciergeName(p);
+  // A researcher the lead hands questions to goes by its number (`researcher-2` is "researcher 2").
+  const n = a.role === "researcher" ? /^researcher[-_](\d+)$/.exec(a.name)?.[1] : undefined;
+  const shown = displayName(a.name, aliases);
+  return n && shown === a.name ? `researcher ${n}` : shown;
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */
@@ -45,6 +50,16 @@ export function blockReason(a: Pick<AgentState, "blocked">): string {
   return typeof reason === "string" ? reason.trim() : "";
 }
 
+const BLOCK_KINDS = ["approval", "startup", "stopped", "unclaimed", "unconfirmed"] as const;
+type BlockKind = (typeof BLOCK_KINDS)[number];
+
+/** Why kitchen says it holds the agent, whatever words it gives. None from an older kitchen, which
+ *  sends only the words, or for a kind Yoke doesn't know: then the words tell. */
+function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
+  const kind = (a.blocked as { kind?: unknown } | null | undefined)?.kind;
+  return BLOCK_KINDS.find((k) => k === kind);
+}
+
 /**
  * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
  * tickets; ticket requeued; restart the cook."). Kitchen reports it as
@@ -52,35 +67,42 @@ export function blockReason(a: Pick<AgentState, "blocked">): string {
  * and done, and its queued work waits until it is restarted or released.
  */
 export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
-  return !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
+  const kind = blockKind(a);
+  return kind ? kind === "unclaimed" : !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
-/** Reasons the runtime gives for holding an agent, and what the row says instead: what is
+/** Reasons the runtime gives for holding an agent, by kind, and what the row says instead: what is
  *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
-const HELD_PLAINLY: [RegExp, (m: RegExpExecArray) => string][] = [
-  [/needs approval:\s*(.*)$/is, (m) => (m[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
-  [/delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
-  [/could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
+const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][] = [
+  ["approval", /needs approval:\s*(.*)$/is, (m) => (m?.[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
+  ["startup", /delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  ["unconfirmed", /could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
 ];
 
 /** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
- *  reason, else kitchen's own. */
-export function heldLine(a: Pick<AgentState, "blocked">): string {
+ *  reason, else kitchen's own. `tip`: its only open prompt is an optional tip of its tool. `lead`: the
+ *  project's lead has its prompt. */
+export function heldLine(a: Pick<AgentState, "blocked">, tip = false, lead = false): string {
   if (!a.blocked) return "";
   const reason = inYokeWords(blockReason(a));
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
-  for (const [known, say] of HELD_PLAINLY) {
+  if (tip) return "At an optional tip";
+  if (lead) return "Waits on the lead's answer to its permission prompt";
+  const kind = blockKind(a);
+  for (const [means, known, say] of HELD_PLAINLY) {
+    if (kind && kind !== means) continue;
     const m = known.exec(reason);
-    if (m) return say(m);
+    // A start fails in many ways, so its words still say which.
+    if (m || (kind && kind !== "startup")) return say(m);
   }
   return reason ? `Blocked: ${reason}` : "";
 }
 
 /** The runtime's own words behind a plain `heldLine`, for whoever wants them; empty when the
  *  line already shows them. */
-export function heldDetails(a: Pick<AgentState, "blocked">): string {
+export function heldDetails(a: Pick<AgentState, "blocked">, tip = false): string {
   const reason = inYokeWords(blockReason(a));
-  const line = heldLine(a);
+  const line = heldLine(a, tip);
   return reason && line && !line.includes(reason) ? reason : "";
 }
 
@@ -170,6 +192,75 @@ export function taskBead(
 ): string | null {
   const shared = a.task && known.has(a.task) ? a.task : null;
   return shared ?? (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+}
+
+/** The task an agent row shows, and the project it belongs to: the agent's own project's task,
+ *  else, for another Mac's agent, its ticket's leading id among the panel's project's tasks, since
+ *  that Mac's project often has no task list while its agents work the panel's; failing that, the
+ *  task it claimed there (`claim`, `macClaim`'s), as this Mac's rows fall back to theirs. */
+export function rowTask(
+  own: string | null,
+  ticket: string | undefined,
+  project: string,
+  panel: string | null,
+  panelIds: ReadonlySet<string>,
+  claim: string | null = null,
+): { bead: string; project: string } | null {
+  if (own) return { bead: own, project };
+  if (!panel || panel === project) return null;
+  const bead = leadingBead(ticket, panelIds) ?? claim;
+  return bead ? { bead, project: panel } : null;
+}
+
+/** A Mac as Yoke saved it: its ssh host, and its name in Yoke. */
+export interface MacNames {
+  host: string;
+  name: string;
+}
+
+/** The names that say a claim on a board several Macs share is `agent`'s on `mac`: its own after the
+ *  Mac's, as in "imac-ph-1" (the host, or the last word of the host or the Mac's name), and its own
+ *  alone when it already starts that way. */
+export function claimNames(agent: string, mac: MacNames): string[] {
+  const host = mac.host.replace(/^.*@/, "").split(".")[0];
+  const lastWord = (s: string) => s.split(/[^A-Za-z0-9]+/).filter(Boolean).at(-1)?.toLowerCase();
+  const prefixes = [...new Set([host, lastWord(host), lastWord(mac.name)])].filter((x): x is string => !!x).map((x) => `${x}-`);
+  return [...prefixes.map((x) => x + agent), ...(prefixes.some((x) => agent.startsWith(x)) ? [agent] : [])];
+}
+
+/** The other agents in a panel by Mac: `mac` null for one whose agents sign only their bare name,
+ *  `agents` null for one whose agents can't be read. */
+export type OtherAgents = readonly { mac: MacNames | null; agents: readonly string[] | null }[];
+
+/** Whether another agent may have signed a claim `name`: one in `others`, by its bare name or after its
+ *  Mac's; a Mac that can't be read may have one called `agent` too. */
+function othersSign(name: string, agent: string, others: OtherAgents): boolean {
+  return others.some((o) => (o.agents ?? [agent]).some((x) => x === name || (!!o.mac && claimNames(x, o.mac).includes(name))));
+}
+
+/** The task another Mac's agent claimed on the panel's board, under a name only it can have signed;
+ *  `unsure` when its only claims are under names another agent may have signed too, its bare name
+ *  among them. `others` includes the agents beside it on its own Mac. */
+export function macClaim(
+  agent: string,
+  mac: MacNames,
+  claims: ReadonlyMap<string, string> | undefined,
+  others: OtherAgents,
+): { bead: string | null; unsure: boolean } {
+  const signed = claimNames(agent, mac).filter((n) => claims?.has(n));
+  const name = signed.find((n) => !othersSign(n, agent, others));
+  return { bead: name ? claims!.get(name)! : null, unsure: !name && (signed.length > 0 || !!claims?.has(agent)) };
+}
+
+/** Why another Mac's agent's row lacks its task, or its task's priority and size; null when it lacks
+ *  nothing. `listRead`: the task's list, or the open project's when no task is known, was read
+ *  last time it was asked for; `ticketRead`: so was the agent's ticket, if it has one. `unsure`: from
+ *  `macClaim`. */
+export function taskGap(f: { busy: boolean; task: boolean; listRead: boolean; ticketRead: boolean; unsure?: boolean }): string | null {
+  if (f.task) return f.listRead ? null : "Priority and size not read";
+  if (!f.busy) return null;
+  if (!f.listRead || !f.ticketRead) return "Task not read";
+  return f.unsure ? "Can't tell which task" : "No task found in this project";
 }
 
 /** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */
@@ -275,20 +366,20 @@ export interface EnterOutcome {
  * connect failure, so a retry may send a second Enter.
  */
 export function enterFailed(kind: string | null, detail: string): EnterOutcome {
-  if (kind === "timeout") return { text: `Enter may have gone through (${detail}). Check the screen.`, retry: false };
-  if (kind === "unreachable") return { text: `Enter didn't go through (${detail}). Try again when it's back.`, retry: true };
+  if (kind === "timeout") return { text: `Enter may have gone through (${inBrackets(detail)}). Check the screen.`, retry: false };
+  if (kind === "unreachable") return { text: `Enter didn't go through (${inBrackets(detail)}). Try again when it's back.`, retry: true };
   // Kitchen refusing --expect. Its exact wording is unverified: a whole-word
   // "expected", not "unexpected …" (a parse error) or an argument error (old kitchen).
   if (kind === "failed" && /\bexpected\b/i.test(detail) && !/argument/i.test(detail)) {
     return { text: "Enter wasn't pressed: the typed line isn't on the screen any more, so pressing Enter could hit something else. Check the screen.", retry: false };
   }
-  return { text: `Enter didn't go through (${detail}).`, retry: false };
+  return { text: `Enter didn't go through (${inBrackets(detail)}).`, retry: false };
 }
 
 /** After the live view typed a line: nothing when sent, else `enterFailed`'s rule. */
 export function typedOutcome(cook: string, t: Typed): EnterOutcome {
   if (t.sent) return { text: "", retry: false };
-  const o = enterFailed(t.kind, t.detail ?? "no detail");
+  const o = enterFailed(t.kind, kitchenPlain(t.detail ?? "no detail", t.kind ?? undefined));
   return { text: `Typed into ${cook}. ${o.text}`, retry: o.retry };
 }
 
@@ -305,26 +396,50 @@ export interface TaskFacts {
   needsYou?: boolean;
   /** A question it asked in the thread waits on the person's answer. */
   asked?: boolean;
+  /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
+  tip?: boolean;
+  /** The project's lead has its permission prompt. */
+  lead?: boolean;
 }
+
+/** `agentTone`, but an agent kitchen holds only at an optional tip or at a prompt the lead has (`aside`) waits rather than is blocked on the person. */
+export function heldTone(a: Pick<AgentState, "state" | "blocked">, aside: boolean): Tone {
+  const tone = agentTone(a);
+  return aside && tone === "blocked" ? "problem" : tone;
+}
+
+const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && agentTone(a) === "blocked";
+const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip || !!task.lead));
 
 /**
  * An agent's mark colour, as a project's square: red when kitchen holds it or its person must
  * act (its question in the thread waits on an answer, or its task needs you), amber when it
- * waits otherwise (its task is blocked, or kitchen can't run it), else green working and gray
+ * waits otherwise (its task is blocked, kitchen can't run it, or it is held at an optional tip or a prompt the lead has), else green working and gray
  * idle. Stopped by the global stop: gray, whatever its task says.
  */
 export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskFacts = {}): LightColor {
   if (a.state === "stopped") return "gray";
-  const own = toneColor(agentTone(a));
+  const own = ownColor(a, task);
   if (own === "red" || task.needsYou || task.asked) return "red";
   if (own === "amber" || task.column === "blocked") return "amber";
   return own;
 }
 
+/** Why a row is red for its questions, in the row's own line: "Waiting on your answer · 3
+ *  questions since Dec 20", or the time for one asked today. Empty when none waits. */
+export function waitingOnYouLine(asked: readonly { at: number }[], now = Date.now()): string {
+  if (!asked.length) return "";
+  const first = new Date(Math.min(...asked.map((q) => q.at)));
+  const today = first.toDateString() === new Date(now).toDateString();
+  const since = today ? first.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : first.toLocaleDateString([], { month: "short", day: "numeric" });
+  const count = asked.length === 1 ? "1 question" : `${asked.length} questions`;
+  return `Waiting on your answer · ${count} since ${since}`;
+}
+
 /** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
 export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
-  const own = toneColor(agentTone(a));
-  const word = stateWord(a);
+  const own = ownColor(a, task);
+  const word = tipHeld(a, task) ? "at an optional tip" : task.lead && agentTone(a) === "blocked" ? "waiting on the lead's answer" : stateWord(a);
   if (own !== "red" && task.asked) return `${word}, waiting on your answer`;
   if (own !== "red" && task.needsYou) return `${word}, its task needs you`;
   if (own !== "red" && own !== "amber" && task.column === "blocked") return `${word}, its task is blocked`;
@@ -348,6 +463,10 @@ export interface LightFacts {
   waiting?: string[];
   /** The same agents by kitchen name: held at their prompt, they wait on the person rather than being blocked. */
   waitingAgents?: string[];
+  /** Agents whose only prompt is an optional tip, by kitchen name: held at the tip, not blocked. */
+  tipAgents?: string[];
+  /** Agents whose permission prompt the project's lead has, by kitchen name: held, but not on the person. */
+  leadAgents?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
   /** Tasks within that total that are waiting on the person. */
@@ -369,7 +488,8 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
  * A project's light, red > amber > green > gray. Red: a person must act: something waits on
  * them (an agent at a prompt only they can answer, said first; a bead labelled needs-you; an
  * agent's question), its kitchen can't be reached, or an agent in its kitchen is blocked.
- * Amber: its board has tasks blocked on something else, such as another task.
+ * Amber: its board has tasks blocked on something else, such as another task, or an agent is held
+ * at an optional tip of its tool or at a prompt the project's lead has.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
  * its kitchen has answered, unless something is already red or amber.
@@ -398,12 +518,20 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const held = new Set(facts.waitingAgents ?? []);
-  const blocked = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? "")).length;
+  const tipSet = new Set(facts.tipAgents ?? []);
+  const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
+  // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
+  const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
+  const leadSet = new Set(facts.leadAgents ?? []);
+  const withLead = stuck.filter((a) => leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
+  const blocked = stuck.length - tips - withLead;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
-  const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const asides = [tips && `${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip`, withLead && `${withLead === 1 ? "1 agent waits" : `${withLead} agents wait`} on the lead's answer`];
+  const line = [main, ...asides.filter(Boolean)].join("; ");
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
-  // A person's part or a blocked agent is red; otherwise the beads decide.
-  const color = needsYou || blocked ? "red" : (beadColor ?? agentColor);
+  // A person's part or a blocked agent is red, an agent at a tip amber; otherwise the beads decide.
+  const color = needsYou || blocked ? "red" : tips || withLead ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
 
@@ -412,7 +540,7 @@ function andList(xs: string[]): string {
 }
 
 /** A project's cooks from its `kitchen status` (not the Concierge), by kitchen name and the name Yoke shows. */
-export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string }[] {
+export function cooksOf(st: unknown, aliases: Record<string, string> | undefined): { name: string; label: string; researcher?: boolean }[] {
   const agents = st && typeof st === "object" && "agents" in st ? (st as { agents: AgentState[] }).agents : [];
-  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases) }));
+  return agents.filter((a) => a.role !== "sous").map((a) => ({ name: a.name, label: displayName(a.name, aliases), ...(a.role === "researcher" ? { researcher: true } : {}) }));
 }

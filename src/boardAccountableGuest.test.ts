@@ -3,9 +3,9 @@
 // Collaborator changes it through the host's app, a Viewer only sees it.
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
-import { optionTexts, selectPerson, selectedPeople, selectedPerson } from "./boardPeopleTestHelpers";
+import { optionTexts, peopleBox, removePerson, selectPerson, selectedPeople, selectedPerson } from "./boardPeopleTestHelpers";
 
-const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } as { access: string } } }));
+const app = vi.hoisted(() => ({ state: { relayUp: true, joined: [{ room: "room", access: "collaborator" }] } }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
 vi.mock("./app", () => app);
 
@@ -16,7 +16,7 @@ let others: Record<string, unknown>[] = [];
 afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.useRealTimers(); others = []; delete task.parent; delete task.description; task.created_by = "fern"; });
 
 async function setup(access: string, sent: () => unknown) {
-  app.state.joined = { access };
+  app.state.joined = [{ room: "room", access }];
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "beads_list") return [{ ...task }, ...others];
     if (cmd === "room_accountable") return sent();
@@ -28,7 +28,7 @@ async function setup(access: string, sent: () => unknown) {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
-  const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
+  const acc = () => el.querySelector<HTMLElement>(".drawer .arci-row-a");
   return { el, call, acc };
 }
 const fromHost = (chosen: Record<string, string>) => ({ host: "DROdio", people: ["DROdio", "Ana", "Sam"], chosen });
@@ -36,9 +36,9 @@ const fromHost = (chosen: Record<string, string>) => ({ host: "DROdio", people: 
 it("a Collaborator sees the host's choice and changes it through the host's app", async () => {
   const { acc, call, el } = await setup("collaborator", () => fromHost({ "demo-1": "Ana" }));
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana"));
-  // The host's people, not this guest's own name as host.
-  expect(optionTexts(acc())).toEqual(["DROdio", "Ana", "Sam"]);
-  expect(acc()!.readOnly).toBe(false);
+  removePerson(acc());
+  // The host's people, not this guest's own name as host, and the default to go back to.
+  expect(optionTexts(acc())).toEqual(["DROdio (project owner)", "DROdio", "Ana", "Sam"]);
   selectPerson(acc(), "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "room", bead: "demo-1", name: "Sam", expect: "Ana" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
@@ -50,9 +50,9 @@ it("a Viewer sees who is Accountable but can't change it", async () => {
   const { acc, el } = await setup("viewer", () => fromHost({ "demo-1": "Ana" }));
   const row = () => el.querySelector(".drawer .accountable-label");
   await vi.waitFor(() => expect(selectedPeople(row())).toEqual(["Ana"]));
-  expect(acc()).toBeNull();
+  expect(peopleBox(acc())).toBeNull();
   expect(row()!.querySelector(".arci-remove")).toBeNull();
-  expect(row()!.querySelector(".task-people-picker")?.getAttribute("title")).toContain("Only Owners and Collaborators");
+  expect(row()!.querySelector(".task-people-picker")?.getAttribute("title")).toContain("Only Admins and Collaborators");
 });
 
 it("a change the host sends with its next tasks shows on the open task", async () => {
@@ -94,4 +94,42 @@ it("a host's pick shows as it is, and a task citing no message keeps the default
   delete task.description;
   const plain = await setup("collaborator", () => fromHost({}));
   await vi.waitFor(() => expect(selectedPerson(plain.acc())).toBe("DROdio (project owner)"));
+});
+
+it("a default the host worked out from a cited message shows as the host's board shows it", async () => {
+  task.description = "Filed from msg-01ABC.";
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "message" } } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana (asked in chat)"));
+});
+
+it("so does one from an epic filed from a chat message, and the host as owner of a task they're assigned", async () => {
+  others = [{ id: "epic-1", title: "An epic", status: "open", issue_type: "epic", assignee: null, labels: [], dependencies: [], description: "From msg-01ABC." }];
+  task.parent = "epic-1";
+  const epic = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "epic" } } }));
+  await vi.waitFor(() => expect(selectedPerson(epic.acc())).toBe("Ana (from the epic)"));
+  stopBoard();
+  document.body.replaceChildren();
+  task.assignee = "DROdio";
+  try {
+    const owner = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "DROdio", from: "host" } } }));
+    await vi.waitFor(() => expect(selectedPerson(owner.acc())).toBe("Project owner"));
+  } finally {
+    task.assignee = null;
+  }
+});
+
+it("a default sent in a shape this board doesn't know is left to the host's Mac", async () => {
+  task.description = "Filed from msg-01ABC.";
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), defaults: { "demo-1": { name: "Ana", from: "somewhere" } } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Default (the project owner's Mac works it out)"));
+});
+
+it("a task with no other default shows the project's Accountable person the host sent", async () => {
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), project: { name: "Ana", chosen: true } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana (Accountable for the project)"));
+});
+
+it("the host as the project's default, not picked, still shows as the project owner", async () => {
+  const { acc } = await setup("collaborator", () => ({ ...fromHost({}), project: { name: "DROdio", chosen: false } }));
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("DROdio (project owner)"));
 });

@@ -13,7 +13,7 @@ const reply = `_Unreviewed: its reviewer is unavailable._\n\n${replyBody}`;
 
 async function view(text = reply) {
   const { chat } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   app.state.projects = [p];
   chat.threads.set("p", [
     { type: "sent", id: "m1", at: 1, text: "@help why is *this* offline?", to: "p", label: "Concierge" },
@@ -33,32 +33,48 @@ describe("copy on hover", () => {
   afterEach(() => vi.useRealTimers());
 
   it.each([
-    { label: "Unreviewed", notice: "Unreviewed: its reviewer is unavailable.", tooltip: "Unreviewed: its reviewer is unavailable." },
-    { label: "Shown before review", notice: "Shown before review.", tooltip: "This message appeared before any review. If a reviewer has a correction, it will appear below." },
-  ])("keeps attention and hides $label metadata from the message body", async ({ label, notice, tooltip }) => {
+    { notice: "Unreviewed: its reviewer is unavailable." },
+    { notice: "Unreviewed: reply review is paused." },
+    { notice: "Shown before review." },
+  ])("keeps attention and never shows an earlier version's notice \"$notice\"", async ({ notice }) => {
     const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
     const { quoteText } = await import("../replyLogic");
     const { replyQuote } = await import("./replyQuote");
     const { prepareSpeech } = await import("../speech/prepare");
     const { chat } = await import("../chat");
-    const { reviewBadge } = await import("./reviewBadge");
-    expect(reviewBadge("An ordinary reply.")).toBeNull();
     const text = `_${notice}_\n\n${replyBody}`;
     const el = await view(text);
     expect(needsAnswer(text)).toBe(true);
     expect(waitingOnYou(chat.threads.get("p")!, HOST, new Set())).toBe(1);
     const body = el.querySelector(".reply-body")!;
-    const badge = el.querySelector(".who .review-badge");
-    expect(badge?.textContent).toBe(label);
-    expect(badge?.getAttribute("title")).toBe(tooltip);
     const quote = replyQuote({ id: "m1", source: "reply|m1|m1.md", from: "Concierge", text }, null);
     const copied = await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!);
     const readable = [body.innerHTML, quote.textContent!, quoteText(text), copied, prepareSpeech(body).map(p => p.text).join(" ")];
     for (const surface of [el.textContent!, ...readable]) {
       expect(surface).not.toContain("<!--");
       expect(surface).not.toContain("yoke:");
+      expect(surface).not.toMatch(/review/i);
     }
-    for (const surface of readable) expect(surface).not.toContain(label);
+  });
+
+  it("shows a reviewer's edit as the reply, with the note and the original on its Reviewed pill", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "_Shown before review._\n\nMerged." },
+      { type: "reply", id: "m1", at: 3, file: "review-h.md", seq: null, is_final: true, text: "_Reviewer edit: it is only queued_\n\nQueued to merge.\n\n<!-- yoke:reviews m1.md -->" },
+    ]);
+    const el = chatView(p as never);
+    const replies = el.querySelectorAll(".msg:not(.me) .reply-body");
+    expect([...replies].map((r) => r.textContent!.trim())).toEqual(["Queued to merge."]);
+    const badges = [...el.querySelectorAll(".who .review-badge")];
+    expect(badges.map((b) => b.textContent)).toEqual(["Reviewed"]);
+    expect(badges[0].getAttribute("title")).toBe("Reviewer’s note: it is only queued\n\nOriginal reply:\nMerged.");
+    expect(badges[0].getAttribute("tabindex")).toBe("0");
+    expect(badges[0].getAttribute("aria-description")).toBe(badges[0].getAttribute("title"));
+    expect(await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!)).toBe("Queued to merge.");
   });
 
   it("strips the hidden yoke markers from a reply's Markdown source", async () => {
@@ -69,7 +85,7 @@ describe("copy on hover", () => {
 
   it("copies the viewer's own message as typed", async () => {
     const el = await view();
-    const btn = el.querySelector<HTMLButtonElement>(".msg.me .bubble button.copy")!;
+    const btn = el.querySelector<HTMLButtonElement>(".msg.me .who button.copy")!;
     expect(btn.getAttribute("aria-label")).toBe("Copy message");
     expect(await copyFrom(btn)).toBe("@help why is *this* offline?");
   });
@@ -124,5 +140,31 @@ describe("copy on hover", () => {
     expect(btn.classList.contains("copied")).toBe(false);
     expect(btn.getAttribute("aria-label")).toBe("Copy message");
     expect(btn.querySelector("rect")).not.toBeNull();
+  });
+
+  it("does nothing once the page is gone, whether its check was due to go or the copy had yet to answer", async () => {
+    const { copyButton } = await import("./copyButton");
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const copied = copyButton(() => "one", "Copy one");
+    copied.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copied.getAttribute("aria-label")).toBe("Copied");
+    let refuse!: (e: Error) => void;
+    writeText.mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
+    const waiting = copyButton(() => "two", "Copy two");
+    waiting.click();
+    await vi.advanceTimersByTimeAsync(0);
+    // As a test file's environment is torn down: what was scheduled still runs, with no page to draw on.
+    vi.stubGlobal("document", undefined);
+    try {
+      expect(() => vi.advanceTimersByTime(1500)).not.toThrow();
+      refuse(new Error("denied"));
+      await vi.advanceTimersByTimeAsync(1500);
+      expect([copied, waiting].map((b) => b.getAttribute("aria-label"))).toEqual(["Copied", "Copy two"]);
+    } finally {
+      vi.unstubAllGlobals();
+      error.mockRestore();
+    }
   });
 });

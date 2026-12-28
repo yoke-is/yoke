@@ -88,6 +88,18 @@ describe("PKCE", () => {
   });
 });
 
+describe("which way the sign-in page opens", () => {
+  it.each([[{ logIn: true }, "#log-in"], [{ logIn: false }, ""], [{}, ""]])("auth_sign_in with %j opens it at %j", async (args, hash) => {
+    const s = setup();
+    const to = await new Promise<string>((resolve) => {
+      s.env.navigate = resolve;
+      void s.auth.answer("auth_sign_in", args);
+    });
+    expect(new URL(to).hash).toBe(hash);
+    expect(new URL(new URL(to).searchParams.get("resume")!).hash, "the mark is the page's, not Clerk's").toBe("");
+  });
+});
+
 describe("callback", () => {
   it("signs in: the exchange sends the code and verifier, and auth_person names the person", async () => {
     const s = setup();
@@ -286,17 +298,84 @@ describe("commands", () => {
     s.c.fetch.mockImplementationOnce(async () => new Response(null, { status: 204 }));
     const post = vi.fn();
     s.env.channel = { postMessage: post, onmessage: null };
-    await s.auth.answer("auth_delete_account", { expectedUser: "user_1" });
+    await s.auth.answer("auth_delete_account", { expectedUser: "user_1", erases: ["p1"] });
     expect(post).toHaveBeenCalledWith({ type: "signed-out", sub: "user_1" });
     const del = s.c.fetch.mock.calls.find(([u]) => u === "https://relay.test/api/account")!;
-    expect(del[1]).toMatchObject({ method: "DELETE", headers: { authorization: `Bearer ${ACCESS}` } });
+    expect(del[1]).toMatchObject({ method: "DELETE", headers: { authorization: `Bearer ${ACCESS}` }, body: JSON.stringify({ erases: ["p1"] }) });
     expect(await s.auth.answer("auth_person")).toBeNull();
+  });
+
+  it("reads what the account takes with it, and says so when that changed before deleting", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ projects: [{ project: "p1", name: "Garden", people: 2 }] }));
+    expect(await s.auth.answer("auth_projects", { expectedUser: "user_1" })).toEqual([{ project: "p1", name: "Garden", people: 2 }]);
+    expect(s.c.fetch.mock.calls.at(-1)![0]).toBe("https://relay.test/api/account/projects");
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ events: [] }));
+    await s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "a".repeat(32), part: "events", since: 5 });
+    expect(s.c.fetch.mock.calls.at(-1)![0]).toBe(`https://relay.test/api/projects/${"a".repeat(32)}/events?since=5`);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ memories: [] }));
+    await s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "a".repeat(32), part: "memories" });
+    expect(s.c.fetch.mock.calls.at(-1)![0]).toBe(`https://relay.test/api/projects/${"a".repeat(32)}/memories`);
+    // A relay without memories has none; any other part it can't find is an error.
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "not_found" }, { status: 404 }));
+    expect(await s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "a".repeat(32), part: "memories" })).toEqual({ memories: [] });
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "not_found" }, { status: 404 }));
+    await expect(s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "a".repeat(32), part: "tasks" })).rejects.toMatchObject({ kind: "account" });
+    await expect(s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "../account", part: "tasks" })).rejects.toMatchObject({ kind: "invalid" });
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "projects_not_confirmed" }, { status: 409 }));
+    await expect(s.auth.answer("auth_delete_account", { expectedUser: "user_1", erases: [] })).rejects.toMatchObject({ kind: "account", message: expect.stringContaining("nothing was deleted") });
+    expect(await s.auth.answer("auth_person")).not.toBeNull();
+  });
+
+  it("says a deletion that stopped part-way may have taken some of the account", async () => {
+    const s = setup();
+    await signIn(s);
+    const words = async (answer: Response) => {
+      s.c.fetch.mockImplementationOnce(async () => answer);
+      return s.auth.answer("auth_delete_account", { expectedUser: "user_1", erases: [] }).then(() => "deleted", (e: { message: string }) => e.message);
+    };
+    for (const step of ["previews_takedown_failed", "joined_projects_failed", "item_shares_revoke_failed", "nodes_revoke_failed", "account_deletion_failed"]) {
+      expect(await words(Response.json({ error: step }, { status: 502 })), step).toMatch(/started deleting your account but couldn't finish/);
+    }
+    expect(await words(new Response("<html>", { status: 504 }))).toMatch(/some of it may already be gone/);
+    for (const [status, error] of [[503, "account_deletion_unavailable"], [503, "projects_unavailable"], [502, "memory_purge_failed"], [429, "rate_limited"]] as const) {
+      expect(await words(Response.json({ error }, { status })), error).toBe("Your account couldn't be deleted. Try again.");
+    }
+    expect(await s.auth.answer("auth_person")).not.toBeNull();
   });
 
   it("refuses to delete when someone else is signed in now", async () => {
     const s = setup();
     await signIn(s);
     await expect(s.auth.answer("auth_delete_account", { expectedUser: "user_2" })).rejects.toMatchObject({ kind: "account" });
+    expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
+  });
+});
+
+describe("auth_set_name", () => {
+  it("keeps the name on the account through the relay, and the tab's person carries it", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ name: "Ana Maria", photo: null }));
+    expect(await s.auth.answer("auth_set_name", { expectedUser: "user_1", name: "Ana Maria" })).toMatchObject({ user_id: "user_1", name: "Ana Maria" });
+    const patch = s.c.fetch.mock.calls.find(([u, init]) => u === "https://relay.test/api/account" && init?.method === "PATCH")!;
+    expect(patch[1]).toMatchObject({ headers: { authorization: `Bearer ${ACCESS}` }, body: JSON.stringify({ name: "Ana Maria" }) });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Maria" });
+  });
+
+  it("says so in words when the relay refuses, and leaves the name as it was", async () => {
+    const s = setup();
+    await signIn(s);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "name_refused" }, { status: 400 }));
+    await expect(s.auth.answer("auth_set_name", { expectedUser: "user_1", name: "x" })).rejects.toMatchObject({ kind: "account", message: "Your name couldn't be changed. Try another." });
+    expect(await s.auth.answer("auth_person")).toMatchObject({ name: "Ana Lima" });
+  });
+
+  it("changes no one's name when someone else is signed in now", async () => {
+    const s = setup();
+    await signIn(s);
+    await expect(s.auth.answer("auth_set_name", { expectedUser: "user_2", name: "Ana" })).rejects.toMatchObject({ kind: "account" });
     expect(s.c.fetch.mock.calls.some(([u]) => u === "https://relay.test/api/account")).toBe(false);
   });
 });

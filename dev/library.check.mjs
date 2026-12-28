@@ -2,6 +2,7 @@
 //   python3 scripts/check-ui.py -- node dev/library.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? '.';
 // A fake microphone, granted without a prompt, so Record audio makes a real recording.
@@ -13,7 +14,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?library=demo`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const side = page.locator('nav.side');
-  const labels = await side.locator(':scope > button').allTextContents();
+  const labels = await side.locator('.project-sections').getByRole('button').allTextContents();
   assert.ok(labels.indexOf('Library') >= 0 && labels.indexOf('Library') === labels.indexOf('Memory') - 1, `Library sits just above Memory: ${labels}`);
   await side.getByRole('button', { name: 'Library', exact: true }).click();
   const items = page.locator('main.library .lib-item');
@@ -41,7 +42,7 @@ try {
   await page.keyboard.press('Enter');
   await page.locator('.lib-item', { hasText: 'github.com' }).waitFor();
 
-  await page.locator('main.library input[type=file]').setInputFiles({ name: 'brief.md', mimeType: 'text/markdown', buffer: Buffer.from('# Brief\n\nThe Library keeps files on the host Mac.') });
+  await page.locator('main.library input[type=file]').setInputFiles({ name: 'brief.md', mimeType: 'text/markdown', buffer: Buffer.from('# Brief\n\nThe Library keeps files on the owner\'s Mac.') });
   await page.locator('.lib-item', { hasText: 'brief.md' }).waitFor();
 
   await page.getByRole('button', { name: 'Record audio' }).click();
@@ -98,8 +99,11 @@ try {
   await page.getByRole('button', { name: 'Start recording' }).click();
   await page.getByRole('timer').waitFor();
   await page.waitForTimeout(1200);
+  const openProjects = () => openProjectMenu(page);
+  await openProjects();
   await side.locator('button.proj', { hasText: 'Site' }).click();
   await page.waitForTimeout(500);
+  await openProjects();
   await side.locator('button.proj', { hasText: 'Yoke' }).click();
   await recordPanel();
   await page.waitForTimeout(500);

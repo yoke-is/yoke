@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, heldTone, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine, rowTask, waitingOnYouLine } from "./agentLogic";
+import { promptCandidates } from "./promptLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -88,7 +89,7 @@ describe("live header", () => {
     expect(enterFailed("parse", "unexpected output: kitchen peek").text).toBe("Enter didn't go through (unexpected output: kitchen peek).");
     expect(enterFailed("failed", "kitchen press on imac: error: unexpected argument '--expect' found").text).toMatch(/^Enter didn't go through/);
     expect(enterFailed("failed", "kitchen press: the expected text is not on screen").text).toMatch(/^Enter wasn't pressed/);
-    expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish.).");
+    expect(enterFailed("invalid", "No typed line to finish.").text).toBe("Enter didn't go through (No typed line to finish).");
   });
 
   it("follows the bottom only when the reader is there", () => {
@@ -184,8 +185,8 @@ describe("statusLight", () => {
     const css = readFileSync(new URL("./agents.css", import.meta.url), "utf8");
     const fill = (re: RegExp) => css.match(re)?.[1];
     for (const tone of ["ok", "idle", "blocked", "problem"] as const) {
-      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--\\w+\\))`));
-      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--\\w+\\))`));
+      const mark = tone === "idle" ? fill(/\.agent\s+\.kind\s*\{[^}]*[;{\s]color\s*:\s*(var\(--\w+\))/) : fill(new RegExp(`\\.agent\\.mark-${toneColor(tone)}\\s+\\.kind[^{]*\\{\\s*color\\s*:\\s*(var\\(--[\\w-]+\\))`));
+      const square = fill(new RegExp(`\\.proj\\s+\\.mono\\.${toneColor(tone)}\\s*\\{\\s*background\\s*:\\s*(var\\(--[\\w-]+\\))`));
       expect([tone, square]).toEqual([tone, mark]);
       expect(mark).toBeTruthy();
     }
@@ -224,6 +225,16 @@ describe("an agent kitchen stopped handing tickets to", () => {
     expect(heldLine({ blocked: null })).toBe("");
     expect(blockReason({ blocked: " waiting on a login " })).toBe("waiting on a login");
   });
+
+  it("says an agent held only at an optional tip is at it, keeping kitchen's words as the details", () => {
+    const atTip = { ...GUEST_STALL, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } };
+    expect(heldLine(atTip, true)).toBe("At an optional tip");
+    expect(heldDetails(atTip, true)).toBe("Claude blocked, needs approval: Bash");
+    expect(heldLine(atTip)).toBe("Needs your OK: Bash");
+    // Not held, or held for another reason: the tip changes nothing.
+    expect(heldLine({ blocked: null }, true)).toBe("");
+    expect(heldLine(GUEST_STALL, true)).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent.");
+  });
 });
 
 describe("a held agent's row, in plain words", () => {
@@ -243,6 +254,61 @@ describe("a held agent's row, in plain words", () => {
     expect(heldDetails({ blocked: { reason: DELIVERY } })).toBe(DELIVERY);
     expect(heldDetails({ blocked: { reason: "permission prompt" } })).toBe("");
     expect(heldDetails({ blocked: null })).toBe("");
+  });
+});
+
+describe("an agent whose kitchen says which kind of block it is", () => {
+  const STALLED = "Claude stopped picking up tickets; its ticket waits and goes out if it starts again. If it doesn't, restart the cook.";
+  const ASKS = "Claude blocked, needs approval: Bash(git push)";
+  const STARTING = "No startup check-in within 30 seconds; the agent may be waiting at a popup.";
+  const UNSURE = "Kitchen could not confirm delivery of ticket 4dd3738d. Run `kitchen peek eng1` before releasing the cook.";
+  const STOPPED = "stopped; Claude takes no tickets until someone types at it";
+  const read = (kind: unknown, reason: string) => {
+    const a = { name: "eng1", role: "eng", state: "blocked", active: null, blocked: { id: "x", kind, reason, since: 1, reported: true } };
+    return [stateWord(a), agentTone(a), heldLine(a), promptCandidates([a]).length];
+  };
+  const OK_ON_SCREEN = "Needs your OK on its live screen";
+  const NOT_STARTED = "Didn't finish starting: it may be waiting at a one-time prompt on its live screen";
+  const NOT_REACHED = "A ticket may not have reached it: check its live screen";
+
+  it("goes by the kind, whatever the reason says", () => {
+    for (const reason of [STALLED, ASKS, STARTING, UNSURE, STOPPED, "new words"]) {
+      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 0]);
+      expect(read("approval", reason), reason).toEqual(["blocked", "blocked", reason === ASKS ? "Needs your OK: Bash(git push)" : OK_ON_SCREEN, 1]);
+      expect(read("unconfirmed", reason), reason).toEqual(["blocked", "blocked", NOT_REACHED, 1]);
+    }
+    // Its command only quotes the words of a stall.
+    expect(read("approval", 'Claude blocked, needs approval: Bash(rg "stopped picking up tickets")')).toEqual(["blocked", "blocked", 'Needs your OK: Bash(rg "stopped picking up tickets")', 1]);
+  });
+
+  it("says which start went wrong, or what stopped it, in kitchen's words where Yoke has none", () => {
+    expect(read("startup", STARTING)).toEqual(["blocked", "blocked", NOT_STARTED, 1]);
+    expect(read("startup", "The move failed. It needs approval: run it again.")).toEqual(["blocked", "blocked", "Blocked: The move failed. It needs approval: run it again.", 1]);
+    expect(read("stopped", STOPPED)).toEqual(["blocked", "blocked", `Blocked: ${STOPPED}`, 1]);
+    expect(read("stopped", STALLED)[0]).toBe("blocked");
+  });
+
+  it("says the lead has an approval, but never that a stalled agent waits on the lead", () => {
+    const a = (kind: string, reason: string) => ({ blocked: { id: "x", kind, reason, since: 1, reported: true } }) as never;
+    const quoted = a("approval", "Needs approval: rg 'stopped picking up tickets'");
+    expect(heldLine(quoted, false, true)).toBe("Waits on the lead's answer to its permission prompt");
+    expect(heldLine(quoted)).toBe("Needs your OK: rg 'stopped picking up tickets'");
+    expect(heldLine(a("unclaimed", "It took no ticket"), false, true)).toBe("Not taking tickets: It took no ticket");
+  });
+
+  it("goes by the words when an older kitchen sends no kind, or a newer one sends a kind Yoke doesn't know", () => {
+    for (const kind of [undefined, null, "elsewhere", 3]) {
+      expect(read(kind, STALLED)[0], String(kind)).toBe("not taking tickets");
+      expect(read(kind, ASKS)[2], String(kind)).toBe("Needs your OK: Bash(git push)");
+      expect(read(kind, STARTING)[2], String(kind)).toBe(NOT_STARTED);
+      expect(read(kind, UNSURE)[2], String(kind)).toBe(NOT_REACHED);
+      expect(read(kind, STOPPED)[2], String(kind)).toBe(`Blocked: ${STOPPED}`);
+    }
+  });
+
+  it("keeps kitchen's words as the details of a line that doesn't show them", () => {
+    expect(heldDetails({ blocked: { kind: "approval", reason: "new words" } })).toBe("new words");
+    expect(heldDetails({ blocked: { kind: "approval", reason: ASKS } })).toBe(ASKS);
   });
 });
 
@@ -287,6 +353,13 @@ describe("the Concierge", () => {
     expect(agentName({}, { name: "sous", role: "sous" }, { sous: "Chef" })).toBe("Concierge");
     expect(agentName({}, { name: "app", role: "eng" }, { app: "Ada" })).toBe("Ada");
     expect(agentName({}, { name: "app", role: "eng" }, undefined)).toBe("app");
+  });
+  it("calls a researcher by its number, unless the host renamed it", () => {
+    expect(agentName({}, { name: "researcher-1", role: "researcher" }, undefined)).toBe("researcher 1");
+    expect(agentName({}, { name: "researcher_12", role: "researcher" }, {})).toBe("researcher 12");
+    expect(agentName({}, { name: "researcher-2", role: "researcher" }, { "researcher-2": "Scout" })).toBe("Scout");
+    expect(agentName({}, { name: "hazel", role: "researcher" }, undefined)).toBe("hazel");
+    expect(agentName({}, { name: "researcher-3", role: "eng" }, undefined)).toBe("researcher-3");
   });
 });
 
@@ -431,6 +504,29 @@ describe("an agent's mark colour", () => {
     expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets");
     expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets, its task needs you");
   });
+
+  it("draws an agent held only at an optional tip amber, not as blocked on the person", () => {
+    // Kitchen reports the agent at Claude Code's tip as blocked ('needs approval: Bash').
+    const atTip = { ...idle, blocked: "needs approval: Bash" };
+    expect(agentColor(atTip, { tip: true })).toBe("amber");
+    expect(colorWhy(atTip, { tip: true })).toBe("at an optional tip");
+    // Its own task or question still makes it red, and says why.
+    expect(agentColor(atTip, { tip: true, needsYou: true })).toBe("red");
+    expect(colorWhy(atTip, { tip: true, needsYou: true })).toBe("at an optional tip, its task needs you");
+    expect(colorWhy(atTip, { tip: true, asked: true })).toBe("at an optional tip, waiting on your answer");
+    // A blocked task adds nothing to an agent already amber.
+    expect(colorWhy(atTip, { tip: true, column: "blocked" })).toBe("at an optional tip");
+    // The tip fact alone doesn't calm an agent kitchen doesn't hold.
+    expect(agentColor(busy, { tip: true })).toBe("green");
+    expect(colorWhy(busy, { tip: true })).toBe("working");
+    expect(colorWhy(stalled, { tip: true })).toBe("not taking tickets");
+    expect(agentColor({ ...atTip, state: "stopped" }, { tip: true })).toBe("gray");
+    // The row's tone class follows the same rule.
+    expect(heldTone(atTip, true)).toBe("problem");
+    expect(heldTone(atTip, false)).toBe("blocked");
+    expect(heldTone(stalled, true)).toBe("problem");
+    expect(heldTone(busy, true)).toBe("ok");
+  });
 });
 
 describe("inYokeWords", () => {
@@ -447,5 +543,89 @@ describe("inYokeWords", () => {
 
   it("applies to the live view's last report", () => {
     expect(liveHeader({ busy: false, ticket: null, seconds: null, lastReport: "Cook clocked out" })).toBe("Waiting for work · last did agent stopped");
+  });
+});
+
+describe("rowTask", () => {
+  const panelIds = new Set(["yoke-7k2.4"]);
+  it("keeps the agent's own project's task first", () => {
+    expect(rowTask("site-1", "yoke-7k2.4: Detect", "site", "yoke", panelIds)).toEqual({ bead: "site-1", project: "site" });
+  });
+  it("finds another Mac's agent's ticket id among the panel's tasks", () => {
+    expect(rowTask(null, "yoke-7k2.4: Detect when speech starts", "imac", "yoke", panelIds)).toEqual({ bead: "yoke-7k2.4", project: "yoke" });
+  });
+  it("finds nothing for an unknown id, no ticket, the panel's own row, or no panel", () => {
+    expect(rowTask(null, "yoke-9zz: Other", "imac", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, undefined, "imac", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, "yoke-7k2.4: Detect", "yoke", "yoke", panelIds)).toBeNull();
+    expect(rowTask(null, "yoke-7k2.4: Detect", "imac", null, panelIds)).toBeNull();
+  });
+});
+
+import { claimNames, macClaim, taskGap } from "./agentLogic";
+
+describe("another Mac's agent's claim on the panel's board", () => {
+  const imac = { host: "imac", name: "Pool House iMac" };
+  const mini = { host: "me@DROdio-Mac-Mini.local", name: "Upstairs" };
+  const claims = new Map([["imac-ph-61", "yoke-1"], ["mini-101", "yoke-2"], ["improver", "yoke-3"], ["mini-improver", "yoke-4"]]);
+  const none = { bead: null, unsure: false };
+  const unsure = { bead: null, unsure: true };
+  const sure = (bead: string) => ({ bead, unsure: false });
+  it("knows an agent by its Mac's name in front of its own: the host, or the last word of the host or the Mac's name", () => {
+    expect(claimNames("ph-61", imac)).toEqual(["imac-ph-61"]);
+    expect(claimNames("101", mini)).toEqual(["DROdio-Mac-Mini-101", "mini-101", "upstairs-101"]);
+    // A host that says nothing leaves the Mac's name in Yoke.
+    expect(claimNames("ph-61", { host: "10.0.0.5", name: "Pool House iMac" })).toContain("imac-ph-61");
+    // An agent named after its Mac already says which Mac it is on.
+    expect(claimNames("mini-101", mini)).toContain("mini-101");
+  });
+  it("finds the claim under the Mac's name", () => {
+    expect(macClaim("ph-61", imac, claims, [])).toEqual(sure("yoke-1"));
+    expect(macClaim("101", mini, claims, [])).toEqual(sure("yoke-2"));
+    expect(macClaim("mini-101", mini, claims, [{ mac: imac, agents: ["ph-61"] }])).toEqual(sure("yoke-2"));
+    expect(macClaim("ph-6", imac, claims, [])).toEqual(none);
+    expect(macClaim("ph-61", imac, undefined, [])).toEqual(none);
+  });
+  it("is unsure of a claim under the agent's bare name, which an agent anywhere could have signed", () => {
+    expect(macClaim("improver", imac, claims, [])).toEqual(unsure);
+    expect(macClaim("improver", mini, claims, [{ mac: null, agents: ["improver"] }, { mac: imac, agents: ["improver"] }])).toEqual(sure("yoke-4"));
+  });
+  it("is unsure of a claim another agent could have signed, on this Mac, another or its own", () => {
+    expect(macClaim("ph-61", imac, claims, [{ mac: null, agents: ["imac-ph-61"] }])).toEqual(unsure);
+    expect(macClaim("ph-61", imac, claims, [{ mac: mini, agents: ["imac-ph-61"] }])).toEqual(unsure);
+    for (const [a, b] of [["101", "mini-101"], ["mini-101", "101"]]) expect(macClaim(a, mini, claims, [{ mac: mini, agents: [b] }])).toEqual(unsure);
+    // Two Macs that go by one name, the second read or not.
+    const office = { host: "imac.office", name: "Office iMac" };
+    expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: ["ph-61"] }])).toEqual(unsure);
+    expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: null }])).toEqual(unsure);
+    expect(macClaim("ph-61", imac, claims, [{ mac: office, agents: ["ph-2"] }, { mac: mini, agents: null }, { mac: null, agents: null }])).toEqual(sure("yoke-1"));
+  });
+  it("shows it when the ticket opens with no task the panel knows, and the ticket's task first", () => {
+    const ids = new Set(["yoke-1", "yoke-2"]);
+    expect(rowTask(null, "#2481 merged, so do yoke-2 next", "imac", "yoke", ids, "yoke-1")).toEqual({ bead: "yoke-1", project: "yoke" });
+    expect(rowTask(null, "yoke-2: Build it", "imac", "yoke", ids, "yoke-1")).toEqual({ bead: "yoke-2", project: "yoke" });
+    expect(rowTask(null, undefined, "yoke", "yoke", ids, "yoke-1")).toBeNull();
+  });
+  it("says why a row shows no task, or not its priority and size", () => {
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true })).toBe("No task found in this project");
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: true, unsure: true })).toBe("Can't tell which task");
+    expect(taskGap({ busy: true, task: false, listRead: false, ticketRead: true })).toBe("Task not read");
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false })).toBe("Task not read");
+    // The unread ticket may name the task, whatever the claims say.
+    expect(taskGap({ busy: true, task: false, listRead: true, ticketRead: false, unsure: true })).toBe("Task not read");
+    expect(taskGap({ busy: false, task: false, listRead: false, ticketRead: true })).toBeNull();
+    expect(taskGap({ busy: true, task: true, listRead: true, ticketRead: false })).toBeNull();
+    expect(taskGap({ busy: false, task: true, listRead: false, ticketRead: true })).toBe("Priority and size not read");
+  });
+});
+
+describe("waitingOnYouLine", () => {
+  const at = (d: number, h: number, min = 0) => new Date(2026, 11, d, h, min).getTime();
+  it("says how many questions wait and since when: the day, or the time for one asked today", () => {
+    const now = at(20, 18);
+    expect(waitingOnYouLine([], now)).toBe("");
+    expect(waitingOnYouLine([{ at: at(18, 9) }, { at: at(19, 9) }, { at: at(20, 9) }], now)).toBe(`Waiting on your answer · 3 questions since ${new Date(at(18, 9)).toLocaleDateString([], { month: "short", day: "numeric" })}`);
+    const today = at(20, 15, 4);
+    expect(waitingOnYouLine([{ at: today }], now)).toBe(`Waiting on your answer · 1 question since ${new Date(today).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`);
   });
 });

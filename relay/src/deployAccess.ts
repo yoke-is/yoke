@@ -21,11 +21,19 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
   try {
     if (!grant) {
       const token = request.headers.get("x-yoke-preview-grant") ?? "";
-      if (new URL(request.url).searchParams.get("exchange") === "1") {
+      const asked = new URL(request.url);
+      if (asked.searchParams.get("exchange") === "1") {
         const session = await meter.exchangeGrant(token);
         return session ? reply({ ok: true, session, expires_in: PREVIEW_SESSION_MS / 1000 }, 200) : reply({ error: "sign_in_required" }, 403);
       }
-      const { status, ...target } = await meter.resolveAccess(token);
+      const counting = asked.hostname !== "relay.internal" && asked.searchParams.get("visitors") === "1";
+      const { status, ...target } = await meter.resolveAccess(token, counting).catch(e => {
+        if (!counting) throw e;
+        // A write can also fail after the meter's code has finished, which resets the object: only
+        // the caller can ask again, on a new stub.
+        console.error("preview check failed while counting:", e instanceof Error ? e.name : "error");
+        return env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).resolveAccess(token);
+      });
       return status === 200 ? reply({ ok: true, ...target }, 200) : reply({ error: status === 402 ? "paused" : "sign_in_required" }, status);
     }
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -123,11 +131,11 @@ async function guard(request, env) {
   if (url.pathname === "/__yoke/access") {
     const token = url.searchParams.get("grant") || "";
     const access = /^[a-f0-9]{64}\\.[a-f0-9]{64}$/.test(token) ? await permitted(env, token, true) : null;
-    if (!access?.session || !/^[a-f0-9]{64}\\.[a-f0-9]{64}$/.test(access.session)) return new Response("Sign in to Yoke to open this preview.", { status: 403, headers: { "cache-control": "no-store" } });
+    if (!access?.session || !/^[a-f0-9]{64}\\.[a-f0-9]{64}$/.test(access.session)) return new Response("Sign up or log in to Yoke to open this preview.", { status: 403, headers: { "cache-control": "no-store" } });
     return new Response(null, { status: 303, headers: { location: destination(url.searchParams.get("return")), "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": COOKIE + "=" + access.session + "; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${PREVIEW_SESSION_MS / 1000}" } });
   }
   const token = (request.headers.get("cookie") || "").split(";").map(s => s.trim()).find(s => s.startsWith(COOKIE + "="))?.slice(COOKIE.length + 1) || "";
-  if (!((await permitted(env, token))?.ok)) return new Response('<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="' + env.YOKE_LOGIN_ORIGIN + '/preview/' + env.YOKE_PREVIEW + '#return=' + encodeURIComponent(url.pathname + url.search) + '">Sign in to open</a>', { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", "referrer-policy": "no-referrer" } });
+  if (!((await permitted(env, token))?.ok)) return new Response('<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="' + env.YOKE_LOGIN_ORIGIN + '/preview/' + env.YOKE_PREVIEW + '#return=' + encodeURIComponent(url.pathname + url.search) + '">Sign up or log in to open</a>', { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", "referrer-policy": "no-referrer" } });
   return null;
 }
 `;

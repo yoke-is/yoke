@@ -1,29 +1,51 @@
 .settings { max-width: 940px; display: flex; flex-direction: column; gap: 8px; }
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 28px; align-items: start; }
-/* Every section stays listed down to the smallest window (520 px tall): the box starts 92 px below
-   the window's top and ends 12 px above its bottom. Rows are about 26 px in a window taller than
-   740 px (room for about one section more than there are), and about 17 px in one 740 px or shorter. */
-.settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 0; max-height: calc(100vh - 104px); overflow-y: auto; padding: 6px 0; }
-.settings .settings-nav button { border: 0; background: none; padding: 4px 10px; line-height: 1.3; text-align: left; color: var(--ink-2); }
-@media (max-height: 740px) {
+/* Keep search above the list while content scrolls. Every section fits from the default window size up; a shorter
+   window scrolls the list, with a scrollbar that stays drawn so the sections below the fold don't look missing. */
+.settings-sidebar { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 104px); }
+.settings-sidebar nav { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.settings-sidebar nav[hidden] { display: none; }
+.settings-sidebar nav.settings-nav::-webkit-scrollbar { width: 6px; }
+.settings-sidebar nav.settings-nav::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink-2) 45%, transparent); border-radius: 3px; }
+.settings-search { position: relative; }
+.settings-search > svg { position: absolute; top: 50%; left: 8px; transform: translateY(-50%); color: var(--ink-2); pointer-events: none; }
+.settings .settings-search input { width: 100%; box-sizing: border-box; padding: 5px 27px 5px 26px; font: inherit; font-size: 12px; }
+.settings-search input::-webkit-search-cancel-button { display: none; }
+.settings .settings-search-clear { position: absolute; inset: 1px 1px 1px auto; display: grid; place-items: center; width: 24px; border: 0; padding: 0; background: none; color: var(--ink-2); }
+.settings .settings-search-clear[hidden] { display: none; }
+.settings .settings-sidebar :where(nav) button { border: 0; background: none; padding: 4px 10px; line-height: 1.3; text-align: left; color: var(--ink-2); }
+.settings .settings-sidebar :where(nav) button:hover { background: var(--side); }
+.settings .settings-search-results button { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; overflow-wrap: anywhere; }
+.settings-search-results small { font-size: 11px; }
+.settings-search-results p { margin: 6px 10px; color: var(--ink-2); }
+@media (max-height: 900px) {
   .settings .settings-nav button { padding: 1px 10px; font-size: 12px; line-height: 1.25; }
 }
-.settings .settings-nav button:hover { background: var(--side); }
+@media (max-height: 585px) {
+  .settings .settings-nav button { padding-block: 0; line-height: 1.2; }
+}
 .settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); font-weight: 600; }
 .settings-content { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .settings-content > section { scroll-margin-top: 16px; }
+.settings-search-highlight { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 @media (max-width: 700px) {
   .settings-layout { grid-template-columns: 126px minmax(0, 1fr); gap: 14px; }
   .settings .settings-nav button { padding: 6px 8px; }
+  .settings .settings-search-results button { padding-inline: 8px; }
 }
 .settings h2 { font-size: 15px; margin: 18px 0 4px; }
 .settings .help { color: var(--ink-2); margin: 0 0 10px; }
+.settings .help.unsaved { color: var(--ink); }
 .settings .row { display: flex; gap: 8px; align-items: center; }
 .settings .row input { flex: 1; min-width: 0; }
 .settings textarea { box-sizing: border-box; width: 100%; margin: 0 0 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: inherit; resize: vertical; }
 .settings input, .settings select { padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
-.settings button { background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
-.settings button.primary { background: var(--amber); color: var(--ink); border-color: var(--amber); }
+.settings button { background: var(--ink); color: var(--white); border: 1px solid var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.settings button:disabled { opacity: 0.55; }
+.settings button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; }
+.settings .theme-choices button { background: none; color: var(--muted); border: 0; padding: 4px 14px; border-radius: var(--radius-chip); }
+.settings .theme-choices button[aria-checked="true"] { background: var(--white); color: var(--ink); }
+.settings button.primary { background: var(--amber); color: var(--on-light); border-color: var(--amber); }
 .settings .field { display: flex; flex-direction: column; gap: 4px; color: var(--ink-2); margin: 10px 0 0; }
 .settings .aliases { list-style: none; margin: 0 0 10px; padding: 0; }
 .settings .aliases li { display: flex; gap: 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -32,8 +54,9 @@
 .settings .try-log li { padding: 7px 10px; border-radius: 8px; background: var(--side); }
 .settings .try-log li.me { background: var(--ink); color: var(--paper); align-self: flex-end; }
 .settings .try-log li.note { background: none; color: var(--ink-2); padding: 0 2px; }
-.settings .try-log li.error { background: #fdecea; color: var(--danger); }
+.settings .try-log li.error { background: var(--bad-wash); color: var(--danger); }
 .settings label.check { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.settings .retire-in { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px 24px; }
 .settings .account-list { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .settings .account { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .settings .account-head { display: flex; gap: 10px; align-items: center; }
@@ -47,14 +70,26 @@
 .settings .meter .bar { height: 6px; border-radius: 3px; background: var(--side); overflow: hidden; margin-bottom: 2px; }
 .settings .meter .bar span { display: block; height: 100%; background: var(--ink); }
 .settings .meter .bar.empty span { width: 3px; background: var(--line); }
+.settings .meter.signed-out { color: var(--danger); font-weight: 600; }
+.settings .meters.stale .bar span { opacity: 0.4; }
 .settings .account .muted { color: var(--ink-2); }
+.settings .account .trust { display: grid; justify-items: start; gap: 4px; }
+.settings .agent-limits { margin-top: 16px; }
+.settings .agent-limits h3 { margin: 0 0 4px; font-size: 13px; }
+.settings .agent-limits .muted { color: var(--ink-2); }
+.settings .agent-limits-list { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.settings .agent-limits-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 2px 12px; padding: 7px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.settings .agent-limits-who { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; align-self: start; }
+.settings .agent-limits-who .kind { display: inline-flex; flex: none; }
+.settings .agent-limits-who .kind svg { width: 14px; height: 14px; }
+.settings .agent-limits-lines { display: flex; flex-direction: column; }
 .settings table.replacements { border-collapse: collapse; width: 100%; margin: 0 0 8px; }
 .settings table.replacements th { text-align: left; font-weight: 500; color: var(--ink-2); padding: 0 8px 4px 0; }
 .settings table.replacements td { padding: 0 8px 6px 0; }
 .settings table.replacements td:last-child { width: 1%; padding-right: 0; }
 .settings table.replacements input { box-sizing: border-box; width: 100%; }
 .settings .phone-pair { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.settings .phone-qr { width: 220px; height: 220px; background: #fff; border-radius: 4px; }
+.settings .phone-qr { width: 220px; height: 220px; background: var(--sheet); border-radius: 4px; }
 .settings .phone-paired { margin-top: 20px; }
 .settings .phone-paired .help { margin: 0 0 8px; }
 .settings .phone-list { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -62,7 +97,7 @@
 .settings .room-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .settings .room-rows li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; max-width: 640px; }
 .settings .room-rows .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.settings button.danger { color: var(--danger); }
+.settings button.danger { background: var(--danger); border-color: var(--danger); }
 .settings .voiceprint p { margin: 0 0 10px; }
 .settings .voiceprint .passage blockquote { margin: 0 0 12px; padding: 10px 14px; background: var(--side); font-size: 15px; line-height: 1.5; color: var(--ink); }
 .settings .instruction-updates h3 { font-size: 13.5px; margin: 14px 0 4px; }
@@ -71,7 +106,8 @@
 .settings .instruction-updates li p { margin: 0 0 6px; }
 .settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings .instruction-updates .muted { color: var(--ink-2); }
-.settings .instruction-updates button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+.settings .instruction-updates button.link { text-align: left; overflow-wrap: anywhere; }
+.settings .autonomy p.help button.link { font: inherit; }
 .settings .moment-noise { overflow-x: auto; }
 .settings .moment-noise h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings .moment-noise table { border-collapse: collapse; width: 100%; min-width: 500px; font-size: 12.5px; }
@@ -81,20 +117,28 @@
 .settings .autonomy-title { font-size: 18px; color: var(--ink); }
 .settings .autonomy-track { width: 100%; padding: 5px 0; border-bottom: 2px solid transparent; }
 .settings .autonomy-track.custom { border-bottom: 2px dotted var(--muted); }
-.settings .autonomy input[type=range] { width: 100%; accent-color: var(--ink); padding: 0; }
-.settings .autonomy-levels { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
+.settings .autonomy .autonomy-slider { width: 100%; padding: 0; border: 0; }
 .settings .autonomy details { margin: 12px 0; }
 .settings .autonomy summary { cursor: pointer; font-weight: 500; }
 .settings .autonomy details label { margin-top: 8px; }
 .settings .autonomy dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 12px; }
 .settings .autonomy dt { font-weight: 600; }
 .settings .autonomy dd { margin: 0; }
+.settings .request-cap { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.settings .request-cap .field[hidden] { display: none; }
+.settings .request-cap h3 { font-size: 13.5px; margin: 0; }
+.settings .request-cap-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0 12px; }
 .settings .autonomy-overrides { margin: 8px 0; padding-left: 18px; font-size: 12px; }
 .settings .credit-balance { margin: 4px 0; font: 600 20px/1.3 var(--display); color: var(--ink); }
 
 .settings-more { margin: 6px 0 10px; }
 .settings-more > summary { cursor: pointer; color: var(--ink-2); }
 .settings-more[open] > summary { margin-bottom: 8px; }
-.settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); font-weight: 600; }
+.settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); color: var(--on-light); font-weight: 600; }
 .settings .knightwatch .warn { color: var(--danger); }
 .settings .knightwatch-mode { flex-direction: row; align-items: center; justify-content: space-between; max-width: 28em; }
+.fleet-macs { list-style: none; margin: 8px 0 0; padding: 0; }
+.fleet-mac { margin: 0 0 12px; }
+.fleet-mac h3 { margin: 0 0 2px; font-size: 13px; }
+.settings .fleet-mac p { margin: 0; }
+.fleet-claims { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; }

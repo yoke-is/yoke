@@ -5,16 +5,17 @@
 // Modified for Yoke: a plain function over an EventTarget instead of a React hook, no
 // terminal/inert handling and no hold-origin timing; comments shortened.
 
-// Push to talk: hold ⌘ anywhere in the window to talk, release to send.
+// Push to talk: hold the talk key (Fn unless Settings names another, see ./talkKey) anywhere in
+// the window to talk, release to send.
 //
-// ⌘ is also the OS's chord modifier, so a hold is ABANDONED (stops, sends nothing) when:
-// - another key goes down while ⌘ is held (⌘V, ⌘A, ⌘↩ ...);
-// - the pointer is pressed while ⌘ is held (⌘-click, context menu);
+// Each talk key is also a chord modifier, so a hold is ABANDONED (stops, sends nothing) when:
+// - another key goes down while it is held (⌘V, Fn←, ⌥E ...);
+// - the pointer is pressed while it is held (⌘-click, context menu);
 // - the window loses focus (⌘Tab never delivers the ⌘ keyup, so the mic would stay hot).
 // A scroll is not an abandon: trackpad momentum would cancel holds the user never touched.
 // A short or silent hold still ends cleanly: releasing is how a typed draft is sent in this mode.
 
-export const TALK_KEY = "Meta";
+import { isTalkKey } from "./talkKey";
 
 export interface PushToTalkHandlers {
   /** The hold began: open the mic. */
@@ -37,17 +38,18 @@ export function bindPushToTalk(target: EventTarget, h: PushToTalkHandlers): () =
   };
   const down = (ev: Event) => {
     const e = ev as KeyboardEvent;
-    if (held && e.key !== TALK_KEY) {
+    const talk = isTalkKey(e);
+    if (held && !talk) {
       abandon();
       return;
     }
-    if (e.key !== TALK_KEY || e.repeat || held) return;
+    if (!talk || e.repeat || held) return;
     held = true;
     h.onHoldStart();
   };
   const up = (ev: Event) => {
     const e = ev as KeyboardEvent;
-    if (e.key !== TALK_KEY || !held) return;
+    if (!isTalkKey(e) || !held) return;
     held = false;
     h.onHoldEnd();
   };

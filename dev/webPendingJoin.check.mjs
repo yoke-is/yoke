@@ -19,8 +19,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const config = { issuer: 'https://clerk.test', clientId: 'test', relay: 'https://yoke.is', redirect: 'https://app.test/oauth/callback' };
       const session = new Map([['yoke.sub', 'test-A'], ['yoke.refresh', 'test-refresh']]);
       const auth = { session: { getItem: k => session.get(k) ?? null, setItem: (k, v) => session.set(k, v), removeItem: k => session.delete(k) }, channel: null, navigate: () => {}, now: () => Date.now(), fetch: async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'test-A' }))}.s`, refresh_token: 'test-refresh', expires_in: 3600 })) };
+      // Only invite redeems count: list_projects also asks the server for this person's projects.
       let redeems = 0; const sockets = [];
-      const transport = { fetch: async () => { redeems++; throw Error('response lost'); }, socket: () => { const socket = { close: () => {}, send: () => {} }; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => Date.now() };
+      const transport = { fetch: async (url) => { if (String(url).endsWith('/redeem')) redeems++; throw Error('response lost'); }, socket: () => { const socket = { close: () => {}, send: () => {} }; sockets.push(socket); return socket; }, persist: async () => {}, changed: () => {}, now: () => Date.now() };
       let store = await BrowserStore.open(indexedDB, 'pending-reload-evidence');
       await store.signIn({ sub: 'test-A', name: 'Sam', signedIn: true });
       const room = 'e'.repeat(32), bytes = new Uint8Array(32), key = encode(bytes);
@@ -28,7 +29,9 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       try { await first.invoke('guest_join', { link: `${config.relay}/join/${room}#k=${key}&i=spent`, name: 'Sam' }); } catch { /* The relay joined the member; its answer was lost. */ }
       first.dispose(); store.db.close(); store = await BrowserStore.open(indexedDB, 'pending-reload-evidence');
       const reloaded = await createWebClient(config, auth, transport, [config.relay], async () => true, store);
-      if (sockets.length !== 1) throw Error('Reload did not start pending recovery');
+      // Startup doesn't wait on a pending join's recovery, so its socket opens just after.
+      for (let n = 0; n < 200 && sockets.length === 0; n++) await new Promise(resolve => setTimeout(resolve, 10));
+      if (sockets.length !== 1) throw Error(`Reload started ${sockets.length} recovery sockets, not 1`);
       sockets[0].onmessage({ data: JSON.stringify({ type: 'hello', member: 'member-A', host: 'host', admitted: true, access: 'viewer' }) });
       const event = { type: 'sent', id: 'recovered', at: Date.now(), text: 'Recovered after reloading the browser client', to: 'host-project', label: 'Concierge' };
       sockets[0].onmessage({ data: JSON.stringify({ type: 'event', from: 'host', seq: 1, body: seal(bytes, 'host', 'event', room, 'e1', new TextEncoder().encode(JSON.stringify(event))) }) });

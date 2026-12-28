@@ -7,11 +7,13 @@
 *.swp
 
 # Dependencies and builds
-node_modules/
+node_modules
+.vite/
 dist/
 dist-web/
 build/
 target/
+__pycache__/
 *.log
 
 # Secrets and local config
@@ -37,6 +39,7 @@ src-tauri/binaries/
 # Yoke for iPhone: the built page, and the Xcode project `tauri ios init` generates (CI makes it fresh)
 dist-mobile/
 src-tauri-ios/gen/
+src-tauri-ios/ui-tests/*.xcodeproj/
 
 # Beads: the task tracker is private and lives outside this repo
 .beads/
@@ -45,3 +48,9 @@ src-tauri-ios/gen/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# The relay's redactor, built from src-tauri/src/redact.rs (relay/redact-wasm)
+relay/src/redact.wasm
+
+# Screenshots a dev/*.check.mjs writes when run without an output folder (they default to '.')
+/*.png

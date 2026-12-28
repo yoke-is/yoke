@@ -6,7 +6,7 @@ const reload = vi.fn();
 vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn(), loadProjects: (...a: unknown[]) => reload(...a) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
-const { loadStop, stop, stopAll, stopBar } = await import("./stop");
+const { loadStop, stop, stopAll, stopBar, watchStop } = await import("./stop");
 const { onStop } = await import("./stopSignal");
 const running = { stopped: false, running: ["Terminals"], saved: true, global_key: true };
 
@@ -50,10 +50,26 @@ describe("the stop bar's errors", () => {
     expect(told).toHaveBeenCalledTimes(1);
   });
 
+  it("tells the window's pieces once when everything resumes, not on each refresh", async () => {
+    const { onResume } = await import("./stopSignal");
+    const told = vi.fn();
+    const off = onResume(told);
+    stop.state = { ...running, stopped: true, at: 1 };
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await loadStop();
+    expect(told).not.toHaveBeenCalled();
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    call.mockResolvedValueOnce(running);
+    await loadStop();
+    off();
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a failed read once a read works", async () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await loadStop();
-    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: no reply");
+    expect(stopBar()!.textContent).toContain("Couldn't read whether everything is stopped: something went wrong. Try again, and use Report a problem if it keeps happening.");
     call.mockResolvedValueOnce(running);
     await loadStop();
     expect(stopBar()).toBeNull();
@@ -63,7 +79,7 @@ describe("the stop bar's errors", () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await stopAll("button");
     const bar = stopBar()!;
-    expect(bar.textContent).toContain("Couldn't stop: no reply");
+    expect(bar.textContent).toContain("Couldn't stop: something went wrong. Try again, and use Report a problem if it keeps happening.");
     [...bar.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
     expect(stop.error).toBe("");
     expect(stopBar()).toBeNull();
@@ -95,6 +111,17 @@ describe("the stop bar's errors", () => {
     expect(stopBar()).toBeNull();
   });
 
+  it("names this Mac's node on the bar while it hasn't confirmed Stop, and not once it has", () => {
+    stop.state = { ...running, stopped: true, at: 1, node_unconfirmed: true };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Not everything stopped");
+    expect(bar.querySelector("li.stop-node")!.textContent).toBe("Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking.");
+    expect(bar.querySelector("li.stop-node button")).toBeNull();
+    stop.state = { ...running, stopped: true, at: 1 };
+    expect(stopBar()!.querySelector("li.stop-node")).toBeNull();
+    expect(stopBar()!.textContent).toContain("Everything is stopped");
+  });
+
   it("clears an old error when the next stop works", async () => {
     stop.error = "Couldn't stop: no reply";
     call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
@@ -108,4 +135,25 @@ it("retries deferred project swarm setup once after Resume", async () => {
   call.mockReset();reload.mockClear();stop.state={...running,stopped:true};call.mockResolvedValue(running);
   await loadStop();expect(reload).toHaveBeenCalledTimes(1);
   await loadStop();expect(reload).toHaveBeenCalledTimes(1);
+});
+
+describe("⌘. in the window", () => {
+  it("stops everything at once, even from a focused field, with no confirmation", async () => {
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => (cmd === "stop_all" ? { ...running, stopped: true } : running));
+    stop.state = running;
+    watchStop();
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    const swallowed = vi.fn((e: Event) => e.stopPropagation());
+    field.addEventListener("keydown", swallowed);
+    const press = new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true, cancelable: true });
+    field.dispatchEvent(press);
+    expect(call).toHaveBeenCalledWith("stop_all", { by: "key" });
+    expect(press.defaultPrevented).toBe(true);
+    expect(swallowed).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(stop.state?.stopped).toBe(true));
+    field.remove();
+  });
 });

@@ -136,6 +136,14 @@ export function modelLabel(id: string): string {
   return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
 }
 
+/** A model as a runtime's session log names it, short: "claude-opus-5-5" → "Opus 5.5", any of
+ *  OpenAI's → "Codex"; one it doesn't know stays as it is. */
+export function writtenBy(id: string): string {
+  const claude = /^(?:.*[./])?claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?![\d])/.exec(id);
+  if (claude) return `${modelLabel(claude[1])} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
+  return /^(?:gpt|codex|o\d)\b/.test(id) ? "Codex" : id;
+}
+
 export function effortLabel(id: string): string {
   return EFFORT_WORDS[id] ?? id;
 }
@@ -150,6 +158,36 @@ export function modelText(model?: string | null, effort?: string | null): string
 /** What `agent_hire` came to: started, or something to fix first. The fix is a Host setup step Yoke
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
+
+/** What an Owner guest's `guest_hire` came to: started, or waiting for the host's Approve. */
+export type GuestHire = { state: "added" | "waiting"; name: string };
+
+/** An Owner guest's new agent the host kept for their Approve, and how it went. */
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+
+/** What Add agents says about one of those. */
+export function heldHireText(x: HeldHire): string {
+  if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
+  if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
+  return `${x.name} wasn't added: ${x.error}`;
+}
+
+/** What Add agents says once the host's Yoke has answered `guest_hire`. */
+export function guestHireText(r: GuestHire): string {
+  return r.state === "added"
+    ? `Added ${r.name} on the owner's Mac. It shows under Agents when it's ready.`
+    : `Asked the owner to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+}
+
+/** What Add agents says of the person's own agent, for the joined project `project`. */
+export function ownAgentHelp(project: string): string {
+  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
+}
+
+/** What Add agents says once `name` has started in the person's own project `at`. */
+export function ownAgentStarted(name: string, at: string, project: string): string {
+  return `Started ${name} on this Mac, in ${at}. It shows in ${project} under your name once the Yoke that runs ${project} takes it in. `;
+}
 
 /** The Host setup steps Add agent can run in place of a command. */
 export type SetupFix = "claude" | "sign_in";
@@ -167,7 +205,7 @@ export type Signin =
   | { state: "starting"; provider: HireBackend }
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
-  | { state: "saved"; account: { id: string; provider: HireBackend; label: string } }
+  | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */
@@ -178,7 +216,28 @@ export interface PickableAccount {
   dir: string;
   email: string | null;
   logged_in: boolean;
+  sign_in?: "in" | "out" | "unchecked" | null;
   meter: { windows: { used_percent: number; resets_at: number }[] } | null;
+  /** This Mac's own Claude login only: the saved account it is signed in to. */
+  same_login_as?: string | null;
+  /** A saved Claude account that this Mac's own Claude login is signed in to too. */
+  mac_login?: boolean;
+}
+
+type Linkable = Pick<PickableAccount, "logged_in" | "sign_in" | "same_login_as" | "mac_login">;
+
+/** The saved account whose card stands for `a`, this Mac's own Claude login signed in to it.
+ * Only while both read signed in, so a card that must say signed out, and a login that still
+ * works beside one that doesn't, stay on screen. The limit mover's log names it by the same
+ * rule (`shown_label` in `src-tauri/src/limit_move.rs`). */
+export function savedTwin<T extends Linkable>(a: Linkable, list: T[]): T | undefined {
+  const signedIn = (x: Linkable) => x.logged_in && x.sign_in !== "out";
+  return a.same_login_as && signedIn(a) ? list.find((x) => x.mac_login && signedIn(x)) : undefined;
+}
+
+/** This Mac's own Claude login, shown as the saved account it is signed in to ([`savedTwin`]). */
+export function shownAsSaved(a: Linkable, list: Linkable[]): boolean {
+  return savedTwin(a, list) !== undefined;
 }
 
 /** One choice in Add agent's account picker. */
@@ -195,24 +254,41 @@ export function usedPercent(a: PickableAccount, nowSec: number): number | null {
   return live.length ? Math.max(...live.map((w) => w.used_percent)) : null;
 }
 
-/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones. */
-export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number): AccountChoice[] {
+/** Which saved Codex accounts a project's swarm can run agents on (agents.rs). */
+export interface CodexAccounts {
+  supported: boolean;
+  /** Accounts saved where Codex's daemon can't run: they need a fresh sign-in. */
+  sign_in_again: string[];
+}
+
+/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones.
+ * `codex` is unknown until the project's swarm has been asked, and offers no saved Codex account. */
+export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number, codex?: CodexAccounts): AccountChoice[] {
   const mine = accounts.filter((a) => a.provider === backend);
   const own = mine.find((a) => !a.dir);
   const usage = (a: PickableAccount) => {
     const used = usedPercent(a, nowSec);
     return used === null ? "" : ` · ${Math.round(used)}% used`;
   };
-  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`}${own ? usage(own) : ""}`, disabled: null }];
+  const who = (a: PickableAccount) => (a.email && a.email !== a.label ? ` (${a.email})` : "");
+  // This Mac's own login on a saved account is one choice under that account's name, as
+  // Settings shows one card. It keeps this Mac's login, the folder its agents already run in,
+  // and its usage, which Accounts gives both names alike.
+  const twin = own ? savedTwin(own, mine) : undefined;
+  const ownText = twin ? `${twin.label}${who(twin)}` : (own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`);
+  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: null }];
   for (const a of mine) {
-    if (!a.dir) continue;
-    const who = a.email && a.email !== a.label ? ` (${a.email})` : "";
-    const disabled = !a.logged_in
+    if (!a.dir || a === twin) continue;
+    // A check that couldn't run says nothing about the account, so it stays the person's to pick.
+    const unchecked = a.sign_in === "unchecked";
+    const disabled = !a.logged_in && !unchecked
       ? "signed out"
-      : backend === "codex"
+      : backend === "codex" && !codex?.supported
         ? "not yet usable by agents"
-        : null;
-    choices.push({ id: a.id, text: `${a.label}${who}${usage(a)}`, disabled });
+        : backend === "codex" && codex?.sign_in_again.includes(a.id)
+          ? "sign in to it again to use it"
+          : null;
+    choices.push({ id: a.id, text: `${a.label}${who(a)}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
   }
   return choices;
 }
@@ -253,8 +329,12 @@ export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<Agent
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    const u = a ? usedPercent(a, nowSec) : null;
-    return u === null ? null : u + (busy[id] ?? 0) * BUSY_AGENT_POINTS;
+    // An account whose sign-in couldn't be checked is the person's to pick.
+    const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
+    // This Mac's login offered as its saved account carries that account's agents too.
+    const twin = a ? savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider)) : undefined;
+    const agents = (busy[id] ?? 0) + (twin ? (busy[twin.id] ?? 0) : 0);
+    return u === null ? null : u + agents * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;
   let least = used(best);
@@ -266,8 +346,8 @@ export function preselect(choices: AccountChoice[], accounts: PickableAccount[],
   return best;
 }
 
-/** The words for a sign-in in progress. */
-export function signinText(s: Signin): string {
+/** The words for a sign-in in progress. `codexUsable`: agents can run on a saved Codex account. */
+export function signinText(s: Signin, codexUsable = false): string {
   const name = (p: HireBackend) => (p === "claude" ? "Claude" : "ChatGPT");
   switch (s.state) {
     case "idle":
@@ -281,7 +361,7 @@ export function signinText(s: Signin): string {
     case "needs_name":
       return "Signed in. Name this account, for example its email, so you can tell it apart later.";
     case "saved":
-      return s.account.provider === "codex"
+      return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
     case "failed":

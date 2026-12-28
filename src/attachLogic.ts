@@ -1,4 +1,5 @@
 // What attachments add to a message, apart from the DOM.
+import { trimSpace } from "./whiteSpace";
 
 export interface Attachment {
   /** Where the project's agents can read it. */
@@ -8,22 +9,28 @@ export interface Attachment {
   thumb?: string;
   /** A readable image persisted with the message, independent of the source file. */
   image?: string;
-  /** The id of the sketch this is the picture of, which the Library keeps once it is sent. */
+  /** The id of the sketch this is the picture of, which the Library keeps once. */
   sketch?: string;
 }
 
-/** The message as sent: the person's words (if any), then each attachment's path on a line of its own. */
-export function withAttachments(text: string, files: Attachment[]): string {
+/** Inline images from an invited member have no file path on the host's Mac. */
+export type DraftAttachment = Attachment | RoomPicture;
+/** An invited member's picture: `image` is what the message carries, fitted from `source`, the
+ *  picture as pasted, which is kept so it can be fitted again when another one is added. */
+export interface RoomPicture { path?: undefined; name: string; thumb: string; image: string; source?: string }
+
+/** The person's words, paths the agents can read, and images the conversation keeps. */
+export function withAttachments(text: string, files: DraftAttachment[]): string {
   if (!files.length) return text;
-  const list = `Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`;
+  const paths = files.flatMap((f) => f.path ? [`- ${f.path}`] : []);
+  const list = paths.length ? `Attached:\n${paths.join("\n")}` : "";
   const images = files.filter((f) => f.image).map((f) => `![${f.name.replace(/[\[\]\r\n]/g, " ")}](${f.image})`).join("\n\n");
-  const body = text.trim() ? `${text.trimEnd()}\n\n${list}` : list;
-  return images ? `${body}\n\n${images}` : body;
+  return [text.trimEnd(), list, images].filter(Boolean).join("\n\n");
 }
 
 /** Add `f` unless the same path is already attached. */
-export function adding(files: Attachment[], f: Attachment): Attachment[] {
-  return files.some((x) => x.path === f.path) ? files : [...files, f];
+export function adding(files: DraftAttachment[], f: DraftAttachment): DraftAttachment[] {
+  return f.path && files.some((x) => x.path === f.path) ? files : [...files, f];
 }
 
 /** A file a sent message carries, as the message's own text records it. */
@@ -37,6 +44,11 @@ export interface SentFile {
 }
 
 const PICTURE = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.\d+(?:\.\d+\.\d+)?)\)$/;
+/** The picture a line of a message holds in full, as a data URL; null for any other line. */
+export function embeddedPicture(line: string): { alt: string; src: string } | null {
+  const m = PICTURE.exec(trimSpace(line));
+  return m?.[2].startsWith("data:") ? { alt: m[1], src: m[2] } : null;
+}
 const PICTURED = /\.(png|jpe?g|gif|heic|webp|tiff?|bmp|pdf)$/i;
 /** The name another Mac's copy of an attachment is saved under (capture.rs `attach`). */
 const REMOTE_COPY = /^yoke-attach-[0-9A-HJKMNP-TV-Z]{26}-/;
@@ -56,6 +68,11 @@ export function isCapturedScreenshot(file: SentFile): boolean {
   return REMOTE_COPY.test(name) && /^Screenshot-[0-9A-HJKMNP-TV-Z]{26}\.png$/.test(fileName(path));
 }
 
+/** The id of the sketch whose picture is at `path`, also when copied to another Mac. */
+export function sketchId(path = ""): string | undefined {
+  return /(?:\/|-)Sketch-([0-9A-HJKMNP-TV-Z]{26})\.png$/.exec(path)?.[1];
+}
+
 /** Whether `alt`, a picture's caption, names the file at `path` (whose copy on another Mac
  *  has a name with only letters, digits, `.`, `-` and `_`). */
 function names(alt: string, path: string): boolean {
@@ -71,7 +88,7 @@ export function sentAttachments(text: string): { body: string; files: SentFile[]
   let end = lines.length;
   const pictures: { alt: string; src: string }[] = [];
   while (end > 0) {
-    const line = lines[end - 1].trim();
+    const line = trimSpace(lines[end - 1]);
     const m = PICTURE.exec(line);
     if (!line) end--;
     else if (m) {

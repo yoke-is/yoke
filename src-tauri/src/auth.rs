@@ -6,7 +6,6 @@
 use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read as _, Write};
@@ -17,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 const SCOPES: &str = "openid profile email offline_access user:org:read";
+pub(crate) const OPEN_YOKE_URL: &str = "yoke://open";
 /// How long a browser tab can sit before sign-in gives up on it.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
@@ -24,6 +24,9 @@ const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 /// that token now, and the next use of it forgets it here.
 const FORGET_FAILED: &str =
     "Yoke couldn't remove its saved sign-in from this Mac; it is dropped the next time Yoke uses it.";
+
+/// How a refusal to send the sign-in to a server it isn't for begins; the server's address follows.
+pub const NOT_COVERED: &str = "This Mac's sign-in isn't for ";
 
 /// What a confirmation says when someone else signed in after it opened.
 const ACCOUNT_CHANGED: &str = "A different account is signed in now. Close this and try again.";
@@ -37,11 +40,34 @@ pub enum LocalUser {
     Unresolved,
 }
 
+impl LocalUser {
+    /// Refused unless this is known to be `expected`.
+    fn is(&self, expected: &str) -> Result<(), AuthError> {
+        match self {
+            LocalUser::Known(id) if id == expected => Ok(()),
+            LocalUser::SignedOut => Err(AuthError::SignedOut),
+            _ => Err(AuthError::Account(ACCOUNT_CHANGED.into())),
+        }
+    }
+}
+
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
+/// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
+const CLERK_UNREACHABLE: &str = "couldn't reach Clerk";
+const CLERK_ANSWERED: &str = "Clerk answered";
+
+/// Whether `error`, an `AuthError` in words, says Clerk was down: the saved sign-in may be fine.
+pub fn clerk_down(error: &str) -> bool {
+    [CLERK_UNREACHABLE, CLERK_ANSWERED]
+        .iter()
+        .any(|why| error.starts_with(&AuthError::Failed(why.to_string()).to_string()))
+}
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
+pub const REMOVE_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Remove this Mac again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -52,18 +78,64 @@ pub enum AuthError {
     Failed(String),
     /// An account action that failed, in words already fit to show the person.
     Account(String),
+    /// A server this sign-in doesn't belong to: its token isn't sent there.
+    NotCovered(String),
 }
 
 impl std::fmt::Display for AuthError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AuthError::NotConfigured(why) => write!(f, "Yoke sign-in isn't set up: {why}"),
+            AuthError::NotConfigured(why) => write!(f, "{NOT_SET_UP}: {why}"),
             AuthError::SignedOut => f.write_str(SIGNED_OUT),
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
             AuthError::Account(why) => f.write_str(why),
+            AuthError::NotCovered(server) => {
+                let server = origin(server);
+                let server = server.as_deref().unwrap_or("that address");
+                let instead = if crate::relay::KNOWN_RELAYS.contains(&server) {
+                    "This needs Yoke's own sign-in."
+                } else {
+                    "Give Yoke that server's own sign-in settings, or use yoke.is."
+                };
+                write!(
+                    f,
+                    "{NOT_COVERED}{server}, so Yoke doesn't send it there. {instead}"
+                )
+            }
         }
+    }
+}
+
+const NOT_SET_UP: &str = "Yoke sign-in isn't set up";
+
+/// Why there is no access token, as far as what the person can do about it differs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoToken {
+    SignedOut,
+    /// The sign-in isn't for the server asked; the error's own words name it.
+    NotCovered,
+    /// This build has no sign-in settings.
+    NotSetUp,
+    /// The sign-in couldn't be read from the Keychain or saved there.
+    Keychain,
+    /// Clerk couldn't be reached, or gave no usable answer.
+    Unchecked,
+}
+
+/// Which `NoToken` an `access_token` error's words say.
+pub fn no_token(error: &str) -> NoToken {
+    if error == SIGNED_OUT {
+        NoToken::SignedOut
+    } else if error.starts_with(NOT_COVERED) {
+        NoToken::NotCovered
+    } else if error.starts_with(NOT_SET_UP) {
+        NoToken::NotSetUp
+    } else if error.contains("Keychain") {
+        NoToken::Keychain
+    } else {
+        NoToken::Unchecked
     }
 }
 
@@ -75,9 +147,10 @@ pub struct Config {
 }
 
 impl Config {
-    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else `clerk.json` in the
-    /// installed app's data folder (a dev build shares this public config), else
-    /// the values this build was compiled with (release builds get them from CI).
+    /// `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`, else the values this build was
+    /// compiled with (release builds get them from CI), else `clerk.json` in the
+    /// installed app's data folder, which only a dev build reads: a file left from
+    /// testing would otherwise keep a release on another Clerk instance.
     pub fn load() -> Result<Config, AuthError> {
         let file = crate::store::Store::app_dir().join("clerk.json");
         Config::from_sources(|k| std::env::var(k).ok(), &file, built_in())
@@ -95,8 +168,8 @@ impl Config {
                     "set both YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or neither".into(),
                 ))
             }
-            (_, _, Some(built)) if !file.exists() => built,
-            _ => {
+            (_, _, Some(built)) => built,
+            (None, None, None) => {
                 let text = std::fs::read_to_string(file).map_err(|_| {
                     AuthError::NotConfigured(format!(
                         "set YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or write {}",
@@ -120,6 +193,90 @@ impl Config {
     }
 }
 
+/// Whether `cfg` is the sign-in this build was compiled with (`built`): Yoke's own.
+fn yokes_own(cfg: &Config, built: Option<Config>) -> bool {
+    built.is_some_and(|b| same_issuer(&b.issuer, &cfg.issuer) && b.client_id == cfg.client_id)
+}
+
+/// An address as its scheme, host and port only, the port only when it isn't the scheme's
+/// default; `None` when it isn't such an address.
+fn origin(s: &str) -> Option<String> {
+    let u = tauri::Url::parse(s.trim()).ok()?;
+    let host = u.host_str()?;
+    Some(match u.port() {
+        Some(port) => format!("{}://{host}:{port}", u.scheme()),
+        None => format!("{}://{host}", u.scheme()),
+    })
+}
+
+/// Whether two issuer addresses name one issuer: the same origin and path, whatever the case
+/// of the host, a default port or a trailing slash. One with user info, a query or a fragment
+/// matches nothing.
+fn same_issuer(a: &str, b: &str) -> bool {
+    let key = |s: &str| -> Option<String> {
+        let u = tauri::Url::parse(s.trim()).ok()?;
+        let plain = u.username().is_empty() && u.password().is_none();
+        if !plain || u.query().is_some() || u.fragment().is_some() {
+            return None;
+        }
+        Some(format!("{}{}", origin(s)?, u.path().trim_end_matches('/')))
+    };
+    matches!((key(a), key(b)), (Some(a), Some(b)) if a == b)
+}
+
+/// Which sign-in a saved refresh token came from, kept beside it. `token` is the start of
+/// the token's SHA-256, so a token another version saved later isn't taken for this one.
+#[derive(Serialize, Deserialize)]
+struct Bound {
+    issuer: String,
+    client_id: String,
+    token: String,
+}
+
+fn fingerprint(token: &str) -> String {
+    Sha256::digest(token.as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The servers a sign-in's tokens may go to. Yoke's own sign-in goes only to Yoke's servers. Another
+/// sign-in (from `YOKE_CLERK_*` or `clerk.json`) goes to the server `YOKE_RELAY` names, which is the
+/// one it was set up for, or, with no other server named, to Yoke's (a development sign-in).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Servers {
+    Yokes,
+    Only(String),
+}
+
+fn server_name(s: &str) -> String {
+    s.trim_end_matches('/').to_ascii_lowercase()
+}
+
+impl Servers {
+    /// What `cfg`'s sign-in covers when this app is pointed at `relay` (`relay::base`).
+    pub(crate) fn for_config(cfg: &Config, relay: &str) -> Servers {
+        Servers::of(yokes_own(cfg, built_in()), Some(relay))
+    }
+
+    pub(crate) fn of(own: bool, relay: Option<&str>) -> Servers {
+        match relay.map(server_name) {
+            Some(r) if !own && !crate::relay::KNOWN_RELAYS.contains(&r.as_str()) => {
+                Servers::Only(r)
+            }
+            _ => Servers::Yokes,
+        }
+    }
+
+    pub(crate) fn covers(&self, server: &str) -> bool {
+        let server = server_name(server);
+        match self {
+            Servers::Yokes => crate::relay::KNOWN_RELAYS.contains(&server.as_str()),
+            Servers::Only(only) => server == *only,
+        }
+    }
+}
+
 /// The issuer and client id this build was compiled with, if any: both public.
 fn built_in() -> Option<Config> {
     match (
@@ -140,7 +297,16 @@ fn built_in() -> Option<Config> {
 pub trait Vault: Send {
     fn get(&self) -> Result<Option<String>, String>;
     fn set(&self, token: &str) -> Result<(), String>;
+    /// Clears the token and its label.
     fn clear(&self) -> Result<(), String>;
+    /// Which sign-in the token is for (`Bound`, as JSON), kept apart from the token so a
+    /// version that reads only the token still reads it. A vault without one has none.
+    fn label(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set_label(&self, _label: &str) -> Result<(), String> {
+        Err("this vault keeps no label".into())
+    }
 }
 
 /// A generic password in the login Keychain, written from Yoke's own process, so the
@@ -149,33 +315,45 @@ pub struct Keychain {
     pub service: String,
 }
 
-/// `errSecItemNotFound`.
-const NOT_FOUND: i32 = -25300;
+const NOT_TEXT: &str = "the Keychain item isn't text";
+
+fn keychain_failed(what: &str, code: impl std::fmt::Display) -> String {
+    format!("Keychain {what} failed ({code})")
+}
 
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match passwords::get_generic_password(&self.service, "refresh") {
-            Ok(bytes) => String::from_utf8(bytes)
+        match crate::keychain::get(&self.service, "refresh") {
+            Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
-                .map_err(|_| "the Keychain item isn't text".into()),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+                .map_err(|_| NOT_TEXT.into()),
+            Ok(None) => Ok(None),
+            Err(code) => Err(keychain_failed("read", code)),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
         if token.is_empty() {
             return self.clear();
         }
-        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
-            .map_err(|e| format!("Keychain write failed ({})", e.code()))
+        crate::keychain::set(&self.service, "refresh", token.as_bytes())
+            .map_err(|code| keychain_failed("write", code))
     }
     fn clear(&self) -> Result<(), String> {
-        match passwords::delete_generic_password(&self.service, "refresh") {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
+        crate::keychain::delete(&self.service, "refresh")
+            .map_err(|code| keychain_failed("delete", code))?;
+        // A label left behind names no token: its fingerprint matches none saved after.
+        let _ = crate::keychain::delete(&self.service, "refresh-for");
+        Ok(())
+    }
+    fn label(&self) -> Result<Option<String>, String> {
+        match crate::keychain::get(&self.service, "refresh-for") {
+            Ok(bytes) => Ok(bytes.and_then(|b| String::from_utf8(b).ok())),
+            Err(code) => Err(keychain_failed("read", code)),
         }
+    }
+    fn set_label(&self, label: &str) -> Result<(), String> {
+        crate::keychain::set(&self.service, "refresh-for", label.as_bytes())
+            .map_err(|code| keychain_failed("write", code))
     }
 }
 
@@ -185,6 +363,9 @@ pub struct Person {
     pub user_id: String,
     pub name: String,
     pub email: String,
+    /// Clerk says this account proved it holds `email`.
+    #[serde(skip)]
+    pub email_verified: bool,
     /// Where their photo is: `None` without one, or until `read_profile` has asked.
     pub photo: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
@@ -215,25 +396,81 @@ pub struct Auth {
     person: Option<Person>,
     /// The room relay, asked for an org's name the token leaves out; `None` asks no one.
     relay: Option<String>,
+    /// Whether this is the sign-in the build was made with (`yokes_own`).
+    own: bool,
+    /// The fingerprint of a saved token taken on `own` alone that Clerk refused: left saved, as it
+    /// may be another sign-in's, and not sent again until the next launch.
+    refused: Option<String>,
+    /// The servers this sign-in's tokens may go to.
+    servers: Servers,
     /// The time now; a test moves it.
     clock: fn() -> SystemTime,
+    /// Waits between tries of a Clerk call; a test watches it instead of sleeping.
+    pause: Box<dyn Fn(Duration) + Send>,
 }
 
 impl Auth {
     pub fn new(cfg: Config, vault: Box<dyn Vault>) -> Auth {
+        Auth::built_with(cfg, vault, built_in())
+    }
+
+    /// `new`, in a build compiled with the sign-in `built`.
+    fn built_with(cfg: Config, vault: Box<dyn Vault>, built: Option<Config>) -> Auth {
         let http = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(15))
             .redirects(0)
             .build();
         Auth {
-            cfg,
             vault,
             http,
             access: None,
             person: None,
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
+            own: yokes_own(&cfg, built),
+            refused: None,
+            // Tests decide servers from Yoke's own relay, whatever YOKE_RELAY the shell sets.
+            servers: Servers::for_config(
+                &cfg,
+                &if cfg!(test) {
+                    crate::relay::DEFAULT_RELAY.to_string()
+                } else {
+                    crate::relay::base()
+                },
+            ),
+            cfg,
             clock: SystemTime::now,
+            pause: Box::new(std::thread::sleep),
+        }
+    }
+
+    /// Sends one Clerk call, again after each of `waits` when the connection failed before the
+    /// request went out (connect, DNS or the TLS handshake), so Clerk never saw it and a
+    /// one-time code is still unspent. On a busy Mac or a slow network a handshake can run
+    /// out of time: macOS reports that as `Resource temporarily unavailable (os error 35)`.
+    /// Only a sign-in passes waits: other calls run again at the next ask, and what needs a
+    /// token waits behind the one in progress.
+    fn send(
+        &self,
+        waits: &[Duration],
+        call: impl Fn() -> Result<ureq::Response, Box<ureq::Error>>,
+    ) -> Result<ureq::Response, AuthError> {
+        let mut waits = waits.iter();
+        loop {
+            match call() {
+                Err(e)
+                    if matches!(&*e, ureq::Error::Transport(t) if matches!(
+                        t.kind(),
+                        ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns
+                    )) =>
+                {
+                    match waits.next() {
+                        Some(&wait) => (self.pause)(wait),
+                        None => return Err(why(*e)),
+                    }
+                }
+                r => return r.map_err(|e| why(*e)),
+            }
         }
     }
 
@@ -244,7 +481,9 @@ impl Auth {
         wait: Duration,
         cancel: &AtomicBool,
     ) -> Result<Person, AuthError> {
-        let done = self.relay.as_deref().map(signed_in_page);
+        let done = (self.relay.as_deref())
+            .filter(|r| self.servers.covers(r))
+            .map(signed_in_page);
         let grant = authorize(&self.cfg, open, wait, cancel, done.as_deref())?;
         self.exchange(grant)
     }
@@ -260,33 +499,100 @@ impl Auth {
             ("client_id", self.cfg.client_id.as_str()),
             ("code_verifier", verifier.as_str()),
         ];
-        let tokens = self.token_call(&form)?;
+        let tokens = self.token_call(&CLERK_RETRY_WAITS, &form)?;
         self.person = None;
         self.adopt(tokens)?;
-        self.person()?.ok_or(AuthError::SignedOut)
+        self.read_person(&CLERK_RETRY_WAITS)?
+            .ok_or(AuthError::SignedOut)
     }
 
-    /// A current access token, refreshed when it is within five minutes of expiring.
-    pub fn access_token(&mut self) -> Result<String, AuthError> {
+    /// A current access token for `server`, refused unless this sign-in is that server's.
+    pub fn token_for(&mut self, server: &str) -> Result<String, AuthError> {
+        self.check(server)?;
+        self.access_token()
+    }
+
+    /// Refuses `server` when this sign-in isn't for it. Account actions call it first, on
+    /// purpose: a server the sign-in isn't for is refused before any sign-in or Clerk work.
+    fn check(&self, server: &str) -> Result<(), AuthError> {
+        if self.servers.covers(server) {
+            Ok(())
+        } else {
+            Err(AuthError::NotCovered(
+                server.trim_end_matches('/').to_string(),
+            ))
+        }
+    }
+
+    /// The saved refresh token, only when it is this sign-in's: its label, or for one saved
+    /// before labels the token itself, names both this issuer and this client. Clerk's refresh
+    /// tokens name neither, so Yoke's own sign-in also takes one that nothing says is another's:
+    /// what every version before labels saved, which would otherwise sign the person out on an
+    /// update. Any other is left saved and unused, so nothing of it goes to a sign-in it isn't for.
+    fn saved(&self) -> Result<Option<String>, AuthError> {
+        Ok(self.saved_and_named()?.map(|(rt, _)| rt))
+    }
+
+    /// `saved`, and whether its label or the token itself names this sign-in.
+    fn saved_and_named(&self) -> Result<Option<(String, bool)>, AuthError> {
+        let Some(rt) = self.vault.get().map_err(AuthError::Failed)? else {
+            return Ok(None);
+        };
+        let issued_here = |issuer: &str| same_issuer(issuer, &self.cfg.issuer);
+        let this_client = |client: &str| client == self.cfg.client_id;
+        let label = (self.vault.label().map_err(AuthError::Failed)?)
+            .and_then(|l| serde_json::from_str::<Bound>(&l).ok());
+        let labelled = |b: &Bound| issued_here(&b.issuer) && this_client(&b.client_id);
+        let print = fingerprint(&rt);
+        let (mine, named) = match &label {
+            Some(b) if b.token == print => (labelled(b), true),
+            // No label, or one for a token an older version has replaced since.
+            _ => {
+                let c = claims(&rt).unwrap_or_default();
+                let issuer = c.get("iss").and_then(|v| v.as_str()).map(issued_here);
+                let client = (c.get("client_id").or_else(|| c.get("azp")))
+                    .and_then(|v| v.as_str())
+                    .map(this_client);
+                match (issuer, client) {
+                    (Some(false), _) | (_, Some(false)) => (false, true),
+                    (Some(true), Some(true)) => (true, true),
+                    _ => {
+                        let free = label.as_ref().is_none_or(labelled);
+                        let tried = self.refused.as_ref() == Some(&print);
+                        (self.own && free && !tried, false)
+                    }
+                }
+            }
+        };
+        Ok(mine.then_some((rt, named)))
+    }
+
+    /// A current access token, refreshed when it is within five minutes of expiring. Only for
+    /// Clerk itself: a token for a server comes from `token_for`.
+    fn access_token(&mut self) -> Result<String, AuthError> {
         if let Some(a) = &self.access {
             if (self.clock)() < a.renew_at {
                 return Ok(a.token.clone());
             }
         }
-        let refresh = self
-            .vault
-            .get()
-            .map_err(AuthError::Failed)?
-            .ok_or(AuthError::SignedOut)?;
+        let (refresh, named) = self.saved_and_named()?.ok_or(AuthError::SignedOut)?;
         let form = [
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh.as_str()),
             ("client_id", self.cfg.client_id.as_str()),
         ];
-        match self.token_call(&form) {
+        match self.token_call(&[], &form) {
             Ok(tokens) => self.adopt(tokens),
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
-                self.forget()?;
+                // Clerk ended the session, so it is gone here too. A saved sign-in the Keychain
+                // keeps is refused the same way at the next launch.
+                if named {
+                    let _ = self.forget();
+                } else {
+                    self.refused = Some(fingerprint(&refresh));
+                }
+                self.access = None;
+                self.person = None;
                 Err(AuthError::SignedOut)
             }
             Err(e) => Err(e),
@@ -295,6 +601,10 @@ impl Auth {
 
     /// Who is signed in, read once from `/oauth/userinfo`; `None` when signed out.
     pub fn person(&mut self) -> Result<Option<Person>, AuthError> {
+        self.read_person(&[])
+    }
+
+    fn read_person(&mut self, waits: &[Duration]) -> Result<Option<Person>, AuthError> {
         if self.person.is_none() {
             let token = match self.access_token() {
                 Err(AuthError::SignedOut) => return Ok(None),
@@ -307,13 +617,17 @@ impl Auth {
                 given_name: Option<String>,
                 family_name: Option<String>,
                 email: Option<String>,
+                email_verified: Option<bool>,
             }
+            let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
-                .http
-                .get(&format!("{}/oauth/userinfo", self.cfg.issuer))
-                .set("Authorization", &format!("Bearer {token}"))
-                .call()
-                .map_err(why)?
+                .send(waits, || {
+                    self.http
+                        .get(&url)
+                        .set("Authorization", &format!("Bearer {token}"))
+                        .call()
+                        .map_err(Box::new)
+                })?
                 .into_json()
                 .map_err(|_| AuthError::Failed("unreadable profile".into()))?;
             let parts = [info.given_name, info.family_name]
@@ -330,6 +644,7 @@ impl Auth {
                 user_id: info.sub,
                 name,
                 email: info.email.unwrap_or_default(),
+                email_verified: info.email_verified == Some(true),
                 photo: None,
                 org,
                 org_name,
@@ -348,7 +663,7 @@ impl Auth {
         if let Some(sub) = self.access.as_ref().and_then(|a| sub_claim(&a.token)) {
             return Ok(LocalUser::Known(sub));
         }
-        Ok(match self.vault.get().map_err(AuthError::Failed)? {
+        Ok(match self.saved()? {
             Some(_) => LocalUser::Unresolved,
             None => LocalUser::SignedOut,
         })
@@ -375,12 +690,16 @@ impl Auth {
     ) -> Result<(), AuthError> {
         let person = self.confirm(expected)?;
         clear(&person.user_id).map_err(AuthError::Account)?;
-        // Signed out here either way: a refresh token Clerk didn't hear revoked is still
-        // deleted from this Mac's Keychain.
-        if let Ok(Some(rt)) = self.vault.get() {
+        // As in `sign_out`: while the Keychain keeps the saved sign-in, the session stays whole
+        // and isn't revoked. Once it is gone, Clerk being unreachable keeps nobody signed in.
+        let saved = self.saved().ok().flatten();
+        if self.forget().is_err() {
+            return Err(AuthError::Account(REMOVE_KEPT.into()));
+        }
+        if let Some(rt) = saved {
             let _ = self.revoke(&rt);
         }
-        self.forget()
+        Ok(())
     }
 
     /// Delete the account: `delete` asks the relay with a current token, and only once it
@@ -389,16 +708,20 @@ impl Auth {
     pub fn delete_account(
         &mut self,
         expected: &str,
-        delete: impl FnOnce(&str) -> Result<(), String>,
+        server: &str,
+        delete: impl FnOnce(&str, &str) -> Result<(), String>,
         clear: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), AuthError> {
+        self.check(server)?;
         let person = self.confirm(expected)?;
-        let token = self.access_token()?;
-        delete(&token).map_err(AuthError::Account)?;
+        let token = self.token_for(server)?;
+        delete(server, &token).map_err(AuthError::Account)?;
         let cleared = clear(&person.user_id);
         // The account is gone, so its session is too, whatever happened to the local files.
         // Whatever fails from here on, the person hears first that the account is gone.
         let forgot = self.forget();
+        self.access = None;
+        self.person = None;
         let mut left = Vec::new();
         if let Err(e) = cleared {
             left.push(e);
@@ -416,10 +739,11 @@ impl Auth {
         }
     }
 
-    /// A current token of `expected`'s, refused once someone else is signed in.
-    pub fn token_of(&mut self, expected: &str) -> Result<String, AuthError> {
+    /// A current token of `expected`'s for `server`, refused once someone else is signed in.
+    pub fn token_of(&mut self, expected: &str, server: &str) -> Result<String, AuthError> {
+        self.check(server)?;
         self.confirm(expected)?;
-        self.access_token()
+        self.token_for(server)
     }
 
     /// `expected` changed their own name or photo and Clerk now holds `kept`, which is who they are
@@ -445,12 +769,21 @@ impl Auth {
         self.edited(&before.user_id, kept)
     }
 
+    /// [`Auth::sign_out`], only while `expected` is who this Mac knows is signed in, so someone
+    /// who signed in after a confirmation opened isn't signed out by it. Asks Clerk nothing.
+    pub fn sign_out_as(&mut self, expected: &str) -> Result<(), AuthError> {
+        if self.local_user()? != LocalUser::Known(expected.into()) {
+            return Err(AuthError::Account(ACCOUNT_CHANGED.into()));
+        }
+        self.sign_out()
+    }
+
     /// Forget the saved sign-in here, then revoke it at Clerk; Clerk being unreachable doesn't
     /// keep anyone signed in. While the Keychain keeps the saved sign-in, nothing changes: the
     /// session is still whole, so it isn't revoked either and "still signed in" stays true.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
         // A read the Keychain refuses only skips the revoke: clearing may still work.
-        let saved = self.vault.get().ok().flatten();
+        let saved = self.saved().ok().flatten();
         if self.vault.clear().is_err() {
             return Err(AuthError::Account(SIGN_OUT_KEPT.into()));
         }
@@ -474,24 +807,40 @@ impl Auth {
             .map_err(why)
     }
 
+    /// Clear the saved sign-in, then drop the session from memory. A Keychain that keeps it
+    /// leaves the session in memory too, so the window doesn't show signed out while the next
+    /// launch would sign back in.
     fn forget(&mut self) -> Result<(), AuthError> {
+        self.vault.clear().map_err(AuthError::Failed)?;
         self.access = None;
         self.person = None;
-        self.vault.clear().map_err(AuthError::Failed)
+        Ok(())
     }
 
-    fn token_call(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
-        self.http
-            .post(&format!("{}/oauth/token", self.cfg.issuer))
-            .send_form(form)
-            .map_err(why)?
-            .into_json()
-            .map_err(|_| AuthError::Failed("unreadable token response".into()))
+    fn token_call(
+        &self,
+        waits: &[Duration],
+        form: &[(&str, &str)],
+    ) -> Result<TokenResponse, AuthError> {
+        let url = format!("{}/oauth/token", self.cfg.issuer);
+        self.send(waits, || {
+            self.http.post(&url).send_form(form).map_err(Box::new)
+        })?
+        .into_json()
+        .map_err(|_| AuthError::Failed("unreadable token response".into()))
     }
 
     fn adopt(&mut self, t: TokenResponse) -> Result<String, AuthError> {
         if let Some(rt) = &t.refresh_token {
+            let bound = Bound {
+                issuer: self.cfg.issuer.clone(),
+                client_id: self.cfg.client_id.clone(),
+                token: fingerprint(rt),
+            };
+            let label =
+                serde_json::to_string(&bound).map_err(|e| AuthError::Failed(e.to_string()))?;
             self.vault.set(rt).map_err(AuthError::Failed)?;
+            self.vault.set_label(&label).map_err(AuthError::Failed)?;
         }
         let life = t.expires_in.unwrap_or(3600);
         let renew_at = (self.clock)() + Duration::from_secs(life - life.min(300).min(life / 2));
@@ -502,6 +851,9 @@ impl Auth {
         Ok(t.access_token)
     }
 }
+
+/// How long a sign-in waits before each further try of a Clerk call whose connection failed.
+const CLERK_RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// A token-endpoint failure as its OAuth `error` code only: the body may echo a token.
 fn why(e: ureq::Error) -> AuthError {
@@ -517,11 +869,11 @@ fn why(e: ureq::Error) -> AuthError {
             });
             match err {
                 Some(e) if code < 500 => AuthError::Refused(e),
-                _ => AuthError::Failed(format!("Clerk answered {code}")),
+                _ => AuthError::Failed(format!("{CLERK_ANSWERED} {code}")),
             }
         }
         ureq::Error::Transport(t) => {
-            AuthError::Failed(format!("couldn't reach Clerk ({})", t.kind()))
+            AuthError::Failed(format!("{CLERK_UNREACHABLE} ({})", t.kind()))
         }
     }
 }
@@ -536,6 +888,9 @@ impl Auth {
     /// Only for the chip: any failure leaves the name out and sign-in goes on.
     fn org_name_from_relay(&self, token: &str, id: &str) -> Option<String> {
         let relay = self.relay.as_deref()?.trim_end_matches('/');
+        if !self.servers.covers(relay) {
+            return None;
+        }
         if !id.starts_with("org_") || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return None;
         }
@@ -637,15 +992,28 @@ fn signed_in_page(relay: &str) -> String {
     format!("{}/signed-in", relay.trim_end_matches('/'))
 }
 
-/// Open the browser on Clerk and wait for the one callback: `(code, verifier, redirect_uri)`.
+/// A browser grant: `(code, verifier, redirect_uri)`.
+type Grant = (String, String, String);
+
+/// A grant a tab brought back to the port of a sign-in whose wait had ended, left for the sign-in
+/// still waiting (the flag is its cancel flag), which it wakes.
+static HANDED: Mutex<Option<(Arc<AtomicBool>, Grant)>> = Mutex::new(None);
+
+/// When a browser sign-in last got its grant, so a port whose own wait ended can still tell a tab
+/// that this Mac signed in.
+static LAST_GRANT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Open the browser on Clerk and wait for the one callback.
 /// `done`: where to send the browser after a good callback; `None` answers on the loopback page.
+/// Once the wait ends, however it ends, the port keeps answering for the rest of `wait`: a reload
+/// of the callback, or a tab this sign-in opened and Yoke stopped waiting on, ends on a Yoke page.
 fn authorize(
     cfg: &Config,
     open: impl FnOnce(&str) -> Result<(), String>,
     wait: Duration,
     cancel: &AtomicBool,
     done: Option<&str>,
-) -> Result<(String, String, String), AuthError> {
+) -> Result<Grant, AuthError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| AuthError::Failed(format!("loopback: {e}")))?;
     let port = listener
@@ -662,8 +1030,123 @@ fn authorize(
         return Err(AuthError::Cancelled);
     }
     open(&url).map_err(AuthError::Failed)?;
-    let code = await_callback(&listener, &state, Instant::now() + wait, cancel, done)?;
-    Ok((code, verifier, redirect))
+    let (since, deadline) = (Instant::now(), Instant::now() + wait);
+    let got = match await_callback(&listener, &state, deadline, cancel, done) {
+        Ok(code) => Ok((code, verifier.clone(), redirect.clone())),
+        Err(AuthError::Cancelled) => handed_to(cancel).ok_or(AuthError::Cancelled),
+        Err(e) => Err(e),
+    };
+    let ended = Ended {
+        grant: (String::new(), verifier, redirect),
+        state,
+        done: done.map(str::to_string),
+        since,
+        finished: got.is_ok(),
+    };
+    // one-shot: answers this sign-in's port until its wait would have ended.
+    std::thread::spawn(move || ended.serve(&listener, deadline));
+    got
+}
+
+/// The grant left for the sign-in whose cancel flag is `cancel`, if one was.
+fn handed_to(cancel: &AtomicBool) -> Option<Grant> {
+    let mut h = HANDED.lock().unwrap_or_else(|e| e.into_inner());
+    if h.as_ref()
+        .is_some_and(|(f, _)| std::ptr::eq(Arc::as_ptr(f), cancel))
+    {
+        return h.take().map(|(_, g)| g);
+    }
+    None
+}
+
+/// The port of a sign-in that stopped waiting, and what it may still do with a callback there.
+struct Ended {
+    /// Its own verifier and redirect, for a code that arrives now.
+    grant: Grant,
+    state: String,
+    done: Option<String>,
+    since: Instant,
+    /// It has a grant, its own or one it passed on: a code that comes now is not new.
+    finished: bool,
+}
+
+impl Ended {
+    fn serve(mut self, l: &TcpListener, deadline: Instant) {
+        let never = AtomicBool::new(false);
+        while let Ok((mut stream, path, query)) = next_request(l, deadline, &never) {
+            let s = &mut stream.0;
+            if path != "/callback" {
+                reply(s, "404 Not Found", "Not found.", "");
+            } else if param(&query, "state").as_deref() != Some(self.state.as_str()) {
+                reply(s, "400 Bad Request", NOT_THIS_COPY, "");
+            } else if let Some(code) = param(&query, "code").filter(|c| !c.is_empty()) {
+                if self.finished || self.signed_in_since() || self.pass_on(code) {
+                    signed_in(s, self.done.as_deref());
+                } else {
+                    reply(s, "200 OK", STOPPED, "");
+                }
+            } else {
+                reply(s, "400 Bad Request", NOT_FINISHED, "");
+            }
+        }
+    }
+
+    fn signed_in_since(&self) -> bool {
+        LAST_GRANT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at > self.since)
+    }
+
+    /// Hands `code` to the sign-in waiting now, if one is: it was made for this port's redirect
+    /// and verifier, so it signs in there as it would have here.
+    fn pass_on(&mut self, code: String) -> bool {
+        let Some(live) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return false;
+        };
+        let (_, verifier, redirect) = self.grant.clone();
+        *HANDED.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((live.clone(), (code, verifier, redirect)));
+        live.store(true, Ordering::SeqCst);
+        self.finished = true;
+        true
+    }
+}
+
+const NOT_THIS_COPY: &str =
+    "This sign-in didn't start in this copy of Yoke. Start again from Yoke.";
+const NOT_FINISHED: &str = "Sign-in didn't finish. Go back to Yoke to try again.";
+const STOPPED: &str = "This sign-in was stopped in Yoke. Go back to Yoke and press Log in again.";
+
+/// The value of `k` in a query string.
+fn param(query: &str, k: &str) -> Option<String> {
+    query
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(n, _)| *n == k)
+        .map(|(_, v)| dec(v))
+}
+
+/// A small Yoke page with `text`.
+fn reply(s: &mut TcpStream, status: &str, text: &str, head: &str) {
+    let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title>{head}<p style=\"font:16px system-ui;margin:3em\">{text}</p>");
+    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+}
+
+/// Sends the browser to `done`, or answers on the loopback page without one.
+fn signed_in(s: &mut TcpStream, done: Option<&str>) {
+    // A relay address with a control character in it can't go in a header.
+    match done.filter(|u| !u.chars().any(char::is_control)) {
+        Some(url) => {
+            let _ = write!(s, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+        None => reply(
+            s,
+            "200 OK",
+            &format!("Signed in. Back to Yoke. <a href=\"{OPEN_YOKE_URL}\">Open Yoke</a>"),
+            &format!("<meta http-equiv=\"refresh\" content=\"0; url={OPEN_YOKE_URL}\">"),
+        ),
+    }
 }
 
 fn await_callback(
@@ -673,11 +1156,43 @@ fn await_callback(
     cancel: &AtomicBool,
     done: Option<&str>,
 ) -> Result<String, AuthError> {
+    loop {
+        let (mut stream, path, query) = next_request(l, deadline, cancel)?;
+        let s = &mut stream.0;
+        if path != "/callback" {
+            reply(s, "404 Not Found", "Not found.", "");
+            continue;
+        }
+        if param(&query, "state").as_deref() != Some(state) {
+            reply(s, "400 Bad Request", NOT_THIS_COPY, "");
+            return Err(AuthError::Refused("state mismatch".into()));
+        }
+        if let Some(code) = param(&query, "code").filter(|c| !c.is_empty()) {
+            signed_in(s, done);
+            return Ok(code);
+        }
+        reply(s, "400 Bad Request", NOT_FINISHED, "");
+        return Err(AuthError::Refused(
+            param(&query, "error")
+                .unwrap_or_else(|| "no code".into())
+                .chars()
+                .take(60)
+                .collect(),
+        ));
+    }
+}
+
+/// The next request on `l`: its connection, path and query. Ends at `deadline` or on `cancel`.
+fn next_request(
+    l: &TcpListener,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<(Answered, String, String), AuthError> {
     l.set_nonblocking(true)
         .map_err(|e| AuthError::Failed(e.to_string()))?;
-    loop {
-        let stream = match l.accept() {
-            Ok((s, _)) => s,
+    let stream = loop {
+        match l.accept() {
+            Ok((s, _)) => break s,
             Err(e)
                 if e.kind() == std::io::ErrorKind::WouldBlock && cancel.load(Ordering::SeqCst) =>
             {
@@ -685,7 +1200,6 @@ fn await_callback(
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
-                continue;
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 return Err(AuthError::Failed(
@@ -693,79 +1207,37 @@ fn await_callback(
                 ))
             }
             Err(e) => return Err(AuthError::Failed(e.to_string())),
-        };
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut stream = Answered(stream);
-        let mut line = String::new();
-        {
-            // One budget for the whole request, so a slow or idle client (a browser's
-            // preconnect sends nothing) holds the loop no longer than before.
-            let until = Instant::now() + Duration::from_secs(5);
-            let mut request = BufReader::new(&stream.0);
-            let _ = request.read_line(&mut line);
-            // Read the headers too, up to the blank line: closing with any of the request
-            // still unread makes the kernel reset the connection, and the browser can lose
-            // the reply.
-            let mut header = String::new();
-            while line.ends_with('\n') {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() || stream.0.set_read_timeout(Some(left)).is_err() {
-                    break;
-                }
-                header.clear();
-                match request.read_line(&mut header) {
-                    Ok(n) if n > 0 && !header.trim_end().is_empty() => {}
-                    _ => break,
-                }
+        }
+    };
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let stream = Answered(stream);
+    let mut line = String::new();
+    {
+        // One budget for the whole request, so a slow or idle client (a browser's
+        // preconnect sends nothing) holds the loop no longer than before.
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut request = BufReader::new(&stream.0);
+        let _ = request.read_line(&mut line);
+        // Read the headers too, up to the blank line: closing with any of the request
+        // still unread makes the kernel reset the connection, and the browser can lose
+        // the reply.
+        let mut header = String::new();
+        while line.ends_with('\n') {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || stream.0.set_read_timeout(Some(left)).is_err() {
+                break;
+            }
+            header.clear();
+            match request.read_line(&mut header) {
+                Ok(n) if n > 0 && !header.trim_end().is_empty() => {}
+                _ => break,
             }
         }
-        let target = line.split_whitespace().nth(1).unwrap_or("");
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let mut reply = |status: &str, text: &str| {
-            let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
-            let _ = write!(stream.0, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
-        };
-        if path != "/callback" {
-            reply("404 Not Found", "Not found.");
-            continue;
-        }
-        let param = |k: &str| {
-            query
-                .split('&')
-                .filter_map(|kv| kv.split_once('='))
-                .find(|(n, _)| *n == k)
-                .map(|(_, v)| dec(v))
-        };
-        if param("state").as_deref() != Some(state) {
-            reply(
-                "400 Bad Request",
-                "This sign-in didn't start in this copy of Yoke. Start again from Yoke.",
-            );
-            return Err(AuthError::Refused("state mismatch".into()));
-        }
-        if let Some(code) = param("code").filter(|c| !c.is_empty()) {
-            // A relay address with a control character in it can't go in a header.
-            match done.filter(|u| !u.chars().any(char::is_control)) {
-                Some(url) => {
-                    let _ = write!(stream.0, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                }
-                None => reply("200 OK", "Signed in. Back to Yoke."),
-            }
-            return Ok(code);
-        }
-        reply(
-            "400 Bad Request",
-            "Sign-in didn't finish. Go back to Yoke to try again.",
-        );
-        return Err(AuthError::Refused(
-            param("error")
-                .unwrap_or_else(|| "no code".into())
-                .chars()
-                .take(60)
-                .collect(),
-        ));
     }
+    let target = line.split_whitespace().nth(1).unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    Ok((stream, path.to_string(), query.to_string()))
 }
 
 /// A loopback connection that has been answered. Dropping it ends the reply with a FIN and
@@ -790,6 +1262,9 @@ impl Drop for Answered {
 
 static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 
+/// `AUTH`'s person after its last call, on a lock no request is made under.
+static KNOWN: Mutex<Option<Person>> = Mutex::new(None);
+
 /// A dev build keeps its own refresh token, so signing in or out there never
 /// replaces or deletes the installed app's.
 fn keychain_service(dev: bool) -> &'static str {
@@ -810,7 +1285,14 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
             }),
         ));
     }
-    f(guard.as_mut().expect("set above"))
+    noting(guard.as_mut().expect("set above"), &KNOWN, f)
+}
+
+/// `f(auth)`, with whoever it leaves signed in kept in `known`.
+fn noting<T>(auth: &mut Auth, known: &Mutex<Option<Person>>, f: impl FnOnce(&mut Auth) -> T) -> T {
+    let done = f(auth);
+    *known.lock().unwrap_or_else(|e| e.into_inner()) = auth.person.clone();
+    done
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -849,14 +1331,17 @@ pub fn configured() -> Result<(), AuthError> {
 }
 
 /// Sign in through the system browser; the lock is not held while the browser is open.
-/// Browser sign-in. With `prepare_organization` it goes through the relay's sign-in page,
-/// which gives an account without a project organization its first one before OAuth consent
-/// fixes the token's grants; Clerk's own consent would return a token without one every time.
-pub fn sign_in(prepare_organization: bool) -> Result<Person, AuthError> {
-    let hosted = prepare_organization.then(crate::relay::base);
+/// Browser sign-in, through the relay's sign-in page when the sign-in is for that relay: it gives
+/// an account without a project organization its first one, and asks a person in several teams
+/// which one to use, before resuming the authorization. Clerk's own authorize URL would skip both
+/// for someone already signed in there once a client's consent screen is off. A sign-in for another
+/// server goes straight to Clerk.
+/// With `log_in` the sign-in page opens on Log in rather than Sign up.
+pub fn sign_in(log_in: bool) -> Result<Person, AuthError> {
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u| crate::links::open(&sign_in_page(hosted.as_deref(), u)).map_err(|e| e.to_string()),
+        // The relay's page only for a sign-in meant for it: another server's goes straight to Clerk.
+        |u, relay| crate::links::open(&sign_in_page(relay, u, log_in)).map_err(|e| e.to_string()),
         SIGN_IN_WAIT,
     )?;
     with(|a| a.exchange(grant))
@@ -866,41 +1351,83 @@ pub fn sign_in(prepare_organization: bool) -> Result<Person, AuthError> {
 /// `relay`'s sign-in page, which resumes it once the person is signed in with an organization.
 /// `resume`, not `redirect_url`: a development Clerk instance acts on a `redirect_url` naming its
 /// own authorize URL before the page renders, which skips the organization step.
-fn sign_in_page(relay: Option<&str>, authorize_url: &str) -> String {
-    match relay {
+/// The page opens on Log in when its address ends in `#log-in`, which a browser keeps through
+/// Clerk's redirect to it.
+fn sign_in_page(relay: Option<&str>, authorize_url: &str, log_in: bool) -> String {
+    let page = match relay {
         Some(relay) => format!(
             "{}/sign-in?resume={}",
             relay.trim_end_matches('/'),
             enc(authorize_url)
         ),
         None => authorize_url.to_string(),
-    }
+    };
+    page + if log_in { "#log-in" } else { "" }
+}
+
+/// The relay whose sign-in pages a browser sign-in covering `servers` may go through: `base`,
+/// when the sign-in is for it; on another server the browser goes straight to Clerk.
+fn relay_pages(servers: &Servers, base: &str) -> Option<String> {
+    servers
+        .covers(base)
+        .then(|| base.trim_end_matches('/').to_string())
 }
 
 /// The browser half of `sign_in()`. Its cancel flag is registered before anything that
-/// can wait (the `AUTH` lock, loading config), so an early Cancel still lands.
+/// can wait (the `AUTH` lock, loading config), so an early Cancel still lands. `open` gets the
+/// authorize URL and the relay whose pages it may use (`relay_pages`).
 fn browser_grant(
     cfg: impl FnOnce() -> Result<Config, AuthError>,
-    open: impl FnOnce(&str) -> Result<(), String>,
+    open: impl FnOnce(&str, Option<&str>) -> Result<(), String>,
     wait: Duration,
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
-    let done = signed_in_page(&crate::relay::base());
-    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag, Some(&done)));
+    let grant = cfg().and_then(|cfg| {
+        let base = crate::relay::base();
+        let relay = relay_pages(&Servers::for_config(&cfg, &base), &base);
+        let done = relay.as_deref().map(signed_in_page);
+        let open = |u: &str| open(u, relay.as_deref());
+        authorize(&cfg, open, wait, &flag, done.as_deref())
+    });
+    // Before the flag goes, so there is no time with neither set for a tab of an older sign-in.
+    if grant.is_ok() {
+        *LAST_GRANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
     release_pending(&flag);
     grant
 }
 
-pub fn access_token() -> Result<String, AuthError> {
-    with(|a| a.access_token())
+/// Refused unless this sign-in is `server`'s, so its token may go there.
+pub fn covers(server: &str) -> Result<(), AuthError> {
+    with(|a| a.check(server))
+}
+
+/// A current access token to send `server`; refused unless this sign-in is that server's.
+pub fn access_token_for(server: &str) -> Result<String, AuthError> {
+    with(|a| a.token_for(server))
+}
+
+pub fn sign_out_as(expected: &str) -> Result<(), AuthError> {
+    with(|a| a.sign_out_as(expected))
 }
 
 pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
+/// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
+/// wait for a sign-in call under way, which changes the answer only once it ends.
+pub fn last_known_person() -> Option<Person> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
+}
+
+/// Refused unless `expected` is who this Mac knows is signed in, without a network call.
+pub fn is_signed_in(expected: &str) -> Result<(), AuthError> {
+    local_user().is(expected)
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -945,8 +1472,8 @@ pub fn remove_mac(
     with(|a| a.remove_mac(expected, clear))
 }
 
-pub fn token_of(expected: &str) -> Result<String, AuthError> {
-    with(|a| a.token_of(expected))
+pub fn token_of(expected: &str, server: &str) -> Result<String, AuthError> {
+    with(|a| a.token_of(expected, server))
 }
 
 /// Change `expected`'s own name or photo: `change` asks the relay with a current token and gives
@@ -954,10 +1481,11 @@ pub fn token_of(expected: &str) -> Result<String, AuthError> {
 /// nothing else that needs the sign-in.
 pub fn edit_profile(
     expected: &str,
-    change: impl FnOnce(&str) -> Result<Profile, String>,
+    server: &str,
+    change: impl FnOnce(&str, &str) -> Result<Profile, String>,
 ) -> Result<Person, AuthError> {
-    let token = token_of(expected)?;
-    let kept = change(&token).map_err(AuthError::Account)?;
+    let token = token_of(expected, server)?;
+    let kept = change(server, &token).map_err(AuthError::Account)?;
     with(|a| a.edited(expected, kept))
 }
 
@@ -965,19 +1493,21 @@ pub fn edit_profile(
 /// Returns who they are now. As in `edit_profile`, the lock isn't held while it asks.
 pub fn read_profile(
     expected: &str,
-    ask: impl FnOnce(&str) -> Result<Profile, String>,
+    server: &str,
+    ask: impl FnOnce(&str, &str) -> Result<Profile, String>,
 ) -> Result<Person, AuthError> {
-    let (token, before) = with(|a| Ok((a.token_of(expected)?, a.confirm(expected)?)))?;
-    let kept = ask(&token).map_err(AuthError::Account)?;
+    let (token, before) = with(|a| Ok((a.token_of(expected, server)?, a.confirm(expected)?)))?;
+    let kept = ask(server, &token).map_err(AuthError::Account)?;
     with(|a| a.found(&before, kept))
 }
 
 pub fn delete_account(
     expected: &str,
-    delete: impl FnOnce(&str) -> Result<(), String>,
+    server: &str,
+    delete: impl FnOnce(&str, &str) -> Result<(), String>,
     clear: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), AuthError> {
-    with(|a| a.delete_account(expected, delete, clear))
+    with(|a| a.delete_account(expected, server, delete, clear))
 }
 
 #[cfg(test)]
@@ -1000,18 +1530,40 @@ pub(crate) mod tests {
             user_id: sub_claim(token).unwrap(),
             name: name.into(),
             email: String::new(),
+            email_verified: false,
             photo: None,
             org: org_claim(token),
             org_name: None,
         });
+        noting(&mut a, &KNOWN, |_| ());
         *AUTH.lock().unwrap() = Some(a);
     }
 
     #[test]
-    fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
+    fn only_the_person_known_to_be_signed_in_is_taken_as_them() {
+        let known = LocalUser::Known("user_ada".into());
+        assert_eq!(known.is("user_ada"), Ok(()));
+        assert_eq!(
+            known.is("user_bo"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(
+            LocalUser::SignedOut.is("user_ada"),
+            Err(AuthError::SignedOut)
+        );
+        // Not known yet is no yes.
+        assert!(LocalUser::Unresolved.is("user_ada").is_err());
+    }
+
+    #[test]
+    fn every_sign_in_resumes_through_the_relays_sign_in_page() {
         let authorize = "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&state=s";
-        assert_eq!(sign_in_page(None, authorize), authorize);
-        let page = sign_in_page(Some("https://relay-staging.yoke.is/"), authorize);
+        let relay = Some("https://relay-staging.yoke.is/");
+        let page = sign_in_page(relay, authorize, false);
+        assert_eq!(
+            sign_in_page(relay, authorize, true),
+            format!("{page}#log-in")
+        );
         let (at, query) = page.split_once('?').unwrap();
         assert_eq!(at, "https://relay-staging.yoke.is/sign-in");
         let resume = query.strip_prefix("resume=").unwrap();
@@ -1031,6 +1583,14 @@ pub(crate) mod tests {
             issuer: format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()),
             client_id: "client_yoke".into(),
         };
+        (cfg, serve_clerk(l, answer))
+    }
+
+    /// Answers Clerk's requests on `l` with `answer(path, body)`, recording each.
+    fn serve_clerk(
+        l: TcpListener,
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+    ) -> Seen {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -1059,26 +1619,214 @@ pub(crate) mod tests {
                 let _ = write!(r.get_mut(), "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
             }
         });
-        (cfg, seen)
+        seen
     }
 
     fn clerk_ok() -> (Config, Seen) {
+        fake_clerk(clerk_ok_answers())
+    }
+
+    fn clerk_ok_answers() -> impl Fn(&str, &str) -> (u16, String) + Send + 'static {
         let at = format!(
             "h.{}.s",
             B64.encode(br#"{"sub":"user_1","org_id":"org_9"}"#)
         );
-        fake_clerk(move |path, body| {
+        move |path, body| {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com","email_verified":true}"#.into()),
             _ => (200, "{}".into()),
         }
-        })
+        }
     }
 
+    /// A Clerk that refuses every connection: no port a test is given is as low as 9.
+    fn unreachable_clerk() -> Config {
+        Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "client_yoke".into(),
+        }
+    }
+
+    /// A port that refuses connections until `listen`. The open connection on it keeps it from every
+    /// other test, which a port only looked up and let go is free to be given to.
+    struct HeldPort {
+        port: u16,
+        _open: (TcpStream, TcpStream),
+    }
+
+    impl HeldPort {
+        fn new() -> Self {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let near = TcpStream::connect(addr).unwrap();
+            let (far, _) = l.accept().unwrap();
+            HeldPort {
+                port: addr.port(),
+                _open: (near, far),
+            }
+        }
+
+        fn clerk(&self) -> Config {
+            Config {
+                issuer: format!("http://127.0.0.1:{}", self.port),
+                client_id: "client_yoke".into(),
+            }
+        }
+
+        fn listen(&self) -> TcpListener {
+            TcpListener::bind(("127.0.0.1", self.port)).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_sign_in_whose_connection_to_clerk_fails_at_first_tries_again_and_finishes() {
+        let held = HeldPort::new();
+        let mut auth = Auth::new(held.clerk(), Box::new(Mem::default()));
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+        let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
+        let (w, s) = (waits.clone(), seen.clone());
+        // Clerk becomes reachable during the first wait, as after a handshake that ran out of time.
+        auth.pause = Box::new(move |d| {
+            w.lock().unwrap().push(d);
+            let mut s = s.lock().unwrap();
+            if s.is_none() {
+                *s = Some(serve_clerk(held.listen(), clerk_ok_answers()));
+            }
+        });
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let person = auth.exchange(grant).unwrap();
+        assert_eq!(
+            (person.user_id.as_str(), person.name.as_str()),
+            ("user_1", "Jane Doe")
+        );
+        assert_eq!(*waits.lock().unwrap(), [Duration::from_secs(1)]);
+        let seen = seen.lock().unwrap().clone().unwrap();
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        // The one-time code went to Clerk once, since the failed try never reached it.
+        assert_eq!(paths, ["/oauth/token", "/oauth/userinfo"]);
+    }
+
+    #[test]
+    fn a_clerk_that_stays_unreachable_is_tried_three_times_then_named() {
+        let mut auth = Auth::new(unreachable_clerk(), Box::new(Mem::default()));
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+        let w = waits.clone();
+        auth.pause = Box::new(move |d| w.lock().unwrap().push(d));
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let err = auth.exchange(grant).unwrap_err().to_string();
+        assert!(
+            err.contains("couldn't reach Clerk (Connection Failed)"),
+            "{err}"
+        );
+        assert!(clerk_down(&err));
+        assert!(clerk_down("sign-in failed: Clerk answered 502"));
+        assert!(!clerk_down("sign-in failed: Keychain read failed (-25300)"));
+        assert!(!clerk_down(SIGNED_OUT));
+        assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
+    }
+
+    #[test]
+    fn a_sign_in_retries_its_profile_read_too() {
+        let held = HeldPort::new();
+        let cfg = held.clerk();
+        // Clerk takes the code, then can't be reached until the first wait.
+        let l = held.listen();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            drop(l);
+            let (mut got, mut buf) = (String::new(), [0; 1024]);
+            while !got.contains("code_verifier=v-1") {
+                let n = c.read(&mut buf).unwrap();
+                assert!(n > 0, "closed before sending the code");
+                got.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+            }
+            let (code, out) = clerk_ok_answers()("/oauth/token", &got);
+            let len = out.len();
+            write!(c, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{out}").unwrap();
+        });
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
+        let s = seen.clone();
+        auth.pause = Box::new(move |_| {
+            *s.lock().unwrap() = Some(serve_clerk(held.listen(), clerk_ok_answers()));
+        });
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        assert_eq!(auth.exchange(grant).unwrap().user_id, "user_1");
+        let seen = seen.lock().unwrap().clone().expect("one wait");
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(paths, ["/oauth/userinfo"]);
+    }
+
+    #[test]
+    fn outside_a_sign_in_a_failed_connection_is_tried_once() {
+        let vault = Mem::default();
+        let cfg = unreachable_clerk();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.pause = Box::new(|_| panic!("no second try"));
+        let unreached = |e: AuthError| {
+            let e = e.to_string();
+            assert!(
+                e.contains("couldn't reach Clerk (Connection Failed)"),
+                "{e}"
+            );
+        };
+        unreached(auth.access_token().unwrap_err());
+        assert_eq!(
+            vault.get().unwrap().as_deref(),
+            Some("rt-1"),
+            "still signed in"
+        );
+        // With a token in hand, only the profile read is left to fail.
+        auth.access = Some(Access {
+            token: "at".into(),
+            renew_at: SystemTime::now() + Duration::from_secs(600),
+        });
+        unreached(auth.person().unwrap_err());
+    }
+
+    #[test]
+    fn an_answer_from_clerk_is_never_sent_again() {
+        let (cfg, seen) = fake_clerk(|_, _| (503, "{}".into()));
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        auth.pause = Box::new(|_| panic!("no second try"));
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let err = auth.exchange(grant).unwrap_err().to_string();
+        assert!(err.contains("Clerk answered 503"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    /// A vault in memory: the token, and its label as the Keychain keeps it beside it.
     #[derive(Clone, Default)]
-    struct Mem(Arc<Mutex<Option<String>>>);
+    struct Mem(Arc<Mutex<Option<String>>>, Arc<Mutex<Option<String>>>);
     impl Vault for Mem {
         fn get(&self) -> Result<Option<String>, String> {
             Ok(self.0.lock().unwrap().clone())
@@ -1089,8 +1837,25 @@ pub(crate) mod tests {
         }
         fn clear(&self) -> Result<(), String> {
             *self.0.lock().unwrap() = None;
+            *self.1.lock().unwrap() = None;
             Ok(())
         }
+        fn label(&self) -> Result<Option<String>, String> {
+            Ok(self.1.lock().unwrap().clone())
+        }
+        fn set_label(&self, label: &str) -> Result<(), String> {
+            *self.1.lock().unwrap() = Some(label.into());
+            Ok(())
+        }
+    }
+
+    /// `token` saved by a sign-in with `cfg`, labelled as this version labels it.
+    fn signed_in(vault: &dyn Vault, cfg: &Config, token: &str) {
+        vault.set(token).unwrap();
+        let label = serde_json::json!({
+            "issuer": cfg.issuer, "client_id": cfg.client_id, "token": fingerprint(token)
+        });
+        vault.set_label(&label.to_string()).unwrap();
     }
 
     fn param(url: &str, k: &str) -> String {
@@ -1148,11 +1913,177 @@ pub(crate) mod tests {
             _ => (404, "{}".into()),
         });
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let relay = cfg.issuer.clone();
         let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.servers = Servers::Only(relay.clone());
         auth.relay = Some(relay);
         (auth, seen)
+    }
+
+    #[test]
+    fn a_relay_the_sign_in_isnt_for_is_not_asked_for_the_orgs_name() {
+        let (mut auth, seen) = one_org((200, r#"{"name":"From the relay"}"#));
+        auth.servers = Servers::Yokes;
+        let p = auth.person().unwrap().unwrap();
+        assert_eq!(p.org.as_deref(), Some("org_9"));
+        assert_eq!(p.org_name, None);
+        assert!(
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| c.0.starts_with("/api/")),
+            "the token went to a relay it isn't for"
+        );
+    }
+
+    #[test]
+    fn a_sign_in_goes_only_to_the_servers_it_belongs_to() {
+        use crate::relay::{PRODUCTION_RELAY, STAGING_RELAY};
+        let yokes = Servers::of(true, None);
+        for s in [
+            PRODUCTION_RELAY,
+            "https://yoke.is/",
+            "HTTPS://Yoke.is",
+            STAGING_RELAY,
+        ] {
+            assert!(yokes.covers(s), "{s}");
+        }
+        for s in [
+            "https://my.server",
+            "https://yoke.is.my.server",
+            "http://yoke.is",
+            "https://yoke.is:443",
+            "https://yoke.is/api",
+            "http://127.0.0.1:8787",
+            "",
+        ] {
+            assert!(!yokes.covers(s), "{s}");
+        }
+        // Yoke's own sign-in pointed at another server still goes to Yoke's alone.
+        assert_eq!(Servers::of(true, Some("https://my.server")), Servers::Yokes);
+        // Another sign-in, set up for the server YOKE_RELAY names, goes to that one alone.
+        let mine = Servers::of(false, Some("https://My.Server/"));
+        assert!(mine.covers("https://my.server"));
+        assert!(!mine.covers(PRODUCTION_RELAY));
+        assert!(!mine.covers(STAGING_RELAY));
+        assert!(!mine.covers("https://my.server.example"));
+        // Local development, and a development sign-in for Yoke's servers.
+        let local = Servers::of(false, Some("http://127.0.0.1:8787"));
+        assert!(local.covers("http://127.0.0.1:8787/"));
+        assert!(!local.covers("http://127.0.0.1:8788"));
+        assert_eq!(Servers::of(false, None), Servers::Yokes);
+        assert_eq!(Servers::of(false, Some(STAGING_RELAY)), Servers::Yokes);
+    }
+
+    #[test]
+    fn a_browser_sign_in_uses_only_the_pages_of_a_relay_the_sign_in_is_for() {
+        // A sign-in set up apart from Yoke's: on Yoke's server, or on the one it was set up for.
+        let (cfg, _) = clerk_ok();
+        let pages = |base: &str| relay_pages(&Servers::for_config(&cfg, base), base);
+        assert_eq!(
+            pages("https://yoke.is/").as_deref(),
+            Some(crate::relay::PRODUCTION_RELAY)
+        );
+        assert_eq!(
+            pages("https://my.server").as_deref(),
+            Some("https://my.server")
+        );
+        // Yoke's own sign-in on another server: straight to Clerk.
+        let own = Servers::of(true, Some("https://my.server"));
+        assert_eq!(relay_pages(&own, "https://my.server"), None);
+        assert_eq!(
+            relay_pages(&own, crate::relay::STAGING_RELAY).as_deref(),
+            Some(crate::relay::STAGING_RELAY)
+        );
+    }
+
+    #[test]
+    fn a_sign_in_for_another_server_opens_clerks_own_page_and_one_for_the_apps_relay_its_page() {
+        let authorize =
+            "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&state=s";
+        // Yoke's own sign-in on another server: no relay's pages, so Clerk's page as it is.
+        let own = Servers::of(true, Some("https://my.server"));
+        let other = relay_pages(&own, "https://my.server");
+        assert_eq!(sign_in_page(other.as_deref(), authorize, false), authorize);
+        assert_eq!(
+            sign_in_page(other.as_deref(), authorize, true),
+            format!("{authorize}#log-in")
+        );
+        // The same sign-in on the app's relay goes through that relay's sign-in page.
+        let mine = relay_pages(&own, crate::relay::PRODUCTION_RELAY);
+        let page = sign_in_page(mine.as_deref(), authorize, false);
+        assert_eq!(
+            page.split_once('?').unwrap().0,
+            format!("{}/sign-in", crate::relay::PRODUCTION_RELAY)
+        );
+    }
+
+    #[test]
+    fn an_account_action_for_a_server_the_sign_in_isnt_for_sends_nothing() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.servers = Servers::Only("https://my.server".into());
+        assert_eq!(
+            auth.delete_account(
+                "user_1",
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| panic!("asked a server the sign-in isn't for"),
+                |_| panic!("cleared without a deletion"),
+            ),
+            Err(AuthError::NotCovered(crate::relay::PRODUCTION_RELAY.into()))
+        );
+        assert!(vault.get().unwrap().is_some(), "the session is kept");
+        assert!(
+            !seen.lock().unwrap().iter().any(|c| c.0 == "/oauth/token"),
+            "a token was fetched for it"
+        );
+    }
+
+    #[test]
+    fn a_profile_token_for_a_server_the_sign_in_isnt_for_asks_clerk_nothing() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.servers = Servers::Only("https://my.server".into());
+        assert_eq!(
+            auth.token_of("user_1", crate::relay::PRODUCTION_RELAY),
+            Err(AuthError::NotCovered(crate::relay::PRODUCTION_RELAY.into()))
+        );
+        assert!(seen.lock().unwrap().is_empty(), "Clerk was asked");
+    }
+
+    #[test]
+    fn a_token_for_a_server_the_sign_in_isnt_for_is_never_handed_out() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.servers = Servers::Only("https://my.server".into());
+        let refused = auth.token_for("https://yoke.is/").unwrap_err();
+        assert_eq!(refused, AuthError::NotCovered("https://yoke.is".into()));
+        assert!(
+            refused.to_string().contains("isn't for https://yoke.is,"),
+            "{refused}"
+        );
+        assert!(seen.lock().unwrap().is_empty(), "Clerk was asked for it");
+        assert!(auth
+            .token_for("https://my.server")
+            .unwrap()
+            .starts_with("h."));
+        // Nor is the token it now holds.
+        assert_eq!(
+            auth.token_for(crate::relay::STAGING_RELAY),
+            Err(AuthError::NotCovered(crate::relay::STAGING_RELAY.into()))
+        );
+        assert_eq!(
+            auth.token_of("user_1", "https://other.server"),
+            Err(AuthError::NotCovered("https://other.server".into()))
+        );
     }
 
     #[test]
@@ -1258,6 +2189,7 @@ pub(crate) mod tests {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
                 email: "jane@example.com".into(),
+                email_verified: true,
                 photo: None,
                 org: Some("org_9".into()),
                 org_name: None,
@@ -1271,7 +2203,7 @@ pub(crate) mod tests {
             challenge(&dec(exchange.split("code_verifier=").nth(1).unwrap())),
             chal
         );
-        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+        assert!(vault.get().unwrap().is_some());
     }
 
     #[test]
@@ -1303,7 +2235,7 @@ pub(crate) mod tests {
             out.contains("\r\nLocation: https://relay.test/signed-in\r\n"),
             "{out}"
         );
-        // Without one, a one-line page says so where it is.
+        // Without one, the loopback page still offers to open the app.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let browser = full(format!(
@@ -1312,7 +2244,18 @@ pub(crate) mod tests {
         await_callback(&l, "s2", wait(), &AtomicBool::new(false), None).unwrap();
         let out = browser.join().unwrap();
         assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
-        assert!(out.contains("Signed in. Back to Yoke."), "{out}");
+        assert!(
+            out.contains("http-equiv=\"refresh\" content=\"0; url=yoke://open\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("<a href=\"yoke://open\">Open Yoke</a>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\r\nReferrer-Policy: no-referrer\r\n"),
+            "{out}"
+        );
         // An address that would split the header stays on the loopback page.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -1418,11 +2361,13 @@ pub(crate) mod tests {
     fn refresh_replaces_a_rotated_token_and_caches_the_access_token() {
         let (cfg, seen) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let first = auth.access_token().unwrap();
         assert_eq!(auth.access_token().unwrap(), first);
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-2"));
+        // The rotated token is labelled too, so the next launch still uses it.
+        assert_eq!(auth.saved(), Ok(Some("rt-2".into())));
         let calls = seen.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert!(
@@ -1435,7 +2380,7 @@ pub(crate) mod tests {
     fn a_token_that_expired_while_the_mac_slept_is_renewed() {
         let (cfg, seen) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault));
         auth.access_token().unwrap();
         // Asleep for a day: the monotonic clock stood still, the wall clock did not.
@@ -1448,7 +2393,7 @@ pub(crate) mod tests {
     fn invalid_grant_signs_out() {
         let (cfg, _) = fake_clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
         let vault = Mem::default();
-        vault.set("rt-old").unwrap();
+        signed_in(&vault, &cfg, "rt-old");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
         assert_eq!(vault.get().unwrap(), None);
@@ -1459,7 +2404,7 @@ pub(crate) mod tests {
     fn sign_out_revokes_and_clears_the_keychain() {
         let (cfg, seen) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         auth.access_token().unwrap();
         auth.sign_out().unwrap();
@@ -1472,6 +2417,334 @@ pub(crate) mod tests {
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
     }
 
+    /// A refresh token saved by an older version, which keeps no label: a JWT names its
+    /// issuer (and maybe its client) in its claims, an opaque one names nothing.
+    fn old_token(claims: &str) -> String {
+        format!("h.{}.s", B64.encode(claims))
+    }
+
+    #[test]
+    fn a_saved_sign_in_is_used_only_by_the_sign_in_it_came_from() {
+        let (cfg, seen) = clerk_ok();
+        let other_issuer = Config {
+            issuer: "https://other.example".into(),
+            ..cfg.clone()
+        };
+        let other_client = Config {
+            client_id: "client_other".into(),
+            ..cfg.clone()
+        };
+        for saved_by in [other_issuer, other_client.clone()] {
+            let vault = Mem::default();
+            signed_in(&vault, &saved_by, "rt-1");
+            let mut auth = Auth::new(cfg.clone(), Box::new(vault.clone()));
+            assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+            assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+            // Signing out drops it here without sending it to a sign-in it isn't for.
+            assert_eq!(auth.sign_out(), Ok(()));
+            assert_eq!(vault.get().unwrap(), None);
+            assert!(
+                seen.lock().unwrap().is_empty(),
+                "{:?}",
+                seen.lock().unwrap()
+            );
+        }
+        // A mismatch leaves it saved for the sign-in it belongs to.
+        let vault = Mem::default();
+        signed_in(&vault, &other_client, "rt-1");
+        let mut auth = Auth::new(cfg.clone(), Box::new(vault.clone()));
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+        assert!(seen.lock().unwrap().is_empty());
+        // The same issuer, written another way, is the same sign-in.
+        let same = Config {
+            issuer: format!("{}/", cfg.issuer),
+            ..cfg.clone()
+        };
+        let vault = Mem::default();
+        signed_in(&vault, &same, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        assert!(auth.access_token().is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_sign_in_set_up_separately_takes_one_saved_before_labels_only_when_it_names_both() {
+        let (cfg, seen) = clerk_ok();
+        let fixtures = [
+            // v0.1.29's only Keychain item: the bare refresh token.
+            ("rt-opaque".to_string(), false),
+            // One that names no client can't be told for this sign-in's.
+            (old_token(&format!(r#"{{"iss":"{}"}}"#, cfg.issuer)), false),
+            (
+                old_token(&format!(r#"{{"client_id":"{}"}}"#, cfg.client_id)),
+                false,
+            ),
+            (
+                old_token(&format!(
+                    r#"{{"iss":"{}/","client_id":"{}"}}"#,
+                    cfg.issuer, cfg.client_id
+                )),
+                true,
+            ),
+            (
+                old_token(&format!(
+                    r#"{{"iss":"{}","azp":"{}"}}"#,
+                    cfg.issuer, cfg.client_id
+                )),
+                true,
+            ),
+            (
+                old_token(&format!(
+                    r#"{{"iss":"{}","client_id":"{}"}}"#,
+                    cfg.issuer, cfg.client_id
+                )),
+                true,
+            ),
+            (
+                old_token(&format!(
+                    r#"{{"iss":"{}","client_id":"client_other"}}"#,
+                    cfg.issuer
+                )),
+                false,
+            ),
+            (old_token(r#"{"iss":"https://other.example"}"#), false),
+        ];
+        for (token, kept) in fixtures {
+            seen.lock().unwrap().clear();
+            let vault = Mem::default();
+            vault.set(&token).unwrap();
+            let mut auth = Auth::new(cfg.clone(), Box::new(vault.clone()));
+            assert_eq!(auth.access_token().is_ok(), kept, "{token}");
+            let sent = seen.lock().unwrap().clone();
+            assert_eq!(sent.len(), usize::from(kept), "{token}: {sent:?}");
+            if !kept {
+                assert_eq!(
+                    vault.get().unwrap(),
+                    Some(token),
+                    "a mismatch deletes nothing"
+                );
+            }
+        }
+    }
+
+    /// `cfg`'s sign-in as the one this build was made with, over `vault`.
+    fn yokes(cfg: &Config, vault: &Mem) -> Auth {
+        Auth::built_with(cfg.clone(), Box::new(vault.clone()), Some(cfg.clone()))
+    }
+
+    #[test]
+    fn a_build_made_with_another_sign_in_takes_no_token_that_names_none() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let other_client = Config {
+            client_id: "client_other".into(),
+            ..cfg.clone()
+        };
+        for built in [None, Some(other_client)] {
+            let mut auth = Auth::built_with(cfg.clone(), Box::new(vault.clone()), built);
+            assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        }
+        assert!(seen.lock().unwrap().is_empty(), "sends nothing");
+        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+    }
+
+    #[test]
+    fn a_refused_sign_in_that_names_none_stays_saved_and_is_asked_about_once() {
+        let (cfg, seen) = fake_clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = yokes(&cfg, &vault);
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"), "kept");
+
+        // One this sign-in saved itself is gone once Clerk ends its session.
+        signed_in(&vault, &cfg, "rt-2");
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn an_update_keeps_the_sign_in_an_earlier_version_saved() {
+        let (cfg, seen) = clerk_ok();
+        // All v0.1.37 saved: a bare refresh token that says nothing of where it came from.
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = yokes(&cfg, &vault);
+        assert_eq!(auth.local_user(), Ok(LocalUser::Unresolved));
+        assert_eq!(auth.person().unwrap().unwrap().user_id, "user_1");
+        assert!(seen.lock().unwrap()[0].1.contains("refresh_token=rt-1"));
+        // Its first refresh labels it, so the next launch needs no such guess.
+        let mut next = Auth::new(cfg.clone(), Box::new(vault.clone()));
+        assert!(next.access_token().is_ok());
+
+        // Back on v0.1.37 for a while, which saves a new token and leaves the label as it was.
+        vault.set("rt-older-version").unwrap();
+        assert!(yokes(&cfg, &vault).access_token().is_ok());
+    }
+
+    #[test]
+    fn yokes_own_sign_in_takes_no_token_known_to_be_anothers() {
+        let (cfg, seen) = clerk_ok();
+        let other = Config {
+            issuer: "https://other.example".into(),
+            ..cfg.clone()
+        };
+        let named = |claims: String| {
+            let vault = Mem::default();
+            vault.set(&old_token(&claims)).unwrap();
+            vault
+        };
+        // Labelled for another sign-in, then saved again by a version that keeps no label.
+        let relabelled = Mem::default();
+        signed_in(&relabelled, &other, "rt-1");
+        relabelled.set("rt-2").unwrap();
+        for (what, vault) in [
+            (
+                "another issuer",
+                named(r#"{"iss":"https://other.example"}"#.into()),
+            ),
+            (
+                "another client",
+                named(r#"{"client_id":"client_other"}"#.into()),
+            ),
+            (
+                "this issuer, another client",
+                named(format!(
+                    r#"{{"iss":"{}","azp":"client_other"}}"#,
+                    cfg.issuer
+                )),
+            ),
+            ("another's label", relabelled),
+        ] {
+            let before = vault.get().unwrap();
+            let mut auth = yokes(&cfg, &vault);
+            assert_eq!(auth.access_token(), Err(AuthError::SignedOut), "{what}");
+            assert_eq!(vault.get().unwrap(), before, "{what}: deletes nothing");
+            assert!(seen.lock().unwrap().is_empty(), "{what}: sends nothing");
+        }
+    }
+
+    #[test]
+    fn what_this_version_saves_an_older_one_still_reads_and_the_reverse() {
+        let (cfg, _seen) = clerk_ok();
+        let vault = Mem::default();
+        let mut auth = Auth::new(cfg.clone(), Box::new(vault.clone()));
+        auth.adopt(TokenResponse {
+            access_token: "at".into(),
+            expires_in: None,
+            refresh_token: Some("rt-new".into()),
+        })
+        .unwrap();
+        // v0.1.29 reads the token item alone: still the bare token.
+        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-new"));
+        let label: serde_json::Value =
+            serde_json::from_str(&vault.label().unwrap().unwrap()).unwrap();
+        assert_eq!(label["issuer"], cfg.issuer.as_str());
+        assert_eq!(label["client_id"], cfg.client_id.as_str());
+        // v0.1.29 then saves a token of its own over it, leaving this version's label: that
+        // label names the token it was written for, not this one.
+        vault.set("rt-from-old-version").unwrap();
+        let auth = Auth::new(cfg, Box::new(vault));
+        assert_eq!(auth.saved(), Ok(None));
+    }
+
+    #[test]
+    fn issuers_written_differently_are_one_issuer_and_lookalikes_are_not() {
+        let a = "https://clerk.example.com";
+        for same in [
+            "https://Clerk.Example.com/",
+            "https://clerk.example.com:443",
+            " https://clerk.example.com",
+        ] {
+            assert!(same_issuer(a, same), "{same}");
+        }
+        for other in [
+            "http://clerk.example.com",
+            "https://clerk.example.com:8443",
+            "https://clerk.example.com.evil.test",
+            "https://user@clerk.example.com",
+            "https://clerk.example.com/?x=1",
+            "https://clerk.example.com/other",
+            "not an address",
+        ] {
+            assert!(!same_issuer(a, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_only_the_servers_scheme_host_and_port() {
+        let said =
+            AuthError::NotCovered("https://me:pw@My.Server:8443/path?k=v#f".into()).to_string();
+        assert!(
+            said.starts_with("This Mac's sign-in isn't for https://my.server:8443, "),
+            "{said}"
+        );
+        for hidden in ["me:", "pw", "/path", "k=v", "#f"] {
+            assert!(!said.contains(hidden), "{said}");
+        }
+        let said = AuthError::NotCovered("not an address".into()).to_string();
+        assert!(
+            said.starts_with("This Mac's sign-in isn't for that address, "),
+            "{said}"
+        );
+        assert!(said.ends_with(", or use yoke.is."), "{said}");
+        assert_eq!(
+            AuthError::NotCovered("https://yoke.is".into()).to_string(),
+            "This Mac's sign-in isn't for https://yoke.is, so Yoke doesn't send it there. This needs Yoke's own sign-in."
+        );
+    }
+
+    #[test]
+    fn a_missing_token_says_whether_the_keychain_or_the_connection_failed() {
+        #[derive(Clone)]
+        struct Broken(Result<Option<String>, String>, Result<(), String>);
+        impl Vault for Broken {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.clone()
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                self.1.clone()
+            }
+            fn clear(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        // A refresh token that says it is for `cfg`: one that names nobody reads as signed out.
+        let saved = |cfg: &Config| {
+            let claims = format!(
+                r#"{{"iss":"{}","client_id":"{}"}}"#,
+                cfg.issuer, cfg.client_id
+            );
+            Ok(Some(old_token(&claims)))
+        };
+        let clerk = clerk_ok().0;
+        let kind = |cfg: Config, vault: Broken| {
+            let e = Auth::new(cfg, Box::new(vault)).access_token().unwrap_err();
+            no_token(&e.to_string())
+        };
+        for vault in [
+            Broken(Err(keychain_failed("read", -128)), Ok(())),
+            Broken(Err(NOT_TEXT.into()), Ok(())),
+            Broken(saved(&clerk), Err(keychain_failed("write", -25308))),
+        ] {
+            assert_eq!(kind(clerk.clone(), vault), NoToken::Keychain);
+        }
+        let nowhere = Config {
+            issuer: "http://127.0.0.1:9".into(),
+            client_id: "c".into(),
+        };
+        let kept = Broken(saved(&nowhere), Ok(()));
+        assert_eq!(kind(nowhere, kept), NoToken::Unchecked);
+        assert_eq!(kind(clerk, Broken(Ok(None), Ok(()))), NoToken::SignedOut);
+        let unset = AuthError::NotConfigured("no issuer".into());
+        assert_eq!(no_token(&unset.to_string()), NoToken::NotSetUp);
+    }
+
     #[test]
     fn a_sign_out_the_keychain_refuses_keeps_the_session_and_says_so() {
         #[derive(Clone, Default)]
@@ -1479,6 +2752,12 @@ pub(crate) mod tests {
         impl Vault for Stuck {
             fn get(&self) -> Result<Option<String>, String> {
                 self.0.get()
+            }
+            fn label(&self) -> Result<Option<String>, String> {
+                self.0.label()
+            }
+            fn set_label(&self, l: &str) -> Result<(), String> {
+                self.0.set_label(l)
             }
             fn set(&self, t: &str) -> Result<(), String> {
                 self.0.set(t)
@@ -1489,7 +2768,7 @@ pub(crate) mod tests {
         }
         let (cfg, seen) = clerk_ok();
         let vault = Stuck::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let who = auth.person().unwrap().unwrap();
         assert_eq!(
@@ -1498,6 +2777,47 @@ pub(crate) mod tests {
         );
         // The saved sign-in is still in the Keychain and was never revoked at Clerk, so the
         // window keeps showing who it is.
+        assert!(vault.get().unwrap().is_some());
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/oauth/token/revoke"));
+        assert_eq!(auth.person(), Ok(Some(who)));
+    }
+
+    #[test]
+    fn a_remove_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn label(&self) -> Result<Option<String>, String> {
+                self.0.label()
+            }
+            fn set_label(&self, l: &str) -> Result<(), String> {
+                self.0.set_label(l)
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Stuck::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.remove_mac("user_1", |_| Ok(())),
+            Err(AuthError::Account(REMOVE_KEPT.into()))
+        );
+        // The next launch would sign back in with the saved sign-in, so this window keeps
+        // showing who it is, and Clerk wasn't told to end a session this Mac still holds.
         assert!(vault.get().unwrap().is_some());
         assert!(!seen
             .lock()
@@ -1524,7 +2844,7 @@ pub(crate) mod tests {
         }
         let (cfg, seen) = clerk_ok();
         let vault = Unreadable::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault.0, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         assert_eq!(auth.sign_out(), Ok(()));
         assert_eq!(vault.0.get().unwrap(), None);
@@ -1539,7 +2859,7 @@ pub(crate) mod tests {
             Auth::new(cfg.clone(), Box::new(vault.clone())).local_user(),
             Ok(LocalUser::SignedOut)
         );
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         // A saved session this launch hasn't loaded is not looked up just to name a folder.
         assert_eq!(auth.local_user(), Ok(LocalUser::Unresolved));
@@ -1564,10 +2884,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sign_out_for_one_person_leaves_another_signed_in() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.person().unwrap();
+        assert_eq!(
+            auth.sign_out_as("user_other"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert!(vault.get().unwrap().is_some());
+        auth.sign_out_as("user_1").unwrap();
+        assert!(vault.get().unwrap().is_none());
+    }
+
+    #[test]
     fn removing_this_mac_clears_only_after_confirming_the_same_person() {
         let (cfg, seen) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let refused = auth.remove_mac("user_other", |_| panic!("cleared another account"));
         assert_eq!(refused, Err(AuthError::Account(ACCOUNT_CHANGED.into())));
@@ -1605,7 +2941,7 @@ pub(crate) mod tests {
             _ => (503, "{}".into()),
         });
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         auth.remove_mac("user_1", |_| Ok(())).unwrap();
         assert_eq!(vault.get().unwrap(), None);
@@ -1629,10 +2965,57 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_sign_in_that_cant_reach_clerk_is_a_failure_not_signed_out() {
+        let vault = Mem::default();
+        let cfg = unreachable_clerk();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert!(matches!(auth.person(), Err(AuthError::Failed(_))));
+        assert_eq!(
+            vault.get(),
+            Ok(Some("rt-1".into())),
+            "the saved sign-in stays"
+        );
+    }
+
+    #[test]
+    fn a_refused_refresh_signs_out_here_even_when_the_keychain_keeps_it() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn label(&self) -> Result<Option<String>, String> {
+                self.0.label()
+            }
+            fn set_label(&self, l: &str) -> Result<(), String> {
+                self.0.set_label(l)
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _, deleted) = clerk_deleted_after_sign_in();
+        let vault = Stuck::default();
+        signed_in(&vault, &cfg, "rt-1");
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.person().unwrap();
+        deleted.store(true, Ordering::SeqCst);
+        auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
+        // Clerk ended the session, so no token can come from it: the window says signed out.
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.person(), Ok(None));
+    }
+
+    #[test]
     fn removing_this_mac_after_the_account_was_deleted_elsewhere_still_signs_out() {
         let (cfg, seen, deleted) = clerk_deleted_after_sign_in();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         auth.person().unwrap();
         deleted.store(true, Ordering::SeqCst);
@@ -1657,7 +3040,7 @@ pub(crate) mod tests {
         let (cfg, _, deleted) = clerk_deleted_after_sign_in();
         deleted.store(true, Ordering::SeqCst);
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         // The refused refresh already forgets the session, so there is no one to confirm.
         assert_eq!(
@@ -1671,20 +3054,23 @@ pub(crate) mod tests {
     fn a_token_is_handed_out_only_for_the_person_it_was_asked_for() {
         let (cfg, _) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault));
         assert_eq!(
-            auth.token_of("user_other"),
+            auth.token_of("user_other", crate::relay::PRODUCTION_RELAY),
             Err(AuthError::Account(ACCOUNT_CHANGED.into()))
         );
-        assert!(auth.token_of("user_1").unwrap().starts_with("h."));
+        assert!(auth
+            .token_of("user_1", crate::relay::PRODUCTION_RELAY)
+            .unwrap()
+            .starts_with("h."));
     }
 
     #[test]
     fn an_edited_name_shows_at_once_and_never_on_someone_elses_sign_in() {
         let (cfg, _) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault));
         let before = auth.person().unwrap().unwrap();
         let kept = |name: &str| Profile {
@@ -1714,7 +3100,7 @@ pub(crate) mod tests {
     fn a_profile_read_never_undoes_an_edit_saved_while_it_was_being_read() {
         let (cfg, _) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault));
         let held = |name: &str, photo: Option<&str>| Profile {
             name: name.into(),
@@ -1748,12 +3134,13 @@ pub(crate) mod tests {
     fn deleting_the_account_clears_and_signs_out_only_after_the_relay_succeeds() {
         let (cfg, _) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         assert_eq!(
             auth.delete_account(
                 "user_other",
-                |_| panic!("deleted another account"),
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| panic!("deleted another account"),
                 |_| panic!("cleared another account"),
             ),
             Err(AuthError::Account(ACCOUNT_CHANGED.into()))
@@ -1761,7 +3148,8 @@ pub(crate) mod tests {
         assert_eq!(
             auth.delete_account(
                 "user_1",
-                |_| Err("Try again.".into()),
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| Err("Try again.".into()),
                 |_| panic!("cleared before the account was deleted"),
             ),
             Err(AuthError::Account("Try again.".into()))
@@ -1773,7 +3161,8 @@ pub(crate) mod tests {
         let order = std::cell::RefCell::new(Vec::new());
         auth.delete_account(
             "user_1",
-            |token| {
+            crate::relay::PRODUCTION_RELAY,
+            |_, token| {
                 assert!(token.starts_with("h."), "sent a current access token");
                 order.borrow_mut().push("delete".to_string());
                 Ok(())
@@ -1792,10 +3181,15 @@ pub(crate) mod tests {
     fn a_deleted_account_signs_out_even_when_its_local_files_stay() {
         let (cfg, _) = clerk_ok();
         let vault = Mem::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         let e = auth
-            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .delete_account(
+                "user_1",
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| Ok(()),
+                |_| Err("Couldn't remove.".into()),
+            )
             .unwrap_err();
         assert_eq!(e.to_string(), "Your account was deleted. Couldn't remove.");
         assert_eq!(vault.get().unwrap(), None);
@@ -1809,6 +3203,12 @@ pub(crate) mod tests {
             fn get(&self) -> Result<Option<String>, String> {
                 self.0.get()
             }
+            fn label(&self) -> Result<Option<String>, String> {
+                self.0.label()
+            }
+            fn set_label(&self, l: &str) -> Result<(), String> {
+                self.0.set_label(l)
+            }
             fn set(&self, t: &str) -> Result<(), String> {
                 self.0.set(t)
             }
@@ -1818,10 +3218,15 @@ pub(crate) mod tests {
         }
         let (cfg, _) = clerk_ok();
         let vault = Stuck::default();
-        vault.set("rt-1").unwrap();
+        signed_in(&vault, &cfg, "rt-1");
         let mut auth = Auth::new(cfg, Box::new(vault));
         let e = auth
-            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .delete_account(
+                "user_1",
+                crate::relay::PRODUCTION_RELAY,
+                |_, _| Ok(()),
+                |_| Err("Couldn't remove.".into()),
+            )
             .unwrap_err();
         assert_eq!(
             e,
@@ -1842,7 +3247,7 @@ pub(crate) mod tests {
             )
         });
         let vault = Mem::default();
-        vault.set("rt-secret").unwrap();
+        signed_in(&vault, &cfg, "rt-secret");
         let err = Auth::new(cfg, Box::new(vault)).access_token().unwrap_err();
         assert!(!format!("{err} {err:?}").contains("rt-secret"), "{err:?}");
         let src = include_str!("auth.rs");
@@ -1895,7 +3300,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_release_build_uses_its_compiled_in_config_unless_env_or_file_say_otherwise() {
+    fn a_release_build_uses_its_compiled_in_config_unless_env_says_otherwise() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("clerk.json");
         let built = || {
@@ -1931,12 +3336,15 @@ pub(crate) mod tests {
                 Err(AuthError::NotConfigured(_))
             ));
         }
+        // A clerk.json left from testing names another instance: a release ignores it, or that
+        // Mac would sign in there and lose the rooms it hosts under the built-in one.
         std::fs::write(
             &file,
             r#"{"issuer":"https://x.clerk.accounts.dev","client_id":"from_file"}"#,
         )
         .unwrap();
-        assert_eq!(id(&none), "from_file");
+        assert_eq!(id(&none), "built_in");
+        assert_eq!(id(&env), "from_env");
     }
 
     #[test]
@@ -1965,9 +3373,160 @@ pub(crate) mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// Held by each test that starts sign-ins through `browser_grant`: the whole process shares its
+    /// PENDING and LAST_GRANT. `Auth::sign_in` touches neither.
+    static PENDING_TESTS: Mutex<()> = Mutex::new(());
+
+    /// The loopback port and state an authorize URL sends the browser back with.
+    fn callback_of(url: &str) -> (u16, String) {
+        let q = url.split_once('?').unwrap().1;
+        let param = |k: &str| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix(&format!("{k}=")))
+                .map(dec)
+                .unwrap()
+        };
+        let redirect = param("redirect_uri");
+        let port = redirect
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|r| r.strip_suffix("/callback"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        (port, param("state"))
+    }
+
+    /// What a browser tab gets for loading `path` on the loopback `port`.
+    fn load(port: u16, path: &str) -> std::io::Result<String> {
+        let mut s = TcpStream::connect(("127.0.0.1", port))?;
+        write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")?;
+        let mut out = String::new();
+        s.read_to_string(&mut out)?;
+        Ok(out)
+    }
+
+    /// Starts a browser sign-in on its own thread: its handle, and the authorize URL it opened.
+    fn start_sign_in(cfg: &Config) -> (std::thread::JoinHandle<Result<Grant, AuthError>>, String) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cfg = cfg.clone();
+        let run = std::thread::spawn(move || {
+            browser_grant(
+                || Ok(cfg),
+                |u, _| {
+                    tx.send(u.to_string()).unwrap();
+                    Ok(())
+                },
+                Duration::from_secs(60),
+            )
+        });
+        (run, rx.recv().unwrap())
+    }
+
+    #[test]
+    fn a_tab_left_by_a_cancelled_sign_in_still_signs_in_through_the_newer_one() {
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cfg, _) = clerk_ok();
+        // Log in, then X in Yoke, then Log in again: the first tab is still open in the browser.
+        let (first, url) = start_sign_in(&cfg);
+        let (port, state) = callback_of(&url);
+        cancel_sign_in();
+        assert_eq!(first.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        let (second, _) = start_sign_in(&cfg);
+        // The person finishes in the first tab.
+        let out = load(port, &format!("/callback?code=c-old&state={state}"))
+            .expect("the first tab reaches Yoke, not a refused connection");
+        assert!(out.starts_with("HTTP/1.1 303"), "{out}");
+        assert!(out.contains("/signed-in\r\n"), "{out}");
+        // Its code, with the first attempt's own PKCE verifier and redirect, signs the Mac in.
+        let (code, verifier, redirect) = second.join().unwrap().unwrap();
+        assert_eq!(code, "c-old");
+        assert_eq!(redirect, format!("http://127.0.0.1:{port}/callback"));
+        assert!(
+            url.contains(&format!("code_challenge={}&", challenge(&verifier))),
+            "{url}"
+        );
+        assert!(PENDING.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_second_load_of_a_finished_callback_lands_on_the_signed_in_page_again() {
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cfg, _) = clerk_ok();
+        let (run, url) = start_sign_in(&cfg);
+        let (port, state) = callback_of(&url);
+        let path = format!("/callback?code=c-1&state={state}");
+        let first = load(port, &path).unwrap();
+        assert_eq!(run.join().unwrap().unwrap().0, "c-1");
+        // A reload, or the browser sending the navigation again, finds Yoke still there.
+        let again =
+            load(port, &path).expect("a second load reaches Yoke, not a refused connection");
+        assert!(first.starts_with("HTTP/1.1 303"), "{first}");
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn a_tab_left_by_a_cancelled_sign_in_says_signed_in_once_a_newer_one_has_finished() {
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cfg, _) = clerk_ok();
+        let (first, url) = start_sign_in(&cfg);
+        let (port, state) = callback_of(&url);
+        cancel_sign_in();
+        assert_eq!(first.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        let (second, newer) = start_sign_in(&cfg);
+        let (newer_port, newer_state) = callback_of(&newer);
+        load(
+            newer_port,
+            &format!("/callback?code=c-2&state={newer_state}"),
+        )
+        .unwrap();
+        assert_eq!(second.join().unwrap().unwrap().0, "c-2");
+        let out = load(port, &format!("/callback?code=c-1&state={state}")).unwrap();
+        assert!(out.starts_with("HTTP/1.1 303"), "{out}");
+    }
+
+    #[test]
+    fn a_tab_whose_sign_in_was_cancelled_says_what_to_do() {
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cfg, _) = clerk_ok();
+        let (run, url) = start_sign_in(&cfg);
+        let (port, state) = callback_of(&url);
+        cancel_sign_in();
+        assert_eq!(run.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        // As another test may: a sign-in of its own finishes meanwhile, outside PENDING.
+        let (other, _) = clerk_ok();
+        let mut browser = None;
+        Auth::new(other, Box::new(Mem::default()))
+            .sign_in(
+                |url| {
+                    let (port, state) = callback_of(url);
+                    browser = Some(browse(format!(
+                        "http://127.0.0.1:{port}/callback?code=c-1&state={state}"
+                    )));
+                    Ok(())
+                },
+                Duration::from_secs(5),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        browser.unwrap().join().unwrap();
+        let out = load(port, &format!("/callback?code=c-2&state={state}"))
+            .expect("the tab reaches Yoke, not a refused connection");
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(
+            out.contains(
+                "This sign-in was stopped in Yoke. Go back to Yoke and press Log in again."
+            ),
+            "{out}"
+        );
+        // A forged state still gets nothing but the refusal page.
+        let forged = load(port, "/callback?code=c-3&state=forged").unwrap();
+        assert!(forged.starts_with("HTTP/1.1 400"), "{forged}");
+    }
+
     #[test]
     fn cancel_ends_the_wait_and_a_new_sign_in_supersedes_the_old() {
         // One test, since PENDING is shared by every sign-in in the process.
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let (cfg, _) = clerk_ok();
         let canceller = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(100));
@@ -1975,7 +3534,7 @@ pub(crate) mod tests {
         });
         let started = Instant::now();
         let err =
-            browser_grant(|| Ok(cfg.clone()), |_| Ok(()), Duration::from_secs(60)).unwrap_err();
+            browser_grant(|| Ok(cfg.clone()), |_, _| Ok(()), Duration::from_secs(60)).unwrap_err();
         canceller.join().unwrap();
         assert_eq!(err, AuthError::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -1988,7 +3547,7 @@ pub(crate) mod tests {
                 cancel_sign_in();
                 Ok(cfg.clone())
             },
-            |_| panic!("opened the browser after Cancel"),
+            |_, _| panic!("opened the browser after Cancel"),
             Duration::from_secs(60),
         )
         .unwrap_err();
@@ -2023,5 +3582,36 @@ pub(crate) mod tests {
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
         k.clear().unwrap();
+    }
+
+    #[test]
+    fn who_is_known_to_be_signed_in_never_waits_for_a_sign_in_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        let (held, holding) = std::sync::mpsc::channel();
+        let sign_in = std::thread::spawn(move || {
+            let _auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        holding.recv().unwrap();
+        let asked = Instant::now();
+        last_known_person();
+        // Nor does a caller that asks through `owners`.
+        assert!(crate::owners::claim(&store, "user_nobody", "user_other", Some(true)).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        sign_in.join().unwrap();
+    }
+
+    #[test]
+    fn who_is_signed_in_is_kept_after_each_call_and_dropped_on_sign_out() {
+        let (mut auth, _) = one_org((200, "{}"));
+        let known = Mutex::new(None);
+        let person = noting(&mut auth, &known, |a| a.person()).unwrap();
+        assert_eq!(person.as_ref().unwrap().name, "Jane Doe");
+        assert_eq!(*known.lock().unwrap(), person);
+        // Signed out here even when Clerk, as this fake does, refuses the revoke.
+        let _ = noting(&mut auth, &known, |a| a.sign_out());
+        assert_eq!(*known.lock().unwrap(), None);
     }
 }

@@ -7,11 +7,14 @@ import { call, render } from "../app";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
+import { link } from "./markdownView";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { Check } from "lucide";
 import { icon } from "./icons";
 import { menuFocusKey } from "./menuFocus";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+
+const CONTRIBUTORS_URL = "https://yoke.is/contributors";
 
 type WhatsNew = { version: string; notes: string };
 const updates = { version: "", state: { phase: "idle" } as UpdateState, dismissed: null as string | null, whatsNew: null as WhatsNew | null };
@@ -89,8 +92,9 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     document.addEventListener(type, event => {
       lastActivity = Date.now();
       const target = event.target;
-      if (type === "input" && target instanceof HTMLTextAreaElement) {
-        target.toggleAttribute("data-update-draft", !!target.value.trim());
+      // A chat box answers as a textarea does.
+      if (type === "input" && (target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.matches(".vc-text")))) {
+        target.toggleAttribute("data-update-draft", !!(target as HTMLTextAreaElement).value.trim());
       }
     }, { capture: true, passive: true, signal });
   }
@@ -176,6 +180,7 @@ export function whatsNewModal(): HTMLElement | null {
       closeX(closeWhatsNew),
       h("h2", {}, `What's new in Yoke v${w.version}`),
       h("div", { class: "notes" }, ...releaseNotes(w.notes, w.version)),
+      h("p", { class: "credit" }, "Crafted with ❤️ by ", link(CONTRIBUTORS_URL, ["these contributors"])),
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());

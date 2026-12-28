@@ -17,7 +17,7 @@ try {
       await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&relay=up&update=none${access === 'viewer' ? '&access=viewer' : ''}`);
       await page.locator('html[data-mock-ready]').waitFor();
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-      const card = page.locator('.board-view .card').first();
+      const card = page.locator('.board-view .card:not(.epic-card)').first();
       await card.waitFor({ timeout: 15000 });
       await card.click();
       await page.locator('.drawer .task-assignee').waitFor();
@@ -32,10 +32,12 @@ try {
         if (access === 'viewer') {
           assert.equal(await pick.count(), 0);
         } else {
+          await row.locator('.arci-remove').click();
           await pick.click();
           const options = row.getByRole('option');
           await options.last().waitFor();
-          assert.deepEqual(await options.allTextContents(), ['Ana Lee', 'Sam']);
+          // The default to go back to, then each person.
+          assert.deepEqual((await options.locator('.task-people-name').allTextContents()).slice(-2), ['Ana Lee', 'Sam']);
         }
         assert.deepEqual(errors, []);
       }

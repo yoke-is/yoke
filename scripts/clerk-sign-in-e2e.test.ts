@@ -1,9 +1,9 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, callbackAnswer, checkSecret, checkTokenOut, checkTarget, claims, CLERK_JS_MAJOR, landingVerdict, probeVerdict, saveToken, SCOPES, SIGNED_IN_TEXT, signedInPage, signInStart, testingFetch, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, callbackAnswer, checkSecret, checkTokenOut, checkTarget, claims, CLERK_JS_MAJOR, driveHostedPage, landingVerdict, probeVerdict, saveToken, SCOPES, SIGNED_IN_TEXT, signedInPage, signInStart, testingFetch, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -81,14 +81,14 @@ describe("clerk sign-in e2e harness", () => {
     expect(verdict(null).pass).toBe(false);
   });
 
-  it("starts a sharing sign-in at the relay's page with resume=, as auth.rs does, and a join directly", () => {
+  it("starts every sign-in at the relay's page with resume=, as auth.rs does", () => {
     const authorize = authorizeUrl("https://x.clerk.accounts.dev", "cid", "http://127.0.0.1:5/callback", "ch", "st");
-    const start = new URL(signInStart("app", "https://relay-staging.yoke.is/", authorize));
+    const start = new URL(signInStart("https://relay-staging.yoke.is/", authorize));
     expect(start.origin + start.pathname).toBe("https://relay-staging.yoke.is/sign-in");
     expect([...start.searchParams.keys()]).toEqual(["resume"]);
     expect(start.searchParams.get("resume")).toBe(authorize);
     expect(start.search).not.toMatch(/resume=.*[&?=]/);
-    expect(signInStart("join", "https://relay-staging.yoke.is", authorize)).toBe(authorize);
+    expect(signInStart("https://relay-staging.yoke.is", authorize)).toBe(start.href);
     const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
     expect(rs).toContain('"{}/sign-in?resume={}"');
   });
@@ -183,5 +183,55 @@ describe("clerk sign-in e2e harness", () => {
     expect(() => checkTokenOut(join(dir, "dangling.json"))).toThrow(/already exists/);
     expect(() => checkTokenOut(join(dir, "missing", "host.json"))).toThrow(/missing or not writable/);
     expect(() => checkTokenOut(join(dir, "taken.json", "host.json"))).toThrow(/missing or not writable/);
+  });
+});
+
+/** The relay's code form, answered `moveAfter` ms after it is submitted with Clerk's consent page,
+ *  or held with `alert` under it. Time is the page's own: each poll moves the clock it reports. */
+function codePage({ moveAfter, alert = "" }: { moveAfter: number; alert?: string }) {
+  const s = { t: Date.now(), sent: null as number | null, finished: false };
+  const moved = () => s.sent !== null && !alert && s.t - s.sent >= moveAfter;
+  const onForm = () => !moved();
+  const loc = (has: () => boolean, extra: Record<string, unknown> = {}) => {
+    const l: Record<string, unknown> = { first: () => l, count: async () => (has() ? 1 : 0), isDisabled: async () => false, fill: async () => {}, ...extra };
+    return l;
+  };
+  const page = {
+    url: () => (onForm() ? "https://relay-staging.yoke.is/sign-in" : "https://example.accounts.dev/oauth/consent"),
+    isClosed: () => false,
+    waitForTimeout: async (ms: number) => { s.t += ms; vi.setSystemTime(s.t); },
+    locator: (sel: string) => {
+      if (sel === "body") return loc(() => true, { innerText: async () => (onForm() ? "Enter the code" : "Allow Yoke") });
+      if (sel === '[role="alert"]') return loc(() => !!alert, { innerText: async () => (s.sent === null ? "" : alert) });
+      if (sel === 'input[name="code"]') return loc(onForm);
+      if (sel.includes('button[type="submit"]')) return loc(onForm, { click: async () => { s.sent ??= s.t; } });
+      return loc(() => false);
+    },
+    getByRole: () => loc(() => !onForm(), { innerText: async () => "Allow", click: async () => { s.finished = true; } }),
+    getByLabel: () => loc(() => false),
+  };
+  return { page, s };
+}
+
+describe("driveHostedPage", () => {
+  afterEach(() => vi.useRealTimers());
+  const drive = (page: unknown, s: { finished: boolean }) =>
+    driveHostedPage(page, { relay: "https://relay-staging.yoke.is", email: "a+clerk_test@example.com", shot: async () => {} }, () => s.finished);
+
+  it("waits out a code step the page takes 5 s to answer, with no error shown", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { page, s } = codePage({ moveAfter: 5000 });
+    const done = await drive(page, s);
+    expect([...done]).toEqual(["code", "consent"]);
+    expect(s.finished).toBe(true);
+  });
+
+  it("stops at once on a step the page answered with an error", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const start = Date.now();
+    const { page, s } = codePage({ moveAfter: 5000, alert: "Incorrect code" });
+    const done = await drive(page, s);
+    expect([...done]).toEqual(["code"]);
+    expect(Date.now() - start).toBeLessThan(5000);
   });
 });

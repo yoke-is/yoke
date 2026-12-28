@@ -11,6 +11,9 @@
 //! kitchen gets a `claude` shim in its instance's `bin/`, which kitchen puts first on a cook's
 //! PATH: it runs the cooks Yoke hired on an account through the launcher and every other one
 //! straight through.
+//!
+//! A saved Codex account is a login folder: kitchen runs one Codex daemon per `CODEX_HOME`, so the
+//! global `kitchen.json` names the folder, and no launcher or shim is involved.
 
 use crate::store::{home, read_json, write_json, Store};
 use serde_json::{json, Map, Value};
@@ -37,7 +40,7 @@ const LAUNCHER_SCRIPT: &str = r#"#!/bin/sh
 svc=$1 id=$2
 shift 2
 if ! tok=$(/usr/bin/security find-generic-password -s "$svc" -a "$id" -w 2>/dev/null) || [ -z "$tok" ]; then
-  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agent in Yoke." >&2
+  echo "Yoke: this agent's Claude account ($id) has no token in the Keychain. Sign in to it again from Add agents in Yoke." >&2
   exit 78
 fi
 export CLAUDE_CODE_OAUTH_TOKEN="$tok"
@@ -115,12 +118,79 @@ pub fn store_token(id: &str, label: &str, token: &str) -> io::Result<()> {
 
 /// Whether the Keychain holds a token for `id` (reads attributes only, never the secret).
 pub fn has_token(id: &str) -> bool {
-    Command::new("/usr/bin/security")
+    token_filed(id).is_some()
+}
+
+/// How long a `claude setup-token` token lasts.
+pub const TOKEN_LIFE_SECS: i64 = 365 * 24 * 3600;
+
+/// Whether the Keychain holds a token for `id`, and when it was filed (Unix seconds): the item's
+/// modification date, which `-U` moves on each renewal. `Some(None)` when the item is there but
+/// its date isn't readable. Reads attributes only, never the secret.
+pub fn token_filed(id: &str) -> Option<Option<i64>> {
+    let out = Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", SERVICE, "-a", id])
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| keychain_mdat(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// When a token filed at `filed` stops working.
+pub fn token_ends(filed: i64) -> i64 {
+    filed + TOKEN_LIFE_SECS
+}
+
+/// Whether account `id`'s token is in the Keychain and, as far as its date says, still works.
+pub fn token_live(id: &str, now: i64) -> bool {
+    live(token_filed(id), now)
+}
+
+/// Whether a token [`token_filed`] reported works at `now`: one whose date can't be read is
+/// taken as working, as before Yoke read dates.
+fn live(filed: Option<Option<i64>>, now: i64) -> bool {
+    filed.is_some_and(|f| f.is_none_or(|f| now < token_ends(f)))
+}
+
+/// [`token_live`] now: the Keychain check a hire makes.
+pub fn has_live_token(id: &str) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    token_live(id, now)
+}
+
+/// The `mdat` attribute of `security find-generic-password`'s listing, as Unix seconds:
+/// `"mdat"<timedate>=0x… "20261219084948Z\000"`.
+fn keychain_mdat(listing: &str) -> Option<i64> {
+    let line = listing
+        .lines()
+        .find(|l| l.trim_start().starts_with("\"mdat\""))?;
+    let stamp = line.rsplit('"').nth(1)?;
+    let d = stamp.get(..14)?;
+    if !d.bytes().all(|b| b.is_ascii_digit()) || stamp.as_bytes().get(14) != Some(&b'Z') {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| d[r].parse::<i64>().ok();
+    let (y, mo, day) = (n(0..4)?, n(4..6)?, n(6..8)?);
+    let (h, mi, s) = (n(8..10)?, n(10..12)?, n(12..14)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&day) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    Some(days_from_civil(y, mo, day) * 86400 + h * 3600 + mi * 60 + s)
+}
+
+/// Days from 1970-01-01 to the given UTC date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
 }
 
 /// Delete the account's token; one that isn't there is fine.
@@ -166,7 +236,8 @@ pub fn launcher_argv(launcher: &Path, id: &str) -> Vec<String> {
 }
 
 /// The launcher for `acc`: Yoke's, for a token in the Keychain; `env CLAUDE_CONFIG_DIR=…` for
-/// an account that is a folder the CLI logged in once.
+/// an account that is a folder the CLI logged in once. A folder account that took a token runs
+/// Yoke's launcher in its folder, so its conversations, settings and usage tap stay there.
 pub fn launcher_for(store: &Store, acc: &crate::accounts::Account) -> io::Result<Vec<String>> {
     if acc.keychain {
         install_launcher(store)?;
@@ -176,6 +247,14 @@ pub fn launcher_for(store: &Store, acc: &crate::accounts::Account) -> io::Result
 
 /// [`launcher_for`]'s command line, without installing anything.
 pub fn launcher_of(store: &Store, acc: &crate::accounts::Account) -> Vec<String> {
+    if acc.keychain && acc.keeps_folder {
+        let mut argv = vec![
+            "/usr/bin/env".into(),
+            format!("CLAUDE_CONFIG_DIR={}", acc.dir),
+        ];
+        argv.extend(launcher_argv(&launcher_path(store), &acc.id));
+        return argv;
+    }
     if acc.keychain {
         return launcher_argv(&launcher_path(store), &acc.id);
     }
@@ -186,17 +265,69 @@ pub fn launcher_of(store: &Store, acc: &crate::accounts::Account) -> Vec<String>
     ]
 }
 
-/// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`.
+/// Kitchen's root folder on this Mac: `$KITCHEN_HOME`, else `~/.kitchen`. The crate's unit tests
+/// get a folder of their own instead, so none reads or writes the kitchen of the Mac running it.
 pub fn kitchen_root() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("yoke-test-kitchen-{}", std::process::id()));
+    }
     std::env::var_os("KITCHEN_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".kitchen"))
 }
 
-/// Name account `id` in the global `kitchen.json` with `launcher`, keeping everything else in
-/// the file. Kitchen requires the file to be private, so it is written mode 600.
-pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Result<()> {
+/// The first version of a supervisor's saved state that can hold a Codex cook on an account. An
+/// older supervisor refuses one, and its requests carry the same version, so this is how to tell.
+const CODEX_ACCOUNTS_STATE: u64 = 11;
+
+/// Whether the supervisor of the kitchen `id` can run Codex cooks on saved accounts.
+pub fn supervisor_runs_codex_accounts(root: &Path, id: &str) -> bool {
+    let state = root.join("kitchens").join(id).join("state.json");
+    let state = read_json::<Value>(&state).ok().flatten();
+    state.is_some_and(|s| s["version"].as_u64() >= Some(CODEX_ACCOUNTS_STATE))
+}
+
+/// Whether agents can run on the Codex login folder `dir`: with links resolved, as kitchen
+/// resolves them, it is inside `logins` (Yoke's own folder of them), and the path of its daemon's
+/// socket fits macOS's 103 bytes.
+pub fn codex_login_usable(logins: &Path, dir: &Path) -> bool {
+    let (Ok(logins), Ok(dir)) = (std::fs::canonicalize(logins), std::fs::canonicalize(dir)) else {
+        return false;
+    };
+    let socket = dir.join("app-server-control/app-server-control.sock");
+    dir != logins && dir.starts_with(logins) && socket.as_os_str().len() <= 103
+}
+
+/// Register a Codex account's login folder, if agents can run on it.
+pub fn set_kitchen_codex(
+    root: &Path,
+    logins: &Path,
+    acc: &crate::accounts::Account,
+) -> io::Result<()> {
+    if !codex_login_usable(logins, Path::new(&acc.dir)) {
+        return Err(bad(format!("Sign in to {} again to use it", acc.label)));
+    }
+    put_kitchen_account(root, &acc.id, json!({ "codex_home": acc.dir }))
+}
+
+/// Register a Claude account's launcher, and the folder containing its conversation files, if it
+/// overrides Kitchen's default.
+pub fn set_kitchen_account(
+    root: &Path,
+    acc: &crate::accounts::Account,
+    launcher: &[String],
+) -> io::Result<()> {
+    let want = if !acc.keychain || acc.keeps_folder {
+        json!({ "launcher": launcher, "config_dir": acc.dir })
+    } else {
+        json!({ "launcher": launcher })
+    };
+    put_kitchen_account(root, &acc.id, want)
+}
+
+/// Set the account `id` in the global `kitchen.json`, which is private.
+fn put_kitchen_account(root: &Path, id: &str, want: Value) -> io::Result<()> {
     let path = root.join("kitchen.json");
     let mut v: Value = read_json(&path)?.unwrap_or_else(|| json!({}));
     let obj = v
@@ -208,7 +339,6 @@ pub fn set_kitchen_account(root: &Path, id: &str, launcher: &[String]) -> io::Re
     let accounts = accounts
         .as_object_mut()
         .ok_or_else(|| bad(format!("{}: accounts isn't an object", path.display())))?;
-    let want = json!({ "launcher": launcher });
     if accounts.get(id) == Some(&want) {
         return Ok(());
     }
@@ -260,7 +390,7 @@ pub fn remove_kitchen_account(root: &Path, id: &str) -> io::Result<()> {
 }
 
 /// The saved account behind each account name in the global `kitchen.json`. Yoke names one by its
-/// id; a person can give one any name there, so a name is matched by the login its launcher uses.
+/// id; a person can give one any name there, so a name is matched by the login its launcher or Codex folder uses.
 /// A name whose login Yoke hasn't saved is left out, as is every name when a file can't be read.
 pub fn kitchen_accounts(store: &Store, root: &Path) -> BTreeMap<String, String> {
     let file: Value = read_json(&root.join("kitchen.json"))
@@ -268,12 +398,18 @@ pub fn kitchen_accounts(store: &Store, root: &Path) -> BTreeMap<String, String> 
         .flatten()
         .unwrap_or_default();
     let mut saved = crate::accounts::saved(store).unwrap_or_default();
-    saved.retain(|a| a.provider == "claude" && (a.keychain || !a.dir.is_empty()));
+    saved.retain(|a| a.keychain || !a.dir.is_empty());
     let names = file["accounts"].as_object().into_iter().flatten();
     names
         .filter_map(|(name, entry)| {
+            if let Some(home) = entry["codex_home"].as_str() {
+                let acc = saved
+                    .iter()
+                    .find(|a| a.provider == "codex" && a.dir == home)?;
+                return Some((name.clone(), acc.id.clone()));
+            }
             let launcher = entry["launcher"].as_array()?;
-            let acc = saved.iter().find(|a| {
+            let acc = saved.iter().filter(|a| a.provider == "claude").find(|a| {
                 let login = if a.keychain {
                     a.id.clone()
                 } else {
@@ -417,6 +553,36 @@ pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
     first
 }
 
+/// Route the cooks of older kitchens that start through `old` through `new` instead, from their
+/// next start: an account whose login changed kind (a folder that took a token).
+pub fn replace_launcher(store: &Store, old: &[String], new: &[String]) -> io::Result<()> {
+    let _g = store.lock();
+    let file = store.dir().join(COOK_ACCOUNTS);
+    let Some(mut all) = read_json::<CookAccounts>(&file)? else {
+        return Ok(());
+    };
+    let mut first = Ok(());
+    for (instance, cooks) in all.iter_mut() {
+        let mut next = cooks.clone();
+        let mut changed = false;
+        for argv in next.values_mut() {
+            if argv.as_slice() == old {
+                *argv = new.to_vec();
+                changed = true;
+            }
+        }
+        if !changed {
+            continue;
+        }
+        match write_shim(Path::new(instance), &next) {
+            Ok(()) => *cooks = next,
+            Err(e) => first = first.and(Err(e)),
+        }
+    }
+    write_json(&file, &all)?;
+    first
+}
+
 /// Whether `kitchen hire --help` offers `--account` (kitchen's accounts, plow-pbc/kitchen#174).
 pub fn hire_help_has_account(help: &str) -> bool {
     help.lines()
@@ -445,6 +611,97 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).into(),
             String::from_utf8_lossy(&out.stderr).into(),
         )
+    }
+
+    #[test]
+    fn tests_never_reach_the_kitchen_of_the_mac_running_them() {
+        let root = kitchen_root();
+        assert!(root.starts_with(std::env::temp_dir()), "{}", root.display());
+        let name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        assert!(name.starts_with("yoke-test-kitchen-"), "{name}");
+        assert_ne!(root, home().join(".kitchen"));
+        if let Some(live) = std::env::var_os("KITCHEN_HOME").filter(|v| !v.is_empty()) {
+            assert_ne!(root, PathBuf::from(live));
+        }
+    }
+
+    #[test]
+    fn a_tokens_date_is_the_keychain_items_modification_date() {
+        let listing = concat!(
+            "keychain: \"/Users/me/Library/Keychains/login.keychain-db\"\n",
+            "attributes:\n",
+            "    \"acct\"<blob>=\"01abc\"\n",
+            "    \"cdat\"<timedate>=0x32303235303130313030303030305A00  \"20250101000000Z\\000\"\n",
+            "    \"mdat\"<timedate>=0x32303236313231393038343934385A00  \"20261219084948Z\\000\"\n",
+        );
+        // 2026-12-19 08:49:48 UTC.
+        assert_eq!(keychain_mdat(listing), Some(1_797_670_188));
+        assert_eq!(keychain_mdat("    \"mdat\"<timedate>=<NULL>\n"), None);
+        assert_eq!(
+            keychain_mdat("    \"mdat\"<timedate>=0x00  \"2026131908494Z\\000\"\n"),
+            None
+        );
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+    }
+
+    #[test]
+    fn a_token_works_until_a_year_after_it_was_filed() {
+        let filed = 1_797_670_188;
+        let end = token_ends(filed);
+        assert_eq!(end - filed, 365 * 86400);
+        assert!(live(Some(Some(filed)), end - 1));
+        assert!(!live(Some(Some(filed)), end));
+        assert!(
+            live(Some(None), end),
+            "an unreadable date isn't an ended token"
+        );
+        assert!(!live(None, filed));
+    }
+
+    #[test]
+    fn a_folder_account_on_a_token_runs_the_launcher_in_its_folder() {
+        let (t, s) = store();
+        let mut acc = crate::accounts::Account {
+            id: "01dir".into(),
+            provider: "claude".into(),
+            label: "Work".into(),
+            dir: "/acc/work".into(),
+            expected_email: None,
+            keychain: true,
+            keeps_folder: true,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        let argv = launcher_of(&s, &acc);
+        assert_eq!(
+            argv,
+            [
+                "/usr/bin/env".to_string(),
+                "CLAUDE_CONFIG_DIR=/acc/work".into(),
+                launcher_path(&s).to_string_lossy().into_owned(),
+                SERVICE.into(),
+                "01dir".into(),
+            ]
+        );
+        set_kitchen_account(t.path(), &acc, &argv).unwrap();
+        let kj: Value = read_json(&t.path().join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["01dir"]["config_dir"], "/acc/work");
+        assert_eq!(kitchen_accounts(&s, t.path()).len(), 0, "not saved yet");
+        // An Add agent token runs on this Mac's config, as before.
+        acc.keeps_folder = false;
+        assert_eq!(
+            launcher_of(&s, &acc),
+            launcher_argv(&launcher_path(&s), "01dir")
+        );
+        set_kitchen_account(t.path(), &acc, &launcher_of(&s, &acc)).unwrap();
+        let kj: Value = read_json(&t.path().join("kitchen.json")).unwrap().unwrap();
+        assert!(kj["accounts"]["01dir"].get("config_dir").is_none());
     }
 
     #[test]
@@ -479,7 +736,11 @@ mod tests {
         )
         .unwrap();
         let argv = launcher_argv(Path::new("/Y/bin/yoke-claude-account"), "01abc");
-        set_kitchen_account(t.path(), "01abc", &argv).unwrap();
+        let acc = serde_json::from_value(json!({
+            "id": "01abc", "provider": "claude", "label": "Work", "dir": "", "keychain": true
+        }))
+        .unwrap();
+        set_kitchen_account(t.path(), &acc, &argv).unwrap();
         let v: Value = read_json(&path).unwrap().unwrap();
         assert_eq!(v["cooks"]["codex"]["env"]["A"], "1");
         assert_eq!(v["accounts"]["other"]["launcher"][0], "/x");
@@ -487,6 +748,7 @@ mod tests {
             v["accounts"]["01abc"]["launcher"],
             json!(["/Y/bin/yoke-claude-account", SERVICE, "01abc"])
         );
+        assert!(v["accounts"]["01abc"].get("config_dir").is_none());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         remove_kitchen_account(t.path(), "01abc").unwrap();
@@ -513,10 +775,17 @@ mod tests {
             "someone-elses": env("/acc/elsewhere"),
             "usual": env(""),
             "codex": env("/acc/01cdx"),
+            "mine": { "codex_home": "/acc/01cdx" },
+            "their-codex": { "codex_home": "/acc/01dir" },
             "odd": { "launcher": "claude" },
         }});
         std::fs::write(t.path().join("kitchen.json"), file.to_string()).unwrap();
-        let want = [("01dir", "01dir"), ("01key", "01key"), ("work", "01dir")];
+        let want = [
+            ("01dir", "01dir"),
+            ("01key", "01key"),
+            ("mine", "01cdx"),
+            ("work", "01dir"),
+        ];
         assert_eq!(
             kitchen_accounts(&s, t.path()),
             want.map(|(name, id)| (name.to_string(), id.to_string()))
@@ -524,6 +793,87 @@ mod tests {
         );
         std::fs::write(t.path().join("kitchen.json"), "{ not json").unwrap();
         assert!(kitchen_accounts(&s, t.path()).is_empty());
+    }
+
+    /// A stand-in Codex daemon listens in each kind of folder, as laid out in a real home.
+    #[test]
+    fn a_codex_daemon_can_listen_in_a_new_login_folder_but_not_in_the_app_data_folder() {
+        use std::os::unix::net::UnixListener;
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let data = Store::new(home.path().join("Library/Application Support/is.yoke.app"));
+        let old = data.dir().join("accounts").join(crate::store::new_id());
+        let new = crate::accounts::new_codex_dir_in(&home.path().join(".yoke/codex")).unwrap();
+        for (dir, listens) in [(old, false), (new.clone(), true)] {
+            let control = dir.join("app-server-control");
+            std::fs::create_dir_all(&control).unwrap();
+            let real = std::fs::canonicalize(&control).unwrap();
+            let daemon = UnixListener::bind(real.join("app-server-control.sock"));
+            assert_eq!(daemon.is_ok(), listens, "{}", dir.display());
+            let usable = codex_login_usable(dir.parent().unwrap(), &dir);
+            assert_eq!(usable, listens, "{}", dir.display());
+        }
+        // A short link to a long folder is as long as the folder.
+        let link = home.path().join("short");
+        std::os::unix::fs::symlink(data.dir(), &link).unwrap();
+        let accounts = link.join("accounts");
+        let through = std::fs::read_dir(&accounts).unwrap().next();
+        let through = through.unwrap().unwrap().path();
+        assert!(!codex_login_usable(&accounts, &through));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&new), mode(new.parent().unwrap())), (0o700, 0o700));
+    }
+
+    /// Every folder here is short enough for a socket, so only where it is can refuse it.
+    #[test]
+    fn a_codex_login_is_registered_only_from_inside_yokes_folder_of_them() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let logins = home.path().join("codex");
+        let outside = home.path().join("codex-other");
+        for dir in [&logins.join("mine"), &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, logins.join("link")).unwrap();
+        let root = home.path().join("kroot");
+        let register = |dir: PathBuf| {
+            let acc = json!({ "id": "01cdx", "provider": "codex", "label": "Second", "dir": dir });
+            set_kitchen_codex(&root, &logins, &serde_json::from_value(acc).unwrap())
+        };
+        for dir in [
+            outside.clone(),
+            logins.join("link"),
+            logins.join("../codex-other"),
+            logins.join("mine/../../codex-other"),
+            logins.clone(),
+            logins.join("gone"),
+        ] {
+            assert!(!codex_login_usable(&logins, &dir), "{}", dir.display());
+            assert!(register(dir).is_err() && !root.join("kitchen.json").exists());
+        }
+        assert!(codex_login_usable(&logins, &logins.join("mine")));
+        register(logins.join("mine")).unwrap();
+        let v: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(
+            v["accounts"]["01cdx"]["codex_home"],
+            json!(logins.join("mine"))
+        );
+    }
+
+    #[test]
+    fn only_a_supervisor_that_saves_codex_accounts_runs_them() {
+        let t = tempfile::tempdir().unwrap();
+        let runs = |state: Option<&str>| {
+            let dir = t.path().join("kitchens/i1");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            if let Some(s) = state {
+                std::fs::write(dir.join("state.json"), s).unwrap();
+            }
+            supervisor_runs_codex_accounts(t.path(), "i1")
+        };
+        assert!(runs(Some(r#"{"version":11}"#)) && runs(Some(r#"{"version":12}"#)));
+        for old in [None, Some(r#"{"version":10}"#), Some("{}"), Some("{ cut")] {
+            assert!(!runs(old), "{old:?}");
+        }
     }
 
     #[test]

@@ -48,6 +48,12 @@ export function setSpeakMode(active: boolean, source: object = DEFAULT_SOURCE) {
   publishEligibility();
 }
 export const speakModeActive = () => speakSources.size > 0;
+/** A person selected Speak. A rebuilt composer restoring its saved mode is not a selection. */
+const pickListeners = new Set<() => void>();
+export function speakPicked() { for (const fn of [...pickListeners]) fn(); }
+export function onSpeakPicked(fn: () => void): () => void {
+  pickListeners.add(fn); return () => void pickListeners.delete(fn);
+}
 export function onSpeakMode(fn: (active: boolean) => void): () => void {
   modeListeners.add(fn); fn(speakSources.size > 0); return () => void modeListeners.delete(fn);
 }

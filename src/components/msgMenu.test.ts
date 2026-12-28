@@ -34,3 +34,29 @@ it("heads the apps 'Draft in…', each with its icon, and says nothing more abou
   menu.open = false; menu.open = true; menu.dispatchEvent(new Event("toggle"));
   expect(menu.querySelectorAll(".draft-label")).toHaveLength(1);
 });
+
+it("offers Delete below Add to Library only while it is allowed, checked each time it opens", () => {
+  let allowed = true;
+  const run = vi.fn();
+  const menu = msgMenu(() => "Text", undefined, () => {}, { allowed: () => allowed, run }) as HTMLDetailsElement;
+  const open = () => { menu.open = false; menu.open = true; menu.dispatchEvent(new Event("toggle")); };
+  open();
+  const labels = [...menu.querySelectorAll<HTMLButtonElement>("button.item")].filter((b) => !b.hidden).map((b) => b.textContent);
+  expect(labels.slice(0, 2)).toEqual(["Add to Library", "Delete"]);
+  menu.querySelector<HTMLButtonElement>("button.delete-message")!.click();
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(menu.open).toBe(false);
+  // An agent replied: the next opening doesn't offer it, and a stale press does nothing.
+  allowed = false;
+  open();
+  const del = menu.querySelector<HTMLButtonElement>("button.delete-message")!;
+  expect(del.hidden).toBe(true);
+  del.click();
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+it("has no Delete for a message that can't be deleted", () => {
+  const menu = msgMenu(() => "Text", undefined, () => {}) as HTMLDetailsElement;
+  menu.open = true; menu.dispatchEvent(new Event("toggle"));
+  expect(menu.querySelector("button.delete-message")).toBeNull();
+});

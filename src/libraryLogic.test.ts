@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers } from "./libraryLogic";
+import { autoLabels, labelCounts, labelsOf, relabelled, typedLabels, withLabels,  cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -59,9 +59,9 @@ describe("library logic", () => {
 
   it("searches titles, text and addresses for every word", () => {
     const items = [item({ id: "a", title: "Launch plan" }), item({ id: "b", kind: "text", excerpt: "the launch is Tuesday" }), item({ id: "c", kind: "url", url: "https://yoke.is/plan", excerpt: "https://yoke.is/plan" })];
-    expect(matching(items, "").map((i) => i.id)).toEqual(["a", "b", "c"]);
-    expect(matching(items, "LAUNCH").map((i) => i.id)).toEqual(["a", "b"]);
-    expect(matching(items, "plan yoke").map((i) => i.id)).toEqual(["c"]);
+    expect(matching(items, "", () => "").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(matching(items, "LAUNCH", () => "").map((i) => i.id)).toEqual(["a", "b"]);
+    expect(matching(items, "plan yoke", () => "").map((i) => i.id)).toEqual(["c"]);
   });
 
   it("previews each kind by what it holds", () => {
@@ -75,12 +75,19 @@ describe("library logic", () => {
     expect(previewOf(item({ mime: "image/svg+xml" }))).toBe("none");
   });
 
+  it("uses the saved MIME first when deciding which files get a local thumbnail", () => {
+    expect(localThumbnailKind(item({ file: "1.bin", mime: "image/heic" }))).toBe("image");
+    expect(localThumbnailKind(item({ file: "1.PNG", mime: "text/plain" }))).toBeNull();
+    expect(localThumbnailKind(item({ file: "1.PDF", mime: "application/octet-stream" }))).toBe("pdf");
+    expect(localThumbnailKind(item({ file: "1.svg", mime: "image/svg+xml" }))).toBeNull();
+  });
+
   it("reads content only when the preview needs more than the list has", () => {
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "short", size: 5 }))).toBe(false);
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "long…", size: 900 }))).toBe(true);
     expect(loadsContent(item({ kind: "url" }))).toBe(false);
     expect(loadsContent(item({ mime: "image/png" }))).toBe(true);
-    // A PDF isn't drawn yet, so its bytes aren't read.
+    // The local thumbnail path handles PDFs separately from full-content reads.
     expect(loadsContent(item({ mime: "application/pdf" }))).toBe(false);
   });
 
@@ -121,10 +128,27 @@ describe("libraryRights", () => {
     expect(libraryRights("host", null)).toEqual(all);
     expect(libraryRights("guest", "owner")).toEqual(all);
     expect(libraryRights("guest", "collaborator")).toEqual({ ...none, add: true });
+    // A Team lead changes item by item (mayChange), not every item.
+    expect(libraryRights("guest", "lead")).toEqual({ ...none, add: true });
     expect(libraryRights("guest", "viewer")).toEqual(none);
     // A role this app doesn't know is the least: look only.
     expect(libraryRights("guest", "admin")).toEqual(none);
     expect(libraryRights("guest", undefined)).toEqual(none);
+  });
+});
+
+describe("mayChange", () => {
+  it("lets a Team lead change only the items the host marked, and Owners every item", () => {
+    const marked = { lead_edit: true };
+    const unmarked = {};
+    expect(mayChange("guest", "lead", marked)).toBe(true);
+    expect(mayChange("guest", "lead", unmarked)).toBe(false);
+    expect(mayChange("guest", "lead", { lead_edit: false })).toBe(false);
+    expect(mayChange("guest", "owner", unmarked)).toBe(true);
+    expect(mayChange("host", null, unmarked)).toBe(true);
+    // The mark is for a Team lead: it gives nobody else a change.
+    expect(mayChange("guest", "collaborator", marked)).toBe(false);
+    expect(mayChange("guest", "viewer", marked)).toBe(false);
   });
 });
 
@@ -177,5 +201,73 @@ describe("the item editor", () => {
     // Already answered, whether the words came or the read failed.
     expect(readAnswers({ ...open, words: { saved: "x" } }, "a", 2)).toBe(false);
     expect(readAnswers({ ...open, words: { failed: "x" } }, "a", 2)).toBe(false);
+  });
+});
+
+describe("a list read that started before local changes", () => {
+  const named = (id: string, title = id) => item({ id, title });
+  it("keeps adds, edits and removals confirmed after the read started, and drops older ones", () => {
+    const list = [named("a"), named("b"), named("t", "teammate's")];
+    const changes = [
+      { turn: 1, put: named("old") },
+      { turn: 2, put: named("n") },
+      { turn: 2, put: named("a", "renamed") },
+      { turn: 3, gone: "b" },
+    ];
+    const { items, pending } = withLocalChanges(list, changes, 2);
+    expect(items.map((i) => `${i.id}:${i.title}`)).toEqual(["n:n", "a:renamed", "t:teammate's"]);
+    expect(pending).toEqual(changes.slice(1));
+  });
+});
+
+describe("items on a card", () => {
+  const at = (id: string, added_at: number, card?: string) => ({ id, kind: "file" as const, title: id, mime: "", size: 1, excerpt: "", added_by: "AD", added_at, ...(card ? { card } : {}) });
+  it("lists a card's own items, newest first, and search finds them by the card", () => {
+    const items = [at("a", 1, "yoke-e1"), at("b", 3, "yoke-e1"), at("c", 2, "yoke-t2"), at("d", 4)];
+    expect(cardItems(items, "yoke-e1").map((i) => i.id)).toEqual(["b", "a"]);
+    expect(cardItems(items, "yoke-e9")).toEqual([]);
+    expect(matching(items, "yoke-t2", () => "").map((i) => i.id)).toEqual(["c"]);
+    // As its pill names it, too, and only by its own kind.
+    const name = (id: string) => (id === "yoke-e1" ? "epic-e1" : "task-t2");
+    expect(matching(items, "task-t2", name).map((i) => i.id)).toEqual(["c"]);
+    expect(matching(items, "epic-e1", name).map((i) => i.id)).toEqual(["a", "b"]);
+    expect(matching(items, "epic", name).map((i) => i.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("labels", () => {
+  const it_ = (id: string, more: Partial<LibraryItem> = {}): LibraryItem => ({ id, kind: "file", title: id, mime: "", size: 1, excerpt: "", added_by: "AD", added_at: 1, ...more });
+  const png = { mime: "image/png", file: "a.png" };
+  const list = [
+    it_("a", { ...png, sketch: true, labels: ["Launch"] }),
+    it_("b", { ...png, labels: ["launch", "image"] }),
+    it_("c", { mime: "text/html", file: "c.html" }),
+    it_("d", { kind: "text", mime: "text/plain", labels: ["Q1"] }),
+  ];
+
+  it("gives sketches, images and HTML files their own label", () => {
+    expect(list.map(autoLabels)).toEqual([["Sketch", "Image"], ["Image"], ["HTML"], []]);
+    // One with no media type, and a sketch sent before sketches were marked.
+    expect(autoLabels(it_("e", { file: "e.HTM", mime: "application/octet-stream" }))).toEqual(["HTML"]);
+    expect(autoLabels(it_("f", { ...png, title: "Sketch" }))).toEqual(["Sketch", "Image"]);
+    expect(autoLabels(it_("g", { kind: "text", mime: "text/plain", title: "Sketch" }))).toEqual([]);
+  });
+
+  it("counts one label however it is spelled, Yoke's own first", () => {
+    expect(labelCounts(list).map((l) => [l.name, l.count, l.given.map((i) => i.id).join("")])).toEqual([["HTML", 1, ""], ["Image", 2, "b"], ["Sketch", 1, ""], ["Launch", 2, "ab"], ["Q1", 1, "d"]]);
+    expect(labelsOf(list[1])).toEqual(["Image", "launch"]);
+  });
+
+  it("narrows to the items with every label, and search finds a label", () => {
+    const ids = (l: LibraryItem[]) => l.map((i) => i.id).join("");
+    expect([ids(withLabels(list, [])), ids(withLabels(list, ["LAUNCH"])), ids(withLabels(list, ["Launch", "Sketch"])), ids(withLabels(list, ["Launch", "Q1"]))]).toEqual(["abcd", "ab", "a", ""]);
+    expect(ids(matching(list, "sketch", (c) => c))).toBe("a");
+  });
+
+  it("reads typed labels, and renames one without making two", () => {
+    expect(typedLabels(" launch, , New one,new ONE", ["Launch"])).toEqual(["Launch", "New one"]);
+    expect(relabelled(["Launch", "Q1"], "launch", "Release")).toEqual(["Release", "Q1"]);
+    expect(relabelled(["Launch", "Q1"], "Launch", "q1")).toEqual(["q1"]);
+    expect(relabelled(["Launch", "Q1"], "Launch", null)).toEqual(["Q1"]);
   });
 });

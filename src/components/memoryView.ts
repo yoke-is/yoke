@@ -2,14 +2,15 @@
 // remembered and agreed to do as Sparkle found it in the chat. Recorded connections
 // surround one thought above its chronological history.
 import "../memory.css";
+import { memoryStorage } from "./memoryStorage";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
-import { call, render, setMode, setView } from "../app";
+import { call, loadProjects, render, setMode, setView } from "../app";
 import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { isGuestIn } from "../role";
-import { chatKey, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
+import { callOwner, isGuestIn } from "../role";
+import { chatKey, creditLine, headline, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -21,8 +22,12 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
 import { libraryRefsIn } from "../libraryRefLogic";
 import { libraryPill, libraryRuns, libraryTitles } from "./libraryPill";
+import { same } from "../messageReads";
 import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
+import { beadsRead } from "../beadsReads";
+import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -55,16 +60,27 @@ interface Loaded {
   saved: SavedMemory[] | UiError | "loading";
   /** A save that landed while the list couldn't be read again: the list shown is from before it. */
   stale?: string;
+  /** Which read `saved` came from, by when it started (see listReads). */
+  listRead?: number;
   /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
   failed?: Map<string, string>;
   /** The memory deleted last, as it was, so Undo can put it back; with why a delete or undo failed. */
   deleted?: { memory: SavedMemory; error?: string };
   deleteError?: string;
 }
-const loaded = new Map<string, Loaded>();
+/** What was read for one account, and why its own dismissals and its allowing agents' conversations failed, by project, until its next try. */
+interface Reads { loaded: Map<string, Loaded>; feedbackErrors: Map<string, string>; allowErrors: Map<string, string> }
+/** Each account's reads, by account id (null signed out): nobody sees another's. On signing in again a person's Undo and
+ *  notes are still there, and their finds are read again. */
+const byAccount = new Map<string | null, Reads>();
+function readsOf(who: string | null): Reads {
+  let reads = byAccount.get(who);
+  if (!reads) byAccount.set(who, (reads = { loaded: new Map(), feedbackErrors: new Map(), allowErrors: new Map() }));
+  return reads;
+}
+const myReads = () => readsOf(account());
 const feedbackPending = new Set<string>();
 const feedbackWrites = new Map<string, Promise<void>>();
-const feedbackErrors = new Map<string, string>();
 
 function giveFeedback(p: Project, moment: string, dismissed: boolean, expected: number | null = null): Promise<void> {
   const previous = feedbackWrites.get(p.id);
@@ -78,14 +94,15 @@ function giveFeedback(p: Project, moment: string, dismissed: boolean, expected: 
 async function writeFeedback(p: Project, moment: string, dismissed: boolean, expected: number | null) {
   if (feedbackPending.has(p.id)) return;
   feedbackPending.add(p.id);
-  feedbackErrors.delete(p.id);
+  const reads = myReads();
+  reads.feedbackErrors.delete(p.id);
   render();
   try {
     const feedback = await call<MomentFeedback[]>("memory_feedback", { id: p.id, moment, dismissed, expected });
-    const current = loaded.get(p.id)?.memory;
+    const current = reads.loaded.get(p.id)?.memory;
     if (current && current !== "loading" && current.state === "ready") current.feedback = feedback;
   } catch (error) {
-    feedbackErrors.set(p.id, (error as UiError).message);
+    reads.feedbackErrors.set(p.id, (error as UiError).message);
   } finally {
     feedbackPending.delete(p.id);
     render();
@@ -94,7 +111,7 @@ async function writeFeedback(p: Project, moment: string, dismissed: boolean, exp
 
 function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
   const box = h("div", { class: "mem-feedback", "aria-live": "polite" });
-  const error = feedbackErrors.get(p.id);
+  const error = myReads().feedbackErrors.get(p.id);
   if (error) box.append(h("p", { class: "mem-error" }, error));
   if (m === "loading" || m.state !== "ready" || !m.feedback?.length) return box;
   const details = h("details", {}, h("summary", {}, `Dismissed finds (${m.feedback.length})`));
@@ -102,7 +119,7 @@ function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
     const moment = m.moments.find((item) => item.id === action.moment);
     const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
     undo.disabled = feedbackPending.has(p.id);
-    details.append(h("p", {}, moment?.title || moment?.text || "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+    details.append(h("p", {}, moment ? headline(moment) : "Found moment", ` — dismissed by ${spelled(action.actor)} on ${new Date(action.at).toLocaleString()}. `, undo));
   }
   box.append(details);
   return box;
@@ -125,6 +142,25 @@ let saveError: string | null = null;
 /** Unsaved work stays with its project and memory until saved or explicitly cancelled. */
 const drafts = new Map<string, { text: string; priority: number | null }>();
 const draftKey = (project: string, key: string) => JSON.stringify([project, key]);
+/** Whose unsaved edits `drafts` holds: the person signed in, or nobody for edits typed while signed out. */
+let draftsOf: string | null = null;
+/** A person's edits set aside while they are signed out (an expired session too), for when they sign in again. */
+let parked: { of: string; drafts: Map<string, { text: string; priority: number | null }> } | null = null;
+
+/** Edits are only ever shown to the person who typed them; ones typed while signed out go to whoever signs in next. */
+function settleDrafts() {
+  const who = account();
+  if (who === draftsOf) return;
+  if (who === null) {
+    parked = { of: draftsOf!, drafts: new Map(drafts) };
+    drafts.clear();
+  } else {
+    if (draftsOf !== null) drafts.clear();
+    else if (parked?.of === who) for (const [id, d] of parked.drafts) if (!drafts.has(id)) drafts.set(id, d);
+    parked = null;
+  }
+  draftsOf = who;
+}
 
 /** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
 let session = 0;
@@ -149,33 +185,81 @@ let shown: string | null = null;
 /** Forget what was read, so the next visit asks again (the core keeps its own copy until the chat changes). */
 export function leaveMemory() {
   disposeMemoryMap();
-  allowErrors.clear();
   requestedKey = null;
   shown = null;
   focusKey = null;
   edit(null);
 }
 
+/** Finds are kept per account, so what was read for one person never shows for the next, or for nobody. */
+const account = () => signedInPerson()?.user_id ?? null;
+/** The account the reads on hand were made for; undefined before the view first draws. */
+let readFor: string | null | undefined;
+
+function accountChanged(was: string | null, who: string | null) {
+  // Nothing read while signed out earlier carries into a later time signed out.
+  if (who === null) byAccount.delete(null);
+  // What the last person had open on screen closes. A memory asked for while the view was
+  // closed (a pill clicked after the change), or before anyone was signed in, stays asked for.
+  if (shown !== null && was !== null) leaveMemory();
+  else shown = null;
+}
+
+const memoryRevision = new Map<string, number>();
+const provider = (p: Project) => p.storage?.memories ?? "beads";
+
+/** Reads of the saved list, numbered as they start. They can land in any order: of two lists, the one
+ *  whose read started later is the newer, on the page and for the chat's pills alike. */
+let listReads = 0;
+/** For each project, the first read started after its last write: only that one and later ones surely have it. */
+const readAfterWrite = new Map<string, number>();
+
+/** Give the chat's pills a list, unless theirs is newer; the newest one read so far. */
+function givePills(project: string, list: SavedMemory[], turn: number): PillList {
+  const had = forPills.get(project);
+  if (had && turn < had.turn) return had;
+  // The same memories read again stay the same list, so no message is made again for them.
+  const got = { list: same(had?.list, list) ? had!.list : list, read: Date.now(), turn };
+  forPills.set(project, got);
+  return got;
+}
+
 async function load(p: Project, redraw = true) {
+  const revision = memoryRevision.get(p.id);
+  const { loaded } = myReads();
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted });
+  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted, deleteError: was?.deleteError, stale: was?.stale, listRead: was?.listRead });
   if (redraw) render();
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
+  const read = beadsRead();
+  const turn = ++listReads;
+  // An invited Owner reads what the host's Memory found, from the host's app; saved memories
+  // stay on the host's Mac.
+  const guest = isGuestIn(p.id);
   const [memory, beads, saved] = await Promise.allSettled([
-    call<MemoryState>("memory_read", { id: p.id }),
+    call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }),
     call<Bead[]>("beads_list", { id: p.id }),
-    call<SavedMemory[]>("memories_list", { id: p.id }),
+    guest ? Promise.resolve([] as SavedMemory[]) : call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
+  const now = loaded.get(p.id);
+  const switched = revision !== memoryRevision.get(p.id);
+  const newest = saved.status === "fulfilled" && !guest && !switched ? givePills(p.id, saved.value, turn) : undefined;
+  if (revision !== memoryRevision.get(p.id)) return;
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
     deleted: loaded.get(p.id)?.deleted,
+    deleteError: loaded.get(p.id)?.deleteError,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
     beads: beads.status === "fulfilled" ? beads.value : [],
-    saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
+    saved: newest?.list ?? (saved.status === "fulfilled" ? saved.value : (saved.reason as UiError)),
+    listRead: newest?.turn,
+    // A read from before the last write can't settle a note that the write isn't in the list.
+    stale: newest && newest.turn >= (readAfterWrite.get(p.id) ?? 0) ? undefined : now?.stale,
+    // An older read's failure says nothing about the newer list on screen.
+    ...(!newest && turn < (now?.listRead ?? 0) ? { saved: now!.saved, listRead: now!.listRead } : {}),
   });
-  if (beads.status === "fulfilled") noteBeads(p.id, beads.value);
-  if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
+  if (beads.status === "fulfilled") noteBeads(p.id, beads.value, read);
   render();
   revealFocus();
 }
@@ -184,29 +268,72 @@ async function load(p: Project, redraw = true) {
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
-export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0 || feedbackPending.size > 0;
+export const memoryBlocksRestart = () => {
+  settleDrafts();
+  return drafts.size > 0 || (parked?.drafts.size ?? 0) > 0 || saving.size > 0 || feedbackPending.size > 0;
+};
 
 /** Run `work` after the project's earlier saves, deletes and undos, whichever way they ended. */
 function queue(p: Project, work: () => Promise<void>): Promise<void> {
-  const next = (saving.get(p.id) ?? Promise.resolve()).then(work, work);
+  const revision = memoryRevision.get(p.id);
+  const current = () => {
+    if (revision === memoryRevision.get(p.id)) return work();
+  };
+  const next = (saving.get(p.id) ?? Promise.resolve()).then(current, current);
   saving.set(p.id, next);
   const settled = () => { if (saving.get(p.id) === next) saving.delete(p.id); };
   void next.then(settled, settled);
   return next;
 }
 
+/** A provider change waits behind writes, including Undo and their list reloads. */
+function changeProvider(p: Project, apply: () => Promise<void>) {
+  return queue(p, async () => {
+    if ([...drafts.keys()].some(id => JSON.parse(id)[0] === p.id)) {
+      throw new Error("Save or cancel your memory edits before switching storage.");
+    }
+    // Set-aside edits were made against the storage being left, wherever they are once it's done.
+    const stale = [...(parked?.drafts ?? [])].filter(([id]) => JSON.parse(id)[0] === p.id);
+    await apply();
+    for (const [id, d] of stale) {
+      if (parked?.drafts.get(id) === d) parked.drafts.delete(id);
+      if (drafts.get(id) === d) drafts.delete(id);
+    }
+    memoryRevision.set(p.id, (memoryRevision.get(p.id) ?? 0) + 1);
+    for (const reads of byAccount.values()) reads.loaded.delete(p.id);
+    forPills.delete(p.id);
+    graphs.delete(p.id);
+    navigation.delete(p.id);
+    if (shown === p.id) leaveMemory();
+    await loadProjects();
+    render();
+  });
+}
+
 /** Read the saved list again after a write; a failed read leaves the old list and says so. */
-async function reloadSaved(p: Project, what: string) {
+async function reloadSaved(p: Project, what: string, reads: Reads) {
   try {
-    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
-    const got = loaded.get(p.id);
-    forPills.set(p.id, { list: saved, read: Date.now() });
-    if (got) {
-      got.saved = saved;
-      delete got.stale;
+    const turn = ++listReads;
+    readAfterWrite.set(p.id, turn);
+    const overtaken = (got: Loaded | undefined) => turn < (got?.listRead ?? 0);
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id }).catch((e) => {
+      // A later read already shows the write, so there is nothing to say.
+      if (overtaken(reads.loaded.get(p.id))) return null;
+      throw e;
+    });
+    if (!saved) return;
+    givePills(p.id, saved, turn);
+    // The list is the project's, so everyone's copy takes it, except one from a later read.
+    for (const { loaded } of byAccount.values()) {
+      const got = loaded.get(p.id);
+      if (got && !overtaken(got)) {
+        got.saved = saved;
+        got.listRead = turn;
+        delete got.stale;
+      }
     }
   } catch (e) {
-    const got = loaded.get(p.id);
+    const got = reads.loaded.get(p.id);
     if (got) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
   }
 }
@@ -219,14 +346,17 @@ function forget(p: Project, key: string): Promise<void> {
   if (deleting.has(id)) return Promise.resolve();
   deleting.add(id);
   render();
+  // Whose action this is, taken at the click: the queue may run it after the account changed.
+  const reads = myReads();
   return queue(p, async () => {
-    // A reload while bd runs replaces the project's entry: always write to the current one.
-    const current = () => loaded.get(p.id);
+    // A reload while bd runs replaces the project's entry: always write to the current one,
+    // in the reads of whoever pressed Delete.
+    const current = () => reads.loaded.get(p.id);
     const before = current();
     if (before) delete before.deleteError;
     let memory: SavedMemory;
     try {
-      memory = await call<SavedMemory>("memory_forget", { id: p.id, key });
+      memory = await call<SavedMemory>("memory_forget", { id: p.id, provider: provider(p), key });
     } catch (e) {
       const got = current();
       if (got) got.deleteError = `Couldn't delete mem:${key}: ${(e as UiError).message}`;
@@ -236,44 +366,60 @@ function forget(p: Project, key: string): Promise<void> {
       render();
     }
     drafts.delete(id);
+    parked?.drafts.delete(id);
     if (editing === key) edit(null);
     const got = current();
     if (got) {
       got.deleted = { memory };
       got.failed?.delete(key);
     }
-    await reloadSaved(p, "Deleted");
+    await reloadSaved(p, "Deleted", reads);
     render();
   });
 }
 
+/** Deleted memories being put back, by project and key, so a second click doesn't restore twice. */
+const restoring = new Set<string>();
+
 function undoForget(p: Project): Promise<void> {
+  // Taken at the click, in the reads of whoever pressed Undo.
+  const reads = myReads();
+  const memory = reads.loaded.get(p.id)?.deleted?.memory;
+  if (!memory) return Promise.resolve();
+  const id = draftKey(p.id, memory.key);
+  if (restoring.has(id)) return Promise.resolve();
+  restoring.add(id);
+  // The queue skips the work after a storage switch, so release the mark whatever runs.
   return queue(p, async () => {
-    const got = loaded.get(p.id);
-    const memory = got?.deleted?.memory;
-    if (!got || !memory) return;
+    const current = () => reads.loaded.get(p.id);
     try {
-      await call("memory_restore", { id: p.id, memory });
+      await call("memory_restore", { id: p.id, provider: provider(p), memory });
     } catch (e) {
-      got.deleted = { memory, error: (e as UiError).message };
+      const got = current();
+      // A later delete's Undo stays on screen; this one's failure still shows.
+      if (got && got.deleted && got.deleted.memory.key !== memory.key) got.deleteError = `Couldn't restore mem:${memory.key} ("${memory.text}"): ${(e as UiError).message}`;
+      else if (got) got.deleted = { memory, error: (e as UiError).message };
       render();
       return;
     }
-    delete got.deleted;
-    await reloadSaved(p, "Restored");
+    const got = current();
+    // Another delete may have finished since the click: its Undo stays.
+    if (got?.deleted?.memory.key === memory.key) delete got.deleted;
+    await reloadSaved(p, "Restored", reads);
     render();
-  });
+  }).finally(() => restoring.delete(id));
 }
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
+  const reads = myReads();
   const id = draftKey(p.id, key);
   const pending = pendingDrafts.get(id) ?? new Set<symbol>();
   const request = Symbol();
   pending.add(request);
   pendingDrafts.set(id, pending);
   // One that went wrong still lets the next one through.
-  const next = queue(p, () => write(p, key, text, priority, mine));
+  const next = queue(p, () => write(p, key, text, priority, mine, reads));
   const settled = () => {
     pending.delete(request);
     if (!pending.size && pendingDrafts.get(id) === pending) pendingDrafts.delete(id);
@@ -282,14 +428,15 @@ function save(p: Project, key: string, text: string, priority: number | null): P
   return next;
 }
 
-async function write(p: Project, key: string, text: string, priority: number | null, mine: number) {
+async function write(p: Project, key: string, text: string, priority: number | null, mine: number, reads: Reads) {
   try {
-    await call("memory_save", { id: p.id, key, text, priority });
+    await call("memory_save", { id: p.id, provider: provider(p), key, text, priority });
   } catch (e) {
-    // The editor that saved shows its own failure; if the person has moved on, the list says it.
+    // The editor that saved shows its own failure; if the person has moved on, or signed out, their
+    // list says it, with what they typed.
     if (session === mine) saveError = (e as UiError).message;
     else {
-      const got = loaded.get(p.id);
+      const got = reads.loaded.get(p.id);
       if (got) (got.failed ??= new Map()).set(key, `Couldn't save mem:${key} ("${text}"): ${(e as UiError).message}`);
     }
     render();
@@ -300,9 +447,12 @@ async function write(p: Project, key: string, text: string, priority: number | n
   const unchanged = !current || (current.text === text && current.priority === priority);
   // A completed save must not consume typing done after the person pressed Save.
   if (unchanged) drafts.delete(id);
+  // Its typist may have signed out meanwhile.
+  const aside = parked?.drafts.get(id);
+  if (aside && aside.text === text && aside.priority === priority) parked!.drafts.delete(id);
   if (session === mine && unchanged) edit(null);
-  loaded.get(p.id)?.failed?.delete(key);
-  await reloadSaved(p, "Saved");
+  reads.loaded.get(p.id)?.failed?.delete(key);
+  await reloadSaved(p, "Saved", reads);
   render();
 }
 
@@ -369,6 +519,10 @@ function destination(p: Project, node: Thought): HTMLElement {
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
 
 export function memoryView(p: Project): HTMLElement {
+  const who = account();
+  settleDrafts();
+  if (readFor !== undefined && readFor !== who) accountChanged(readFor, who);
+  readFor = who;
   if (shown !== p.id) {
     // Another project, picked while this view was open: what was open here doesn't carry over.
     if (shown !== null) {
@@ -381,7 +535,9 @@ export function memoryView(p: Project): HTMLElement {
     void load(p, false);
   }
   here = { project: p.id, turns: threadTurns(p.id) };
-  const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
+  // An invited Owner's Memory is the host's finds: saving, dismissing and Sparkle's settings stay with the host.
+  const guest = isGuestIn(p.id);
+  const got = myReads().loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
@@ -415,20 +571,21 @@ export function memoryView(p: Project): HTMLElement {
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
-    savedNotes(p, got, saved, historyItems.length > 0),
-    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
+    guest ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, callOwner("What the owner's Memory has found in this chat. Saved memories, and dismissing a find, stay on the owner's Mac.", p.id))) : savedNotes(p, got, saved, historyItems.length > 0),
+    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus, guest) : h("p", { class: "mem-note" }, emptyNote(m, guest)));
   const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
     (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
-    (text) => isGuestIn(p.id) ? [text] : libraryRuns(p.id, text),
-    (id) => isGuestIn(p.id) ? null : libraryPill(p.id, id),
+    (text) => guest ? [text] : libraryRuns(p.id, text),
+    (id) => guest ? null : libraryPill(p.id, id),
   );
   const body = h("div", { class: "mem-body" }, map, history);
-  return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
+  return h("main", { class: "memory" }, head(kinds), guest ? null : memoryStorage(p, (apply) => changeProvider(p, apply)), h("p", { class: "mem-redaction" }, "Passwords, API keys and invite links are hidden before chat is sent to Sparkle, though Yoke can miss one."), sparkleNote(p, m, guest), guest ? null : agentsAsk(p, m), guest ? null : feedbackNotes(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
-function emptyNote(m: MemoryState | "loading"): string {
+function emptyNote(m: MemoryState | "loading", guest: boolean): string {
   if (m === "loading") return "Reading the chat…";
+  if (guest && m.state === "ready" && kindFilter === null && filter === "all") return callOwner("The owner's Memory hasn't found anything in this chat yet.");
   if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
@@ -436,34 +593,39 @@ function emptyNote(m: MemoryState | "loading"): string {
 }
 
 /** Why Sparkle's items are missing, in one line; nothing when they're there or on their way. */
-function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
+function sparkleNote(p: Project, m: MemoryState | "loading", guest: boolean): HTMLElement | null {
   if (m === "loading") return null;
+  // The host's app answers an invited Owner with its finds or with why it can't (Memory off,
+  // not ready): never a notice, key or reading state, which are about the host's own reads.
+  // Memory's switches are the host's, so an Owner can only read again.
+  if (guest) return m.state === "error" ? h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), "")) : null;
   if (m.state === "ready") {
-    const words = [m.notice ?? null, m.key === "own" ? "Using your own Sparkle key instead of Yoke credits." : null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    const words = [m.notice ?? null, m.key === "own" ? "Using your own Sparkle key instead of Yoke credits." : null, missingNote(m.missing), m.sessions_unkept ? "Agents' sessions can't be kept for this project right now." : null, m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
     return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w)), m.notice ? m.notice === "AI Enabled is off on this Mac." ? toSettings() : button("Try again", () => void load(p), "") : null) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
   const words =
     m.state === "off"
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
-      : "Sign in to Yoke and check AI Enabled and your credits in Settings to read this chat.";
+      : "Sign up or log in to Yoke, then check AI Enabled and your credits in Settings to read this chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 
-/** Why allowing agents' conversations failed, by project, until the next try. */
-const allowErrors = new Map<string, string>();
-
-/** The one-time question for a project ticked before agents' conversations went to Sparkle. */
+/** The one-time question for a project ticked before agents' conversations or terminal sessions went to Sparkle. */
 function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
-  if (m === "loading" || m.state !== "ready" || !m.ask_agents) return null;
-  const failed = allowErrors.get(p.id);
+  if (m === "loading" || m.state !== "ready" || !(m.ask_agents || m.ask_transcripts)) return null;
+  const failed = myReads().allowErrors.get(p.id);
+  const [words, label] = m.ask_agents
+    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with passwords, API keys and invite links hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
+    : ["Memory can now also send your agents' terminal sessions to Sparkle, with passwords, API keys and invite links hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
   return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
-    h("span", {}, "Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports. Until you allow it, Memory sends this project's chat as before, without those."),
+    h("span", {}, words),
     failed ? h("span", { role: "alert" }, failed) : null,
-    button("Send agent conversations too", () => void allowAgents(p), ""));
+    button(label, () => void allowAgents(p), ""));
 }
 
 async function allowAgents(p: Project) {
+  const { allowErrors } = myReads();
   allowErrors.delete(p.id);
   try {
     await call("allow_memory_agents", { id: p.id });
@@ -589,37 +751,58 @@ function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null
   return select;
 }
 
+/** A saved list, when it landed, and which read it came from (see listReads). */
+interface PillList { list: SavedMemory[]; read: number; turn: number }
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
-const forPills = new Map<string, { list: SavedMemory[]; read: number }>();
-/** The project's saved memories as its pills last read them; a new read is a new list. */
+const forPills = new Map<string, PillList>();
+/** The project's saved memories as its pills last read them; a new list only once they change. */
 export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
 
 const asking = new Set<string>();
 export const PILL_MS = 30_000;
 
+/** Each list's memories by key, and by the short id a pill shows. A drawn message asks on every redraw,
+ *  and an id is a hash. */
+const byName = new WeakMap<readonly SavedMemory[], Map<string, SavedMemory>>();
+function named(project: string, list: readonly SavedMemory[]): Map<string, SavedMemory> {
+  let names = byName.get(list);
+  if (!names) {
+    byName.set(list, (names = new Map()));
+    for (const m of list) if (!names.has(m.key)) names.set(m.key, m);
+    for (const m of list) {
+      const id = memoryId({ project, source: "saved", storageId: m.key }).replace(/^mem-/, "");
+      if (!names.has(id)) names.set(id, m);
+    }
+  }
+  return names;
+}
+
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   if (isGuestIn(project)) return undefined;
   const got = forPills.get(project);
-  const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
+  const hit = got && named(project, got.list).get(key);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
+  const revision = memoryRevision.get(project);
+  const turn = ++listReads;
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
-      forPills.set(project, { list, read: Date.now() });
+      if (revision !== memoryRevision.get(project)) return;
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
-      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
+      const had = forPills.get(project)?.list;
+      if (givePills(project, list, turn).list !== had) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
-    .catch(() => forPills.set(project, { list: got?.list ?? [], read: Date.now() }))
+    .catch(() => { if (revision === memoryRevision.get(project)) givePills(project, forPills.get(project)?.list ?? [], forPills.get(project)?.turn ?? 0); })
     .finally(() => asking.delete(project));
   return undefined;
 }
 
 /** "Lena Ortiz, Sat, Dec 13, 1:20 AM" for a saved memory; null when it records nobody. */
 export function savedTrail(m: SavedMemory): string | null {
-  return m.said ? [m.said.by, when(m.said.at)].filter(Boolean).join(", ") : null;
+  return m.said ? [spelled(m.said.by), when(m.said.at)].filter(Boolean).join(", ") : null;
 }
 
 /** The project drawn, and its thread, to link items back to their message. */
@@ -642,7 +825,7 @@ function credit(it: Item, link = false): HTMLElement {
 
 function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
-  const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
+  const links = memoryLinks(it, myReads().loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
     ...(it.libraryItem && !isGuestIn(project) ? [libraryPill(project, it.libraryItem)] : []),
     ...links.beads.map((id) => beadChip(id, project)),
@@ -653,7 +836,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 const time = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 
-function timeline(p: Project, items: Item[], selected: string | null): HTMLElement {
+function timeline(p: Project, items: Item[], selected: string | null, guest: boolean): HTMLElement {
   const list = h("ol", { class: "mem-timeline", "aria-label": "Timeline" });
   let last = "";
   for (const it of items) {
@@ -669,9 +852,11 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
       list.append(row); continue;
     }
     const k = { icon: KIND_ICON[it.kind] ?? KIND[it.category].icon, word: kindLabel(it.kind) };
-    const dismiss = button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
-    dismiss.disabled = feedbackPending.has(p.id);
-    dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
+    const dismiss = guest ? null : button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
+    if (dismiss) {
+      dismiss.disabled = feedbackPending.has(p.id);
+      dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
+    }
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
@@ -692,23 +877,28 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
 
 /** For tests. */
 export function resetMemory() {
+  readFor = undefined;
+  draftsOf = null;
+  parked = null;
+  byAccount.clear();
+  restoring.clear();
   feedbackWrites.clear();
   feedbackPending.clear();
-  feedbackErrors.clear();
   drafts.clear();
   disposeMemoryMap();
   navigation.clear();
   graphs.clear();
   requestedKey = null;
-  loaded.clear();
   filter = "all";
   kindFilter = null;
   shown = null;
   focusKey = null;
   edit(null);
   forPills.clear();
+  readAfterWrite.clear();
   asking.clear();
   saving.clear();
+  memoryRevision.clear();
   pendingDrafts.clear();
   deleting.clear();
 }

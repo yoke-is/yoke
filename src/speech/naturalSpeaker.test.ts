@@ -119,3 +119,43 @@ it("keeps the latest mute while the next Natural paragraph is authorizing", asyn
   expect(x.clips[1].muted).toBe(true);
   expect(x.player.state.status).toBe("playing");
 });
+
+function frames() {
+  let pending: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", vi.fn((fn: FrameRequestCallback) => { pending.push(fn); return pending.length; }));
+  return () => { const run = pending; pending = []; for (const fn of run) fn(0); };
+}
+
+it("feeds the waveform with levels measured from the delivered clip, also while muted", async () => {
+  const decoded = new Float32Array(40);
+  decoded.fill(0.5, 0, 20);
+  decoded.fill(0.2, 20, 40);
+  const decode = vi.fn(async () => ({ sampleRate: 1000, numberOfChannels: 1, getChannelData: () => decoded }));
+  const x = setup();
+  vi.stubGlobal("OfflineAudioContext", class { decodeAudioData = decode; });
+  const frame = frames();
+  await x.player.play("reply", x.body, { muted: true });
+  await vi.waitFor(() => expect(x.clips).toHaveLength(1));
+  const audio = x.clips[0];
+  audio.currentTime = 0.005;
+  await vi.waitFor(() => { frame(); expect(x.player.state.level?.value).toBeCloseTo(0.5); });
+  audio.currentTime = 0.025;
+  frame();
+  expect(x.player.state.level?.value).toBeCloseTo(0.2);
+  expect(audio.muted).toBe(true);
+  expect(decode).toHaveBeenCalledOnce();
+  expect(x.call.mock.calls.filter(([cmd]) => cmd === "tts_natural")).toHaveLength(1);
+});
+
+it("keeps playing without a waveform when the clip can't be measured", async () => {
+  const x = setup();
+  vi.stubGlobal("OfflineAudioContext", class { decodeAudioData = async () => { throw new Error("EncodingError"); }; });
+  const frame = frames();
+  await x.player.play("reply", x.body);
+  await vi.waitFor(() => expect(x.player.state.status).toBe("playing"));
+  x.clips[0].currentTime = 0.01;
+  frame();
+  expect(x.player.state.level).toBeUndefined();
+  (x.clips[0] as { onended: (() => void) | null }).onended?.();
+  await vi.waitFor(() => expect(x.player.state.status).toBe("idle"));
+});

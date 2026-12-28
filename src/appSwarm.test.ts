@@ -29,7 +29,12 @@ it("shows projects while their first swarm setup is pending and blocks premature
  const loading=loadProjects();
  await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
  expect(state.projects[0].name).toBe("Pending"); expect(state.loaded).toBe(true);
- try { await expect((await import("./app")).call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"}); }
+ try {
+  const {call}=await import("./app");
+  await expect(call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"});
+  // Read from this Mac's files, so it needs no swarm.
+  await expect(call("message_timing_read",{id:"pending"})).resolves.toEqual({});
+ }
  finally {finish(pendingProjects);}
  await loading; expect(state.preparingSwarms).toBe(false);
 });
@@ -79,11 +84,11 @@ it("lets a project on a Mac that answered work while another Mac is still being 
 });
 
 it("works in the project this Mac joined whatever its own swarms are doing, and never checks that one",async()=>{
- const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the host's Mac",name:"kitchen"}};
+ const mine={...projects[0],id:"mine",folder:""}, room={...projects[0],id:"room",folder:"",kitchen:{host:"the owner's Mac",name:"kitchen"}};
  const report={projects:[mine],ready:[],failed:["mine"],blocked:["mine"],message:"Choose P's folder"};
  let finish!: (value:unknown)=>void;
  invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?[mine,room]:cmd==="ensure_project_swarms"?new Promise(resolve=>{finish=resolve;}):{agents:[]});
- Object.assign(state,{role:"host",selected:"room",joined:{room:"room",member:"m",name:"Ana"}});
+ Object.assign(state,{role:"host",selected:"room",joined:[{room:"room",member:"m",name:"Ana"}]});
  try {
   const {call}=await import("./app");
   const loading=loadProjects();
@@ -101,5 +106,60 @@ it("works in the project this Mac joined whatever its own swarms are doing, and 
   await expect(call("chat_send",{id:"mine"})).rejects.toMatchObject({kind:"swarm_unresolved"});
   await expect(call("chat_send",{id:"room"})).resolves.toEqual({agents:[]});
   expect(invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms").map(([,a])=>a)).toEqual([{host:"local"}]);
- } finally {state.joined=null;state.preparingSwarms=false;}
+ } finally {state.joined=[];state.preparingSwarms=false;}
+});
+
+it("forgetMac leaves the person where they are, says the agents keep running, and resolves after the list drops it", async()=>{
+ const mac={id:"mini",name:"Mac mini",folder:"/Users/me/Projects",kitchen:{host:"mini.local",name:"k"},remote_agent:true};
+ let listed:unknown[]=[...projects,mac];
+ invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project"){listed=projects;return null;} return cmd==="list_projects"||cmd==="ensure_project_swarms"?listed:cmd==="has_beads"?true:{agents:[]}; });
+ state.role="host";state.projects=listed as never;state.mode={kind:"settings"} as never;
+ const {forgetMac}=await import("./app");
+ expect(await forgetMac(mac as never)).toBe(true);
+ expect(state.projects.map(p=>p.id)).toEqual(["p"]);
+ expect(state.mode).toEqual({kind:"settings"});
+ expect(state.notice).toBe("Forgot “Mac mini”. Its agents keep running on mini.local.");
+});
+
+it("forgetMac of the Mac on screen, or being renamed, moves the person off it", async()=>{
+ const mac={id:"mini",name:"Mac mini",folder:"/x",kitchen:{host:"mini.local",name:"k"},remote_agent:true};
+ let listed:unknown[]=[...projects,mac];
+ invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project"){listed=projects;return "Its preview is coming down.";} return cmd==="list_projects"||cmd==="ensure_project_swarms"?listed:cmd==="has_beads"?true:{agents:[]}; });
+ state.role="host";state.projects=listed as never;state.selected="mini";state.mode={kind:"rename",id:"mini"} as never;
+ const {forgetMac}=await import("./app");
+ expect(await forgetMac(mac as never)).toBe(true);
+ expect([state.selected,state.mode]).toEqual(["p",{kind:"view"}]);
+ expect(state.notice).toBe("Forgot “Mac mini”. Its agents keep running on mini.local. Its preview is coming down.");
+});
+
+it("forgetMac says why it couldn't, and leaves the person and the list as they were", async()=>{
+ const mac={id:"mini",name:"Mac mini",folder:"/x",kitchen:{host:"mini.local",name:"k"},remote_agent:true};
+ const listed=[...projects,mac];
+ state.role="host";state.projects=listed as never;state.mode={kind:"settings"} as never;
+ const {forgetMac}=await import("./app");
+ invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project") throw {kind:"failed",message:"No such project."}; return listed; });
+ expect(await forgetMac(mac as never)).toBe(false);
+ expect([state.mode,state.projects.length,state.notice]).toEqual([{kind:"settings"},2,"No such project."]);
+});
+
+it("draws a project once when it's selected, without waiting for any read of it",async()=>{
+ const {select,onRender}=await import("./app");
+ const {ensureBeadIds}=await import("./chat");
+ vi.mocked(ensureBeadIds).mockClear();
+ state.role="host";state.projects=[projects[0],{...projects[0],id:"next",name:"Next"}];state.selected="p";
+ invoke.mockImplementation(()=>new Promise(()=>{}));
+ const drawn: unknown[]=[];
+ // Its task list counts as empty until read, so it is asked for after the draw: before it, answered asks look unfiled.
+ onRender(()=>drawn.push([state.selected,state.status.get("next"),vi.mocked(ensureBeadIds).mock.calls.length]));
+ try { select("next"); } finally { onRender(()=>{}); }
+ expect(drawn).toEqual([["next","loading",0]]);
+ expect(ensureBeadIds).toHaveBeenCalledWith("next");
+ expect(invoke).toHaveBeenCalledWith("kitchen_status",{id:"next"});
+});
+
+it("hands the window Kitchen's error as plain words, with Kitchen's own apart",async()=>{
+ const raw="command failed: kitchen ticket on local: ERR_KITCHEN supervisor unavailable: kitchen p is not open; run kitchen open --resume in /p";
+ invoke.mockImplementation(async()=>{throw {kind:"failed",message:raw};});
+ await expect((await import("./app")).call("rename_project",{id:"p"})).rejects.toEqual({kind:"failed",message:"This project's agents aren't running.",details:raw});
+ expect(invoke).toHaveBeenCalledWith("log_ui",{line:`the window left out: failed: ${raw}`});
 });

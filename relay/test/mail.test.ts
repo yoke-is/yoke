@@ -130,6 +130,23 @@ describe("a mailbox socket", () => {
   });
 });
 
+it("takes a sign-in of up to 16 KB on a mailbox socket, and closes on a longer one", async () => {
+  const m = await enroll();
+  const auth = async (nonce: string, length: number) => {
+    const a = { type: "auth", token: m.tok, sig: await sign(m.key, authMessage(m.id, nonce)), pad: "" };
+    return { ...a, pad: "x".repeat(length - JSON.stringify(a).length) };
+  };
+  const fits = await connect(m.id);
+  fits.send(await auth(fits.nonce, 16_384));
+  expect(await fits.next()).toEqual({ v: 1, type: "hello", mac: m.id });
+  const long = await connect(m.id);
+  long.send(await auth(long.nonce, 16_385));
+  expect(await long.closed).toBe(1009);
+  // Signed in, a frame may be longer.
+  const id = ulid();
+  expect(await send(fits, "0".repeat(32), id, "x".repeat(20_000))).toMatchObject({ id });
+});
+
 describe("a slow client", () => {
   it("gets in when it signs a moment after the challenge, as a loaded Mac or test runner does", async () => {
     const m = await enroll();
@@ -313,5 +330,44 @@ describe("looking up another owner's Mac", () => {
     expect(await (await call(`/api/mail/macs/${b.id}`, a.tok, "GET")).json()).toMatchObject({ id: b.id, owner: b.user, sign_pub: b.sign_pub });
     expect(await (await call(`/api/mail/macs/${a.id}`, b.tok, "GET")).json()).toMatchObject({ id: a.id, owner: a.user, sign_pub: a.sign_pub });
     for (const id of [a.id, b.id]) expect((await call(`/api/mail/macs/${id}`, c.tok, "GET")).status).toBe(404);
+  });
+});
+
+describe("a woken mailbox", () => {
+  it("reads its meta without scanning the schema", async () => {
+    const b = await enroll();
+    await fill(b.id, "peer_full", MAILBOX_MAX);
+    await runInDurableObject(box(b.id), (_: Mailbox, state) => {
+      // Many tables in the store make a schema scan cost a row each.
+      for (let i = 0; i < 40; i++) state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS pad_${i} (x INTEGER)`);
+      let read = 0;
+      const real = state.storage.sql;
+      const sql = {
+        exec<T extends Record<string, SqlStorageValue>>(query: string, ...params: unknown[]) {
+          const cursor = real.exec<T>(query, ...params);
+          const rows = cursor.toArray();
+          read += cursor.rowsRead;
+          return Object.assign(rows[Symbol.iterator](), { toArray: () => rows, one: () => rows[0], rowsRead: cursor.rowsRead, rowsWritten: cursor.rowsWritten }) as unknown as SqlStorageCursor<T>;
+        },
+      };
+      Object.defineProperty(state.storage, "sql", { value: sql, configurable: true });
+      try {
+        // A wake from hibernation builds the object again; each call then reads its meta.
+        const woken = new (_.constructor as new (s: DurableObjectState, e: unknown) => Mailbox)(state, env);
+        const meta = (k: string) => (woken as unknown as { meta(k: string): string | undefined }).meta(k);
+        for (let i = 0; i < 5; i++) expect(meta("owner")).toBe(b.user);
+      } finally {
+        delete (state.storage as { sql?: unknown }).sql;
+      }
+      expect(read).toBeLessThan(20);
+    });
+  });
+
+  it("still reads nothing, and makes no storage, for a Mac that was never enrolled", async () => {
+    const id = `never_${ulid()}`;
+    await runInDurableObject(box(id), async (mb: Mailbox, state) => {
+      expect(await mb.owner()).toBeNull();
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").toArray()).toEqual([]);
+    });
   });
 });

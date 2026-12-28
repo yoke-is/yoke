@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 it("publishes generated assets in isolation, preserves newer captures and refuses unsafe inputs", () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
@@ -24,6 +24,24 @@ it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bu
     "- Not a feature. <!-- demo:elsewhere -->",
   ].join("\n");
   expect(featureDemos(notes)).toEqual({ ids: ["task-pills"], missing: ["- **No picture:** yet."] });
+});
+
+it("takes release pictures with a made-up name for the sample data's other Mac", async () => {
+  const { madeUpMac, openMock } = await import("./screenshots/release-features.mjs");
+  const code = readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "dev/mock.ts"), "utf8");
+  const words = code.match(/id: "01SEEDREMOTE", name: "([^"]+)"/)![1].split(" ");
+  const routes = new Map<string, (route: unknown) => Promise<void>>();
+  const page = {
+    setDefaultTimeout() {}, goto: async () => {}, locator: () => ({ waitFor: async () => {} }),
+    route: async (url: string, answer: (route: unknown) => Promise<void>) => { routes.set(url, answer); },
+  };
+  await openMock({ newContext: async () => ({ newPage: async () => page }) }, new URL("http://127.0.0.1/dev/mock.html"), "");
+  let sent = "";
+  await routes.get("**/dev/mock.ts*")!({ fetch: async () => ({ text: async () => code }), fulfill: async (answer: { body: string }) => { sent = answer.body; } });
+  expect(sent).toContain('id: "01SEEDREMOTE", name: "Sunroom iMac"');
+  expect(sent).toContain('name: "sunroom-imac"');
+  if (words.join(" ") !== "Sunroom iMac") expect(sent).not.toMatch(new RegExp(words.join("[ -]?"), "i"));
+  expect(() => madeUpMac("no sample Mac here")).toThrow(/could show in a picture/);
 });
 
 it("points each step at the middle of what shows of its control, in percent of the picture", async () => {
@@ -80,6 +98,29 @@ it("keeps --all, the check of every scene, away from the bundled release picture
   for (const args of [["--all"], ["--all", "--out", "src/assets/whats-new/release"], ["--all", "--out", "x", "--version", "1.2.3"]]) {
     expect(() => execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } })).toThrow(/Pass only --out DIR with --all/);
   }
+}, 30_000);
+
+it("runs only the scenes --scenes names, as a check kept away from the bundled release pictures", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const [a, b] = Object.keys(SCENES);
+  const run = (...args: string[]) => {
+    try {
+      execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "https://example.com/" } });
+      return "";
+    } catch (e) {
+      return String((e as { stderr: Buffer }).stderr);
+    }
+  };
+  for (const args of [["--scenes", a], ["--scenes", a, "--out", "src/assets/whats-new/release"], ["--scenes", a, "--out", "x", "--version", "1.2.3"], ["--scenes", a, "--out", "x", "--all"]]) {
+    expect(run(...args)).toMatch(/Pass only --out DIR with --scenes/);
+  }
+  expect(run("--scenes", `${a},no-such-scene`, "--out", "x")).toMatch(/No scene in scripts\/screenshots\/release-scenes\.mjs for: no-such-scene$/m);
+  expect(run("--scenes", " , ", "--out", "x")).toMatch(/No scene in scripts\/screenshots\/release-scenes\.mjs for: \(none named\)/);
+  const { chosenScenes } = await import("./screenshots/release-features.mjs");
+  expect(chosenScenes("x, y,x,,z", { x: {}, y: {}, z: {} })).toEqual(["x", "y", "z"]);
+  // Known ids get past the choice of scenes, as far as the check of the mock page's address.
+  expect(run("--scenes", `${a}, ${b},${a}`, "--out", "x")).toMatch(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);
 
 /** Whether a template piece builds a class name: a `class="` attribute still open in the template's
@@ -175,11 +216,256 @@ it("points every scene at classes the app still draws", async () => {
   const path = join(root, "scripts/screenshots/release-scenes.mjs");
   const selectors = [
     ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
-    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !/^(\.\.?)?\//.test(l.text)).map((l) => l.text),
   ];
   const missing = new Set<string>();
   for (const at of selectors) {
     for (const [, cls] of at.matchAll(/(?<!\d)\.(-?[A-Za-z_][\w-]*)/g)) if (!drawn(cls)) missing.add(`.${cls} (${at})`);
   }
   expect([...missing]).toEqual([]);
+});
+
+/**
+ * Pages for captureScene. Each entry of `reloads` says what that page does while its scene runs:
+ * nothing, reload and break the scene's next call (as Playwright does), or reload quietly.
+ */
+function scenePages(reloads: ("no" | "breaks" | "quiet" | "hash")[], { lateListener = false } = {}) {
+  const opened: string[] = [], closed: number[] = [];
+  const open = async (query: string) => {
+    const n = opened.push(query) - 1;
+    const heard: Record<string, ((f: unknown) => void)[]> = {};
+    const main = { url: () => `http://127.0.0.1/dev/mock.html?${query}` };
+    const emit = (event: string) => (heard[event] ?? []).forEach((fn) => fn(main));
+    return {
+      n,
+      on: (event: string, fn: (f: unknown) => void) => (heard[event] ??= []).push(fn),
+      mainFrame: () => main,
+      url: () => main.url(),
+      sceneStep: () => {
+        if (reloads[n] === "no") return;
+        // As Playwright reports them: a URL change within the page is a navigation with no new document.
+        if (reloads[n] === "hash") return emit("framenavigated");
+        // A reload that began before the listener was on goes unheard.
+        if (!lateListener) { emit("framenavigated"); emit("domcontentloaded"); }
+        if (reloads[n] === "breaks") throw Error("page.evaluate: Execution context was destroyed, most likely because of a navigation.");
+      },
+      evaluate: async () => false,
+      locator: () => ({ count: async () => 1, first: () => ({ waitFor: async () => {} }) }),
+      context: () => ({ close: async () => { closed.push(n); } }),
+    };
+  };
+  type Page = Awaited<ReturnType<typeof open>>;
+  const scene = { query: "members=2", steps: [], run: async ({ page }: { page: Page }) => { page.sceneStep(); return { selector: ".window" }; } };
+  const shoot = async (page: Page, id: string) => ({ id, page: page.n });
+  return { open, scene, shoot, opened, closed };
+}
+
+describe("captureScene", () => {
+  let said: ReturnType<typeof vi.spyOn>;
+  // Not in GitHub Actions unless a test says so: these made-up scenes must not warn on a real run.
+  beforeEach(() => { vi.stubEnv("GITHUB_ACTIONS", ""); said = vi.spyOn(console, "error").mockImplementation(() => {}); });
+  afterEach(() => { vi.unstubAllEnvs(); said.mockRestore(); });
+
+  it("takes a scene again from a fresh page when the page navigated while it ran", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened, closed } = scenePages(["breaks", "no"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+    expect(opened).toEqual(["members=2", "members=2"]);
+    expect(closed.sort()).toEqual([0, 1]);
+    expect(said.mock.calls.flat().join("\n")).toMatch(/waiting-to-join: the page navigated .*trying once more/);
+  });
+
+  it("counts a navigation the listener missed, from the error it caused", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["breaks", "no"], { lateListener: true });
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+  });
+
+  it("keeps no picture taken after a quiet reload: the reloaded page lost what the scene did", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["quiet", "no"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 1 });
+  });
+
+  it("names the navigation when the second try has one too", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened } = scenePages(["breaks", "breaks"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: .*Execution context was destroyed.*\(the page navigated to http:\/\/127\.0\.0\.1\/dev\/mock\.html\?members=2 while the scene ran\)/);
+    expect(opened).toHaveLength(2);
+  });
+
+  it("still takes a scene again when a redraw dropped what frame() marked", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open: plain, shoot, opened } = scenePages(["no", "no"]);
+    // The first page marked something and lost the mark; the second keeps it.
+    const open = async (query: string) => {
+      const page = await plain(query);
+      const lost = page.n === 0;
+      return { ...page, evaluate: async () => true, locator: () => ({ count: async () => (lost ? 0 : 1), first: () => ({ waitFor: async () => {} }) }) };
+    };
+    const redraws = { query: "", steps: [], run: async ({ page }: { page: { n: number } }) => {
+      if (page.n === 0) throw Error("Timeout waiting for [data-release-frame]");
+      return { selector: "[data-release-frame]" };
+    } };
+    await expect(captureScene("redraw", redraws, open, shoot)).resolves.toEqual({ id: "redraw", page: 1 });
+    expect(opened).toHaveLength(2);
+    expect(said.mock.calls.flat().join("\n")).toMatch(/redraw: the page redrew what frame\(\) marked; give this scene a stable selector/);
+  });
+
+  it("takes a scene again when a redraw took a control away as it was measured, and fails when it is missing both times", async () => {
+    const { captureScene, measured, sceneClip } = await import("./screenshots/release-features.mjs");
+    const still = { query: "", steps: [], run: async () => ({ selector: ".card" }) };
+    const pages = (sized: (n: number) => boolean) => {
+      let n = 0;
+      return async () => {
+        const at = n++;
+        const card = { boundingBox: async () => (sized(at) ? { x: 0, y: 0, width: 100, height: 50 } : null), waitFor: async () => {} };
+        return { n: at, on: () => {}, url: () => "", evaluate: async () => false, viewportSize: () => ({ width: 1280, height: 860 }), locator: () => ({ first: () => card }), context: () => ({ close: async () => {} }) };
+      };
+    };
+    const shot = async (page: { n: number }, id: string, selector: string, pad: number) => { await sceneClip(page as never, id, selector, pad); return page.n; };
+    const flaky: string[] = [];
+    await expect(captureScene("card", still, pages((n) => n > 0), shot, { flaky })).resolves.toBe(1);
+    expect(flaky).toEqual(["card: something in it had no size when it was measured (Nothing to capture for card)"]);
+    await expect(captureScene("card", still, pages(() => false), shot)).rejects.toThrow(/^Scene card: Nothing to capture for card$/);
+    let runs = 0;
+    const scrolls = { ...still, run: async () => { if (!runs++) throw Error("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM"); return { selector: ".card" }; } };
+    await expect(captureScene("card", scrolls, pages(() => true), shot)).resolves.toBe(1);
+    // One of its steps' controls, rather than what the picture frames.
+    const step = async (page: { n: number }) => {
+      const control = { evaluate: async () => (page.n > 0 ? { x: 10, y: 10, width: 20, height: 20 } : null) };
+      await measured({ locator: () => ({ all: async () => [control] }) } as never, [{ text: "Press it.", at: ".go" }] as never, { x: 0, y: 0, width: 100, height: 100 });
+      return page.n;
+    };
+    await expect(captureScene("card", still, pages(() => true), step)).resolves.toBe(1);
+  });
+
+  it("measures again when a redraw took something away meanwhile, for a while, and not when frame()'s mark is gone", async () => {
+    const { framed } = await import("./screenshots/release-features.mjs");
+    const sized = { x: 10, y: 10, width: 20, height: 20 };
+    /** A page whose frame and control each show the next of `frames` and `controls`, then the last one again. */
+    const page = (frames: (typeof sized | null | Error)[], controls: (typeof sized | null | Error)[], marks = 1) => {
+      let f = 0, c = 0;
+      const next = <T>(from: (T | Error)[], at: number) => {
+        const found = from[Math.min(at, from.length - 1)];
+        if (found instanceof Error) throw found;
+        return found;
+      };
+      const locator = (at: string) => ({
+        first: () => ({ boundingBox: async () => next(frames, f++) }),
+        all: async () => (at === ".go" ? [{ evaluate: async () => next(controls, c++) }] : []),
+        count: async () => marks,
+      });
+      return { measures: () => f, evaluate: async () => {}, viewportSize: () => ({ width: 160, height: 90 }), locator };
+    };
+    const steps = [{ text: "Press it.", at: ".go" }];
+    const run = (p: ReturnType<typeof page>, selector = ".card", forMs = 5000) => framed(p as never, "card", selector, 0, steps as never, forMs);
+
+    const redrawn = page([sized, null, sized], [null, sized]);
+    expect((await run(redrawn)).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
+    expect(redrawn.measures()).toBe(3);
+
+    const gone = Error("locator.evaluate: Element is not attached to the DOM");
+    expect((await run(page([gone, sized], [gone, sized]))).steps).toEqual([{ text: "Press it.", x: 50, y: 50 }]);
+    await expect(run(page([Error("Target closed"), sized], [sized]))).rejects.toThrow(/^Target closed$/);
+
+    await expect(run(page([sized], [null]), ".card", 120)).rejects.toThrow(/^Nothing in the picture for "Press it\."/);
+    const unmarked = page([null], [sized], 0);
+    await expect(run(unmarked, "[data-release-frame]")).rejects.toThrow(/^Nothing to capture for card$/);
+    expect(unmarked.measures()).toBe(1);
+  });
+
+  it("says once that the page navigated when a quiet reload spoils both tries", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot } = scenePages(["quiet", "quiet"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).rejects.toThrow(/^Scene waiting-to-join: the page navigated to \S+members=2 while the scene ran$/);
+  });
+
+  it("keeps a picture when the URL only changed within the page", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, scene, shoot, opened } = scenePages(["hash"]);
+    await expect(captureScene("waiting-to-join", scene, open, shoot)).resolves.toEqual({ id: "waiting-to-join", page: 0 });
+    expect(opened).toHaveLength(1);
+  });
+
+  it("fails without trying again when the page never opened", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    let opens = 0;
+    const open = async () => { opens++; throw Error("page.goto: net::ERR_ABORTED; maybe frame was detached because of a navigation"); };
+    await expect(captureScene("gone", { query: "", steps: [], run: async () => ({ selector: ".window" }) }, open, async () => ({}))).rejects.toThrow(/^Scene gone: page\.goto/);
+    expect(opens).toBe(1);
+  });
+
+  it("fails without trying again on an error that isn't a timeout", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { open, shoot, opened } = scenePages(["no", "no"]);
+    const missing = { query: "", steps: [], run: async () => { throw Error("No task to open"); } };
+    await expect(captureScene("gone", missing, open, shoot)).rejects.toThrow(/^Scene gone: No task to open$/);
+    expect(opened).toHaveLength(1);
+  });
+
+  /** Made-up scenes: `slow` times out on its first page (`at` the step ready() waits for, or in the scene), `broken` on both. */
+  async function timeouts(at: "scene" | "step") {
+    const { errors } = await import("playwright-core");
+    const { open: plain, shoot, opened, closed } = scenePages(["no", "no", "no", "no"]);
+    const late = () => { throw new errors.TimeoutError("locator.waitFor: Timeout 15000ms exceeded.\nCall log:"); };
+    const open = async (query: string) => {
+      const page = await plain(query);
+      const fails = query === "broken" || (query === "slow" && opened.filter((q) => q === "slow").length === 1);
+      return { ...page, late: () => { if (fails && at === "scene") late(); }, locator: (s: string) => ({ count: async () => 1, first: () => ({ waitFor: async () => { if (fails && at === "step" && s === ".pick") late(); } }) }) };
+    };
+    const scene = (query: string) => ({ query, steps: [{ text: "Pick", at: ".pick" }], run: async ({ page }: { page: { late: () => void } }) => { page.late(); return { selector: ".window" }; } });
+    return { scenes: { fine: scene("fine"), slow: scene("slow"), broken: scene("broken") }, open, shoot, opened, closed };
+  }
+
+  it.each(["scene", "step"] as const)("takes a scene again when a wait timed out in the %s, and names it at the end", async (at) => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { scenes, open, shoot, opened, closed } = await timeouts(at);
+    await expect(captureScenes(["slow", "fine"], scenes, open, shoot)).resolves.toEqual([{ id: "slow", page: 1 }, { id: "fine", page: 2 }]);
+    expect(opened).toEqual(["slow", "slow", "fine"]);
+    expect(closed).toEqual([0, 1, 2]);
+    const summary = said.mock.calls.at(-1)?.[0];
+    expect(summary).toMatch(/^Passed only on the second try, so still worth fixing \(1\):\n  slow: timed out \(.*Timeout 15000ms exceeded\.\)$/);
+  });
+
+  it("fails the run on a scene's second timeout, and still names the one that passed on its second try", async () => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { scenes, open, shoot, opened } = await timeouts("scene");
+    await expect(captureScenes(["slow", "broken", "fine"], scenes, open, shoot)).rejects.toThrow(/^Scene broken: locator\.waitFor: Timeout 15000ms exceeded/);
+    expect(opened).toEqual(["slow", "slow", "broken", "broken"]);
+    expect(said.mock.calls.at(-1)?.[0]).toMatch(/^Passed only on the second try.*\(1\):\n  slow: /);
+    expect(said.mock.calls.at(-1)?.[0]).not.toContain("broken");
+  });
+
+  it("warns on the GitHub run for each scene that needed its second try, as one command whatever the error says", async () => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { errors } = await import("playwright-core");
+    const { open, shoot } = scenePages(["no", "no", "no", "no"]);
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      let tries = 0;
+      // Every first try of a run times out.
+      const slow = { query: "", steps: [], run: async () => {
+        if (tries++ % 2 === 0) throw new errors.TimeoutError("100% late\r::error::made up\nCall log:");
+        return { selector: ".window" };
+      } };
+      await captureScenes(["slow"], { slow }, open, shoot);
+      expect(logged).not.toHaveBeenCalled();
+      vi.stubEnv("GITHUB_ACTIONS", "true");
+      await captureScenes(["slow"], { slow }, open, shoot);
+      expect(logged.mock.calls).toEqual([["::warning title=Release scene passed only on its second try::slow: timed out (100%25 late%0D::error::made up)"]]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("takes a scene again when its page timed out opening", async () => {
+    const { captureScene } = await import("./screenshots/release-features.mjs");
+    const { errors } = await import("playwright-core");
+    const { open: plain, scene, shoot, opened } = scenePages(["no"]);
+    let opens = 0;
+    const open = async (query: string) => { if (!opens++) throw new errors.TimeoutError("page.goto: Timeout 15000ms exceeded."); return plain(query); };
+    await expect(captureScene("late", scene, open, shoot)).resolves.toEqual({ id: "late", page: 0 });
+    expect(opened).toHaveLength(1);
+  });
 });

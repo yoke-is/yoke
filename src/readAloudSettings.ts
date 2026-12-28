@@ -94,16 +94,16 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     const current = choices.voices[SOURCE]?.default ?? "";
     const rate = resolveSpeed(choices);
 
-    const voice = h("select", { "aria-label": "Default voice" }, h("option", { value: "" }, "Mac voice (system setting)"));
+    const voice = h("select", { "aria-label": "Default voice", "aria-describedby": "read-aloud-voice-help" }, h("option", { value: "" }, "Mac voice (system setting)"));
     for (const g of groupVoices(list)) voice.append(h("optgroup", { label: g.label }, ...g.voices.map((v) => h("option", { value: v.id }, v.name))));
     voice.value = list.some((v) => v.id === current) ? current : "";
-    voice.onchange = () => save({ kind: "voice", source: SOURCE, agent: null, voice: voice.value || null }, "voice");
+    voice.onchange = () => save({ kind: "voice", source: SOURCE, voice: voice.value || null }, "voice");
     const preview = h("button", { type: "button" }, "Preview");
     preview.onclick = () => play(voice.value || null, rate);
 
     const speed = h("select", { "aria-label": "Default reading speed" }, ...SPEEDS.map((s) => h("option", { value: String(s) }, speedLabel(s))));
     speed.value = String(rate);
-    speed.onchange = () => save({ kind: "speed", agent: null, speed: Number(speed.value) }, "speed");
+    speed.onchange = () => save({ kind: "speed", speed: Number(speed.value) }, "speed");
 
     const open = h("button", { type: "button" }, "Open Spoken Content settings");
     open.onclick = () => void call("open_spoken_content").catch(() => {
@@ -113,7 +113,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
 
     element.replaceChildren(
       ...header,
-      h("p", { class: "help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
+      h("p", { class: "help", id: "read-aloud-voice-help" }, natural ? "Choose a Mac voice for fallback and previews." : "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
       ...(hasAgentChoices(choices) ? [h("p", { class: "help" }, "A voice or speed you picked for one agent is no longer used. Every agent uses these.")] : []),

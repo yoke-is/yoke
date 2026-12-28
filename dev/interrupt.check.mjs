@@ -11,7 +11,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
-  const box = page.locator('.composer-wrap textarea');
+  const box = page.locator('.composer-wrap .vc-text');
   await box.waitFor();
   await box.click();
   await box.fill('@mock rerun the flaky test');

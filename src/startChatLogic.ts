@@ -19,8 +19,8 @@ export interface Added {
 
 /** One line under the form saying what starting the chat came to. */
 export function startedNote(handle: string, s: Started, added: Added | null): string {
-  if (!added) return `Plow doesn't know ${handle} as an agent, so Yoke didn't add it. A chat with a person is under Advanced.`;
-  return added.existing ? `${s.chat.name} is already added as @${added.alias}.` : `Added @${added.alias}. Type @${added.alias} in any chat to talk to ${s.chat.name}.`;
+  if (!added) return `Plow doesn't know ${handle} as an agent, so Yoke didn't add it. A chat with a person is under Plow chats, in Other chats.`;
+  return added.existing ? `${s.chat.name} is already added as @${added.alias}.` : `Added @${added.alias}, listed under Plow chats. Type @${added.alias} in any chat to talk to ${s.chat.name}.`;
 }
 
 /** The chat started but saving its alias failed: say so, and that trying again is safe. */

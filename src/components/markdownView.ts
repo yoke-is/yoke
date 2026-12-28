@@ -9,12 +9,18 @@ import { roleIn } from "../role";
 import { prPill, prText } from "./prPill";
 import { prReferences, saysPr } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
-import { parseMarkdown, type Inline } from "../markdown";
+import { parseMarkdown, type Block, type Inline } from "../markdown";
 import { markdownTable } from "./markdownTable";
 import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
+import { docLink } from "./docLink";
+import { shortAddress } from "../linkLabelLogic";
+
+/** A message's heading, two levels under the `#`s it was written with: the window's own h1 and h2 name the
+ *  project and its panels. The shared item page draws them at the same levels. */
+export const headingEl = (level: number, children: Child[]): HTMLElement => h(`h${Math.min(level + 2, 6)}` as "h3", { class: "md-heading" }, ...children);
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
@@ -22,30 +28,40 @@ export type Decorate = (text: string) => Child[];
 /** A button to show after a code block's copy button, or null for none. */
 export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
 
-/** `literal` restores source text in links and captions that bypass inline decoration. */
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t): HTMLElement[] {
+/** `literal` restores source text in links and captions that bypass inline decoration. `agent`:
+ *  an agent wrote it, so a bare `#1234` there is taken for a pull request to confirm, in bold
+ *  and in list items too, even where nothing says "PR". `folder`: where `text` is itself a document,
+ *  its folder with a final slash, which its links to other documents start from. Parsed blocks can
+ *  be supplied when the caller keeps them with a source event. */
+export function markdown(text: string | readonly Block[], decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null, literal: (text: string) => string = (t) => t, agent = false, folder = ""): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = saysPr(literal(prose(xs)));
-    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context), project, literal));
+    const pr = agent ? (t: string) => prText(t, project, decorate, call, context, true) : (t: string) => prText(t, project, decorate, call, context);
+    return xs.flatMap(x => inline(x, pr, project, literal, folder));
   };
   let images = 0;
   let pastes = 0;
-  const rendered = parseMarkdown(text).map((b, index) => {
+  const draw = (b: Block, index: number | string): HTMLElement => {
+    if (b.kind === "quote") return h("blockquote", { class: "md-quote" }, ...b.blocks.map((inner, n) => draw(inner, `${index}.${n}`)));
     if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope);
     if (b.kind === "table") return markdownTable(b, inl);
-    if (b.kind === "image") return messageImage(b.src, literal(b.alt), imageTools, ++images);
+    if (b.kind === "image") return messageImage(b.src, literal(b.alt), project, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
+    if (b.kind === "heading") return headingEl(b.level, inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {
       const page = pageMedia(b);
       const id = project ?? state.selected;
       const guest = roleIn(id) !== "host";
-      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${scope || state.selected || "window"}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
+      // The Ship tab names no scope for its note or for the agent's reply under it, and both can hold the same page.
+      const place = scope || `${state.selected || "window"}${agent ? ":agent" : ""}`;
+      return page ? pagePreview(page, { ...pageDeployAccess(id, guest), scope: `${place}:${index}`, guest, running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { id: id ?? "", url }) }) : h("p", { class: "notice" }, pageSummary(b));
     }
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
-  });
+  };
+  const rendered = (typeof text === "string" ? parseMarkdown(text) : text).map((b, index) => draw(b, index));
   const grouped: HTMLElement[] = [];
   for (let i = 0; i < rendered.length;) {
     if (!rendered[i].classList.contains("message-media")) { grouped.push(rendered[i++]); continue; }
@@ -56,7 +72,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   return grouped;
 }
 
-function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, inLink = false): Child[] {
+function inline(x: Inline, decorate: Decorate, project: string | null, literal: (text: string) => string, folder: string, inLink = false): Child[] {
   switch (x.kind) {
     case "text":
       return decorate(x.text);
@@ -65,11 +81,23 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
       return [inLink ? codeText(literal(x.text)) : codeChip(literal(x.text))];
     case "strong":
     case "em":
-      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, inLink)))];
-    case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, true)), project)];
+      return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)))];
+    case "link": {
+      const [only] = x.children;
+      const words = x.children.length === 1 && only.kind === "text" ? literal(only.text) : null;
+      const short = words !== null && (words === x.href || `https://${words}` === x.href) ? shortAddress(words) : null;
+      return [link(x.href, short ? shortWords(short) : x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];
+    }
+    case "doc": {
+      const id = project ?? state.selected ?? "";
+      return [docLink(x.path.startsWith("/") ? x.path : folder + x.path, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), { call, project: id, guest: roleIn(id) !== "host" })];
+    }
   }
 }
+
+/** The whole address, so a copy of the message has it, with only the short form of it drawn. */
+const shortWords = ({ head, shown, tail }: { head: string; shown: string; tail: string }): Child[] =>
+  [h("span", { class: "link-unseen" }, head), shown, h("span", { class: "link-unseen" }, tail)];
 
 /** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
 export function link(href: string, children: Child[], project: string | null = null): HTMLElement {

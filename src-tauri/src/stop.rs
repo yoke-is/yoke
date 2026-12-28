@@ -171,9 +171,15 @@ pub struct StopState {
     pub saved: bool,
     /// Whether ⌃⌥⌘. works system-wide; false when macOS refused it (another app holds it).
     pub global_key: bool,
+    /// While stopped: this Mac's node was asked to stop its agents and hasn't confirmed it, so
+    /// they may still run. Yoke keeps asking (`node_local::Follower`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub node_unconfirmed: bool,
 }
 
-type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+/// The lock is held while the listener is told, so a Stop's word never overtakes a Resume's
+/// still being heard.
+type Listener = Arc<(Mutex<()>, Box<dyn Fn(bool) + Send + Sync>)>;
 type Watcher = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// One kitchen job at a time: a stop's suspends wait for an earlier Resume's reopens, so a
@@ -226,11 +232,15 @@ pub struct Stop {
     dir: PathBuf,
     saved: Mutex<Option<Stopped>>,
     flag: AtomicBool,
+    /// How many times everything was stopped since launch.
+    stops: std::sync::atomic::AtomicU64,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
     /// Held while a governed piece halts or resumes.
     turning: Mutex<()>,
     global_key: AtomicBool,
+    /// This Mac's node didn't take the last Stop it was sent.
+    node_unconfirmed: AtomicBool,
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
     cleanup: OnceLock<Watcher>,
@@ -245,6 +255,9 @@ pub struct Stop {
     watchers: Mutex<Vec<Watcher>>,
     /// `REOPEN_WAITS`, shortened by tests.
     reopen_waits: Mutex<Vec<Duration>>,
+    /// Run by the next Resume once the stop is cleared, before it tells anyone.
+    #[cfg(test)]
+    before_resume_tells: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
@@ -298,9 +311,11 @@ impl Stop {
         Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
+            stops: Default::default(),
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
+            node_unconfirmed: AtomicBool::new(false),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
             kitchens: OnceLock::new(),
@@ -311,6 +326,8 @@ impl Stop {
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
             reopen_waits: Mutex::new(REOPEN_WAITS.to_vec()),
+            #[cfg(test)]
+            before_resume_tells: Mutex::new(None),
         }
     }
 
@@ -407,6 +424,13 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// Whether nothing has been stopped since this was called, a stop already resumed included:
+    /// what was asked for before a Stop isn't done after it.
+    pub fn unstopped_since(self: &Arc<Self>) -> impl Fn() -> bool {
+        let (me, before) = (Arc::clone(self), self.stops.load(Ordering::SeqCst));
+        move || !me.is_stopped() && me.stops.load(Ordering::SeqCst) == before
+    }
+
     pub fn state(&self) -> StopState {
         let saved = self.saved().clone();
         let kitchens = saved
@@ -439,6 +463,8 @@ impl Stop {
             left_suspended: self.dropped.lock().unwrap().clone(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
+            node_unconfirmed: self.flag.load(Ordering::SeqCst)
+                && self.node_unconfirmed.load(Ordering::SeqCst),
         }
     }
 
@@ -463,14 +489,27 @@ impl Stop {
         }
     }
 
+    /// Record whether this Mac's node failed to take the last Stop, or one that ran here isn't
+    /// running to take it (`true`), or took it, never ran here, or was sent a Resume since
+    /// (`false`). The bar is told when that changes.
+    pub fn set_node_unconfirmed(&self, unconfirmed: bool) {
+        if self.node_unconfirmed.swap(unconfirmed, Ordering::SeqCst) != unconfirmed {
+            self.changed();
+        }
+    }
+
     /// Record whether macOS took ⌃⌥⌘., for Settings.
     pub fn set_global_key(&self, works: bool) {
         self.global_key.store(works, Ordering::SeqCst);
     }
 
-    /// `f(true)` on each stop, `f(false)` on each resume.
+    /// `f(true)` on each stop, `f(false)` on each resume, one call at a time. A stop pressed as a
+    /// Resume finishes is the last `f` hears: what that Resume hasn't told yet is left out. The
+    /// stop waits for an `f(false)` under way, so `f` must return soon, and never stop or resume
+    /// itself.
     pub fn subscribe(&self, f: impl Fn(bool) + Send + Sync + 'static) {
-        self.listeners.lock().unwrap().push(std::sync::Arc::new(f));
+        let listener = Arc::new((Mutex::new(()), Box::new(f) as Box<_>));
+        self.listeners.lock().unwrap().push(listener);
     }
 
     /// Stop everything: in-process pieces at once, then every project kitchen in parallel, off
@@ -490,6 +529,7 @@ impl Stop {
                 };
                 *saved = Some(s);
                 self.save(&saved);
+                self.stops.fetch_add(1, Ordering::SeqCst);
                 self.flag.store(true, Ordering::SeqCst);
                 let cleanup = self.cleanup.get().cloned();
                 if cleanup.is_some() {
@@ -503,7 +543,7 @@ impl Stop {
         if first {
             eprintln!("stop: everything stopped ({by})");
             self.dropped.lock().unwrap().clear();
-            self.tell(true);
+            self.tell(|| Some(true));
         }
         if let Some(k) = self.kitchens.get() {
             self.passing.fetch_add(1, Ordering::SeqCst);
@@ -775,6 +815,7 @@ impl Stop {
     /// picks them, and only project kitchens are taken.
     pub fn resume(self: &Arc<Self>, ticked: &[KitchenRef]) -> Result<StopState, String> {
         let reopen: Vec<KitchenStop>;
+        let stops;
         {
             let mut saved = self.saved();
             let Some(s) = saved.as_ref() else {
@@ -845,6 +886,7 @@ impl Stop {
             *self.reopening() = r.clone();
             reopen = r;
             *saved = None;
+            stops = self.stops.load(Ordering::SeqCst);
             self.flag.store(false, Ordering::SeqCst);
             self.unsaved.store(false, Ordering::SeqCst);
             // Taken before the stop clears, so a stop pressed next waits for these reopens.
@@ -867,7 +909,11 @@ impl Stop {
         } else if !reopen.is_empty() {
             self.kitchen_turn.give();
         }
-        self.tell(false);
+        #[cfg(test)]
+        if let Some(f) = self.before_resume_tells.lock().unwrap().take() {
+            f();
+        }
+        self.tell(|| (self.stops.load(Ordering::SeqCst) == stops).then_some(false));
         self.changed();
         Ok(self.state())
     }
@@ -876,6 +922,22 @@ impl Stop {
     /// it tells anyone, so a piece that waits here in `settle` runs after that Resume's reopens.
     pub fn wait_for_reopens(&self) {
         drop(self.kitchen_turn.hold());
+    }
+
+    /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
+    /// itself), in the kitchen turn, unless everything is stopped or this stop suspended `k`
+    /// once the turn is ours. A stop's pass waits for `f` to finish, as it waits for Resume's
+    /// reopens, then suspends what it opened.
+    pub fn unless_stopped_in_turn<T>(&self, k: &KitchenRef, f: impl FnOnce() -> T) -> Option<T> {
+        let _turn = self.kitchen_turn.hold();
+        (!self.is_stopped() && !self.suspended(k)).then(f)
+    }
+
+    /// Hold the kitchen turn until the guard drops: a test's pause between a decision and the
+    /// kitchen job that acts on it.
+    #[cfg(test)]
+    pub(crate) fn hold_kitchen_turn(&self) -> impl Drop + '_ {
+        self.kitchen_turn.hold()
     }
 
     #[cfg(test)]
@@ -1025,11 +1087,16 @@ impl Stop {
         Ok(self.state())
     }
 
-    fn tell(&self, stopped: bool) {
-        // Called outside the lock, so a listener may subscribe.
+    /// Tell each listener `word()`, asked once it is that listener's turn; nothing on `None`.
+    fn tell(&self, word: impl Fn() -> Option<bool>) {
+        // Called outside the list's lock, so a listener may subscribe.
         let listeners: Vec<Listener> = self.listeners.lock().unwrap().clone();
-        for f in listeners {
-            f(stopped);
+        for l in listeners {
+            let (turn, f) = &*l;
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stopped) = word() {
+                f(stopped);
+            }
         }
     }
 }
@@ -1038,85 +1105,153 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("bd_mirror_now", "bring the task copy up to date"),
+    ("blog_connect", "connect a blog"),
+    ("blog_draft", "save a blog draft"),
+    ("blog_undo", "delete a blog draft"),
+    ("dm_resend", "send a direct message again"),
+    ("dm_send", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
+    ("log_link_make", "make a log link"),
     ("pull_request", "read pull request state"),
+    (
+        "pull_request_stage",
+        "read where a pull request has shipped",
+    ),
+    (
+        "set_front_desk",
+        "Choose a front desk after resuming the swarm.",
+    ),
     // Read in the background as people are drawn; until Resume they show as their initials.
-    ("auth_photo", "load your photo"),
-    ("person_photo", "load people's photos"),
-    ("capacity_estimate", "estimate available room"),
-    ("autoscale_undo", "undo the latest staffing change"),
-    ("site_deploy", "deploy a preview"),
-    ("deploy_note_save", "write the deployment note"),
-    ("page_preview_share", "share a preview"),
-    ("site_access_set", "change preview access"),
-    ("site_preview_open", "open a preview"),
-    ("product_links", "read a product's links"),
-    ("product_link_make", "add people to a product"),
-    ("product_link_remove", "remove a product's link"),
-    ("site_take_down", "take a preview down"),
-    ("site_roll_back", "roll a preview back"),
-    ("starter_ci_open", "open a pull request"),
-    ("starter_ci_close", "close a pull request"),
-    ("chat_send", "send to an agent"),
-    ("agent_type", "send to an agent"),
-    ("agent_press", "send to an agent"),
-    ("chat_interrupt", "interrupt an agent"),
     ("agent_answer", "send to an agent"),
-    ("agent_paste_image", "send to an agent"),
-    ("canvas_send", "send a canvas to agents"),
-    ("room_canvas_send_for", "send a canvas to agents"),
-    ("guest_canvas_ask", "send a canvas to agents"),
-    ("bot_send", "ask a bot"),
-    ("start_plow_chat", "ask a bot"),
     ("agent_hire", "hire an agent"),
-    ("session_connect", "connect a session"),
+    ("agent_paste_image", "send to an agent"),
+    ("agent_press", "send to an agent"),
+    ("agent_thread_post", "post to the agent thread"),
+    ("agent_type", "send to an agent"),
+    ("auth_photo", "load your photo"),
+    ("autoscale_undo", "undo the latest staffing change"),
+    ("bot_send", "ask a bot"),
+    ("canvas_send", "send a canvas to agents"),
+    ("capacity_estimate", "estimate available room"),
+    ("chat_ask_again", "ask an agent again"),
+    ("chat_interrupt", "interrupt an agent"),
+    ("chat_send", "send to an agent"),
+    ("deploy_note_save", "write the deployment note"),
+    ("fleet_read", "read your Macs' agents"),
+    ("guest_canvas_ask", "send a canvas to agents"),
+    ("idea_create", "add an idea"),
+    ("idea_reopen", "reopen an idea"),
+    ("idea_set_aside", "set an idea aside"),
+    ("idea_undo", "undo a change to an idea"),
     ("install_knightwatch", "install Knightwatch"),
-    ("knightwatch_setup", "check Knightwatch setup"),
     ("knightwatch_pulls", "read open pull requests"),
     ("knightwatch_review", "review a pull request"),
+    ("knightwatch_setup", "check Knightwatch setup"),
+    ("orphan_previews", "check for previews of removed projects"),
+    ("orphan_take_down", "take a preview down"),
+    ("page_preview_share", "share a preview"),
+    ("person_photo", "load people's photos"),
+    ("product_link_make", "add people to a product"),
+    ("product_link_remove", "remove a product's link"),
+    ("product_links", "read a product's links"),
+    ("room_canvas_send_for", "send a canvas to agents"),
+    ("session_connect", "connect a session"),
+    ("ship_board", "read pull requests from GitHub"),
+    ("site_access_set", "change preview access"),
+    ("site_deploy", "deploy a preview"),
+    ("site_preview_open", "open a preview"),
+    ("site_product_plan", "check what a folder deploys"),
+    ("site_roll_back", "roll a preview back"),
+    ("site_take_down", "take a preview down"),
+    ("start_plow_chat", "ask a bot"),
+    ("starter_ci_close", "close a pull request"),
+    ("starter_ci_open", "open a pull request"),
     // Draws pages with osascript, a process Stop would have to end.
     ("pdf_pages", "show a PDF's pages"),
-    ("reveal_file", "show a file in Finder"),
-    ("agent_retire", "retire an agent"),
-    ("agent_move_paused", "move agents to another account"),
-    ("agent_move_back", "move an agent back"),
-    ("add_project", "add a project"),
-    ("ensure_project_swarms", "prepare project swarms"),
-    ("set_improving", "change Keep improving"),
-    ("give_own_team", "prepare a project swarm"),
-    ("room_create", "share a project"),
-    ("item_share_create", "share an item"),
-    ("item_share_visibility", "change link visibility"),
-    ("room_invite", "invite someone"),
-    ("room_invite_email", "invite someone"),
-    ("room_link", "invite someone"),
-    ("guest_join", "join a project"),
-    ("guest_invite", "invite someone"),
-    ("guest_members", "manage sharing"),
-    ("guest_link", "invite someone"),
-    ("guest_links", "manage sharing"),
-    ("guest_link_revoke", "manage sharing"),
-    ("voice_start", "use voice"),
-    ("voice_prepare", "use voice"),
-    ("voice_enroll", "use voice"),
-    ("env_backup", "back up to 1Password"),
-    ("memory_read", "update Memory"),
-    ("library_make_memories", "make memories from a Library item"),
-    ("tts_charge", "read a reply aloud"),
-    ("tts_speak", "read a reply aloud"),
-    ("tts_natural", "read a reply aloud"),
-    ("tts_preview", "preview a voice"),
-    ("update_check", "check for updates"),
-    ("setup_install", "install setup tools"),
+    // Draws a card thumbnail with sips.
     ("account_add", "sign in an account"),
-    ("account_signin_start", "sign in an account"),
+    ("account_sign_in_again", "sign in an account"),
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
+    ("account_signin_start", "sign in an account"),
+    ("add_project", "add a project"),
+    ("agent_move_back", "move an agent back"),
+    ("agent_move_paused", "move agents to another account"),
+    ("agent_move_plan", "read which agents can move"),
+    ("agent_retire", "retire an agent"),
+    ("agent_retire_finished", "retire an agent"),
     ("bd_init", "set up beads"),
+    ("change_memory_provider", "change memory storage"),
+    ("change_task_tracker", "change task trackers"),
+    ("ensure_project_swarms", "prepare project swarms"),
+    ("env_backup", "back up to 1Password"),
+    ("give_own_team", "prepare a project swarm"),
+    ("guest_answer_agent_ask", "answer a message for your agent"),
+    ("guest_channel_join", "join or leave a channel"),
+    ("guest_hire", "add an agent"),
+    ("guest_invite", "invite someone"),
+    ("guest_join", "join a project"),
+    ("guest_link", "invite someone"),
+    ("guest_link_revoke", "manage sharing"),
+    ("guest_links", "manage sharing"),
+    ("guest_members", "manage sharing"),
+    ("guest_offer_agent", "offer an agent"),
+    ("guest_withdraw_agent", "withdraw an agent"),
+    ("item_share_create", "share an item"),
+    ("item_share_visibility", "change link visibility"),
+    ("library_make_memories", "make memories from a Library item"),
+    ("library_preview", "draw Library previews"),
+    ("machine_pair", "pair a Mac with Yoke's node"),
+    ("machine_update", "update Yoke's node on a Mac"),
+    ("memory_read", "update Memory"),
+    ("node_agent_start", "start an agent"),
+    ("node_macs", "list your Macs"),
+    ("node_pair", "pair this Mac"),
+    ("node_unpair", "unpair this Mac"),
+    ("open_local_web", "open the local web app"),
+    ("owner_agent_ask", "message someone's agent"),
     ("page_preview_open", "load a live page preview"),
-    ("screenshot_take", "take a screenshot"),
     ("phone_pair", "pair a phone"),
+    ("reading_retry", "tell the Concierge your answer"),
+    ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
+    ("room_create", "share a project"),
+    ("room_domain_add", "share a project with a domain"),
+    ("room_invite", "invite someone"),
+    ("room_invite_email", "invite someone"),
+    ("room_join_request", "answer a request to join"),
+    ("room_link", "invite someone"),
+    // Renewing a link that ran out lets people in again.
+    ("room_link_lasts", "invite someone"),
+    ("room_move", "move a project's sharing"),
+    ("screen_video_prepare", "record a video"),
+    ("screen_video_reveal", "show a video in Finder"),
+    ("screen_video_start", "record a video"),
+    ("screenshot_take", "take a screenshot"),
+    ("set_environment", "change the project environment"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
+    ("set_improving", "change Keep improving"),
+    ("setup_install", "install setup tools"),
+    ("setup_open", "add a project"),
+    ("short_clip_record", "record a short video"),
+    ("stream_create", "start a live stream"),
+    ("stream_set_live", "set a live stream live"),
+    ("support_dm_block", "change who can message you"),
+    ("support_dm_list", "read your messages with the Yoke team"),
+    ("support_dm_send", "send a message to the Yoke team"),
+    ("support_dm_team", "find the Yoke team"),
+    ("sync_project_tasks", "sync tasks"),
+    ("tts_charge", "read a reply aloud"),
+    ("tts_natural", "read a reply aloud"),
+    ("tts_preview", "preview a voice"),
+    ("tts_speak", "read a reply aloud"),
+    ("update_check", "check for updates"),
+    ("voice_enroll", "use voice"),
+    ("voice_prepare", "use voice"),
+    ("voice_start", "use voice"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
     (
         "canvas_stamp",
@@ -1124,239 +1259,375 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_authorize", "connect a worker Mac"),
+    ("worker_contact", "connect a worker Mac"),
+    ("worker_contact_undo", "connect a worker Mac"),
+    (
+        "worker_default_folder",
+        "make a project folder on a worker Mac",
+    ),
     ("worker_folders", "browse a worker Mac's folders"),
+    ("worker_trust", "connect a worker Mac"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Stop ends a video at once; these only say whether it still records and how it ended.
+    "screen_video_recording",
+    "screen_video_stop",
+    // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
+    "agent_sessions",
+    "set_agent_sessions",
+    // The Builder Index switch and account only read or save the person's choice, the key in the
+    // Keychain; they send nothing.
+    "forget_builder_index",
+    "set_builder_index",
+    "set_builder_index_account",
+    // Channels are a view of the thread kept on this Mac, so adding one sends nothing. In a project
+    // on its server a change goes there, and `project_channels::server_of` refuses it.
+    "channel_add",
+    "channel_agents",
+    "channel_people",
+    "channel_remove",
+    "channels_list",
+    // How long people's messages waited, read from files on this Mac.
+    "message_timing_read",
+    // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
+    "reading_answer",
+    "reading_undo",
+    "readings_list",
+    // Blogs: reading the list and forgetting one stay on this Mac.
+    "blog_disconnect",
+    "blog_list",
+    // Direct messages already on this Mac.
+    "dm_conversation",
+    "dm_conversations",
+    "dm_read",
+    // Deleting this Mac's copy, and its Undo, send nothing.
+    "dm_forget",
+    "dm_unforget",
     "hands_list",
     "hands_set_done",
-    "hands_seen",
+    // Notes to oneself are a file on this Mac and go nowhere.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
+    // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
+    "codex_accounts",
     // The Library is files on this Mac; adding a link fetches nothing.
-    "library_list",
     "library_add",
-    "library_content",
-    "library_open",
     "library_add_attachment",
+    "library_add_sketch",
+    "library_content",
     "library_download",
     "library_edit",
+    "library_list",
+    "library_memory_available",
+    "library_open",
     "library_remove",
     "library_restore",
-    "library_memory_available",
+    // Reads whether this Mac is paired from the node's own file.
+    "node_paired",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
-    "tts_voices",
-    "tts_stop",
     "tts_natural_preference",
+    "tts_stop",
+    "tts_voices",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
-    // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
-    "nearby_macs",
+    // A few seconds of Bonjour browsing on the local network, and asking this Mac's Tailscale for its
+    // peers; it connects to no Mac and starts nothing.
     "deploy_inspect",
     "deploy_merged_count",
+    "deploy_note_read",
+    "nearby_macs",
+    "node_agent_stop",
+    // Reads the node's list of its agents; it starts nothing, not even the node.
+    "node_agents",
+    "own_agents_here",
+    // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
+    "bd_mirror_seen",
     "site_deploy_state",
+    // Reads one document in the project's folder; it starts nothing.
+    "document_read",
     // Reads deploys.jsonl and the thumbnails beside it.
-    "products",
     "product_thumbnail",
+    "products",
     "starter_ci_state",
+    // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
+    // streams.json alone; widening is refused while stopped. Whether one ended by itself, and
+    // dismissing that, touch only the Mac's own file.
+    "stream_dismiss_ended",
+    "stream_ended",
+    "stream_set_visibility",
+    "stream_state",
+    "stream_stop",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
-    "autoscale_state",
-    "autoscale_set",
     "autoscale_kept",
+    "autoscale_set",
+    "autoscale_state",
     // Preferences and local observation stay available; the send boundary checks Stop live.
-    "presence_state",
-    "presence_set",
+    "auth_available",
+    "auth_cancel_sign_in",
+    "auth_delete_account",
+    "auth_person",
+    // Deleting the account goes on while everything is stopped, so what it warns with does too.
+    "auth_project_read",
+    "auth_projects",
+    "auth_remove_mac",
+    "auth_save_export",
+    "auth_sign_in",
+    "auth_sign_out",
     "presence_configure",
     "presence_destinations",
     "presence_retry",
+    "presence_set",
+    "presence_state",
+    "relay_up",
+    "resume_all",
+    "stop_all",
     "stop_state",
     "stop_suspended_kitchens",
-    "stop_all",
-    "resume_all",
-    "relay_up",
-    "auth_person",
-    "auth_available",
-    "auth_sign_in",
-    "auth_sign_out",
-    "auth_remove_mac",
-    "auth_delete_account",
-    "auth_cancel_sign_in",
     // The signed-in person's own name and photo, changed only when they press Save.
+    "auth_remove_photo",
     "auth_set_name",
     "auth_set_photo",
-    "auth_remove_photo",
-    "set_badge",
-    "notify",
-    "list_projects",
-    "rename_project",
-    "set_chief",
-    "set_remote_agent",
-    "remove_project",
-    "list_kitchens",
-    "kitchen_status",
-    "has_beads",
-    "kitchens_overview",
-    "team_offer",
     "claude_pointer_offer",
+    "front_desks",
+    "has_beads",
+    "ideas_list",
+    "kitchen_status",
+    "kitchens_overview",
+    "list_kitchens",
+    "list_projects",
+    // Reading pairings; Unpair only revokes and removes, and starts nothing.
+    "machine_state",
+    "machine_unpair",
+    "notify",
+    "project_registry",
+    "remove_project",
+    "rename_project",
+    "set_badge",
+    "set_chief",
+    "set_theme",
+    "set_title",
+    "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
-    "point_claude_md",
-    "last_project_action",
-    "team_shared_choice",
-    "undo_project_action",
-    "dismiss_project_action",
+    "chat_cancel",
     "chat_history",
     "chat_image",
-    "chat_poll",
     "chat_outbox",
+    "chat_poll",
+    "chat_react",
     "chat_record",
-    "chat_cancel",
+    "dismiss_project_action",
+    "last_project_action",
+    "point_claude_md",
+    "team_shared_choice",
+    "undo_project_action",
     // Cancellation stays available; the resend path checks Stop before dispatch.
-    "chat_agent_action",
-    "beads_list",
-    "bead_show",
-    "bead_set_priority",
-    "bead_write",
+    "accountable_history",
     "accountable_list",
     "accountable_set",
-    "room_task_changes",
-    "room_accountable",
-    "arci_lists",
     "arci_list_set",
-    "accountable_history",
+    "arci_lists",
+    "audit_download",
+    "audit_log",
+    "audit_message",
+    "bead_activity",
+    "bead_blocked_comments",
+    "bead_comments",
+    "bead_field_changes",
+    "bead_set_priority",
+    "bead_show",
+    "bead_write",
+    "beads_list",
     "canvas_load",
-    "canvas_save",
     "canvas_picture",
+    "canvas_save",
+    "chat_agent_action",
+    "epic_deploy_target_set",
+    "epic_deploy_targets",
+    "jobs_accept",
+    "jobs_list",
+    "jobs_set",
+    "jobs_start_over",
+    "jobs_status",
+    "project_accountable",
+    "project_accountable_set",
+    "room_accountable",
+    "room_memory",
+    "room_pictures",
+    "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
-    "room_canvas_take",
-    "room_canvas_send",
-    "room_canvas_refuse",
     "canvas_export",
+    "room_canvas_refuse",
+    "room_canvas_send",
+    "room_canvas_take",
     // The current window's pixels stay here, like reading a canvas or opening a picture.
-    "selection_capture",
-    "share_image",
-    "room_canvas_cursor",
-    "guest_canvas_take",
-    "guest_canvas_send",
-    "guest_canvas_cursor",
-    "open_url",
-    "open_spoken_content",
-    "open_in_app",
-    "get_settings",
-    "ai_status",
-    "set_ai_enabled",
-    "set_guidelines",
-    "set_allocation",
-    "set_risk_levels",
-    "set_autonomy_instructions",
-    "knightwatch_settings",
-    "set_knightwatch_mode",
-    "set_replacements",
-    "set_bot_alias",
-    "set_sparkle",
-    "set_sparkle_key",
-    "allow_memory_agents",
-    "op_status",
-    "op_vaults",
-    "op_choose",
-    "env_list",
-    "env_undo_backup",
-    "memories_list",
-    "memory_save",
-    "memory_forget",
-    "memory_restore",
-    "memory_feedback",
-    "memory_noise",
-    "memory_others",
-    "memory_trash_others",
-    "remove_bot_alias",
-    "rename_bot_alias",
-    "list_plow_chats",
-    "set_plow_home",
-    "set_tool_path",
-    "accounts_list",
-    "account_remove",
-    "account_rename",
-    "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
-    "account_trust",
-    "account_signin_poll",
+    "account_meter_on",
+    "account_pending_done",
+    "account_remove",
+    "account_rename",
     "account_signin_cancel",
-    "set_auto_update",
-    "set_switch_at",
-    "set_backlog_sweep",
-    "app_version",
-    "report_preview",
-    "report_send",
-    "log_ui",
-    "update_schedule",
-    "update_restart",
-    "whats_new",
-    "whats_new_seen",
-    "bot_poll",
+    "account_signin_poll",
+    "account_stop_token",
+    "account_trust",
+    "accounts_list",
     "agent_aliases",
-    "set_agent_alias",
-    "session_members",
-    "session_helper_path",
-    "session_disconnect",
-    "voices_get",
-    "voices_set",
-    "agent_peek",
+    "agent_attach_command",
+    "agent_autonomy",
+    "agent_autonomy_set",
+    "agent_autonomy_undo",
     "agent_brief",
-    "agent_prompts",
     "agent_instructions",
-    "agent_instructions_set",
     "agent_instructions_reset",
-    "set_default_instructions",
-    "instruction_scan_status",
-    "instruction_updates",
+    "agent_instructions_set",
+    "agent_keep_paused",
+    "agent_owner_claim",
+    "agent_peek",
+    "agent_prompts",
+    "ai_status",
+    "allow_memory_agents",
+    "app_mode",
+    "app_version",
+    "bot_poll",
+    "choose_host",
+    "env_list",
+    "env_undo_backup",
+    "get_settings",
+    "guest_canvas_cursor",
+    "guest_canvas_send",
+    "guest_canvas_take",
+    "help_tickets",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
-    "agent_attach_command",
-    "room_view",
+    "instruction_updates",
+    "knightwatch_settings",
+    "list_plow_chats",
+    "log_copy_text",
+    "progress_pictures",
+    // Deleting a link only takes back what was sent; listing reads this Mac's own file.
+    "log_link_delete",
+    "log_links",
+    "log_ui",
+    "memories_list",
+    "memory_feedback",
+    "memory_forget",
+    "memory_noise",
+    "memory_others",
+    "memory_restore",
+    "memory_save",
+    "memory_trash_others",
+    "op_choose",
+    "op_status",
+    "op_vaults",
+    "open_in_app",
+    "open_spoken_content",
+    "open_url",
+    "remove_bot_alias",
+    "rename_bot_alias",
+    "report_preview",
+    "report_send",
+    "request_cap",
+    "request_cap_set",
+    "request_cap_undo",
+    "room_canvas_cursor",
     "room_invites",
-    "app_mode",
-    "choose_host",
+    "room_view",
+    "selection_capture",
+    "session_disconnect",
+    "session_launch",
+    "session_members",
+    "set_agent_alias",
+    "set_ai_enabled",
+    "set_auto_update",
+    "set_autonomy_instructions",
+    "set_backlog_sweep",
+    "set_bot_alias",
+    "set_default_instructions",
+    "set_guidelines",
+    "set_knightwatch_mode",
+    "set_lead_audit",
+    "set_move_paused",
+    "set_plow_home",
+    "set_replacements",
+    "set_risk_levels",
+    "set_sparkle",
+    "set_sparkle_key",
+    "set_switch_at",
+    "set_tool_path",
     "setup_status",
+    "share_image",
+    "update_restart",
+    "update_schedule",
+    "voices_get",
+    "voices_set",
+    "whats_new",
+    "whats_new_seen",
+    // The person's own support ticket and reply, as with report_send; reads only when asked.
+    "support_team",
+    "support_ticket_create",
+    "support_ticket_read",
+    "support_ticket_send",
+    "support_tickets_mine",
     // The host's own name; it reads config and starts nothing.
-    "host_name",
-    "setup_open",
-    "guest_view",
-    "guest_leave",
-    "guest_dismiss",
-    "take_join_link",
-    "take_shared_item_link",
-    "terminal_open",
-    "terminal_write",
-    "terminal_resize",
-    "terminal_close",
     "chat_attach",
-    "screenshot_access",
-    "screenshot_request_access",
     "drawing_save",
-    "sketch_draft",
-    "screenshot_open_settings",
-    "voice_status",
-    "voice_stop",
-    "voice_open_settings",
-    "voice_log",
-    "voice_voiceprint",
-    "voice_forget",
+    "guest_dismiss",
+    "guest_leave",
+    "guest_view",
+    "host_name",
     "phone_devices",
     "phone_unpair",
+    "screenshot_access",
+    "screenshot_open_settings",
+    "screenshot_request_access",
+    "sketch_draft",
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_remove",
+    "sketch_history_removed",
+    "sketch_history_restore",
+    "sketch_history_scene",
+    "sketch_scene",
+    "take_join_link",
+    "take_shared_item_link",
+    "terminal_close",
+    "terminal_open",
+    "terminal_resize",
+    "terminal_write",
+    "voice_forget",
+    "voice_log",
+    "voice_open_settings",
+    "voice_status",
+    "voice_stop",
+    "voice_talk_key",
+    "voice_voiceprint",
     // Listing rooms reads only; deleting one or revoking a link, like unpairing, only cuts
     // people off.
-    "room_owned",
-    "room_delete",
-    "room_link_revoke",
-    "item_share_get",
-    "item_share_revoke",
-    "env_undo_restore",
     "env_delete_replaced",
+    "env_undo_restore",
+    "item_share_get",
+    "item_share_members_apart",
+    "item_share_revoke",
+    "item_shares_made_before",
+    "room_delete",
+    // Removing a domain only ends access; listing them reads only.
+    "room_domain_remove",
+    "room_domains",
+    "room_link_revoke",
+    "room_links_revoke_all",
+    "room_old_link_revoke",
+    "room_old_links",
+    "room_owned",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
@@ -1544,7 +1815,7 @@ pub fn refused(cmd: &str) -> Option<&'static str> {
         .map(|(_, what)| *what)
 }
 
-/// The cause the window may name: the key or the Stop button.
+/// The cause the window may name: the key, or "button" for Emergency Stop… and Retry.
 pub fn by_from_window(by: &str) -> &'static str {
     if by == "key" {
         "key"
@@ -1597,6 +1868,42 @@ mod tests {
         assert!(!s.state().global_key, "not until macOS takes it");
         s.set_global_key(true);
         assert!(s.state().global_key);
+    }
+
+    #[test]
+    fn a_node_that_missed_stop_shows_only_while_stopped_and_tells_the_bar() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told = Arc::new(AtomicUsize::new(0));
+        let t = told.clone();
+        s.watch(move || {
+            t.fetch_add(1, Ordering::SeqCst);
+        });
+        s.stop("key");
+        let before = told.load(Ordering::SeqCst);
+        s.set_node_unconfirmed(true);
+        assert!(s.state().node_unconfirmed);
+        assert_eq!(told.load(Ordering::SeqCst), before + 1);
+        s.set_node_unconfirmed(true);
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            before + 1,
+            "no change, no redraw"
+        );
+        let json = serde_json::to_value(s.state()).unwrap();
+        assert_eq!(json["node_unconfirmed"], true);
+        s.set_node_unconfirmed(false);
+        assert!(!s.state().node_unconfirmed);
+        assert_eq!(
+            serde_json::to_value(s.state())
+                .unwrap()
+                .get("node_unconfirmed"),
+            None
+        );
+        // Once resumed, an old miss isn't shown as a stop that failed.
+        s.set_node_unconfirmed(true);
+        s.resume(&[]).unwrap();
+        assert!(!s.state().node_unconfirmed);
     }
 
     #[test]
@@ -1681,6 +1988,36 @@ mod tests {
         assert_eq!(loops.lock().unwrap().len(), 1);
     }
 
+    /// Where a file's app code ends: at its inline test module, whose tests start threads for
+    /// stand-in servers and run nothing in the app. A test module declared in a file of its own
+    /// (`mod tests;`) ends nothing: that file is read apart, and app code goes on after it.
+    fn app_code_end(lines: &[&str]) -> usize {
+        (1..lines.len())
+            .find(|&i| {
+                let module = lines[i].trim();
+                lines[i - 1].trim() == "#[cfg(test)]"
+                    && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
+                    && !module.ends_with(';')
+            })
+            .map_or(lines.len(), |i| i - 1)
+    }
+
+    #[test]
+    fn a_test_module_declared_in_its_own_file_doesnt_end_the_app_code() {
+        let file = [
+            "fn a() {}",
+            "#[cfg(test)]",
+            "mod remote_recovery_tests;",
+            "fn b() { std::thread::spawn(|| {}); }",
+            "#[cfg(test)]",
+            "pub(crate) mod tests {",
+            "    fn t() { std::thread::spawn(|| {}); }",
+            "}",
+        ];
+        assert_eq!(app_code_end(&file), 4);
+        assert_eq!(app_code_end(&file[..3]), 3);
+    }
+
     /// Every thread or task outside `spawn` is marked, on its line or the line above, as
     /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
     /// plumbing, not work), so a new loop can't skip the stop.
@@ -1713,15 +2050,7 @@ mod tests {
         for f in all {
             let text = std::fs::read_to_string(&f).unwrap();
             let lines: Vec<&str> = text.lines().collect();
-            // Tests start threads for stand-in servers; they run nothing in the app.
-            let end = (1..lines.len())
-                .find(|&i| {
-                    let module = lines[i].trim_start();
-                    lines[i - 1].trim() == "#[cfg(test)]"
-                        && (module.starts_with("mod ") || module.starts_with("pub(crate) mod "))
-                })
-                .map_or(lines.len(), |i| i - 1);
-            for (i, l) in lines[..end].iter().enumerate() {
+            for (i, l) in lines[..app_code_end(&lines)].iter().enumerate() {
                 let code = l.split("//").next().unwrap();
                 if !spawns.iter().any(|s| code.contains(s)) {
                     continue;
@@ -3135,6 +3464,66 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_pressed_before_a_resume_tells_anyone_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        for t in &told {
+            let t = Arc::clone(t);
+            s.subscribe(move |on| t.lock().unwrap().push(on));
+        }
+        s.stop("key");
+        let again = Arc::clone(&s);
+        *s.before_resume_tells.lock().unwrap() = Some(Box::new(move || {
+            assert!(!again.is_stopped(), "the Resume has cleared the stop");
+            again.stop("key");
+        }));
+        assert!(s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true]);
+        }
+        // The next Resume is told as ever.
+        assert!(!s.resume(&[]).unwrap().stopped);
+        for t in &told {
+            assert_eq!(*t.lock().unwrap(), [true, true, false]);
+        }
+    }
+
+    #[test]
+    fn a_stop_pressed_while_a_resume_tells_its_listeners_is_the_last_they_hear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told: [Arc<Mutex<Vec<bool>>>; 2] = Default::default();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let (t, g) = (Arc::clone(&told[0]), Arc::clone(&gate));
+        s.subscribe(move |on| {
+            if !on {
+                g.wait();
+                g.wait();
+            }
+            t.lock().unwrap().push(on);
+        });
+        let t = Arc::clone(&told[1]);
+        s.subscribe(move |on| t.lock().unwrap().push(on));
+        s.stop("key");
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| s.resume(&[]).unwrap());
+            gate.wait();
+            // The first listener is hearing the Resume, the second hasn't been told.
+            let stopping = scope.spawn(|| s.stop("key"));
+            until("the second stop began", || s.is_stopped());
+            // Time for a Stop that doesn't wait its turn to be heard first.
+            std::thread::sleep(Duration::from_millis(100));
+            let waited = !stopping.is_finished();
+            gate.wait();
+            waited
+        });
+        assert!(waited, "the Stop waits its turn with the first listener");
+        assert_eq!(*told[0].lock().unwrap(), [true, false, true]);
+        assert_eq!(*told[1].lock().unwrap(), [true, true]);
+    }
+
+    #[test]
     fn resume_is_refused_while_the_saved_stop_cant_be_removed() {
         let d = tempfile::tempdir().unwrap();
         let s = Arc::new(Stop::load(d.path()));
@@ -3192,12 +3581,16 @@ mod tests {
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
         assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
+        for cmd in ["idea_create", "idea_reopen", "idea_set_aside", "idea_undo"] {
+            assert!(refused(cmd).is_some(), "{cmd}");
+        }
         for cmd in ["product_links", "product_link_make", "product_link_remove"] {
             assert!(refused(cmd).is_some(), "{cmd}");
         }
         for cmd in [
             "chat_history",
             "beads_list",
+            "ideas_list",
             "stop_state",
             "resume_all",
             "voice_stop",

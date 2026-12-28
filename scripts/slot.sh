@@ -3,7 +3,7 @@
 # so many agents on one Mac can't all build at once. Agents spend most of their time waiting on
 # the network; it is their builds and test runs that pile up and swamp the machine.
 #
-#   scripts/slot.sh [--label TEXT] -- COMMAND [ARGS...]   run COMMAND holding one slot
+#   scripts/slot.sh [--label TEXT] [--] COMMAND [ARGS...] run COMMAND holding one slot
 #   scripts/slot.sh --hold [--label TEXT]                 take a slot, print "held", keep it until
 #                                                         stdin closes (for a caller that can't
 #                                                         wrap its work in one command)
@@ -13,29 +13,50 @@
 # wins it. The holder writes its PID and start time there, and a waiter reclaims a slot whose
 # holder is gone (killed, crashed), so a dead holder can't wedge everyone.
 #
-# Never in the way: if no slot comes free within YOKE_SLOT_TIMEOUT seconds, or the slot folder
-# can't be used, COMMAND runs anyway. The exit status is always COMMAND's.
+# While the machine's load is over YOKE_SLOT_MAX_LOAD, only slot 0 is given out: work already
+# running goes on, and new work starts one at a time until the load drops.
+#
+# Never in the way for good: if no slot comes free within YOKE_SLOT_TIMEOUT seconds, or the slot
+# folder can't be used, COMMAND runs anyway. The exit status is always COMMAND's.
 #
 # Settings:
-#   YOKE_SLOTS        how many at once (default: cores / 3, at least 1)
+#   YOKE_SLOTS        how many at once (default: cores / 4, at least 1, since a job
+#                     here runs about four workers)
+#   YOKE_SLOT_MAX_LOAD  the 1-minute load past which only one may start at a time (default:
+#                     3 x cores; 0 turns this off, for work that can't wait)
 #   YOKE_SLOT_DIR     where slots live (default: ~/.cache/yoke/slots)
-#   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 900)
+#   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 3600)
+#   YOKE_SLOT_RETRY   seconds between tries for a slot (default 5: each try starts a few
+#                     processes per slot, which adds up when many wait)
 #   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
 #                     machine to itself.
+#   YOKE_SLOT_LOAD    the load to go by instead of the machine's, for tests
 # Works with macOS's bash 3.2.
 
 slots_dir="${YOKE_SLOT_DIR:-$HOME/.cache/yoke/slots}"
-timeout="${YOKE_SLOT_TIMEOUT:-900}"
+timeout="${YOKE_SLOT_TIMEOUT:-3600}"
 label=""
 mode=run
 
+cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 cap() {
   local n="${YOKE_SLOTS:-}"
   if ! [[ $n =~ ^[1-9][0-9]*$ ]]; then
-    n=$(( $(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 3) / 3 ))
+    n=$(( cores / 4 ))
     [ "$n" -ge 1 ] || n=1
   fi
   echo "$n"
+}
+
+max_load="${YOKE_SLOT_MAX_LOAD:-}"
+[[ $max_load =~ ^[0-9]+$ ]] || max_load=$(( cores * 3 ))
+load=0
+# Reads the 1-minute load, as a whole number, into `load`. One that can't be read never holds work back.
+overloaded() {
+  [ "$max_load" -gt 0 ] || return 1
+  load="${YOKE_SLOT_LOAD:-$(sysctl -n vm.loadavg 2>/dev/null || cat /proc/loadavg 2>/dev/null)}"
+  load="${load#\{ }"; load="${load%%[!0-9]*}"
+  [ "${load:-0}" -gt "$max_load" ]
 }
 
 # A process's start time, trimmed: ps pads it, and `read` strips what it reads back.
@@ -67,13 +88,14 @@ stale() {
 
 held=""
 acquire() {
-  local n i d deadline began
-  n=$(cap)
+  local all n i d deadline began
+  all=$(cap)
   mkdir -p "$slots_dir" 2>/dev/null && [ -w "$slots_dir" ] || return 1
   began=$(date +%s)
   deadline=$(( began + timeout ))
   local said=""
   while :; do
+    n=$all; if overloaded; then n=1; fi
     for (( i = 0; i < n; i++ )); do
       d="$slots_dir/$i"
       if mkdir "$d" 2>/dev/null; then
@@ -99,10 +121,16 @@ acquire() {
       return 1
     fi
     if [ -z "$said" ]; then
-      echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
+      if [ "$n" -lt "$all" ]; then
+        echo "slot.sh: machine load $load is over $max_load, so heavy work starts one at a time; waiting (scripts/slot.sh --status lists what runs)" >&2
+      else
+        echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
+      fi
       said=1
     fi
-    sleep 1
+    # In the background, or a signal would only be answered once the sleep had ended.
+    sleep "${YOKE_SLOT_RETRY:-5}" > /dev/null 2>&1 &
+    wait $!
   done
 }
 
@@ -116,12 +144,14 @@ while [ $# -gt 0 ]; do
     --hold) mode=hold; shift ;;
     --status) mode=status; shift ;;
     --) shift; break ;;
-    *) echo "slot.sh: unknown option $1" >&2; exit 2 ;;
+    -*) echo "slot.sh: unknown option $1" >&2; exit 2 ;;
+    *) [ "$mode" = run ] && break; echo "slot.sh: --$mode takes no command" >&2; exit 2 ;;
   esac
 done
 
 if [ "$mode" = status ]; then
   echo "slots: $(cap) in $slots_dir"
+  if overloaded; then echo "  load $load is over $max_load: only slot 0 is given out"; fi
   for d in "$slots_dir"/*; do
     [ -f "$d/owner" ] || continue
     { read -r pid; read -r _; read -r what; } < "$d/owner"
@@ -155,7 +185,7 @@ if [ "$mode" = hold ]; then
   exit 0
 fi
 
-[ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] -- COMMAND [ARGS...]" >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] [--] COMMAND [ARGS...]" >&2; exit 2; }
 [ -n "$label" ] || label="$*"
 [ -n "$skip" ] || acquire || true
 # Nested work defers to this run, whether it got a slot or waited out the timeout.

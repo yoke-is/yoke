@@ -6,8 +6,9 @@ set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
+export YOKE_SLOT_MAX_LOAD=0 YOKE_SLOT_RETRY=1 # the caps below hold however busy this Mac is
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
-  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS
+  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS YOKE_CARGO_MIN_FREE_GIB CARGO_TARGET_DIR GIT_CONFIG_GLOBAL
 
 failures=0
 expect() { # name want got
@@ -23,6 +24,7 @@ cat > "$stub" <<'EOF'
 #!/usr/bin/env bash
 echo "args: $*"
 echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
+[ -z "${STUB_GIT:-}" ] || echo "git config: ${GIT_CONFIG_GLOBAL:-default}"
 if [ -n "${STUB_DIR:-}" ]; then
   touch "$STUB_DIR/in.$$"
   now=$(ls "$STUB_DIR" | grep -c '^in\.')
@@ -36,6 +38,10 @@ exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
 export YOKE_CARGO="$stub" YOKE_CARGO_WARM_DIR="" # cargo-warm.test.sh covers the warm copy
+export YOKE_CARGO_MAX_GIB=0 # cargo-prune.test.sh covers the size limit
+# Plenty of free disk, so the floor tests below are the only ones a full runner disk can change.
+export YOKE_CARGO_FREE_KIB=$((1000 * 1048576))
+export YOKE_BUILD_HOLD="$tmp/hold" # Not this Mac's own.
 most() { sort -n "$1/seen" | tail -1; }
 
 fresh
@@ -48,6 +54,25 @@ expect "the slot is given back afterwards" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
 fresh
 out=$(CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 bash "$script" test 2>/dev/null)
 expect "settings the caller chose are kept" "jobs: 2 threads: 1" "$(echo "$out" | sed -n 2p)"
+
+# With every slot held and the disk full, fmt still runs at once.
+fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
+sleep 30 & live=$!
+printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
+for cmd in "fmt --check" "+stable fmt"; do
+  # shellcheck disable=SC2086 # one word per argument
+  out=$(YOKE_CARGO_SLOTS=1 YOKE_SLOT_TIMEOUT=2 YOKE_CARGO_FREE_KIB=1 STUB_EXIT=1 bash "$script" $cmd 2>&1); st=$?
+  expect "'$cmd' takes no slot, and its exit status is cargo's" "args: $cmd|jobs: unset threads: unset|1" "$(echo "$out" | paste -sd'|' -)|$st"
+done
+kill $live 2>/dev/null; wait $live 2>/dev/null
+
+# Which global git config cargo sees, for each command.
+gitconfig() { STUB_GIT=1 bash "$script" "$@" 2>/dev/null | sed -n 's/^git config: //p'; }
+fresh
+expect "tests don't get the person's global git config" /dev/null "$(gitconfig test --lib)"
+expect "nor with a toolchain and the short form" /dev/null "$(gitconfig +stable t)"
+expect "a git config the caller chose is kept" "$tmp/mine" "$(GIT_CONFIG_GLOBAL="$tmp/mine" gitconfig test)"
+expect "a build keeps the person's" default "$(gitconfig build)"
 
 fresh; d="$tmp/default"; mkdir -p "$d"
 for i in 1 2 3 4; do STUB_DIR="$d" bash "$script" build >/dev/null 2>&1 & done; wait
@@ -64,6 +89,19 @@ for i in 1 2 3; do
     bash "$slot" -- bash "$script" build >/dev/null 2>&1 &
 done; wait
 expect "inside scripts/slot.sh the cargo cap still holds" 1 "$(most "$d")"
+
+# Past the load limit, with a build in cargo slot 0: one started under a general slot takes slot 1 at
+# once, since waiting would keep the general pool shut too. One started by itself waits.
+for under in yes no; do
+  fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
+  sleep 60 & live=$!
+  printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
+  set -- bash "$script" build; [ $under = no ] || set -- bash "$slot" -- "$@"
+  out=$(YOKE_SLOT_DIR="$tmp/general$n" YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=400 YOKE_SLOT_TIMEOUT=2 "$@" 2>&1)
+  ran=$(echo "$out" | grep -c '^args: build'); waited=$(echo "$out" | grep -c 'one at a time')
+  expect "past the load limit, a build under slot.sh ($under) runs, and waits only by itself" "1 $([ $under = yes ] && echo 0 || echo 1)" "$ran $waited"
+  kill $live 2>/dev/null; wait $live 2>/dev/null
+done
 
 fresh
 s=$(date +%s)
@@ -104,6 +142,93 @@ fresh
 out=$(env -u YOKE_CARGO HOME="$tmp/bare" PATH=/usr/bin:/bin bash "$script" metadata 2>&1); st=$?
 expect "no cargo anywhere fails at once, with the hint" "127|yes" "$st|$(echo "$out" | grep -q 'cargo-slot: cargo is not on PATH or in ~/.cargo/bin' && echo yes)"
 expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+
+# A build refuses before taking a slot while the disk is under the free-space floor.
+fresh
+out=$(YOKE_CARGO_FREE_KIB=$((5 * 1048576)) bash "$script" test 2>&1); st=$?
+expect "a build under the 20 GiB floor refuses with exit 28" "28|yes" "$st|$(echo "$out" | grep -q 'cargo-slot: only 5 GiB free' && echo yes)"
+expect "and never runs cargo" "" "$(echo "$out" | grep '^args:')"
+expect "and takes no slot" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+out=$(YOKE_CARGO_FREE_KIB=$((25 * 1048576)) bash "$script" test 2>/dev/null); st=$?
+expect "a build above the floor runs" "args: test|0" "$(echo "$out" | head -1)|$st"
+out=$(YOKE_CARGO_MIN_FREE_GIB=0 YOKE_CARGO_FREE_KIB=1 bash "$script" build 2>/dev/null)
+expect "YOKE_CARGO_MIN_FREE_GIB=0 turns the check off" "args: build" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_FREE_KIB=1 bash "$script" metadata 2>/dev/null)
+expect "a command that builds nothing isn't checked" "args: metadata" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_FREE_KIB=unreadable bash "$script" build 2>/dev/null)
+expect "an unreadable reading doesn't block" "args: build" "$(echo "$out" | head -1)"
+out=$(YOKE_CARGO_LOAD=0 YOKE_CARGO_FREE_KIB= bash "$script" build 2>&1)
+expect "an empty reading doesn't block, quietly" "args: build|jobs: 4 threads: 4" "$(echo "$out" | paste -sd'|' -)"
+out=$(YOKE_CARGO_MIN_FREE_GIB=20G YOKE_CARGO_FREE_KIB=1 bash "$script" build 2>&1)
+expect "a floor that isn't a number says so and doesn't block" "yes|yes" "$(echo "$out" | grep -q 'YOKE_CARGO_MIN_FREE_GIB=20G is not a whole number' && echo yes)|$(echo "$out" | grep -q '^args: build' && echo yes)"
+# A stand-in df: a device name with spaces, 3 GiB available, and the path it was asked about.
+mkdir -p "$tmp/fakebin" "$tmp/target-parent"
+cat > "$tmp/fakebin/df" <<EOS
+#!/bin/sh
+echo "\$2" > "$tmp/df-asked"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "map auto home 100000000 96854528 3145728 97% /Volumes/My Disk"
+EOS
+chmod +x "$tmp/fakebin/df"
+out=$(env -u YOKE_CARGO_FREE_KIB PATH="$tmp/fakebin:$PATH" CARGO_TARGET_DIR="$tmp/target-parent/not-yet" bash "$script" build 2>&1); st=$?
+expect "df's Available is read past a device name with spaces" "28|yes" "$st|$(echo "$out" | grep -q 'only 3 GiB free' && echo yes)"
+expect "a target dir not made yet is measured on its parent's disk" "$tmp/target-parent" "$(cat "$tmp/df-asked")"
+out=$(YOKE_CARGO_MIN_FREE_GIB=08 YOKE_CARGO_FREE_KIB=$((5 * 1048576)) bash "$script" build 2>&1); st=$?
+expect "a zero-padded floor reads as decimal" "28|yes" "$st|$(echo "$out" | grep -q 'under the 8 GiB' && echo yes)"
+for cmd in "+nightly build" t c; do
+  out=$(YOKE_CARGO_FREE_KIB=1 bash "$script" $cmd 2>/dev/null); st=$?
+  expect "cargo $cmd is checked too" 28 "$st"
+done
+out=$(env -u YOKE_CARGO_FREE_KIB YOKE_CARGO_MIN_FREE_GIB=999999999 bash "$script" check 2>&1); st=$?
+expect "the real disk reading is used when none is given" "28|yes" "$st|$(echo "$out" | grep -Eq 'cargo-slot: only [0-9]+ GiB free on the disk holding' && echo yes)"
+
+# Unset, the floor is 1% of a big disk: 50 GiB free of 10,000 GiB is under its 100.
+out=$(YOKE_CARGO_SIZE_KIB=$((10000 * 1048576)) YOKE_CARGO_FREE_KIB=$((50 * 1048576)) bash "$script" build 2>&1); st=$?
+expect "a big disk's floor is 1% of it" "28|yes" "$st|$(echo "$out" | grep -q 'under the 100 GiB' && echo yes)"
+out=$(YOKE_CARGO_SIZE_KIB=$((500 * 1048576)) YOKE_CARGO_FREE_KIB=$((19 * 1048576)) bash "$script" build 2>&1); st=$?
+expect "a small disk keeps the 20 GiB floor" "28|yes" "$st|$(echo "$out" | grep -q 'under the 20 GiB' && echo yes)"
+out=$(YOKE_CARGO_MIN_FREE_GIB=30 YOKE_CARGO_SIZE_KIB=$((10000 * 1048576)) YOKE_CARGO_FREE_KIB=$((50 * 1048576)) bash "$script" build 2>/dev/null)
+expect "a floor that was set wins over the 1%" "args: build" "$(echo "$out" | head -1)"
+# The disk fills while a build waits for its slot: a stand-in df reports 500 GiB free of 1,000 at
+# the first reading and 2 GiB after, so the check once the slot is held refuses it.
+cat > "$tmp/fakebin/df" <<EOS
+#!/bin/sh
+n=\$(cat "$tmp/df-count" 2>/dev/null || echo 0); echo \$((n + 1)) > "$tmp/df-count"
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+if [ "\$n" -eq 0 ]; then echo "/dev/disk1 1048576000 524288000 524288000 50% /"; else echo "/dev/disk1 1048576000 1046478848 2097152 99% /"; fi
+EOS
+fresh
+out=$(env -u YOKE_CARGO_FREE_KIB PATH="$tmp/fakebin:$PATH" bash "$script" test 2>&1); st=$?
+expect "a disk that fills during the slot wait refuses once the slot is held" "28|yes|2" "$st|$(echo "$out" | grep -q 'only 2 GiB free' && echo yes)|$(cat "$tmp/df-count")"
+expect "and never runs cargo" "" "$(echo "$out" | grep '^args:')"
+expect "and gives the slot back" "" "$(ls -A "$YOKE_CARGO_SLOT_DIR" 2>/dev/null)"
+
+# On hold, a whole suite is refused at once and says why; a named test and a build still run.
+echo "battery at 40%; the lead lifts it" > "$YOKE_BUILD_HOLD"; fresh
+held() { bash "$script" "$@" > "$tmp/out" 2> "$tmp/err"; echo "$? $(grep -c '^args:' "$tmp/out")"; }
+F="--features dev-tools,update-e2e"
+for whole in "test" "+stable t" "test $F" "test --lib $F -- --quiet" "test $F -- --test-threads 1 --skip slow" "test $F --test node_e2e" "test --test=node_e2e"; do
+  # shellcheck disable=SC2086 # one word per argument
+  expect "on hold, '$whole' is refused" "75 0" "$(held $whole)"
+done
+expect "with the reason" yes "$(held test >/dev/null; grep -q 'battery at 40%; the lead lifts it' "$tmp/err" && echo yes)"
+for part in "test $F yoked::tests::one" "test --lib $F -- --quiet --exact a::b" "test $F --test files" "test --test node_e2e joins" "test joins --test node_e2e" "test --no-run --test node_e2e" "test -p yoke-redact" "test --no-run $F" "build" "clippy --all-targets" "check --quiet"; do
+  # shellcheck disable=SC2086
+  expect "on hold, '$part' still runs" "0 1" "$(held $part)"
+done
+expect "an empty YOKE_BUILD_HOLD turns it off" "0 1" "$(YOKE_BUILD_HOLD="" held test)"
+rm "$YOKE_BUILD_HOLD"
+expect "lifting it lets the whole suite run" "0 1" "$(held test)"
+# The hold is set while a run waits for a slot.
+fresh; mkdir -p "$tmp/busy"
+soon() { for _ in $(seq 600); do "$@" 2>/dev/null && return; sleep 0.05; done; echo "FAIL not within 30 s: $*"; failures=$((failures + 1)); }
+YOKE_SLOT_DIR="$YOKE_CARGO_SLOT_DIR" YOKE_SLOTS=1 bash "$slot" -- bash -c 'until [ -e "$1" ]; do sleep 0.05; done' - "$tmp/busy/done" & busy=$!
+soon test -e "$YOKE_CARGO_SLOT_DIR/0/owner"
+YOKE_CARGO_SLOTS=1 bash "$script" test > "$tmp/out" 2> "$tmp/err" & waiting=$!
+soon grep -q waiting "$tmp/err"
+echo late > "$YOKE_BUILD_HOLD"; touch "$tmp/busy/done"; wait "$busy"; wait "$waiting"
+expect "a hold set during the slot wait refuses the run" "75 0" "$? $(grep -c '^args:' "$tmp/out")"
+rm "$YOKE_BUILD_HOLD"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

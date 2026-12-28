@@ -42,6 +42,40 @@ function sameChatBounds(before, after) {
   }
 }
 
+// A wide panel's title, description, properties and chat each look their own part, with nothing cut off.
+async function checkLayers(drawer) {
+  const seen = await drawer.evaluate((el) => {
+    const q = (s) => el.querySelector(s), box = (s) => q(s).getBoundingClientRect(), css = (s) => getComputedStyle(q(s));
+    const side = box('.task-side'), desc = box('.desc');
+    return {
+      sizes: ['.task-title', '.desc', '.task-side .task-prop'].map((s) => css(s).fontSize),
+      names: [...el.querySelectorAll('.task-side .task-prop')].map((n) => getComputedStyle(n, '::before').content),
+      first: q('.task-side').firstElementChild.className,
+      beside: side.left >= desc.right && Math.abs(side.top - desc.top) < 1,
+      tinted: css('.task-side').backgroundColor !== getComputedStyle(el).backgroundColor,
+      chatBelow: box('.task-chat').top >= box('.task-meta').bottom && box('.task-chat').width === el.clientWidth,
+      cut: [...el.querySelectorAll('.task-side *')].filter((n) => n.getClientRects().length && n.getBoundingClientRect().right > side.right + 1).map((n) => n.className),
+    };
+  });
+  assert.deepEqual(seen, {
+    sizes: ['22px', '14.5px', '12.5px'], names: ['"Priority"', '"Risk"'], first: 'task-state',
+    beside: true, tinted: true, chatBelow: true, cut: [],
+  });
+  // As the panel is dragged, the properties change place at one width, and a name always has room.
+  const at = await drawer.evaluate(async (el) => {
+    const before = el.style.width, found = {};
+    for (const wide of [440, 620, 621, 720, 1000]) {
+      el.style.width = `${wide}px`;
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const row = el.querySelector('.assignee-label .arci-row-value').getBoundingClientRect();
+      found[wide] = [el.querySelector('.task-state').parentElement.className, row.width >= 88];
+    }
+    el.style.width = before;
+    return found;
+  });
+  assert.deepEqual(at, { 440: ['task-top', true], 620: ['task-top', true], 621: ['task-side', true], 720: ['task-side', true], 1000: ['task-side', true] });
+}
+
 async function checkNarrowTaskHeader(browser) {
   const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
   try {
@@ -53,14 +87,18 @@ async function checkNarrowTaskHeader(browser) {
     await page.route('**/dev/beads.local.json*', route => route.fulfill({ json: [task] }));
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.getByRole('button', { name: 'Board', exact: true }).click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.getByRole('button', { name: task.title, exact: true }).click();
     const drawer = page.locator('.drawer');
     const header = drawer.locator('.drawer-head');
     const id = header.getByText('task-343hi.123456.789012', { exact: true });
     await id.waitFor();
-    assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
+    const drawerWidth = (await drawer.boundingBox()).width;
+    if (check) assert.equal(drawerWidth, 280, 'the drawer is 280 pixels wide');
+    else if (drawerWidth !== 280) console.warn(`before picture: the drawer is ${drawerWidth}px wide, not 280`);
     await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
+    // The run against the base stops here, so the comparison has a 280 px before picture.
+    if (!check) return;
     assert.equal(await header.getByRole('button', { name: 'Secret link', exact: true }).count(), 1,
       'the narrow header includes the Secret link action');
     const layout = await id.evaluate(element => {
@@ -94,7 +132,7 @@ async function checkNarrowTaskHeader(browser) {
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  if (check) await checkNarrowTaskHeader(browser);
+  await checkNarrowTaskHeader(browser);
   if (check) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none`);
@@ -125,7 +163,7 @@ try {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?media=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.getByText('Board', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     const card = page.locator('.board-view .card', { hasText: 'Ask for microphone access' });
     await card.waitFor();
     const shot = name => page.screenshot({ path: `${out}/${tag}${name}-${width}.png` });
@@ -140,24 +178,33 @@ try {
       assert.equal(await header.getByRole('tab', { name: 'Details', exact: true }).count(), 0, 'there is no Details tab');
       await checkHeaderButtons(header);
       const cardRisk = card.locator('.risk-pill');
-      assert.equal(await cardRisk.textContent(), 'High risk');
+      assert.equal(await cardRisk.textContent(), 'High', 'the card names the level, as the task panel does');
       assert.match(await cardRisk.getAttribute('title'), /^High risk: Auth, API keys/);
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
       assert.equal(await audit.evaluate((d) => d.open), false, 'audit log starts closed');
-      assert.equal(await drawer.locator('[data-task-section]').last().getAttribute('data-task-section'), 'audit log');
+      assert.deepEqual((await drawer.locator('[data-task-section]').evaluateAll((all) => all.map((n) => n.dataset.taskSection))).slice(-2), ['audit log', 'discussion']);
       await audit.locator('summary').click();
       await audit.locator('.audit-list li').first().waitFor();
       assert.match(await audit.textContent(), /Mic prompt wired behind the Talk button/);
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
-      const risk = drawer.locator('[data-task-section="details"] .risk-pill');
-      assert.equal(await risk.textContent(), 'High risk');
+      const risk = drawer.locator('.task-labels .risk-pill');
+      assert.equal(await risk.textContent(), 'High', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
-      const titleBox = await title.boundingBox();
-      const row = await drawer.locator('.task-assignee').boundingBox();
-      const gap = row.y - (titleBox.y + titleBox.height);
-      assert.ok(gap >= 0 && gap <= 14, `assignee row ${gap}px under the title`);
+      await drawer.locator('.task-scroll').evaluate((el) => { el.scrollTop = 0; });
+      // Under the title, or the status row a narrow panel keeps there: Details and Chat, then what the task is about.
+      const wide = width === 1440;
+      const boxes = [title, drawer.locator('.task-state'), drawer.locator('.task-places'), drawer.locator('.task-meta > :first-child')];
+      const [titleBox, state, places, about] = await Promise.all(boxes.map((b) => b.boundingBox()));
+      // Details and Chat are left out where both fit.
+      const down = [[titleBox, 'the title'], ...(wide ? [] : [[state, 'the status row']]), ...(places ? [[places, 'Details and Chat']] : []), [about, 'what the task is about']];
+      for (const [i, [below, what]] of down.slice(1).entries()) {
+        const above = down[i][0];
+        const gap = below.y - (above.y + above.height);
+        assert.ok(gap >= 0 && gap <= 22, `${what} is ${gap}px under what is above it`);
+      }
+      if (wide) await checkLayers(drawer);
     }
 
     await title.fill(longTitle);
@@ -166,7 +213,15 @@ try {
       const input = document.querySelector('.drawer .title-edit');
       return input?.value === value && document.activeElement !== input;
     }, longTitle);
-    await title.scrollIntoViewIfNeeded();
+    // A rename redraws the panel twice in quick succession; the field can be swapped between the wait and the scroll.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await title.scrollIntoViewIfNeeded();
+        break;
+      } catch (error) {
+        if (attempt >= 3 || !/not attached/.test(error.message)) throw error;
+      }
+    }
     if (check) {
       const layout = await title.evaluate(element => {
         const style = getComputedStyle(element);
@@ -189,7 +244,7 @@ try {
     }
     await shot('task-long');
 
-    const canvasButton = header.getByRole(check ? 'button' : 'tab', { name: 'Canvas', exact: true });
+    const canvasButton = header.getByRole('button', { name: 'Canvas', exact: true });
     if (check) assert.equal(await canvasButton.getAttribute('aria-pressed'), 'false');
     await canvasButton.click();
     const canvas = page.locator('.canvas-panel');
@@ -212,7 +267,7 @@ try {
       await canvas.waitFor({ state: 'hidden' });
     }
 
-    await page.getByText('Chat', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label="Discuss"]').click();
     const chat = page.locator('main.chat');
     const taskPill = chat.locator('.bead-pill[data-bead-id="yoke-7k2.4"] .pill-open').first();
     await taskPill.waitFor();

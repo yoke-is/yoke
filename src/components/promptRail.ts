@@ -4,6 +4,7 @@
 
 import { ago } from "../agoLogic";
 import { button, focusKeyed, h } from "../dom";
+import { previewWords } from "../markdown";
 
 export { ago };
 
@@ -15,8 +16,21 @@ export interface RailPrompt {
 }
 
 export interface RailAnswer {
-  el: HTMLElement;
+  /** Its message, or the end of the rail its message is past when it isn't drawn. */
+  el: HTMLElement | "start" | "end";
   label: string;
+  open: () => void;
+  /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
+  mention?: boolean;
+}
+
+/** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
+ *  fading out over `fade` ms. Pressing it calls `open`. */
+export interface RailBack {
+  el: HTMLElement;
+  at: number;
+  stay: number;
+  fade: number;
   open: () => void;
 }
 
@@ -40,6 +54,10 @@ export function lineLength(chars: number): number {
   const share = Math.min(1, Math.log1p(Math.max(0, chars)) / Math.log1p(MAX_CHARS));
   return Math.round((MIN_LEN + (MAX_LEN - MIN_LEN) * share) * 10) / 10;
 }
+
+/** How far above the thread's end a mark can sit and still end the line: the length of the line's own
+ *  fade (styles.css). Above that the line runs on past it, all the way down. */
+const LINE_FADE = 72;
 
 /** Where a jumped-to prompt lands below the thread's top edge. */
 const PAD = 16;
@@ -98,8 +116,10 @@ document.addEventListener("keydown", (e) => {
   if (!active?.thread.isConnected) return;
   // Text being typed keeps Option+arrow for moving the caret; an empty field has none to move.
   const t = e.target;
-  if (e.isComposing || (t instanceof HTMLElement && t.isContentEditable) || t instanceof HTMLSelectElement) return;
-  if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement) && t.value) return;
+  // The chat box answers with `value` as a textarea does.
+  const box = t instanceof HTMLElement && t.matches(".vc-text");
+  if (e.isComposing || (t instanceof HTMLElement && t.isContentEditable && !box) || t instanceof HTMLSelectElement) return;
+  if ((t instanceof HTMLTextAreaElement || t instanceof HTMLInputElement || box) && (t as HTMLTextAreaElement).value) return;
   e.preventDefault();
   active.step(e.key === "ArrowUp" ? -1 : 1);
 });
@@ -110,6 +130,9 @@ export interface Rail {
   layout: () => void;
   /** Show `next` instead, keeping any scrub in progress; then `layout`. */
   update: (next: RailPrompt[], answers?: RailAnswer[]) => void;
+  /** Show `mark` as the place the reader came from, or none. It takes its place at the next `layout`,
+   *  which each draw of the chat does once, when the thread is on the page. */
+  back: (mark: RailBack | null) => void;
 }
 
 /** The rail for `thread`, which shows `prompts`. */
@@ -121,17 +144,26 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const el = h("div", { class: "rail", "aria-label": "Prompts in this thread" }, line, answerMarks, card);
   let answers: RailAnswer[] = [];
   let answerEls: HTMLButtonElement[] = [];
+  const opens = new WeakMap<HTMLButtonElement, () => void>();
+  let backMark: RailBack | null = null;
+  let backEl: HTMLButtonElement | null = null;
   let dots: Dot[] = [];
   let dotEls: HTMLElement[] = [];
   let hot: HTMLElement | null = null;
   let hoverY = 0;
   let tops: number[] = [];
-  let drag: { y0: number; moved: boolean } | null = null;
+  // A press on an answer tick opens it unless it moves: then it scrubs like the rail.
+  let drag: { y0: number; moved: boolean; tick: HTMLButtonElement | null } | null = null;
 
   const layout = () => {
+    // Everything is measured before anything is written: each measure after a write makes the
+    // browser lay the page out again, which a long chat takes tens of milliseconds over.
     tops = prompts.map((p) => p.el.offsetTop);
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
+    const scrolled = thread.scrollTop;
+    const answerTops = answers.map((a) => (a.el === "start" ? 0 : a.el === "end" ? total : a.el.offsetTop));
+    const backTop = backMark?.el.offsetTop ?? 0;
     dots = placeDots(tops, total, view);
     hot = null;
     dotEls = dots.map((d) => {
@@ -149,19 +181,28 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Give each answer its own target, even where ordinary prompt marks would cluster.
     const gap = Math.min(16, view / Math.max(1, answers.length));
     let y = -gap / 2;
+    // The line fades out by the top of its lowest mark when that is near the end of the chat, so the
+    // mark stands below it on its own. In a short chat the lowest mark can be far up: the line passes it.
+    // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
+    // mark fades away by itself, so the line doesn't stop short for it.
+    let end = dots.length ? dots[dots.length - 1].y - 4 : -Infinity;
     for (let i = 0; i < answers.length; i++) {
-      const pos = (answers[i].el.offsetTop / (total || 1)) * view;
+      const pos = (answerTops[i] / (total || 1)) * view;
       y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
+      end = Math.max(end, y - 1.5);
     }
-    mark();
+    if (backMark && backEl) backEl.style.top = `${(backTop / (total || 1)) * view}px`;
+    if (end >= view - LINE_FADE) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
+    else line.style.removeProperty("--rail-end");
+    mark(scrolled, view, total);
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
   };
   // On scroll only the current dot changes: nothing is measured or redrawn.
-  const mark = () => {
-    const cur = currentPrompt(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight);
+  const mark = (scrolled = thread.scrollTop, view = thread.clientHeight, total = thread.scrollHeight) => {
+    const cur = currentPrompt(tops, scrolled, view, total);
     dots.forEach((d, i) => dotEls[i].classList.toggle("cur", cur >= d.first && cur <= d.last));
   };
 
@@ -179,7 +220,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     if (!d) return;
     const p = prompts[d.first];
     const more = d.last > d.first ? ` · +${d.last - d.first} more here` : "";
-    card.replaceChildren(h("div", { class: "rail-text" }, p.text), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
+    card.replaceChildren(h("div", { class: "rail-text" }, previewWords(p.text)), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
     card.style.top = `${Math.max(0, Math.min(d.y - 20, thread.clientHeight - 110))}px`;
   };
   const jump = (i: number) => {
@@ -189,8 +230,24 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
 
   el.addEventListener("pointerdown", (e) => {
-    if ((e.target as Element).closest(".rail-answer")) return;
-    drag = { y0: e.clientY, moved: false };
+    const target = e.target as Element;
+    if (target.closest(".rail-back")) return;
+    const tick = target.closest<HTMLButtonElement>(".rail-answer");
+    // Only a plain primary press opens a tick: a right- or Control-click is for the context menu.
+    if (tick && (e.button !== 0 || e.ctrlKey)) return;
+    drag = { y0: e.clientY, moved: false, tick };
+    // A tick takes the pointer only once it drags. Until then a release off the rail never reaches
+    // the rail, so the window ends the press; the rail's own handler runs first for one on it.
+    if (tick) {
+      const end = () => {
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        if (drag?.tick) cancel();
+      };
+      window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end);
+      return;
+    }
     el.classList.add("scrub");
     el.setPointerCapture?.(e.pointerId);
     e.preventDefault();
@@ -198,18 +255,29 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   el.addEventListener("pointermove", (e) => {
     const y = yOf(e);
     hoverY = y;
-    showCard(!drag && (e.target as Element).closest(".rail-answer") ? null : nearest(y));
+    const still = drag?.tick && !drag.moved && Math.abs(e.clientY - drag.y0) <= 3;
+    showCard(still || (!drag && (e.target as Element).closest(".rail-answer, .rail-back")) ? null : nearest(y));
     if (!drag) return;
-    drag.moved ||= Math.abs(e.clientY - drag.y0) > 3;
+    if (!drag.moved && Math.abs(e.clientY - drag.y0) > 3) {
+      drag.moved = true;
+      if (drag.tick) {
+        el.classList.add("scrub");
+        el.setPointerCapture?.(e.pointerId);
+      }
+    }
     if (!drag.moved) return;
     thread.scrollTop = (y / thread.clientHeight) * thread.scrollHeight - PAD;
     mark();
   });
   el.addEventListener("pointerup", (e) => {
-    const click = drag && !drag.moved;
+    const press = drag && !drag.moved ? drag : null;
     drag = null;
     el.classList.remove("scrub");
-    if (click) jump(nearest(yOf(e))?.first ?? -1);
+    // A tick opens here, not on its click: a render moves the rail into a new box, and a browser
+    // drops the click of a press whose element left the page before its release.
+    if (press?.tick) {
+      if ((e.target as Element).closest(".rail-answer") === press.tick) opens.get(press.tick)?.();
+    } else if (press) jump(nearest(yOf(e))?.first ?? -1);
     showCard(null);
   });
   const cancel = () => {
@@ -232,7 +300,12 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
 
   if (!onChange.has(thread)) {
     thread.addEventListener("scroll", () => onChange.get(thread)?.scroll());
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => onChange.get(thread)?.resize()).observe(thread);
+    // On the next frame, not in the observer: placing the marks measures the page, and in WebKit that
+    // can correct a size it has just reported, which it raises as a "ResizeObserver loop" error.
+    let frame = 0;
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
+      frame ||= requestAnimationFrame(() => { frame = 0; onChange.get(thread)?.resize(); });
+    }).observe(thread);
   }
   // The thread's events and the keyboard go to this rail.
   const claim = () => {
@@ -243,17 +316,57 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     } };
   };
   claim();
+  const answerTick = (key: string | undefined) => {
+    const tick = focusKeyed(h("button", { type: "button", class: "rail-answer" }), `rail-answer:${key}`);
+    // The pointer opens a tick from the rail's pointerup; a click with no pointer behind it (Enter
+    // or Space) opens it here.
+    tick.addEventListener("click", (e) => {
+      if (e.detail === 0) opens.get(tick)?.();
+    });
+    return tick;
+  };
   const update = (next: RailPrompt[], nextAnswers: RailAnswer[] = []) => {
     prompts = next;
     answers = nextAnswers;
+    // The same question keeps its button through redraws: a click needs one element under both its
+    // press and its release, so a button replaced in between would lose it.
+    // Only a question with an id keeps its button: one known by its place could be another question.
+    const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
     answerEls = answers.map((a) => {
-      const tick = button(null, a.open, "rail-answer");
+      const key = typeof a.el === "string" ? `past-${a.el}` : a.el.dataset.msg;
+      const reused = key ? kept.get(key) : undefined;
+      const tick = reused ?? answerTick(key);
+      if (key) {
+        kept.delete(key);
+        tick.dataset.key = key;
+      }
+      opens.set(tick, a.open);
+      tick.classList.toggle("mention", !!a.mention);
       tick.setAttribute("aria-label", a.label);
       tick.title = a.label;
-      return focusKeyed(tick, `rail-answer:${a.el.dataset.msg}`);
+      return tick;
     });
-    answerMarks.replaceChildren(...answerEls);
+    const same = answerEls.length === answerMarks.children.length && answerEls.every((tick, i) => answerMarks.children[i] === tick);
+    if (!same) answerMarks.replaceChildren(...answerEls);
     claim();
   };
-  return { el, layout, update };
+  const back = (next: RailBack | null) => {
+    // The same mark keeps its button, so its fade carries on through redraws.
+    if (next?.at !== backMark?.at) {
+      backEl?.remove();
+      backEl = null;
+      if (next) {
+        const label = "Back to where you were reading";
+        // A tab that held back the timer can leave the faded button in place: it no longer goes back.
+        backEl = button(null, () => backMark && Date.now() < backMark.at + backMark.stay + backMark.fade && backMark.open(), "rail-back");
+        backEl.setAttribute("aria-label", label);
+        backEl.title = label;
+        backEl.style.animationDuration = `${next.fade}ms`;
+        backEl.style.animationDelay = `${next.at + next.stay - Date.now()}ms`;
+        el.append(backEl);
+      }
+    }
+    backMark = next;
+  };
+  return { el, layout, update, back };
 }

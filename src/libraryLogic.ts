@@ -1,5 +1,6 @@
 // What the Library view decides, apart from the DOM.
 
+
 export type LibraryKind = "file" | "text" | "url" | "audio";
 
 /** One item as the core lists it. */
@@ -15,11 +16,23 @@ export interface LibraryItem {
   url?: string;
   /** The content's file name in the project's Library folder; absent for a link. */
   file?: string;
+  /** The host's Mac hands this file to its default app; the rest can only be downloaded. */
+  opens?: boolean;
+  /** Recorded on this Mac and never changed over the room. Older items may omit it. */
+  host_added?: boolean;
+  /** From the host to a Team lead: no Owner or the host added it, so the lead may change it. */
+  lead_edit?: boolean;
+  /** The task or epic it was added on, by its tracker id. */
+  card?: string;
+  /** The labels people gave it; those Yoke gives by itself come from `autoLabels`. */
+  labels?: string[];
+  /** A picture of a sketch drawn in Yoke. Older items may omit it. */
+  sketch?: boolean;
   added_by: string;
   added_at: number;
 }
 
-export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file">;
+export type EditVersion = Pick<Partial<LibraryItem>, "title" | "file" | "labels">;
 export type UndoEdit = { before: EditVersion; expected: EditVersion };
 
 export type Density = "compact" | "normal" | "expanded";
@@ -63,12 +76,89 @@ export function readDensity(saved: string | null): Density {
   return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
 }
 
-/** Items whose title, text or address contains every word of `query`, case ignored. */
-export function matching(items: LibraryItem[], query: string): LibraryItem[] {
+/** The same label, however it is cased. */
+export const sameLabel = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** The labels Yoke gives an item by itself, from what it is. A sketch is a picture too. */
+export function autoLabels(i: LibraryItem): string[] {
+  const image = i.kind === "file" && (i.mime.startsWith("image/") || localThumbnailKind(i) === "image");
+  // Before sketches were marked, a sent one was kept under this title.
+  const sketch = i.sketch || (image && i.title === "Sketch");
+  const html = i.kind === "file" && (i.mime === "text/html" || /\.html?$/i.test(i.file ?? ""));
+  return [sketch ? "Sketch" : null, image ? "Image" : null, html ? "HTML" : null].filter((l) => l !== null);
+}
+
+/** All of an item's labels, Yoke's first. One a person gave that Yoke gives too shows once. */
+export function labelsOf(i: LibraryItem): string[] {
+  const auto = autoLabels(i);
+  return [...auto, ...(i.labels ?? []).filter((l) => !auto.some((a) => sameLabel(a, l)))];
+}
+
+export interface LabelCount {
+  name: string;
+  count: number;
+  /** The items a person gave it to: what a rename or a removal changes. */
+  given: LibraryItem[];
+}
+
+/** Every label in use, Yoke's own first, then by name. */
+export function labelCounts(items: readonly LibraryItem[]): LabelCount[] {
+  const all = new Map<string, LabelCount & { auto: boolean }>();
+  for (const i of items) {
+    const auto = autoLabels(i);
+    for (const name of labelsOf(i)) {
+      const key = name.toLowerCase();
+      const at = all.get(key) ?? { name, count: 0, given: [], auto: false };
+      at.count++;
+      if (auto.includes(name)) Object.assign(at, { name, auto: true });
+      if (i.labels?.some((l) => sameLabel(l, name))) at.given.push(i);
+      all.set(key, at);
+    }
+  }
+  return [...all.values()].sort((a, b) => Number(b.auto) - Number(a.auto) || a.name.localeCompare(b.name)).map(({ auto: _, ...l }) => l);
+}
+
+/** The items that have every label in `chosen`. */
+export function withLabels(items: LibraryItem[], chosen: readonly string[]): LibraryItem[] {
+  return items.filter((i) => {
+    const has = labelsOf(i);
+    return chosen.every((c) => has.some((l) => sameLabel(l, c)));
+  });
+}
+
+/** `chosen` with `label` added, or taken out if it was there. */
+export function toggled(chosen: readonly string[], label: string): string[] {
+  const rest = chosen.filter((l) => !sameLabel(l, label));
+  return rest.length < chosen.length ? rest : [...chosen, label];
+}
+
+/** The labels in what someone typed, separated by commas: one of each, spelled as in `known`. */
+export function typedLabels(text: string, known: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const l of text.split(",").map((t) => t.trim()).filter(Boolean)) {
+    if (!out.some((o) => sameLabel(o, l))) out.push(known.find((k) => sameLabel(k, l)) ?? l);
+  }
+  return out;
+}
+
+/** An item's labels with `from` renamed to `to`, or taken off. */
+export function relabelled(labels: readonly string[], from: string, to: string | null): string[] {
+  return typedLabels(labels.map((l) => (sameLabel(l, from) ? to ?? "" : l)).join(","), []);
+}
+
+/** The items renaming `l` to `to` (or taking it off) would change, each with the labels it would have. */
+export function toRelabel(l: LabelCount, to: string | null): { item: LibraryItem; labels: string[] }[] {
+  return l.given.map((item) => ({ item, labels: relabelled(item.labels ?? [], l.name, to) })).filter(({ item, labels }) => labels.join() !== (item.labels ?? []).join());
+}
+
+/** Items whose title, text, address, labels or card contains every word of `query`, case ignored. A card
+ *  is found by its id and by `cardName`, the name its pill shows (task-… or epic-…). */
+export function matching(items: LibraryItem[], query: string, cardName: (id: string) => string): LibraryItem[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return items;
   return items.filter((i) => {
-    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}`.toLowerCase();
+    const card = i.card ? `${i.card}\n${cardName(i.card)}` : "";
+    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}\n${labelsOf(i).join("\n")}\n${card}`.toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }
@@ -91,6 +181,16 @@ export function previewOf(i: LibraryItem): Preview {
 export function loadsContent(i: LibraryItem): boolean {
   const p = previewOf(i);
   return p !== "link" && p !== "none" && p !== "pdf" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
+}
+
+/** What macOS can thumbnail locally. A stored suffix fills in a missing or generic MIME type. */
+export function localThumbnailKind(i: LibraryItem): "pdf" | "image" | null {
+  if (i.kind !== "file" || !i.file) return null;
+  if (i.mime === "application/pdf") return "pdf";
+  if (/^image\/(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp|x-ms-bmp)$/.test(i.mime)) return "image";
+  if (i.mime && i.mime !== "application/octet-stream") return null;
+  if (/\.pdf$/i.test(i.file)) return "pdf";
+  return /\.(?:avif|bmp|gif|hei[cf]|jpe?g|png|tiff?|webp)$/i.test(i.file) ? "image" : null;
 }
 
 export function sizeLabel(bytes: number): string {
@@ -162,11 +262,18 @@ export function recordingTitle(at: Date): string {
 }
 
 /** What someone may do in a project's Library: the host everything; a guest as their role
- *  allows: Owners add, edit and remove; Collaborators only add; Viewers only look.
+ *  allows: Owners add, edit and remove; Team leads add, and change what `mayChange` says;
+ *  Collaborators only add; Viewers only look.
  *  The host's app checks the role again on every guest add, edit and removal. */
 export function libraryRights(role: string, access: string | null | undefined): { add: boolean; edit: boolean; remove: boolean } {
   if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
-  return { add: access === "collaborator", edit: false, remove: false };
+  return { add: access === "lead" || access === "collaborator", edit: false, remove: false };
+}
+
+/** Whether someone may edit and remove `item`: whoever may change every item, and a Team lead
+ *  the items the host marked for them, which no Owner or the host added. */
+export function mayChange(role: string, access: string | null | undefined, item: Pick<LibraryItem, "lead_edit">): boolean {
+  return libraryRights(role, access).edit || (role !== "host" && access === "lead" && !!item.lead_edit);
 }
 
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
@@ -177,9 +284,9 @@ export function focusAfterRemove(shown: string[], removed: string): string | nul
   return shown[at + 1] ?? shown[at - 1] ?? null;
 }
 
-/** A title for a reply kept in the Library: its first line of words, without Markdown's
+/** A title for a message kept in the Library: its first line of words, without Markdown's
  *  heading, quote or list marks, at most 80 characters. */
-export function replyTitle(text: string): string {
+export function replyTitle(text: string, fallback = "Agent reply"): string {
   const line =
     text
       .split("\n")
@@ -187,7 +294,7 @@ export function replyTitle(text: string): string {
       .filter((l) => !/^\s*(```|~~~)/.test(l) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(l))
       .map((l) => l.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, "").replace(/(\*+)(\S(?:.*?\S)?)\1/g, "$2").replace(/`/g, "").trim())
       .find((l) => l) ?? "";
-  if (!line) return "Agent reply";
+  if (!line) return fallback;
   const chars = [...line];
   return chars.length > 80 ? `${chars.slice(0, 79).join("").trimEnd()}…` : line;
 }
@@ -214,4 +321,28 @@ export function canSaveEdit(e: EditState): boolean {
   if (e.saving) return false;
   if (e.read === undefined) return true;
   return typeof e.words === "object" && "saved" in e.words;
+}
+
+/** A change this window made to the list: an item put in (added or changed) or one gone.
+ *  `turn` is the list read last started when the host confirmed it. */
+export type LocalChange = { turn: number; put?: LibraryItem; gone?: string };
+
+/** `items` with one change made: a put replaces the item with its id, or goes first. */
+export function applyChange(items: LibraryItem[], c: Omit<LocalChange, "turn">): LibraryItem[] {
+  if (c.gone) return items.filter((i) => i.id !== c.gone);
+  const put = c.put;
+  if (!put) return items;
+  return items.some((i) => i.id === put.id) ? items.map((i) => (i.id === put.id ? put : i)) : [put, ...items];
+}
+
+/** A list from read `turn`, with the changes confirmed after that read started made on top,
+ *  and the changes it already holds dropped. */
+export function withLocalChanges(list: LibraryItem[], changes: readonly LocalChange[], turn: number): { items: LibraryItem[]; pending: LocalChange[] } {
+  const pending = changes.filter((c) => c.turn >= turn);
+  return { items: pending.reduce(applyChange, list), pending };
+}
+
+/** The items added on card `id`, newest first, as the card lists them. */
+export function cardItems(items: readonly LibraryItem[], id: string): LibraryItem[] {
+  return items.filter((i) => i.card === id).sort((a, b) => b.added_at - a.added_at);
 }

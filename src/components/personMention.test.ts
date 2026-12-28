@@ -1,0 +1,420 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const members = [
+  { id: "m1", name: "Mark Smith", admitted: true, role: "owner" },
+  { id: "m2", name: "Mary", admitted: true, role: "viewer" },
+  { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
+];
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
+  if (cmd === "room_view") return { online: true, members, held: [] };
+  if (cmd === "host_name") return "Ana Lee";
+  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: {
+    role: "host",
+    relayUp: true,
+    joined: [] as unknown[],
+    projects: [p],
+    selected: "p" as string | null,
+    status: new Map<string, unknown>(),
+    beads: new Map(),
+    mode: { kind: "view" },
+  },
+};
+vi.mock("../app", () => app);
+const openLive = vi.hoisted(() => vi.fn());
+vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
+const openAgentPanel = vi.hoisted(() => vi.fn());
+vi.mock("./agentPanel", async (actual) => ({ ...(await actual<typeof import("./agentPanel")>()), openAgentPanel }));
+const signedIn = vi.hoisted(() => ({ person: null as { user_id: string; name: string } | null }));
+vi.mock("../signin", async (actual) => ({ ...(await actual<typeof import("../signin")>()), signedInPerson: () => signedIn.person }));
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+async function composerOn() {
+  const { composer } = await import("./composer");
+  const draw = () => document.body.replaceChildren(composer(p as never));
+  app.render.mockImplementation(draw);
+  draw();
+  const text = document.querySelector<TextBox>(".vc-text")!;
+  const type = async (value: string) => {
+    // The first look asks who is in the project; the answer draws again.
+    for (let i = 0; i < 2; i++) {
+      text.value = value;
+      text.selectionStart = text.selectionEnd = value.length;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    }
+  };
+  const rows = () => [...document.querySelectorAll(".mentions li")].map((li) => li.textContent);
+  return { text, type, rows };
+}
+
+describe("@-mentioning the project's people", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    store.clear();
+    document.body.replaceChildren();
+    app.state.role = "host";
+    app.state.joined = [];
+    signedIn.person = null;
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+  });
+
+  it("offers the host the people admitted to the room, by first name, then themself, never someone waiting", async () => {
+    const { text, type, rows } = await composerOn();
+    await type("thanks @ma");
+    expect(rows()).toEqual(["Mark Smith", "Mary", "@marble Agent here"]);
+    await type("thanks @");
+    expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Mark Smith", "Mary", "Ana Lee You"]);
+    await type("@wr");
+    expect(rows()).toEqual([]);
+    // A reminder to themself: their own name is offered too, after everyone else's.
+    await type("@an");
+    expect(rows()).toEqual(["Ana Lee You"]);
+    await type("thanks @Mark-");
+    expect(rows()).toEqual(["Mark Smith"]);
+    await type("thanks @mar");
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(text.value).toBe("thanks @Mark ");
+    expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
+  });
+
+  it("sends a message that mentions a person to the Concierge, as written", async () => {
+    const { chat, sendMessage } = await import("../chat");
+    chat.threads.set("p", []);
+    expect(await sendMessage(p as never, "@Mark can you check the launch copy?")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Mark can you check the launch copy?" });
+  });
+
+  it("draws the mentions in an agent's reply as pills too: a person's name written out, and an agent's", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "who can check the copy?", to: "p", label: "AD" },
+      { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "@Ana, I asked @Mark Smith and @marble. `@Mary` is in code. **@Mary** can help." },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const reply = document.querySelector(".reply-body")!;
+    const pills = [...reply.querySelectorAll(":is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention"), m.classList.contains("agent-pill")])).toEqual([
+      ["AL@Ana", true, false],
+      ["MS@Mark Smith", true, false],
+      ["@marble", false, true],
+      ["M@Mary", true, false],
+    ]);
+    expect(reply.textContent).toContain("@Mark Smith and");
+    expect(reply.querySelector("code")!.textContent).toBe("@Mary");
+    // Each one opens: the person's side panel beside the chat, the agent's panel.
+    const { personPanelOpen } = await import("./personPanel");
+    app.setMode.mockClear();
+    (pills[1] as HTMLElement).click();
+    expect(personPanelOpen("p", { id: "m1", name: "Mark Smith", role: "guest" })).toBe(true);
+    (pills[0] as HTMLElement).click();
+    expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(true);
+    expect(personPanelOpen("p", { id: "m1", name: "Mark Smith", role: "guest" })).toBe(false);
+    // Pressed again, the same pill closes it.
+    (pills[0] as HTMLElement).click();
+    expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(false);
+    expect(app.setMode).not.toHaveBeenCalled();
+    (pills[2] as HTMLElement).click();
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" },
+      { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "Mail ana@mary.com, see [@Mary's notes](https://example.com/n), and @all please." },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const reply = document.querySelector(".reply-body")!;
+    expect(reply.querySelectorAll(".person-mention")).toHaveLength(0);
+    expect(reply.querySelector("a")!.querySelector("button")).toBeNull();
+    expect([...reply.querySelectorAll(".mention")].map((m) => m.textContent)).toEqual(["@all"]);
+    expect(reply.textContent).toContain("ana@mary.com");
+  });
+
+  it("sets apart the messages that name the reader, and the reader's name in them", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    const mark = { author: { id: "m1", name: "Mark Smith", role: "guest" } };
+    const sent = (id: string, at: number, text: string, more: object = {}) => ({ type: "sent", id, at, text, to: "p", label: "AD", ...more });
+    chat.threads.set("p", [
+      sent("name", 1, "@Ana and @Mary, is it up?", mark), { type: "reply", id: "name", at: 2, file: "n.md", seq: null, is_final: true, text: "@Ana Lee it is." },
+      sent("all", 3, "@all lunch", mark), sent("people", 4, "@all-people lunch", mark), sent("agents", 5, "@all-agents stop", mark),
+      sent("other", 6, "@Mary lunch?", mark), sent("code", 7, "Run `@Ana` as is", mark), sent("quote", 8, "> @Ana said so", mark),
+      sent("mine", 9, "@all I am late"), sent("reminder", 10, "@Ana renew the domain"),
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const set = [...document.querySelectorAll<HTMLElement>(".msg.names-you")];
+    expect(set.map((m) => [m.dataset.msg, [...m.querySelectorAll(".mention.you")].map((x) => x.textContent)])).toEqual([
+      ["name", ["AL@Ana"]],
+      ["name#0", ["AL@Ana Lee"]],
+      ["all", ["@all"]],
+      ["people", ["@all-people"]],
+      ["reminder", ["AL@Ana"]],
+    ]);
+  });
+
+  it("sets apart an agent's message that names the reader in full, where someone else shares their first name", async () => {
+    members.push({ id: "m4", name: "Ana Kim", admitted: true, role: "viewer" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      const reply = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+      chat.threads.set("p", [
+        { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" }, reply("s1", 2, "@Ana Lee it is."),
+        { type: "sent", id: "s2", at: 3, text: "who else?", to: "p", label: "AD" }, reply("s2", 4, "@Ana Kim, or @Ana, not `@Ana Lee`."),
+      ] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      expect([...document.querySelectorAll<HTMLElement>(".msg.names-you")].map((m) => m.dataset.msg)).toEqual(["s1#0"]);
+    } finally {
+      members.pop();
+    }
+  });
+
+  it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "@Ana-Lee and @mark, ask @marble", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } },
+    ] as never);
+    // The room's people, then the host's own name, are read as the chat first draws.
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention"), m.classList.contains("agent-pill")])).toEqual([
+      ["AL@Ana-Lee", true, false],
+      ["MS@mark", true, false],
+      ["@marble", false, true],
+    ]);
+    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    // Its @ is set apart, as an agent pill's is, so it takes no room but stays in a copy.
+    expect([...pills].map((m) => m.querySelector(".mention-at")?.textContent)).toEqual(["@", "@", "@"]);
+    expect(pills[0].querySelector(".person-name")?.textContent).toBe("@Ana-Lee");
+    // Each person's pill opens their side panel: a room member by their id, the host as themself.
+    const { personPanelOpen } = await import("./personPanel");
+    (pills[1] as HTMLElement).click();
+    expect(personPanelOpen("p", { id: "m1", name: "Mark Smith", role: "guest" })).toBe(true);
+    (pills[0] as HTMLElement).click();
+    expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(true);
+    // The agent's pill opens that agent.
+    expect(pills[2].tagName).toBe("BUTTON");
+    (pills[2] as HTMLElement).click();
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
+      // Written in another case, the pill names the agent as it is named.
+      ["BUTTON", "@marble", true],
+      // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
+      ["BUTTON", "@mary", true],
+    ]);
+    expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
+    expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @marble/);
+    (pills[0] as HTMLElement).click();
+    expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Pebble" };
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s5", at: 1, text: "ask @Pebble", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      const pills = [...document.querySelectorAll<HTMLElement>(".msg .bubble .agent-pill")];
+      expect(pills.map((m) => [m.textContent, m.dataset.agent])).toEqual([["@Pebble", "marble"]]);
+      expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @Pebble/);
+      pills[0].click();
+      expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+    } finally {
+      delete agents.aliases.p;
+    }
+  });
+
+  it("doesn't guess between two agents whose names differ only in case", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Fern", role: "eng" }, { name: "fern", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@fern and @FERN", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("agent-pill")])).toEqual([["@fern", true], ["@FERN", false]]);
+  });
+
+  it("spells a person's name as they do on their pill's hover text, whether or not it opens their page", async () => {
+    members.push({ id: "m4", name: "drodio", admitted: true, role: "collaborator" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@drodio look", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      const pill = () => document.querySelector<HTMLElement>(".msg .bubble .person-mention")!;
+      expect([pill().tagName, pill().title]).toEqual(["BUTTON", "DROdio"]);
+      expect(pill().textContent, "what was written stays").toContain("@drodio");
+      members[3].id = "";
+      chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@drodio look", to: "p", label: "AD" }] as never);
+      document.body.replaceChildren(view.chatView(p as never));
+      expect([pill().tagName, pill().title]).toEqual(["SPAN", "DROdio"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
+  it("offers and draws a person typed without their name's accents, or with them", async () => {
+    members.push({ id: "m4", name: "Łukasz Nowak", admitted: true, role: "collaborator" }, { id: "m5", name: "Zoë", admitted: true, role: "viewer" });
+    try {
+      const { type, rows } = await composerOn();
+      await type("hi @lu");
+      expect(rows()).toEqual(["Łukasz Nowak"]);
+      await type("hi @Zoë");
+      expect(rows()).toEqual(["Zoë"]);
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s2", at: 1, text: "@Lukasz and @Zoë", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
+  it("offers the host themself in a project no one else has joined, to leave a reminder, and draws it as their pill", async () => {
+    const saved = members.splice(0);
+    try {
+      const { type, rows } = await composerOn();
+      await type("note to self @an");
+      expect(rows()).toEqual(["Ana Lee You"]);
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      chat.threads.set("p", [{ type: "sent", id: "r1", at: 1, text: "@Ana renew the domain", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.textContent)).toEqual(["AL@Ana"]);
+    } finally {
+      members.push(...saved);
+    }
+  });
+
+  it("offers a guest the host and the room's other people, then themself", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
+    const { type } = await composerOn();
+    await type("hi @");
+    expect([...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"))).toEqual(["Ana Lee", "Mark Smith", "Sam You"]);
+  });
+
+  const offered = () => [...document.querySelectorAll(".mentions li[data-kind=people]")].map((li) => li.textContent).filter((r) => !r!.startsWith("@all"));
+
+  it("offers everyone the room's view names in the browser, where the host's own name may not have come yet", async () => {
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", member: "m9", name: "Ana Test", host: null, people: ["Ana", "Mark Smith", "Ana Test"], access: "owner", admitted: true }];
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana", "Mark Smith", "Ana Test You"]);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "room_accountable")).toEqual([]);
+  });
+
+  it("marks a mention of the host by their Mac's account name as theirs too, unless a member has that name", async () => {
+    signedIn.person = { user_id: "u1", name: "Dana" };
+    const { type, rows } = await composerOn();
+    const { ownHandles, selfHandles } = await import("./chatView");
+    expect(selfHandles(p as never)).toEqual(["Dana", "Ana", "Ana-Lee"]);
+    expect(ownHandles(p as never)).toEqual(expect.arrayContaining(["Dana", "Ana", "Ana-Lee"]));
+    // Offered once, by the name they go by.
+    await type("@");
+    expect(rows().filter((r) => r!.endsWith("You"))).toEqual(["Dana You"]);
+    members.push({ id: "m4", name: "Ana Lee", admitted: true, role: "collaborator" });
+    try {
+      expect(selfHandles(p as never)).toEqual(["Dana"]);
+      // A first name two people share is no one's, the Mac's account name included.
+      members.splice(3, 1, { id: "m4", name: "Ana Kim", admitted: true, role: "collaborator" }, { id: "m5", name: "Ana Fox", admitted: true, role: "collaborator" });
+      expect(selfHandles(p as never)).toEqual(["Dana", "Ana-Lee"]);
+      signedIn.person = { user_id: "u1", name: "Ana Rodio" };
+      members.pop();
+      expect(selfHandles(p as never)).toEqual(["Ana-Rodio", "Ana-Lee"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
+  it("offers everyone let in to a project on the server, whatever their role", async () => {
+    app.state.role = "guest";
+    const person = (id: string, name: string, role: string, admitted = true) => ({ id, name, photo: null, role, admitted, online: false });
+    const people = [person("u1", "Ana Lee", "owner"), person("m9", "Sam", "collaborator"), person("u2", "Mary", "viewer"), person("u3", "Wren Ito", "viewer", false), person("u4", "Someone with no name", "viewer")];
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: null, server: { requests: {}, mine: false, people }, access: "collaborator", admitted: true }];
+    const { type } = await composerOn();
+    await type("hi @");
+    expect(offered()).toEqual(["Ana Lee", "Mary", "Sam You"]);
+  });
+});

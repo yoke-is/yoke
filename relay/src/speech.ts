@@ -1,5 +1,6 @@
-import { verifyToken } from "./clerk";
+import { verifyToken, type Verified } from "./clerk";
 import { UNITS_PER_CREDIT } from "./credits";
+import { creditAccount } from "./creditAccount";
 import { GOOGLE_VOICES, SpeechFailure, googleChunks, googleSpeechChunks, type GoogleTtsEnv, type SpeechEvent } from "./googleTts";
 import type { Env } from "./index";
 import { jsonWithin } from "./body";
@@ -34,7 +35,7 @@ export async function speech(request: Request, env: Env, path: string): Promise<
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
-  if (!path) return synthesize(request, env, person.user);
+  if (!path) return synthesize(request, env, person);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `speech:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
   const readBody = await jsonWithin<{ operation?: unknown; chars?: unknown }>(request);
@@ -44,10 +45,9 @@ export async function speech(request: Request, env: Env, path: string): Promise<
   const chars = body.chars;
   if (typeof chars !== "number" || !Number.isSafeInteger(chars) || chars < 1 || chars > MAX_SPEECH_CHARS) return json({ error: "invalid_chars" }, 400);
 
-  const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
   let result;
   try {
-    result = await account.debit({ operation: `speech:${body.operation}`, amount_units: speechCredits(chars) * UNITS_PER_CREDIT, feature: "read_aloud" });
+    result = await (await creditAccount(env, person)).debit({ operation: `speech:${body.operation}`, amount_units: speechCredits(chars) * UNITS_PER_CREDIT, feature: "read_aloud" });
   } catch {
     return json({ error: "credits_unavailable" }, 502);
   }
@@ -83,7 +83,8 @@ async function nextClip(events: AsyncGenerator<SpeechEvent>): Promise<Clip | Ext
   return { type: "clip", audio: first.value, words: second.value };
 }
 
-async function synthesize(request: Request, env: Env, user: string) {
+async function synthesize(request: Request, env: Env, person: Verified) {
+  const user = person.user;
   const monthly = positiveInteger(env.SPEECH_MONTHLY_CHARS);
   const price = positiveInteger(env.SPEECH_UNITS_PER_CHAR);
   if (env.SPEECH_ENABLED !== "true" || !monthly || !price || !env.GOOGLE_TTS_API_KEY?.trim() || !env.SPEECH_RL) {
@@ -115,7 +116,9 @@ async function synthesize(request: Request, env: Env, user: string) {
   const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1);
   const deadline = AbortSignal.timeout(Math.min(SPEECH_DEADLINE_MS, monthEnd - now.getTime()));
   const signal = AbortSignal.any([cancel.signal, request.signal, deadline]);
-  const account = env.CREDITS.get(env.CREDITS.idFromName(user));
+  const opened = await creditAccount(env, person).catch(() => null);
+  if (!opened) return json({ error: "speech_unavailable" }, 502);
+  const account = opened;
   const budget = env.CREDITS.get(env.CREDITS.idFromName(GLOBAL_BUDGET));
   const reservation = crypto.randomUUID();
   let attempted = false;

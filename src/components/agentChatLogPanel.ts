@@ -1,18 +1,18 @@
 // The agent-to-agent chat log: every agent line in the project, newest first, in a side panel. It
 // reads the thread the chat already polls, so opening it starts no new polling.
-import { Monitor } from "lucide";
+import { sendKeyHint, sendsNow } from "../sendKey";
+import { MessagesSquare } from "lucide";
 import { agentChatLog } from "../agentChatLogic";
-import { render, select, state } from "../app";
-import { chat, writableAgents } from "../chat";
-import { controlContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
+import { render } from "../app";
+import { agentThreadPost, chat, writableAgents } from "../chat";
+import { button, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
-import { viewerIn } from "../role";
+import { isGuestIn, viewerIn } from "../role";
+import { hidePanels, onHide, putSettingsBehind, settingsInFront } from "../settingsFront";
 import { waitingAsks } from "../thread";
 import { chatTaskRequest } from "./chatTaskPanel";
 import { agentLogWorld, agentMessage } from "./chatView";
-import { iconButton } from "./icons";
 import { rereadPrPills } from "./prPill";
 import { sidePanel } from "./sidePanel";
 
@@ -24,37 +24,34 @@ let openFor: string | null = null;
 let over: object | null = null;
 
 /** Whether the log has the right-hand column. A task opened after it, from one of its pills say,
- *  takes the column until it closes. */
+ *  takes the column until it closes, and so do a channel's settings. */
 export function agentChatLogOpen(project: string): boolean {
   const task = chatTaskRequest(project);
-  return openFor === project && (task === null || task === over);
+  return openFor === project && !settingsInFront(project) && (task === null || task === over);
 }
 
 /** Opens the log for `project`, leaving it open if it already is. */
 export function openAgentChatLog(project: string): void {
   if (agentChatLogOpen(project)) return;
   openFor = project;
+  putSettingsBehind(project);
+  hidePanels(project, "person");
   over = chatTaskRequest(project);
   render();
 }
 
-/** The button beside a heading that opens `p`'s log. */
-export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE): HTMLElement {
-  const b = iconButton(Monitor, label, () => {
-    if (state.selected !== p.id) select(p.id);
-    openAgentChatLog(p.id);
-  }, "agent-log-button");
-  return withContext(focusKeyed(b, `agent-log:${p.id}`), controlContext("Show what the agents in this project said to each other", p));
+/** Closes the log without drawing, for a panel that takes the column in its place. */
+export function hideAgentChatLog(): void {
+  openFor = null;
 }
+onHide("log", (project) => { if (openFor === project) hideAgentChatLog(); });
 
 function closeAgentChatLog(): void {
-  const project = openFor;
   openFor = null;
   render();
-  const at = (key: string) => document.querySelector<HTMLElement>(`[data-focus-key="${key}:${project}"]`);
-  // The panel's X is gone with it: the button that opens the log takes the focus, or, in a view
-  // without the agents panel, the project's row under Agent conversations.
-  (at("agent-log") ?? at("agent-talk"))?.focus({ preventScroll: true });
+  // The panel's X is gone with it: the project in the sidebar takes the focus, on its row or, with
+  // the projects menu closed, the button that opens it.
+  document.querySelector<HTMLElement>("nav.side .proj[aria-current], nav.side .project-switch")?.focus({ preventScroll: true });
 }
 
 /** Rows drawn at first, and added by each "Show earlier" press. A long project's log holds
@@ -72,6 +69,8 @@ interface Log {
   /** The line at the top of the view, and how far below that top it starts. */
   place: { id: string; below: number } | null;
   earlier?: HTMLButtonElement;
+  /** The host's box for posting into the thread, kept so a draft survives redraws. */
+  composer?: HTMLElement;
 }
 
 /** Per project: the panel and its scrolling list, kept across redraws with their rows, scroll
@@ -145,5 +144,39 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
     l.list.scrollTop = line ? l.list.scrollTop + below(line, l.list) - l.place!.below : 0;
     if (above) (find(above)?.nextElementSibling ?? l.list).querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
   });
-  return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, icon: Monitor, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list));
+  l.composer ??= composer(p.id);
+  // Only the host posts here. Invited people never get the agents' thread: rooms leave it out.
+  l.composer.hidden = isGuestIn(p.id);
+  return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, icon: MessagesSquare, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list, l.composer));
+}
+
+/** The host's box for posting into `project`'s agent thread, to the agents its @mentions name. */
+function composer(project: string): HTMLElement {
+  const box = h("textarea", { class: "agent-thread-box", rows: "2", placeholder: "@AP @app what should go first?", "aria-label": "Post to the agents' thread" }) as HTMLTextAreaElement;
+  const error = h("p", { class: "agent-thread-error", role: "alert" });
+  let busy = false;
+  const post = async () => {
+    const text = box.value.trim();
+    if (!text || busy) return;
+    busy = true;
+    send.disabled = true;
+    error.textContent = "";
+    const why = await agentThreadPost(project, text);
+    busy = false;
+    send.disabled = false;
+    if (why) error.textContent = why.why;
+    // Words typed while it went stay for the next post.
+    if ((!why || why.went) && box.value.trim() === text) box.value = "";
+  };
+  const send = button("Post", () => void post(), "btn primary agent-thread-send");
+  box.addEventListener("keydown", (e) => {
+    if (sendsNow(e)) {
+      e.preventDefault();
+      void post();
+    }
+  });
+  return h("div", { class: "agent-thread-compose" },
+    box,
+    sendKeyHint(),
+    h("div", { class: "agent-thread-actions" }, h("span", { class: "agent-thread-hint muted" }, "Goes to each agent you @mention, with the thread so far."), error, send));
 }

@@ -8,6 +8,7 @@ const chat = vi.hoisted(() => ({ chat: { threads: new Map() }, replaceThread: vi
 vi.mock("../app", () => app);
 vi.mock("../chat", () => chat);
 import { deployPage, pageDeployAccess } from "./pageDeploy";
+import { onPreviewChange } from "./sitePreview";
 const page = { kind: "page" as const, id: "landing", src: "http://localhost:3000/", alt: "Landing", revision: "r1" };
 const project = app.state.projects[0] as never;
 const url = "https://built.example.test/";
@@ -35,9 +36,27 @@ it("shows built-file scope, membership and price before publishing, then updates
   expect(document.body.textContent).toContain("5 credits");
   expect(document.body.textContent).toContain("only signed-in project members");
   expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state"]);
+  const changed: string[] = [];
+  const stop = onPreviewChange((id) => changed.push(id));
   button("Deploy and share").click(); await done;
+  stop();
+  // Other copies of the preview (the Deploy tab's, an epic panel's) are told to read it again.
+  expect(changed).toEqual(["p"]);
   expect(app.call).toHaveBeenCalledWith("page_preview_share", { id: "p", url, source: { id: "landing", url: page.src, title: page.alt, revision: "r1" } });
   expect(chat.replaceThread).toHaveBeenCalledWith("p", [event]);
+});
+
+it("says a page card's project deploys as its own Worker, or why it can't deploy", async () => {
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, site: "public", worker: "wrangler.jsonc" } : null);
+  void deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Builds the Worker in wrangler.jsonc, then publishes it with public/. This shares the Worker and uploaded files, not the dev server.");
+  document.body.replaceChildren();
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, site: null, refused: "wrangler.toml couldn't be read as a wrangler config." } : null);
+  void deployPage(project, page);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("wrangler.toml couldn't be read as a wrangler config."));
+  expect(document.body.textContent).not.toContain("No built site found");
+  expect(button("Deploy and share").disabled).toBe(true);
 });
 
 it("retries only sharing after a successful upload whose share failed", async () => {
@@ -58,11 +77,81 @@ it("retries only sharing after a successful upload whose share failed", async ()
   expect(app.call.mock.calls.filter(c => c[0] === "page_preview_share")).toHaveLength(2);
 });
 
+it("tells other copies of the preview to read it again when a deploy fails", async () => {
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") return site;
+    throw new Error("connection reset");
+  });
+  const changed: string[] = [];
+  const stop = onPreviewChange((id) => changed.push(id));
+  try {
+    void deployPage(project, page);
+    await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+    button("Deploy and share").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("connection reset"));
+    // It may have reached the relay before the answer was lost.
+    expect(changed).toEqual(["p"]);
+  } finally { stop(); }
+});
+
+it("labels a settings read as reading, not sharing", async () => {
+  let answer!: (value: object) => void;
+  app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? new Promise(resolve => { answer = resolve; }) : event);
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Reading settings…").disabled).toBe(true));
+  expect(document.body.textContent).not.toContain("Sharing");
+  answer(site);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Close").click(); await done;
+});
+
+it("says closing after a failed share drops the retry, and reopening deploys again", async () => {
+  let live: string | null = null;
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") return { ...site, live };
+    if (cmd === "site_deploy") { live = url; return { ok: true, url }; }
+    throw new Error("disk unavailable");
+  });
+  const first = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Closing or Stop drops this retry: sharing later uploads the build again.");
+  button("Refresh").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(document.body.textContent).toContain("Closing or Stop drops this retry");
+  button("Close without sharing").click(); await first;
+  const second = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  expect(button("Close")).toBeDefined();
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  expect(app.call.mock.calls.filter(c => c[0] === "site_deploy")).toHaveLength(2);
+  button("Close without sharing").click(); await second;
+});
+
+it("keeps the dropped-retry warning when a Refresh after a failed share can't read settings", async () => {
+  let reads = 0;
+  app.call.mockImplementation(async cmd => {
+    if (cmd === "site_deploy_state") { if (reads++) throw new Error("offline"); return site; }
+    if (cmd === "site_deploy") return { ok: true, url };
+    throw new Error("disk unavailable");
+  });
+  const done = deployPage(project, page);
+  await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
+  button("Deploy and share").click();
+  await vi.waitFor(() => expect(button("Retry sharing").disabled).toBe(false));
+  button("Refresh").click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Couldn't read preview settings"));
+  expect(document.body.textContent).toContain("Closing or Stop drops this retry");
+  button("Close without sharing").click(); await done;
+});
+
 it.each(["public", "permissioned"])("redeploys existing %s access through the current room before sharing", async access => {
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, live: url, access } : cmd === "site_deploy" ? { ok: true, url } : event);
   const done = deployPage(project, page);
   await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
-  expect(document.body.textContent).toContain(access === "public" ? "Public: anyone with its address" : "Only signed-in project members, and anyone who used a link from Shipped, can open this preview.");
+  expect(document.body.textContent).toContain(access === "public" ? "Public: anyone with its address" : "Only signed-in project members, and anyone who used a link from Use, can open this preview.");
   button("Deploy and share").click(); await done;
   expect(app.call.mock.calls.map(c => c[0])).toEqual(["site_deploy_state", "site_deploy", "page_preview_share"]);
 });

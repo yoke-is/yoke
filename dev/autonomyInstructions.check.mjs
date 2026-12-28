@@ -4,13 +4,9 @@
 //   python3 scripts/check-ui.py -- node dev/autonomyInstructions.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? '.';
-// Settings opens from the account's "Settings and updates" menu.
-async function openSettings(page) {
-  await page.getByRole('button', { name: 'Settings and updates' }).click();
-  await page.getByRole('menuitem', { name: /^Settings/ }).first().click();
-}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -36,7 +32,7 @@ try {
   assert.match(await text.inputValue(), /^- Autonomy is Teammate\. Act on everything below Medium risk/);
   await page.locator('section.autonomy').screenshot({ path: `${out}/2-teammate.png` });
   await level(0);
-  assert.match(await text.inputValue(), /Autonomy is Intern\. Ask the host before you change anything/);
+  assert.match(await text.inputValue(), /Autonomy is Intern\. Ask the owner before you change anything/);
   // An unsaved edit stays with its level while the slider moves.
   await level(4);
   await text.fill('- Autonomy is YOLO. Ship everything below Very high; ask only for money.');

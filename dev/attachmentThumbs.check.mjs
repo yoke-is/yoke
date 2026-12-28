@@ -47,8 +47,8 @@ try {
   await page.locator('.image-scrim').waitFor({ state: 'detached' });
 
   // Sent: the same files as thumbnails under the words, not a list of paths.
-  await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
-  await box.locator('textarea').press('Enter');
+  await box.locator('.vc-text').fill('Here is the review deck and what I see on screen.');
+  await box.locator('.vc-text').press('Enter');
   const sent = page.locator('.msg.me').last();
   await sent.locator('.attach-strip.sent .attach-tile').nth(1).waitFor({ timeout: 10000 });
   assert.equal(await sent.locator('.attach-strip.sent .attach-tile.pdf .attach-kind').textContent(), 'PDF');
@@ -62,7 +62,7 @@ try {
   await sent.screenshot({ path: `${out}/4-sent-thumbnails.png` });
   await names.first().click();
   await page.waitForFunction(() => (window.__revealed ?? []).length === 1);
-  assert.match(await page.evaluate(() => window.__revealed[0]), /^\//, 'the host reveals the file by its path');
+  assert.match(await page.evaluate(() => window.__revealed[0]), /^\//, 'the owner reveals the file by its path');
   // A redraw builds the file names anew; the one with keyboard focus keeps it.
   await names.first().focus();
   await names.first().evaluate((el) => { el.dataset.old = '1'; });

@@ -43,6 +43,10 @@ it("leaves a person who went elsewhere where they are, and says when it's added 
   fail({ kind: "failed", message: "Could not prepare this project's swarm." });
   expect(await added).toMatchObject({ message: "Could not prepare this project's swarm." });
   expect(toast).toHaveBeenLastCalledWith("Couldn't add Sparkle: Could not prepare this project's swarm.");
+  added = addProject(form, () => false);
+  fail({ kind: "unreachable", message: "can't reach imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh imac` and accept its key, then try again.; the remote project was not added" });
+  await added;
+  expect(toast).toHaveBeenLastCalledWith("Couldn't add Sparkle: Yoke couldn't confirm it's the right Mac. Add it again and stay on the form to see how to fix that.");
 });
 
 it("adds one project at a time: a second add waits for the first", async () => {

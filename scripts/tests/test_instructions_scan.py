@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import fcntl
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -31,50 +32,6 @@ class ScanTests(unittest.TestCase):
     def publish(self):
         return scan.publish(self.support, self.outbox, self.evidence, self.proposals)
 
-    def test_missing_key_does_not_read_secret_search_or_write(self):
-        vault = Mock(return_value=[])
-        search = Mock(side_effect=AssertionError('must not search'))
-        empty = self.root / 'empty'
-        result = scan.research(empty, vault, search)
-        self.assertEqual(result, {'state': 'missing-key', 'message': scan.MISSING_KEY})
-        self.assertEqual(vault.call_count, 1)
-        self.assertEqual(vault.call_args.args[0][0:2], ['item', 'list'])
-        search.assert_not_called()
-        self.assertFalse(empty.exists())
-
-    def test_key_read_once_and_only_public_results_persist(self):
-        vault = Mock(side_effect=[[{'title': scan.KEY_TITLE}], {'fields': [{'id': 'credential', 'value': 'fake-secret'}]}])
-        search = Mock(return_value=[{'title': 'Guide', 'url': 'https://agents.md', 'text': 'Use focused instructions.'}])
-        result = scan.research(self.support, vault, search, '2026-12-14')
-        self.assertEqual(vault.call_count, 2)
-        search.assert_called_once_with('fake-secret')
-        text = Path(result['research']).read_text()
-        self.assertNotIn('fake-secret', text)
-        self.assertIn('Use focused instructions.', text)
-
-    def test_empty_credential_stops_without_search(self):
-        vault = Mock(side_effect=[[{'title': scan.KEY_TITLE}], {'fields': [{'id': 'credential', 'value': ''}]}])
-        search = Mock()
-        with self.assertRaises(scan.ScanError):
-            scan.research(self.support, vault, search)
-        search.assert_not_called()
-
-    def test_search_uses_only_fixed_public_query_and_safe_errors(self):
-        response = Mock()
-        response.read.return_value = b'{"results": [{"url": "https://agents.md", "text": "A"}], "secret": "ignored"}'
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        with patch.object(scan, 'open_search', return_value=response) as request:
-            result = scan.search('fake-secret')
-        sent = request.call_args.args[0]
-        self.assertEqual(json.loads(sent.data)['query'], scan.QUERY)
-        self.assertEqual(sent.get_header('X-api-key'), 'fake-secret')
-        self.assertNotIn('fake-secret', json.dumps(result))
-        with patch.object(scan, 'open_search', side_effect=OSError('fake-secret')):
-            with self.assertRaises(scan.ScanError) as error:
-                scan.search('fake-secret')
-        self.assertNotIn('fake-secret', str(error.exception))
-
     def test_publish_feeds_review_list_and_outbox_without_applying(self):
         target = self.root / 'AGENTS.md'
         target.write_text('Keep original.')
@@ -88,7 +45,7 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(saved['updates'], [{**self.update, 'target': str(target.resolve())}])
         post = Path(result['post']).read_text()
         self.assertTrue(post.startswith('1 recommended updates to your agents.md files'))
-        self.assertIn('Accept or Skip', post)
+        self.assertTrue(post.endswith('Will you accept or skip each update in Settings → Agents?\n'))
         self.assertIn('https://agents.md', post)
         with self.assertRaises(scan.ScanError):
             self.publish()
@@ -122,30 +79,28 @@ class ScanTests(unittest.TestCase):
         template.write_text('Compare locally.')
         with self.assertRaises(scan.ScanError) as error:
             scan.scheduled(self.support, self.outbox, template,
-                prepare=Mock(return_value={'state': 'researched', 'sources': 1, 'research': str(self.evidence)}),
                 ticket=Mock(side_effect=OSError('private detail')))
         self.assertNotIn('private detail', str(error.exception))
 
-    def test_scheduled_missing_key_never_tickets_an_agent(self):
+    def test_scheduled_tickets_the_agent_to_search_with_its_own_tool(self):
         ticket = Mock()
-        result = scan.scheduled(self.support, self.outbox, self.root / 'missing-template',
-                                prepare=Mock(return_value={'state': 'missing-key', 'message': scan.MISSING_KEY}), ticket=ticket)
-        self.assertEqual(result['state'], 'missing-key')
-        ticket.assert_not_called()
-
-    def test_scheduled_tickets_completed_public_research_without_reading_key_again(self):
-        template = self.root / 'ticket.md'
-        template.write_text('Compare instructions locally; apply nothing.')
-        ticket = Mock()
-        prepared = Mock(return_value={'state': 'researched', 'sources': 1, 'research': str(self.evidence)})
-        result = scan.scheduled(self.support, self.outbox, template, prepare=prepared, ticket=ticket)
-        self.assertEqual(result['state'], 'queued')
-        prepared.assert_called_once_with(self.support)
+        result = scan.scheduled(self.support, self.outbox, Path(scan.__file__).with_name('instructions-scan-ticket.md'),
+                                ticket=ticket, today='2026-12-14')
+        self.assertEqual(result, {'state': 'queued', 'research': str(self.evidence)})
+        ticket.assert_called_once()
         argv = ticket.call_args.args[0]
         self.assertEqual(argv[:4], ['kitchen', 'ticket', '--', 'sous'])
-        self.assertIn('Do not read the key or search again', argv[4])
-        self.assertIn('apply nothing', argv[4])
-        self.assertNotIn('fake-secret', argv[4])
+        body = argv[4]
+        self.assertIn('your own web search tool', body)
+        self.assertIn('Search query: Latest useful best practices for AGENTS.md and CLAUDE.md', body)
+        self.assertIn('Use the search query below verbatim and run no other search.', body)
+        self.assertIn('Research date: 2026-12-14', body)
+        self.assertIn('Apply nothing', body)
+        self.assertNotIn('Exa', body)
+        # The command it is given publishes what it wrote, as is.
+        command = body.split('Publish with: ')[1].strip().replace('YOUR_QUOTED_PROPOSALS_FILE', shlex.quote(str(self.proposals)))
+        out = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=20)
+        self.assertEqual(json.loads(out.stdout)['state'], 'published', out.stderr)
 
     def test_empty_scan_posts_nothing(self):
         self.proposals.write_text('{"updates": []}')
@@ -181,20 +136,6 @@ class ScanTests(unittest.TestCase):
                         'import fcntl,os,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX); os._exit(0)',
                         str(lock)], check=True, timeout=5)
         self.assertEqual(self.publish()['state'], 'published')
-
-    def test_search_rejects_bad_shapes_and_oversized_responses(self):
-        for raw in (b'null', b'[]', b'"string"', b'{"results": null}', b'x' * 1_000_001):
-            response = Mock()
-            response.read.return_value = raw
-            response.__enter__ = Mock(return_value=response)
-            response.__exit__ = Mock(return_value=False)
-            with patch.object(scan, 'open_search', return_value=response):
-                with self.assertRaises(scan.ScanError):
-                    scan.search('fake-secret')
-
-    def test_redirect_is_refused_without_forwarding_the_key(self):
-        with self.assertRaises(scan.ScanError):
-            scan.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://other.example')
 
     def test_announced_scan_is_not_reposted_from_claimed_or_sent(self):
         for folder in ('claimed', 'sent'):

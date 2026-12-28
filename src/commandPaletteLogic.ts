@@ -1,5 +1,6 @@
 import { conciergeName } from "./agentLogic";
 import type { Project } from "./logic";
+import { previewWords } from "./markdown";
 import { authorName, turns, type ChatEvent } from "./thread";
 
 // Searchable destinations; selecting one navigates through the existing UI.
@@ -7,21 +8,38 @@ export type PaletteTarget =
   | { kind: "project"; project: string }
   | { kind: "task"; project: string; task: string }
   | { kind: "agent"; project: string; agent: string }
+  | { kind: "person"; project: string; person: string }
+  | { kind: "chat"; project: string; channel: string }
+  | { kind: "agent-log"; project: string }
   | { kind: "setting"; section: string }
   | { kind: "action"; action: string }
-  | { kind: "message"; project: string; key: string };
-export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; target: PaletteTarget }
+  | { kind: "message"; project: string; key: string }
+  | { kind: "inbox"; query: string };
+export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; identifiers?: readonly string[]; target: PaletteTarget }
 
-const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-/** All query words must match; exact names precede prefixes and other matches. No result cap. */
+const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "person", "agent", "chat", "agent-log", "setting", "action"];
+export const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+/** All query words must match; exact identifiers, then names, precede prefixes and other matches. No result cap. */
 export function paletteMatches(entries: PaletteEntry[], query: string): PaletteEntry[] {
   const q = normalized(query.trim());
   const words = q.split(/\s+/).filter(Boolean);
   return entries.map((entry, index) => {
     const label = normalized(entry.label);
-    const text = normalized(`${entry.label} ${entry.detail} ${entry.keywords ?? ""} ${entry.target.kind}`);
-    return { entry, index, matches: words.every((word) => text.includes(word)), rank: !q ? 3 : label === q ? 0 : label.startsWith(q) ? 1 : label.includes(q) ? 2 : 3 };
-  }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || ["project", "task", "agent", "setting", "action"].indexOf(a.entry.target.kind) - ["project", "task", "agent", "setting", "action"].indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
+    const text = normalized(`${entry.label} ${entry.detail} ${entry.keywords ?? ""} ${entry.identifiers?.join(" ") ?? ""} ${entry.target.kind}`);
+    return { entry, index, matches: words.every((word) => text.includes(word)), rank: !q ? 3 : entry.identifiers?.some((id) => normalized(id) === q) ? -1 : label === q ? 0 : label.startsWith(q) ? 1 : label.includes(q) ? 2 : 3 };
+  }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || KIND_ORDER.indexOf(a.entry.target.kind) - KIND_ORDER.indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
+}
+
+/** `ranked` grouped by kind, so each kind is one run under one heading: kinds in the order of
+ *  their best match (the best match stays first), and rank order kept inside each. */
+export function byKind(ranked: PaletteEntry[]): PaletteEntry[] {
+  const runs = new Map<string, PaletteEntry[]>();
+  for (const entry of ranked) {
+    const run = runs.get(entry.target.kind);
+    if (run) run.push(entry);
+    else runs.set(entry.target.kind, [entry]);
+  }
+  return [...runs.values()].flat();
 }
 
 export const PALETTE_SETTINGS = [
@@ -29,7 +47,7 @@ export const PALETTE_SETTINGS = [
   ["Risk levels", "risk low medium high very high"], ["Text replacements", "voice dictation words"],
   ["Agents", "default instructions backend claude codex"], ["Memory", "sparkle api key chat projects"],
   ["Plow", "home folder"], ["Updates", "automatic download restart version"], ["Help", "support report problem"],
-  ["Idle agents", "retire delay keep"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
+  ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
 ] as const;
@@ -41,7 +59,7 @@ interface Indexed extends MessageHit { norm: string }
 // Built once per thread array, and again if it grew in place. Threads are append-only: an event
 // is never edited or replaced where it stands.
 const indexes = new WeakMap<ChatEvent[], { length: number; messages: Indexed[] }>();
-const plain = (s: string) => s.replace(/<!--[\s\S]*?-->/g, " ").replace(/\s+/g, " ").trim();
+const plain = (s: string) => previewWords(s.replace(/<!--[\s\S]*?-->/g, " ")).replace(/\s+/g, " ").trim();
 
 function messagesOf(p: Pick<Project, "id" | "chief">, events: ChatEvent[]): Indexed[] {
   const had = indexes.get(events);

@@ -6,9 +6,8 @@
 //   YOKE_CLERK_ISSUER=https://<instance>.clerk.accounts.dev YOKE_CLERK_CLIENT_ID=<id> \
 //     node scripts/clerk-sign-in-e2e.mjs <mode> <email> <profileDir> <shotPrefix>
 //
-//   app      a sharing sign-in, as auth.rs starts it since #621: the relay's /sign-in?resume=<the
-//            app's authorize URL>; drive the hosted page; exchange the code
-//   join     a room-join sign-in, which still opens the authorize URL directly
+//   app      a sign-in as auth.rs starts every one: the relay's /sign-in?resume=<the app's
+//            authorize URL>; drive the hosted page; exchange the code
 //   orgless  sign up <email> in the browser through Clerk JS, without an organization, and stay
 //            signed in (then run `app` with the same profileDir: the yoke-49zs case)
 //   probe    no <email>: open the app's authorize URL and check that Clerk hands the browser to the
@@ -16,15 +15,16 @@
 //            the bare /sign-in can render while the real flow lands somewhere else.
 //
 // Use Clerk test-mode addresses only (name+clerk_test@domain; code 424242).
+// YOKE_E2E_TEAM=<team name> (app): when the page asks a person in several teams which one, pick it.
 // YOKE_RELAY defaults to staging; production is refused. CHROME overrides the browser binary.
 // CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
 // the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
 // check. Without it, a sign-up from headless Chrome may be refused as suspicious.
-// YOKE_TOKEN_OUT=<new file> (app and join): on a pass, save {"org", "token", "exp"} there, readable
+// YOKE_TOKEN_OUT=<new file> (app): on a pass, save {"org", "token", "exp"} there, readable
 // only by you, for relay/scripts/smoke.mjs (YOKE_ORG, YOKE_HOST_TOKEN, YOKE_GUEST_TOKEN). The token is
 // never printed; the path is checked before the browser starts, the file must not exist yet, and
 // you delete it when done. Access tokens are short-lived: run the smoke before "exp".
-// app and join answer the callback as auth.rs does, with a 303 to the relay's /signed-in, and check
+// app answers the callback as auth.rs does, with a 303 to the relay's /signed-in, and check
 // that the browser lands there on its own.
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
 // 5 probe did not reach the Yoke page, 6 the browser did not land on the relay's /signed-in page.
@@ -44,9 +44,9 @@ export function authorizeUrl(issuer, client, redirect, challenge, state) {
   return `${issuer}/oauth/authorize?response_type=code&client_id=${enc(client)}&redirect_uri=${enc(redirect)}&scope=${enc(SCOPES)}&code_challenge=${challenge}&code_challenge_method=S256&state=${state}`;
 }
 
-/** Where the browser starts, as auth.rs sign_in_page: the relay's page for a sharing sign-in. */
-export function signInStart(mode, relay, authorize) {
-  return mode === "join" ? authorize : `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
+/** Where the browser starts, as auth.rs sign_in_page: always the relay's page. */
+export function signInStart(relay, authorize) {
+  return `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
 }
 
 /** Where auth.rs signed_in_page sends the browser once the callback has its code. */
@@ -219,11 +219,13 @@ export async function useTestingTokens(ctx, issuer, secret) {
   });
 }
 
-/** Fill in the relay's hosted page as a person would (email, code, names, Continue as, consent)
- *  until `finished()` or two minutes pass. Gives the steps it took. */
-export async function driveHostedPage(page, { relay, email, shot }, finished) {
+/** Fill in the relay's hosted page as a person would (email, code, names, team, Continue as, consent)
+ *  until `finished()` or two minutes pass. `team` names the team to pick when the page asks; without
+ *  it the page's own choice stays. Gives the steps it took. */
+export async function driveHostedPage(page, { relay, email, shot, team }, finished) {
   // Act once per form step: resubmitting gets the instance to answer 429.
   const done = new Set();
+  const waited = new Set();
   const deadline = Date.now() + 120000;
   let last = "";
   const alert = async () => (await page.locator('[role="alert"]').first().innerText().catch(() => "")).trim();
@@ -244,7 +246,14 @@ export async function driveHostedPage(page, { relay, email, shot }, finished) {
         continue;
       }
       const step = async (name, fill) => {
-        if (done.has(name)) { log("STUCK", name, "::", await alert()); return "stop"; }
+        // A step still on screen after its submit is stuck only under an error: with none, the
+        // page is still answering (WebKit can take seconds), so poll on until the deadline.
+        if (done.has(name)) {
+          const said = await alert();
+          if (said) { log("STUCK", name, "::", said); return "stop"; }
+          if (!waited.has(name)) { waited.add(name); log("WAIT", name, "still on screen, no error"); }
+          return "wait";
+        }
         await fill(); await btn.click({ timeout: 5000 }); done.add(name); log("ACT", name); return "acted";
       };
       let r = null;
@@ -252,6 +261,8 @@ export async function driveHostedPage(page, { relay, email, shot }, finished) {
       else if (await page.locator('input[name="code"]').count()) r = await step("code", () => page.locator('input[name="code"]').fill(TEST_CODE));
       else if (await page.locator('input[name="first_name"]').count())
         r = await step("names", async () => { await page.locator('input[name="first_name"]').fill("QA"); await page.locator('input[name="last_name"]').fill("Tester").catch(() => {}); });
+      else if (await page.locator('input[name="team"]').count())
+        r = await step("team", async () => { if (team) await page.getByLabel(team, { exact: true }).check(); });
       else if (/Continue as/.test(text)) r = await step("continue", async () => {});
       if (r === "stop") break;
       continue;
@@ -271,8 +282,8 @@ export async function driveHostedPage(page, { relay, email, shot }, finished) {
 
 async function main([mode, ...rest]) {
   const [email, profile, prefix] = mode === "probe" ? [undefined, ...rest] : rest;
-  if (!["app", "join", "orgless", "probe"].includes(mode) || !profile || !prefix) {
-    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|join|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
+  if (!["app", "orgless", "probe"].includes(mode) || !profile || !prefix) {
+    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
     return 64;
   }
   const issuer = (process.env.YOKE_CLERK_ISSUER ?? "").replace(/\/$/, "");
@@ -281,7 +292,7 @@ async function main([mode, ...rest]) {
   checkTarget({ relay, issuer, email }, mode);
   if (!client) throw new Error("set YOKE_CLERK_CLIENT_ID");
   const tokenOut = process.env.YOKE_TOKEN_OUT;
-  if (tokenOut && mode !== "app" && mode !== "join") throw new Error(`YOKE_TOKEN_OUT is for app and join runs, not ${mode}`);
+  if (tokenOut && mode !== "app") throw new Error(`YOKE_TOKEN_OUT is for app runs, not ${mode}`);
   if (tokenOut) checkTokenOut(tokenOut);
 
   const { chromium } = await import("playwright-core");
@@ -375,9 +386,9 @@ async function main([mode, ...rest]) {
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const redirect = `http://127.0.0.1:${server.address().port}/callback`;
     log("AUTHORIZE", `${issuer}/oauth/authorize (redirect_uri ${redirect})`);
-    await page.goto(signInStart(mode, relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
+    await page.goto(signInStart(relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
 
-    await driveHostedPage(page, { relay, email, shot }, () => !!callback);
+    await driveHostedPage(page, { relay, email, shot, team: process.env.YOKE_E2E_TEAM }, () => !!callback);
     // After the callback the browser goes on to the relay's signed-in page, as it does for the app.
     if (callback?.code) await page.waitForURL(signedInPage(relay), { timeout: 30000 }).catch(() => {});
     await shot("final");

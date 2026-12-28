@@ -48,7 +48,7 @@ function fakeBackend(opts: { mic?: MicAuth; available?: boolean; startError?: { 
       listener = cb;
       return () => (listener = null);
     },
-    log: (kind, data) => void logged.push(Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind),
+    log: (kind, data, thread) => void logged.push((Object.keys(data).length ? `${kind} ${JSON.stringify(data)}` : kind) + (thread ? ` @${thread}` : "")),
   };
   return {
     backend,
@@ -71,7 +71,7 @@ function prefs(mode: Mode, autoSend = true) {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean } = {}) {
+async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSend?: boolean; inFront?: () => boolean; thread?: () => string | undefined } = {}) {
   const fb = fakeBackend(o);
   let now = 1_000_000;
   const sent: string[] = [];
@@ -83,6 +83,7 @@ async function setup(mode: Mode, o: Parameters<typeof fakeBackend>[0] & { autoSe
     now: () => now,
     prefs: prefs(mode, o.autoSend ?? true),
     inFront: o.inFront,
+    thread: o.thread,
   });
   await c.init();
   await flush();
@@ -456,7 +457,7 @@ describe("hands-free sends (yoke-07q)", () => {
     }
   });
 
-  it("a send queued behind one in flight doesn't go empty once the attachment has gone", async () => {
+  it("a second empty press doesn't send again once the attachment has gone", async () => {
     const fb = fakeBackend();
     let attached = true;
     let finish: () => void = () => {};
@@ -479,6 +480,38 @@ describe("hands-free sends (yoke-07q)", () => {
     await flush();
     expect(c.view().draft).toBe("");
     expect(c.view().problem?.kind).toBe("send");
+  });
+
+  it.each([
+    [false, ["first.png"], ["later.png"]],
+    [true, ["first.png", "later.png"], []],
+  ] as const)("a later attachment needs its own Send (pressed: %s)", async (pressAgain, sentAfter, left) => {
+    const fb = fakeBackend();
+    const attached = ["first.png"];
+    const sent: string[] = [];
+    let finish = () => {};
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: () => {
+        sent.push(attached.shift()!);
+        if (sent.length === 1) return new Promise<void>((done) => { finish = done; });
+      },
+      canSendEmpty: () => attached.length > 0,
+      prefs: prefs("send"),
+    });
+    await c.init();
+    c.sendNow();
+    c.sendNow();
+    expect(sent).toEqual(["first.png"]);
+    attached.push("later.png");
+    if (pressAgain) c.sendNow();
+    finish();
+    await flush();
+    expect(sent).toEqual(sentAfter);
+    expect(attached).toEqual(left);
+    if (!pressAgain) c.sendNow();
+    await flush();
+    expect(sent).toEqual(["first.png", "later.png"]);
   });
 
   it("says press Send for words a failed send handed back", async () => {
@@ -508,6 +541,17 @@ describe("hands-free sends (yoke-07q)", () => {
     expect(sent).toEqual([]);
     expect(fb.logged.filter((l) => l.startsWith("countdown-")).map((l) => l.split(" ")[0])).toEqual(["countdown-arm", "countdown-stale"]);
     expect(c.view().countdown).toBeNull();
+  });
+
+  it("names the thread on the line of a countdown that sends, and on no other", async () => {
+    let thread = "01PROJECTA";
+    const { fb, sent, advance } = await setup("speak", { thread: () => thread });
+    fb.emit({ type: "partial", text: "Ship the memo to Bob now." });
+    fb.emit({ type: "speech-end" });
+    thread = "01PROJECTB";
+    advance(15_000);
+    expect(sent).toEqual(["Ship the memo to Bob now."]);
+    expect(fb.logged.filter((l) => l.includes("@"))).toEqual(["countdown-fire @01PROJECTB"]);
   });
 
   it("logs a timeline of names and counts, never the words", async () => {
@@ -841,6 +885,18 @@ describe("only the owner's voice (speaker check)", () => {
     expect(c.view().held).toBeNull();
   });
 
+  it("words put back into the box wait for Send, ahead of what was said since", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "and the logs." });
+    c.handBack("Check the relay");
+    expect(c.view().draft).toBe("Check the relay and the logs.");
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await vi.waitFor(() => expect(sent).toEqual(["Check the relay and the logs."]));
+  });
+
   it("It was me moves the latest held words into the box, where they wait for Send", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Bye, see you at five then.", voice: other });
@@ -927,7 +983,7 @@ describe("Push to talk", () => {
   it("keeps the mic closed at rest, opens it while held, and sends on release", async () => {
     const { c, fb, sent } = await setup("ptt");
     expect(fb.calls).not.toContain("start");
-    expect(barState(c.view()).caption).toBe("Hold ⌘ to talk");
+    expect(barState(c.view())).toMatchObject({ caption: "Fn to talk", captionKey: "Fn" });
     c.pttDown();
     await flush();
     expect(fb.calls).toContain("start");
@@ -1035,6 +1091,19 @@ describe("Push to talk", () => {
     expect(fb.logged).toContain("ptt-skipped-handed-back");
   });
 
+  it("a hold that hears nothing doesn't send words handed back to the box, which go ahead of its draft", async () => {
+    const { c, fb, sent, advance } = await setup("ptt");
+    c.typed("Then tell Ana.");
+    c.handBack("Ship the memo.");
+    expect(c.view().draft).toBe("Ship the memo. Then tell Ana.");
+    await holdSaying(c, fb, "", advance);
+    expect(sent).toEqual([]);
+    expect(fb.logged).toContain("ptt-skipped-handed-back");
+    c.sendNow();
+    await flush();
+    expect(sent).toEqual(["Ship the memo. Then tell Ana."]);
+  });
+
   /** One hold that hears `words`, released; returns once the release has settled. */
   async function holdSaying(c: VoiceController, fb: ReturnType<typeof fakeBackend>, words: string, advance: (ms: number) => void, ms = 1_500) {
     c.pttDown();
@@ -1110,6 +1179,14 @@ describe("Push to talk", () => {
     await holdSaying(c, fb, "Yeah.", advance);
     expect(sent).toEqual([]);
     expect(fb.logged).toContain('ptt-release {"words":1,"ms":1500}');
+  });
+
+  it("names the thread on a push-to-talk release", async () => {
+    const { c, fb, sent, advance } = await setup("ptt", { thread: () => "01PROJECTA" });
+    await holdSaying(c, fb, "Ship the memo to Bob.", advance);
+    expect(sent).toEqual(["Ship the memo to Bob."]);
+    expect(fb.logged).toContain('ptt-release {"words":5,"ms":1500} @01PROJECTA');
+    expect(fb.logged.filter((l) => l.includes("@"))).toHaveLength(1);
   });
 
   it("words that arrive after the release, before the last of them, are judged with the hold", async () => {

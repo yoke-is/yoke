@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 let sendFails = false;
 const q = { id: "q", name: "Site", folder: "/s", kitchen: { host: "local", name: "site" }, chief: "AD" };
@@ -33,7 +34,7 @@ const LONG = Array.from({ length: 30 }, (_, i) => `Transcript line ${i + 1}: wha
 
 /** Paste `text` into the box; true when the composer took it over. */
 function paste(text: string): boolean {
-  const box = document.querySelector("textarea")!;
+  const box = document.querySelector<TextBox>(".vc-text")!;
   box.focus();
   const e = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(e, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? text : "") } });
@@ -48,7 +49,7 @@ async function setup() {
   const draw = () => document.body.replaceChildren(composer(p as never));
   app.render.mockImplementation(draw);
   draw();
-  return { send: () => document.querySelector<HTMLButtonElement>(".vc-send")!, box: () => document.querySelector("textarea")! };
+  return { send: () => document.querySelector<HTMLButtonElement>(".vc-send")!, box: () => document.querySelector<TextBox>(".vc-text")! };
 }
 
 describe("a long paste in the composer", () => {

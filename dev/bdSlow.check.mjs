@@ -14,7 +14,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-  const card = page.locator('.board-view .card').first();
+  const card = page.locator('.board-view .card:not(.epic-card)').first();
   await card.waitFor();
   const cards = await page.locator('.board-view .card').count();
 
@@ -32,7 +32,7 @@ try {
   await page.locator('.drawer button.close').click();
 
   // A task never read before is drawn from the Board's list, with a line where its comments go.
-  const other = page.locator('.board-view .card').nth(1);
+  const other = page.locator('.board-view .card:not(.epic-card)').nth(1);
   const title = ((await other.locator('button.t').textContent()) ?? '').trim();
   await other.click();
   const fromList = page.locator('.drawer .task-from-list');

@@ -209,12 +209,14 @@ export function onePasswordSection(call: Call): HTMLElement | null {
         const key = `${step.choice.account}/${step.choice.vault.id}`;
         if (envs && envsFor && envsFor.key !== key) envs.vaultChanged(envsFor.name);
         envsFor = { key, name: step.choice.vault.name };
+        const change = btn("Change", () => {
+          changing = true;
+          draw();
+        });
+        change.setAttribute("aria-describedby", "backup-vault-help");
         return [
-          h("p", { class: "op-ready" }, "Backups go to the vault ", h("b", {}, step.choice.vault.name), ` in ${accountLabel(step.account)}.`),
-          h("div", { class: "row" }, btn("Change", () => {
-            changing = true;
-            draw();
-          })),
+          h("p", { class: "op-ready", id: "backup-vault-help" }, "Backups go to the vault ", h("b", {}, step.choice.vault.name), ` in ${accountLabel(step.account)}.`),
+          h("div", { class: "row" }, change),
           (envs ??= envBackupsSection(call)),
         ];
       }

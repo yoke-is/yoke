@@ -5,6 +5,8 @@ import { stripMarkers } from "../thread";
 import { icon } from "./icons";
 
 export const COPIED_MS = 1500;
+/** A secret link shows its green check longer: making the link and copying it is one click. */
+export const LINK_COPIED_MS = 3000;
 
 /** A reply's Markdown source without the hidden `<!-- yoke:… -->` markers agents add. */
 export function copyableReply(text: string): string {
@@ -33,6 +35,8 @@ export function copyButton(text: () => string | Promise<string>, label: string, 
   b.className = "copy";
   let timer: ReturnType<typeof setTimeout> | undefined;
   const show = (done: "copied" | "failed" | null) => {
+    // A copy's answer and its timer can outlive the page (a test file's environment torn down).
+    if (typeof document === "undefined") return;
     b.classList.toggle("copied", done === "copied");
     b.classList.toggle("failed", done === "failed");
     const tip = done === "copied" ? "Copied" : done === "failed" ? "Copy failed" : "Copy";

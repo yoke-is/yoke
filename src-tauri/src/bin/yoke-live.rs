@@ -47,8 +47,8 @@ fn main() {
             println!("{}", serde_json::to_string_pretty(&b).unwrap());
         }
         ["type", p, cook, text] => {
-            let t =
-                agents::type_line(&bridge, &project(p), cook, text).unwrap_or_else(|e| fail(&e));
+            let t = agents::type_line(&bridge, &project(p), cook, text, agents::Typing::Seen)
+                .unwrap_or_else(|e| fail(&e));
             if t.sent {
                 println!("typed into {cook} and pressed Enter: {text}");
             } else {

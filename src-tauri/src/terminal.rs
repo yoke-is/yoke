@@ -51,7 +51,7 @@ impl Shell {
 
 /// The shell in the account's password entry. `$SHELL` isn't trusted: an app opened from the
 /// Finder may not have it, or may have inherited one meant for something else.
-fn account_shell() -> Option<PathBuf> {
+pub fn account_shell() -> Option<PathBuf> {
     // SAFETY: getpwuid returns a pointer into static storage or null; it is read at once.
     let shell = unsafe {
         let pw = libc::getpwuid(libc::getuid());

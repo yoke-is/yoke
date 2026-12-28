@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -48,7 +49,7 @@ describe("reply drafts in the composer", () => {
     expect(document.querySelector(".reply-quote")?.textContent).toContain("RE: ");
     expect(document.querySelector(".reply-quote .msg-pill")).not.toBeNull();
     expect(hasComposerDrafts()).toBe(true);
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "The next release.";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
@@ -66,7 +67,7 @@ describe("reply drafts in the composer", () => {
     app.render.mockImplementation(draw);
     draw();
     replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@grok Answer this";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
@@ -82,7 +83,7 @@ describe("reply drafts in the composer", () => {
     app.render.mockImplementation(draw);
     draw();
     replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@help";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
@@ -103,16 +104,55 @@ describe("a Viewer's composer", () => {
     const s = app.state as Record<string, unknown>;
     try {
       s.role = "guest";
-      s.joined = { access: "viewer" };
+      s.joined = [{ room: p.id, name: "Sam", access: "viewer" }];
       document.body.replaceChildren(composer(p as never));
       const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
       expect(box.disabled).toBe(true);
       expect(box.placeholder).toBe("You can view only");
       expect(document.querySelectorAll("textarea").length).toBe(1);
       expect([...document.querySelectorAll("button")].some((b) => /send/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))).toBe(false);
-      s.joined = { access: "collaborator" };
+      s.joined = [{ room: p.id, name: "Sam", access: "collaborator" }];
       document.body.replaceChildren(composer(p as never));
-      expect(document.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false);
+      expect(document.querySelector<TextBox>(".vc-text")!.disabled).toBe(false);
+    } finally {
+      s.role = "host";
+      delete s.joined;
+    }
+  });
+});
+
+describe("the composer of someone a shared project no longer lets in", () => {
+  const joined = { room: p.id, name: "Sam", access: "collaborator", admitted: true, connected: true, host_online: true, host: { name: "Dan" } };
+  const own = { ...p, id: "own", name: "Mine" };
+  beforeEach(() => {
+    vi.resetModules();
+    document.body.replaceChildren();
+  });
+  it.each([
+    ["removed", { removed: true }, "Dan removed you from this project"],
+    ["out of the organization", { removed: true, left_org: true }, "This project no longer lets your Yoke account in"],
+    ["no longer shared", { removed: true, deleted: true }, "Dan stopped sharing this project"],
+    ["deleted on the server", { deleted: true, server: {} }, "This project was deleted"],
+    ["removed, as a Viewer", { removed: true, access: "viewer" }, "Dan removed you from this project"],
+    ["removed, before the owner's name is known", { removed: true, host: undefined }, "The owner removed you from this project"],
+  ])("is greyed and says why: %s", async (_, over, why) => {
+    const { composer } = await import("./composer");
+    const s = app.state as Record<string, unknown>;
+    try {
+      for (const role of ["guest", "host"]) {
+        s.role = role;
+        s.joined = [{ ...joined, ...over }];
+        // In a thread too.
+        for (const place of ["", "m1"]) {
+          document.body.replaceChildren(composer(p as never, place));
+          const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+          expect([box.disabled, box.placeholder, box.getAttribute("aria-label")]).toEqual([true, why, `Message: ${why}`]);
+          expect(document.querySelector("button, .vc-text")).toBeNull();
+        }
+      }
+      // This Mac's own project keeps its box.
+      document.body.replaceChildren(composer(own as never));
+      expect(document.querySelector<TextBox>(".vc-text")!.disabled).toBe(false);
     } finally {
       s.role = "host";
       delete s.joined;

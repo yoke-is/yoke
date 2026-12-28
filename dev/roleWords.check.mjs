@@ -24,7 +24,7 @@ try {
 
   await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin`);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.locator('.bar-act', { hasText: 'Invite people' }).click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.getByRole('dialog').first();
   await dialog.waitFor();
   await page.waitForTimeout(400);

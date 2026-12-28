@@ -1,9 +1,12 @@
-//! Which voice and speed read each agent's replies aloud, kept in Yoke's `voices.json`.
+//! The default voice and speed that read agents' replies aloud, kept in Yoke's `voices.json`.
 //!
 //! Voices are kept per source ("system" for the Mac's own voices), so a paid service's voices
-//! can sit beside them later. Agents are keyed `<project id>/<agent name>`; the Concierge is an
-//! agent like any other. Nothing here is lost when a voice disappears from the Mac: the choice
+//! can sit beside them later. Nothing here is lost when a voice disappears from the Mac: the choice
 //! stays in the file and resolution (in `src/voiceLogic.ts`) falls back past it.
+//!
+//! An earlier version also kept a voice and speed for each agent, keyed `<project id>/<agent
+//! name>`. Those are no longer used: they are read so Settings can say so, and the next change
+//! drops them.
 
 use crate::bridge::{BridgeError, Result};
 use crate::store::{read_json, write_json, Store};
@@ -33,25 +36,23 @@ pub struct Speeds {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Voices {
-    /// Source → its default voice and each agent's.
+    /// Source → its default voice, and each agent's from an earlier version.
     #[serde(default)]
     pub voices: BTreeMap<String, SourceVoices>,
     #[serde(default)]
     pub speed: Speeds,
 }
 
-/// One change from the menu or Settings. `agent: None` changes the default; a `None` value
-/// clears the choice, so the agent follows the default again.
+/// One change from Settings to a default. A `None` value clears it, back to the Mac's own voice
+/// or normal speed.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Voice {
         source: String,
-        agent: Option<String>,
         voice: Option<String>,
     },
     Speed {
-        agent: Option<String>,
         speed: Option<f64>,
     },
 }
@@ -60,26 +61,17 @@ pub fn load(store: &Store) -> Result<Voices> {
     Ok(read_json(&store.dir().join(FILE))?.unwrap_or_default())
 }
 
-/// Apply `change` under the store lock and return the whole file as saved.
+/// Apply `change` under the store lock, drop any agent's own choice, and return the whole file as
+/// saved.
 pub fn set(store: &Store, change: Change) -> Result<Voices> {
     let invalid = |m: &str| Err(BridgeError::Invalid(m.into()));
-    let blank = |v: &Option<String>| v.as_ref().is_some_and(|s| s.trim().is_empty());
     match &change {
-        Change::Voice {
-            source,
-            agent,
-            voice,
-        } => {
-            if source.trim().is_empty() || blank(agent) || blank(voice) {
-                return invalid(
-                    "a voice choice needs a source, and an agent and voice that aren't blank",
-                );
+        Change::Voice { source, voice } => {
+            if source.trim().is_empty() || voice.as_ref().is_some_and(|v| v.trim().is_empty()) {
+                return invalid("a voice choice needs a source, and a voice that isn't blank");
             }
         }
-        Change::Speed { agent, speed } => {
-            if blank(agent) {
-                return invalid("a speed choice's agent can't be blank");
-            }
+        Change::Speed { speed } => {
             if speed.is_some_and(|x| !(MIN_SPEED..=MAX_SPEED).contains(&x)) {
                 return invalid("speed must be between 0.75x and 2x");
             }
@@ -88,39 +80,14 @@ pub fn set(store: &Store, change: Change) -> Result<Voices> {
     let _locked = store.lock();
     let mut all = load(store)?;
     match change {
-        Change::Voice {
-            source,
-            agent,
-            voice,
-        } => {
-            let src = all.voices.entry(source.clone()).or_default();
-            match agent {
-                None => src.default = voice,
-                Some(a) => match voice {
-                    Some(v) => {
-                        src.agents.insert(a, v);
-                    }
-                    None => {
-                        src.agents.remove(&a);
-                    }
-                },
-            }
-            if src.default.is_none() && src.agents.is_empty() {
-                all.voices.remove(&source);
-            }
-        }
-        Change::Speed { agent, speed } => match agent {
-            None => all.speed.default = speed,
-            Some(a) => match speed {
-                Some(x) => {
-                    all.speed.agents.insert(a, x);
-                }
-                None => {
-                    all.speed.agents.remove(&a);
-                }
-            },
-        },
+        Change::Voice { source, voice } => all.voices.entry(source).or_default().default = voice,
+        Change::Speed { speed } => all.speed.default = speed,
     }
+    all.speed.agents.clear();
+    for src in all.voices.values_mut() {
+        src.agents.clear();
+    }
+    all.voices.retain(|_, src| src.default.is_some());
     write_json(&store.dir().join(FILE), &all)?;
     Ok(all)
 }
@@ -135,19 +102,24 @@ mod tests {
         (d, s)
     }
 
-    fn voice(agent: Option<&str>, voice: Option<&str>) -> Change {
+    fn voice(voice: Option<&str>) -> Change {
         Change::Voice {
             source: "system".into(),
-            agent: agent.map(str::to_string),
             voice: voice.map(str::to_string),
         }
     }
 
-    fn speed(agent: Option<&str>, speed: Option<f64>) -> Change {
-        Change::Speed {
-            agent: agent.map(str::to_string),
-            speed,
-        }
+    fn speed(speed: Option<f64>) -> Change {
+        Change::Speed { speed }
+    }
+
+    /// A file an earlier version wrote, with a voice and speed chosen for one agent.
+    fn with_agent_choices(s: &Store) {
+        std::fs::write(
+            s.dir().join(FILE),
+            r#"{"voices":{"system":{"default":"samantha","agents":{"p/ada":"daniel"}}},"speed":{"default":1.25,"agents":{"p/ada":1.5}}}"#,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -158,55 +130,85 @@ mod tests {
     }
 
     #[test]
-    fn choices_are_saved_and_read_back() {
+    fn defaults_are_saved_and_read_back() {
         let (_d, s) = store();
-        set(&s, voice(Some("p/ada"), Some("daniel"))).unwrap();
-        set(&s, voice(None, Some("samantha"))).unwrap();
-        set(&s, speed(Some("p/ada"), Some(1.25))).unwrap();
+        set(&s, voice(Some("samantha"))).unwrap();
+        set(&s, speed(Some(1.25))).unwrap();
         let again = load(&Store::new(s.dir().to_path_buf())).unwrap();
-        let sys = &again.voices["system"];
-        assert_eq!(sys.default.as_deref(), Some("samantha"));
-        assert_eq!(sys.agents["p/ada"], "daniel");
-        assert_eq!(again.speed.agents["p/ada"], 1.25);
-        let raw: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(s.dir().join(FILE)).unwrap()).unwrap();
-        assert_eq!(raw["voices"]["system"]["agents"]["p/ada"], "daniel");
+        assert_eq!(again.voices["system"].default.as_deref(), Some("samantha"));
+        assert_eq!(again.speed.default, Some(1.25));
     }
 
     #[test]
-    fn clearing_a_choice_follows_the_default_again() {
+    fn clearing_a_default_leaves_no_choice() {
         let (_d, s) = store();
-        set(&s, voice(Some("p/ada"), Some("daniel"))).unwrap();
-        set(&s, speed(Some("p/ada"), Some(2.0))).unwrap();
-        set(&s, speed(None, Some(1.5))).unwrap();
-        set(&s, voice(Some("p/ada"), None)).unwrap();
-        let v = set(&s, speed(Some("p/ada"), None)).unwrap();
-        assert!(v
-            .voices
-            .get("system")
-            .is_none_or(|sys| !sys.agents.contains_key("p/ada")));
-        assert!(!v.speed.agents.contains_key("p/ada"));
-        assert_eq!(v.speed.default, Some(1.5));
-        let v = set(&s, speed(None, None)).unwrap();
-        assert_eq!(v.speed, Speeds::default());
+        set(&s, voice(Some("samantha"))).unwrap();
+        set(&s, speed(Some(1.5))).unwrap();
+        set(&s, voice(None)).unwrap();
+        let v = set(&s, speed(None)).unwrap();
+        assert_eq!(v, Voices::default());
+    }
+
+    #[test]
+    fn an_earlier_versions_agent_choices_are_read_until_the_next_change_drops_them() {
+        let (_d, s) = store();
+        with_agent_choices(&s);
+        // Settings reads them to say they no longer apply.
+        let before = load(&s).unwrap();
+        assert_eq!(before.voices["system"].agents["p/ada"], "daniel");
+        assert_eq!(before.speed.agents["p/ada"], 1.5);
+        let v = set(&s, speed(Some(1.75))).unwrap();
+        assert!(v.voices["system"].agents.is_empty());
+        assert!(v.speed.agents.is_empty());
+        assert_eq!(v.voices["system"].default.as_deref(), Some("samantha"));
+        assert_eq!(v.speed.default, Some(1.75));
+        assert_eq!(load(&s).unwrap(), v);
+        // A source left with only an agent's choice goes with it.
+        std::fs::write(
+            s.dir().join(FILE),
+            r#"{"voices":{"system":{"agents":{"p/ada":"daniel"}}},"speed":{"agents":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(set(&s, speed(None)).unwrap(), Voices::default());
+    }
+
+    #[test]
+    fn a_change_for_one_agent_is_refused() {
+        for change in [
+            serde_json::json!({"kind": "voice", "source": "system", "agent": "p/ada", "voice": "daniel"}),
+            serde_json::json!({"kind": "speed", "agent": "p/ada", "speed": 1.5}),
+        ] {
+            assert!(
+                serde_json::from_value::<Change>(change.clone()).is_err(),
+                "{change}"
+            );
+        }
+        let default: Change = serde_json::from_value(
+            serde_json::json!({"kind": "voice", "source": "system", "voice": "daniel"}),
+        )
+        .unwrap();
+        assert_eq!(default, voice(Some("daniel")));
     }
 
     #[test]
     fn a_speed_outside_the_range_is_refused() {
         let (_d, s) = store();
         for bad in [0.5, 2.5, f64::NAN, f64::INFINITY] {
-            assert!(set(&s, speed(Some("p/ada"), Some(bad))).is_err(), "{bad}");
+            assert!(set(&s, speed(Some(bad))).is_err(), "{bad}");
         }
-        assert!(set(&s, speed(Some("p/ada"), Some(0.75))).is_ok());
-        assert!(set(&s, speed(Some("p/ada"), Some(2.0))).is_ok());
+        assert!(set(&s, speed(Some(0.75))).is_ok());
+        assert!(set(&s, speed(Some(2.0))).is_ok());
     }
 
     #[test]
-    fn a_blank_agent_or_voice_is_refused() {
+    fn a_blank_source_or_voice_is_refused() {
         let (_d, s) = store();
-        assert!(set(&s, voice(Some(""), Some("daniel"))).is_err());
-        assert!(set(&s, voice(Some("p/ada"), Some(" "))).is_err());
-        assert!(set(&s, speed(Some(""), Some(1.0))).is_err());
+        assert!(set(&s, voice(Some(" "))).is_err());
+        let blank_source = Change::Voice {
+            source: " ".into(),
+            voice: Some("daniel".into()),
+        };
+        assert!(set(&s, blank_source).is_err());
         assert_eq!(load(&s).unwrap(), Voices::default());
     }
 
@@ -215,7 +217,7 @@ mod tests {
         let (_d, s) = store();
         let held = s.lock();
         std::thread::scope(|t| {
-            let writer = t.spawn(|| set(&s, voice(None, Some("daniel"))).unwrap());
+            let writer = t.spawn(|| set(&s, voice(Some("daniel"))).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(100));
             assert!(
                 !s.dir().join(FILE).exists(),

@@ -34,7 +34,10 @@ try {
   await page.screenshot({ path: join(out, 'responding-before.png') });
  } else {
   await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding');
-  await page.waitForFunction(() => document.querySelectorAll('.vc-level i.on').length > 1);
+  // The mock's voice sends no measured levels, so no waveform shows; dev/respondingLevels.check.mjs
+  // checks the waveform with measured samples.
+  assert(await page.locator('.vc-level').isHidden(), 'A reply with no measured levels shows no waveform');
+  assert.equal(await page.locator('.vc-level[data-unmeasured]').count(), 1, 'Hidden because no levels were measured');
   assert.equal(await page.locator('.read-aloud').count(), 0);
   assert.equal(await page.locator('[data-mode="speak"]').getAttribute('data-mic'), '');
   await page.screenshot({ path: join(out, 'responding-after.png') });
@@ -45,7 +48,7 @@ try {
   await page.screenshot({ path: join(out, 'responding-muted.png') });
   assert(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_speak').at(-1)[1].muted));
   assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
-  await page.getByRole('button', { name: 'Unmute reply audio', exact: true }).click();
+  await page.getByRole('button', { name: 'Mute reply audio', exact: true, pressed: true }).click();
   await page.waitForFunction(() => document.querySelector('.vc-state')?.textContent === 'Responding');
   assert.equal(await page.evaluate(() => window.__tts.filter(x => x[0] === 'tts_charge').length), 1);
   await page.evaluate(() => window.responseFixture.player.stop());

@@ -17,11 +17,37 @@ if (!Object.prototype.hasOwnProperty.call(config, "projects")) config.projects =
 if (!config.projects || Array.isArray(config.projects) || typeof config.projects !== 'object') process.exit(22);
 if (!Object.prototype.hasOwnProperty.call(config.projects, folder)) config.projects[folder] = {};
 config.projects[folder].hasTrustDialogAccepted = true;
-const tmp = file + '.yoke-' + process.pid;
-try {
-  fs.writeFileSync(tmp, JSON.stringify(config), {mode: 0o600, flag: 'wx'});
-  fs.renameSync(tmp, file);
-} finally {
-  try { fs.unlinkSync(tmp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+// A .mcp.json above the project (a leftover ~/.mcp.json) makes Claude Code stop at an
+// approval popup no one sees. The supervisor declines those servers in its own profile only;
+// the project's own .mcp.json is the project's choice and stays as it is.
+const leftover = new Set();
+for (let dir = path.dirname(folder); ; dir = path.dirname(dir)) {
+  try {
+    const servers = JSON.parse(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8')).mcpServers;
+    if (servers && typeof servers === 'object' && !Array.isArray(servers)) Object.keys(servers).forEach(name => leftover.add(name));
+  } catch (error) { /* No readable .mcp.json here. */ }
+  if (dir === path.dirname(dir)) break;
 }
+const write = (target, value) => {
+  const tmp = target + '.yoke-' + process.pid;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value), {mode: 0o600, flag: 'wx'});
+    fs.renameSync(tmp, target);
+  } finally {
+    try { fs.unlinkSync(tmp); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+};
+const decline = list => [...new Set([...(Array.isArray(list) ? list.filter(n => typeof n === 'string') : []), ...leftover])];
+// Both files are checked before either is written, so a bad one changes nothing.
+const settingsFile = path.join(process.env.CLAUDE_CONFIG_DIR, 'settings.json');
+let settings = null;
+if (leftover.size) {
+  if (fs.existsSync(settingsFile) && fs.lstatSync(settingsFile).isSymbolicLink()) process.exit(22);
+  try { settings = fs.existsSync(settingsFile) ? JSON.parse(fs.readFileSync(settingsFile, 'utf8')) : {}; } catch (error) { process.exit(22); }
+  if (!settings || Array.isArray(settings) || typeof settings !== 'object') process.exit(22);
+  settings.disabledMcpjsonServers = decline(settings.disabledMcpjsonServers);
+  config.projects[folder].disabledMcpjsonServers = decline(config.projects[folder].disabledMcpjsonServers);
+}
+write(file, config);
+if (settings) write(settingsFile, settings);
 NODE

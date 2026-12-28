@@ -54,7 +54,7 @@ export function botSuggestions(prefix: string, settings: BotSettings): Suggestio
     .map((a) => ({ kind: "alias", alias: a, label: `@${a} · Plow chat`, insert: `@${a} ` }));
   const grokConfigured = Object.keys(settings.aliases).some((a) => a.startsWith("grok"));
   if (!grokConfigured && ("grok".startsWith(p) || p.startsWith("grok"))) {
-    out.push({ kind: "setup", label: "Add its Plow chat with Add agent" });
+    out.push({ kind: "setup", label: "Add its Plow chat with Add agents" });
   }
   return out;
 }

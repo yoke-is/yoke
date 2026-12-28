@@ -12,6 +12,7 @@ pub mod engine;
 pub mod model;
 pub mod permission;
 pub mod speaker;
+pub mod talk_key;
 pub mod timeline;
 pub mod transcribe;
 
@@ -91,11 +92,15 @@ fn err(kind: &str, message: impl Into<String>) -> UiError {
     }
 }
 
+fn cant_open(why: String) -> UiError {
+    err("model", model::cant_open(why))
+}
+
 fn emit(app: &AppHandle, ev: UiEvent) {
     let _ = app.emit(EVENT, ev);
 }
 
-/// Progress callback that emits at most every 100 ms (plus the last tick of each stage).
+/// Progress callback that emits at most every 100 ms (plus the last tick).
 fn progress_emitter(app: AppHandle) -> impl Fn(model::Progress) {
     let last: Mutex<Option<Instant>> = Mutex::new(None);
     move |p: model::Progress| {
@@ -106,7 +111,7 @@ fn progress_emitter(app: AppHandle) -> impl Fn(model::Progress) {
             emit(
                 &app,
                 UiEvent::Other(OtherEvent::ModelProgress {
-                    stage: p.stage.as_str(),
+                    stage: "download",
                     done: p.done,
                     total: p.total,
                 }),
@@ -225,8 +230,7 @@ fn start(app: AppHandle, state: &VoiceState, judge: bool) -> Result<String, UiEr
         let (data, models) = (crate::store::Store::default_dir(), model::default_root());
         Arc::new(move |segment: &[f32]| speaker::check(&data, &models, segment)) as engine::Checker
     });
-    let mut pipeline =
-        Pipeline::with_checker(&paths, decoder, sink, checker).map_err(|m| err("model", m))?;
+    let mut pipeline = Pipeline::with_checker(&paths, decoder, sink, checker).map_err(cant_open)?;
     let (frames_tx, frames_rx) = mpsc::channel::<Vec<f32>>();
     let err_app = app.clone();
     let capture = capture::Capture::start_shaped(
@@ -423,8 +427,8 @@ fn enroll() -> Result<VoiceprintInfo, UiError> {
     }
     let paths = model::model_paths(&models);
     speaker::ensure_model(&models).map_err(|m| err("model", m))?;
-    let extractor = speaker::shared_extractor(&models).map_err(|m| err("model", m))?;
-    let mut vad = transcribe::VadSession::new(&paths).map_err(|m| err("model", m))?;
+    let extractor = speaker::shared_extractor(&models).map_err(cant_open)?;
+    let mut vad = transcribe::VadSession::new(&paths).map_err(cant_open)?;
     let _enrolling = Enrolling::start();
     let (tx, rx) = mpsc::channel::<Vec<f32>>();
     let failure: Arc<Mutex<Option<String>>> = Arc::default();
@@ -471,6 +475,12 @@ fn voice_forget() -> Result<(), UiError> {
     Ok(())
 }
 
+/// The window's Push to talk key is Fn (`true`) or another key: see [`talk_key`].
+#[tauri::command]
+fn voice_talk_key(fn_key: bool) {
+    talk_key::set_fn_is_talk_key(fn_key);
+}
+
 /// Open System Settings at Privacy & Security > Microphone.
 #[tauri::command]
 fn voice_open_settings() -> Result<(), UiError> {
@@ -492,13 +502,17 @@ fn voice_open_settings() -> Result<(), UiError> {
 
 /// Append one line to `voice.log` beside the app's log (see [`timeline`], [`crate::applog::dir`]).
 #[tauri::command]
-fn voice_log(kind: String, data: std::collections::BTreeMap<String, f64>) -> Result<(), UiError> {
+fn voice_log(
+    kind: String,
+    data: std::collections::BTreeMap<String, f64>,
+    thread: Option<String>,
+) -> Result<(), UiError> {
     let dir = crate::applog::dir();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    timeline::append(&dir, &kind, &data, now).map_err(|m| err("failed", m))
+    timeline::append(&dir, &kind, &data, thread.as_deref(), now).map_err(|m| err("failed", m))
 }
 
 /// Report a screen lock, an imminent sleep, and the wake or unlock after, to the UI for as long
@@ -601,6 +615,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         voice_start,
         voice_stop,
         voice_open_settings,
+        voice_talk_key,
         voice_log,
         voice_voiceprint,
         voice_enroll,

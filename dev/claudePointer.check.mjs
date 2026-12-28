@@ -1,4 +1,4 @@
-// Headless check of Add agent's CLAUDE.md pointer: offered for a Claude agent in a project whose
+// Headless check of Add agents → CLAUDE.md pointer: offered for a Claude agent in a project whose
 // folder has only AGENTS.md, written on press, then shown with Undo in the project's chat.
 //   python3 scripts/check-ui.py -- node dev/claudePointer.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -13,8 +13,9 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
 
-  await page.locator('.bar-act', { hasText: 'Add agent' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add agent' });
+  await page.locator('.panel-add-agent').click();
+  const dialog = page.getByRole('dialog', { name: 'Add agents' });
+  await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Codex' }).click();
   await dialog.locator('form.hire').waitFor();
   assert.equal(await dialog.locator('.claude-pointer').count(), 0, 'Codex reads AGENTS.md itself');
@@ -36,7 +37,8 @@ try {
 
   await line.getByRole('button', { name: 'Undo', exact: true }).click();
   await line.waitFor({ state: 'detached' });
-  await page.locator('.bar-act', { hasText: 'Add agent' }).click();
+  await page.locator('.panel-add-agent').click();
+  await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
   await point.waitFor();
 

@@ -2,7 +2,10 @@ name: Release
 
 # Builds Yoke with voice, signs it with the Developer ID certificate, notarizes and staples
 # the app and the DMG, checks Gatekeeper accepts both, and attaches the DMG to a draft
-# GitHub Release (on a tag) or to the run (on a manual run). Never runs on pull requests:
+# GitHub Release (a run started from a tag) or to the run (one started from a branch). It runs
+# only when started by hand: releases are cut on a Mac with scripts/release-local.sh, and a
+# run on every tag would wait for the release environment's approval and hold up the next.
+# Never runs on pull requests:
 # the signing secrets live in the `release` environment, and each secret is given only
 # to the steps that use it.
 #
@@ -37,8 +40,6 @@ name: Release
 
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
 
 permissions:
   contents: read
@@ -60,31 +61,33 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: ./.github/actions/rust
       - run: npm ci
       # The tmux bundled in the app, from pinned sources (scripts/build-tmux.sh).
       - run: scripts/build-tmux.sh
-      # Clerk's issuer and the "Yoke desktop" OAuth client id are public, so they are repository
-      # variables, compiled into the app (src-tauri/src/auth.rs). Without them sign-in, and so
-      # every room, says it isn't set up.
+      # Clerk's issuer and the Mac's OAuth client id are public, so they are repository variables,
+      # compiled into the app (src-tauri/src/auth.rs). The Mac's own client (YOKE_CLERK_MAC_CLIENT_ID)
+      # wins over the one the iPhone and web share. Without them sign-in, and so every room, says it
+      # isn't set up.
       - name: Check the Clerk settings
         env:
           YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
-          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_MAC_CLIENT_ID || vars.YOKE_CLERK_CLIENT_ID }}
         run: |
           if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
-            echo "::warning::YOKE_CLERK_ISSUER or YOKE_CLERK_CLIENT_ID is not set: this build can't sign in, so rooms won't work"
+            echo "::warning::YOKE_CLERK_ISSUER, or both YOKE_CLERK_MAC_CLIENT_ID and YOKE_CLERK_CLIENT_ID, are not set: this build can't sign in, so rooms won't work"
           fi
       - run: npx tauri build --features voice --no-bundle --config src-tauri/tauri.bundle-tmux.json
         env:
           YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
-          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+          YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_MAC_CLIENT_ID || vars.YOKE_CLERK_CLIENT_ID }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: yoke-binaries
           path: |
             src-tauri/target/release/yoke
             src-tauri/target/release/yoke-session
+            src-tauri/target/release/yoked
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -113,26 +116,28 @@ jobs:
           node-version: 22
       # `tauri bundle` asks `cargo metadata --no-deps` for the target directory; that
       # reads Cargo.toml and builds nothing.
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: ./.github/actions/rust
       - name: Install dependencies with every install script skipped (only the Tauri CLI runs)
         run: npm ci --ignore-scripts
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: yoke-binaries
           path: ${{ runner.temp }}/yoke-binaries
-      # Allow exactly the two regular Cargo binaries across from the build job.
+      # Allow exactly the three regular Cargo binaries across from the build job. `tauri bundle`
+      # signs each one it puts in Contents/MacOS; verify-bundle.sh checks yoke-session and yoked.
       - name: Put the Yoke binaries in place
         run: |
           set -euo pipefail
           from="$RUNNER_TEMP/yoke-binaries"
           shopt -s dotglob nullglob
           files=("$from"/*)
-          [ "${#files[@]}" -eq 2 ] &&
+          [ "${#files[@]}" -eq 3 ] &&
             [ -f "$from/yoke" ] && [ ! -L "$from/yoke" ] &&
-            [ -f "$from/yoke-session" ] && [ ! -L "$from/yoke-session" ] \
-            || { echo "::error::the build artifact should hold only yoke and yoke-session"; exit 1; }
+            [ -f "$from/yoke-session" ] && [ ! -L "$from/yoke-session" ] &&
+            [ -f "$from/yoked" ] && [ ! -L "$from/yoked" ] \
+            || { echo "::error::the build artifact should hold only yoke, yoke-session and yoked"; exit 1; }
           mkdir -p src-tauri/target/release
-          install -m 755 "$from/yoke" "$from/yoke-session" src-tauri/target/release/
+          install -m 755 "$from/yoke" "$from/yoke-session" "$from/yoked" src-tauri/target/release/
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: yoke-tmux
@@ -266,7 +271,7 @@ jobs:
             ${{ runner.temp }}/updater/
           if-no-files-found: error
 
-      - name: Attach the DMG to a draft release (tags only)
+      - name: Attach the DMG to a draft release (runs started from a tag only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}

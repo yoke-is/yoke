@@ -31,7 +31,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
-  const box = page.locator('.composer-wrap textarea');
+  const box = page.locator('.composer-wrap .vc-text');
   await box.waitFor();
   await box.click();
   await box.fill('Can you turn these into tasks?');
@@ -43,7 +43,7 @@ try {
   await paste(NOTES);
   const pill = page.locator('.composer-wrap .paste-pill');
   await pill.waitFor();
-  assert.equal(await box.inputValue(), 'Can you turn these into tasks?', 'the paste stays out of the words');
+  assert.equal(await box.evaluate((el) => el.value), 'Can you turn these into tasks?', 'the paste stays out of the words');
   await page.locator('.composer-wrap').screenshot({ path: `${out}/1-composer-pill.png` });
   await page.screenshot({ path: `${out}/1b-composer-pill-window.png` });
 
@@ -52,8 +52,14 @@ try {
   await dialog.waitFor();
   assert.equal(await dialog.locator('.paste-body').textContent(), NOTES);
   await page.screenshot({ path: `${out}/2-dialog.png` });
+  // Tab goes round the dialog's four stops and back, and never leaves it.
+  const focused = () => page.evaluate(() => document.activeElement?.closest('.paste-dialog') ? (document.activeElement.getAttribute('aria-label') || document.activeElement.textContent.trim().slice(0, 20)) : 'outside');
+  const round = [];
+  for (let i = 0; i < 5; i++) { round.push(await focused()); await page.keyboard.press('Tab'); }
+  assert.deepEqual(round, ['Show as regular text', 'Copy', 'Pasted text #1, 17 lines', 'Close', 'Show as regular text'], 'Tab stays in the dialog');
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });
+  assert.equal(await pill.locator('.paste-open').evaluate((el) => el === document.activeElement), true, 'Escape gives focus back to the pill');
 
   await page.locator('.vc-send').click();
   const sent = page.locator('.msg.me').filter({ hasText: 'Can you turn these into tasks?' }).last();
@@ -80,7 +86,7 @@ try {
     try {
       await narrow.goto(process.env.YOKE_MOCK_URL);
       await narrow.locator('html[data-mock-ready]').waitFor();
-      const field = narrow.locator('.composer-wrap textarea');
+      const field = narrow.locator('.composer-wrap .vc-text');
       await field.waitFor();
       await field.click();
       await field.evaluate((el, text) => {
@@ -111,8 +117,8 @@ try {
           return [el.scrollWidth, el.clientWidth, css.overflow === 'hidden' && css.textOverflow === 'ellipsis'];
         });
         assert.ok(wide <= room + 1 || cut, `${width}px: sent pill's ${part} text is ${wide}px in ${room}px, not cut off with an ellipsis`);
-        // The long first line can't fit at either width: it is the case being checked.
-        if (part === '.paste-start') assert.ok(wide > room + 1, `${width}px: the first line was meant to be cut, ${wide}px in ${room}px`);
+        // The long first line can't fit in the narrow window: it is the case being checked.
+        if (part === '.paste-start' && width < 1000) assert.ok(wide > room + 1, `${width}px: the first line was meant to be cut, ${wide}px in ${room}px`);
       }
     } finally {
       await narrow.close().catch(() => {});

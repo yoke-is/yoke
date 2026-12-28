@@ -4,8 +4,10 @@
 // as it will on app.yoke.is: authorize, the relay's hosted page, resume, the callback. Then it
 // records what Clerk does with refresh tokens. Token values stay in the page and are never printed.
 //
-//   CLERK_SECRET_KEY=op://… yoke-op run -- node scripts/web-sign-in-e2e.mjs <chromium|webkit|firefox> <email> <shotPrefix>
+//   node scripts/web-sign-in-e2e.mjs <chromium|webkit|firefox> <email> <shotPrefix>
 //
+// CLERK_SECRET_KEY, read from the environment: the Clerk development instance's sk_test_ key, which
+// turns on Testing Tokens. Set it in the environment, never on the command line.
 // YOKE_CLERK_ISSUER, YOKE_CLERK_CLIENT_ID and YOKE_RELAY as for clerk-sign-in-e2e.mjs (staging only).
 // Exit: 0 pass, 1 error, 2 a step failed.
 import http from "node:http";

@@ -1,7 +1,68 @@
 import { focusKeyed, h } from "../dom";
+import { initials } from "../memberAvatarsLogic";
+import { spelled } from "../spelledName";
+import { memberAvatar, photoAt } from "../photos";
+
+/** Who a pill shows: their plain name (for their initials), the words drawn beside their face, and
+ *  where their photo is when they have one. */
+export interface PersonFace {
+  name: string;
+  /** The words drawn, when they say more than the name: a namesake's role, or that they left. */
+  shown?: string;
+  /** The relay's address for a member's photo. */
+  photo?: string | null;
+  /** A photo already read, such as the signed-in person's own. */
+  src?: string | null;
+}
+
+interface PersonPill {
+  /** What a redraw hands focus to once the pill's x has removed it: the box that then appears. */
+  focusAfter?: string;
+  /** The full label, such as a namesake's role or where a default came from: the pill's tooltip. */
+  label: string;
+  /** The person drawn; without one the label is shown as plain text, with no face. */
+  face?: PersonFace;
+  /** The field it sits in, for the remove button's name. */
+  field: string;
+  remove?: () => void;
+  busy?: boolean;
+  muted?: boolean;
+  title?: string;
+}
+
+/** One person in a people field, drawn like a person's @mention in chat: their face and name.
+ *  The x that removes them shows while the pointer is over the pill or it has focus, and always
+ *  where there is no pointer to hover with. */
+export function personPill({ label, face, field, remove, busy, muted, title, focusAfter }: PersonPill): HTMLElement {
+  const shown = face?.name.trim() ? face.shown?.trim() || spelled(face.name) : spelled(label);
+  const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? spelled(label), "data-label": label },
+    face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null) : null,
+    h("span", { class: "arci-person" }, shown));
+  if (remove) {
+    const said = `Remove ${spelled(label)} from ${field}`;
+    const x = h("button", { type: "button", class: "arci-remove", "aria-label": said, title: said }, "×");
+    if (focusAfter) focusKeyed(x, `${focusAfter}:remove:${label}`, focusAfter);
+    x.disabled = !!busy;
+    keepFocusOnPress(x);
+    x.addEventListener("click", () => {
+      x.focus({ preventScroll: true });
+      remove();
+    });
+    pill.append(x);
+  }
+  return pill;
+}
+
+/** Pressing `button` leaves focus where it is until the click, so an open people box elsewhere
+ *  doesn't blur, close and redraw the panel under the pointer first; the click moves focus itself. */
+function keepFocusOnPress(button: HTMLElement): void {
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+}
 
 interface Choice {
   name: string;
+  /** Who the choice is, drawn beside the name. */
+  face?: PersonFace;
   group?: string;
   pick(input: HTMLInputElement): void;
 }
@@ -11,12 +72,25 @@ interface PeoplePicker {
   label: string;
   inputClass: string;
   names: readonly string[];
+  /** Who each of `names` is, by position: the pill shows that face and name, with the name in
+   *  `names` as its tooltip. */
+  faces?: readonly (PersonFace | undefined)[];
   choices: readonly Choice[];
-  remove?: (name: string) => void;
+  remove?: (name: string, index: number) => void;
   busy?: boolean;
   readOnly?: boolean;
   title?: string;
   chipTitle?: string;
+  /** Draw the names as a default rather than a choice, even though they can be removed. */
+  muted?: boolean;
+  /** Show the name box beside the names: after one was removed, or `add` was pressed. */
+  open?: boolean;
+  /** A field of several people offers + beside its names, which opens the box. */
+  add?: () => void;
+  /** The box closed with nothing picked: focus left it empty, or Escape. */
+  close?: () => void;
+  /** List the choices as soon as the box takes focus, as + does: it lists who can be added. */
+  suggest?: boolean;
 }
 
 const restore = new WeakMap<HTMLElement, (activeId: string | null) => void>();
@@ -26,7 +100,9 @@ export function restorePeopleSuggestions(input: HTMLElement, activeId: string | 
   restore.get(input)?.(activeId);
 }
 
-export function taskPeoplePicker({ key, label, inputClass, names, choices, remove, busy, readOnly, title, chipTitle }: PeoplePicker): HTMLElement {
+/** A people field: each chosen person a pill whose x removes them. The box to type a name in shows
+ *  only while nobody is chosen, or while the field is `open`. */
+export function taskPeoplePicker({ key, label, inputClass, names, faces, choices, remove, busy, readOnly, title, chipTitle, muted, open, add, close, suggest }: PeoplePicker): HTMLElement {
   const root = h("div", { class: "task-people-picker", ...(title ? { title } : {}) });
   const input = focusKeyed(h("input", {
     type: "text", id: key, class: `task-person-input ${inputClass}`, name: encodeURIComponent(key), role: "combobox",
@@ -34,20 +110,29 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
     autocomplete: "off", spellcheck: "false", placeholder: "Type a name…",
   }), key);
   input.readOnly = !!busy;
-  for (const name of names) {
-    const chip = h("span", { class: `arci-chip${remove ? "" : " arci-default"}`, title: chipTitle ?? name }, h("span", { class: "arci-person" }, name));
-    if (remove && !readOnly) {
-      const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${name} from ${label}` }, "×");
-      x.disabled = !!busy;
-      x.addEventListener("click", () => {
-        input.focus({ preventScroll: true });
-        remove(name);
-      });
-      chip.append(x);
-    }
-    root.append(chip);
+  for (const [index, name] of names.entries()) {
+    root.append(personPill({
+      label: name, face: faces?.[index], field: label, busy, muted: muted ?? !remove, title: chipTitle ?? spelled(name), focusAfter: key,
+      remove: remove && !readOnly ? () => remove(name, index) : undefined,
+    }));
   }
   if (readOnly) return root;
+  if (names.length && !open) {
+    if (add) {
+      const said = `Add to ${label}`;
+      // The box and + never show together, so + takes the box's key: focus left by a removed
+      // pill comes here, and a redraw after + hands it to the box.
+      const more = focusKeyed(h("button", { type: "button", class: "task-people-add", "aria-label": said, title: said }, "+"), key);
+      // WebKit doesn't focus a button on click: focus it, so the redraw hands focus to the box.
+      keepFocusOnPress(more);
+      more.addEventListener("click", () => {
+        more.focus({ preventScroll: true });
+        add();
+      });
+      root.append(more);
+    }
+    return root;
+  }
 
   const listId = `${input.name}-options`;
   const list = h("div", {
@@ -93,7 +178,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
       }
       const option = h("div", {
         id: `${list.id}-${index}-${encodeURIComponent(choice.name)}`, class: "task-people-option", role: "option", "aria-selected": "false",
-      }, choice.name);
+      }, choice.face?.name.trim() ? memberAvatar(initials(choice.face.name), choice.face.name, choice.face.src ?? photoAt(choice.face.photo), null) : null, h("span", { class: "task-people-name" }, spelled(choice.name)));
       option.addEventListener("click", () => {
         input.value = "";
         hide();
@@ -110,11 +195,15 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
     highlight(highlightMatch && query && options.length === 1 ? 0 : options.findIndex(option => option.id === activeId));
   };
   restore.set(input, show);
+  if (suggest) input.addEventListener("focus", () => show(), { once: true });
   input.addEventListener("input", () => show(null, true));
   input.addEventListener("click", () => { if (list.hidden) show(); });
   input.addEventListener("blur", () => queueMicrotask(() => {
     // The window redraw can reparent the drawer and immediately restore focus.
-    if (document.activeElement !== input) hide();
+    if (document.activeElement === input) return;
+    hide();
+    // A redraw's own copy of the box took focus: it is still open.
+    if (close && !input.value.trim() && (document.activeElement as HTMLElement | null)?.dataset.focusKey !== key) close();
   }));
   input.addEventListener("keydown", event => {
     if (busy || event.isComposing) return;
@@ -132,6 +221,10 @@ export function taskPeoplePicker({ key, label, inputClass, names, choices, remov
       event.preventDefault();
       event.stopPropagation();
       hide();
+    } else if (event.key === "Escape" && close) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
     }
   });
   return root;

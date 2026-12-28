@@ -1,11 +1,11 @@
 // Speak reads new replies in the visible chat, one metered reply at a time.
-import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
+import { automaticReplyAllowed, onSpeakEligibility, onSpeakMode, onSpeakPicked, prepareAutomaticReply, repliesMuted, setReplyAudioNotice } from "../speech/playback";
 import { setMode } from "../app";
 import { isGuestIn } from "../role";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiStatus } from "../aiSettings";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
-import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, voicesReady } from "./listenButton";
+import { aiStatusNow, onAiStatus, readStatus, say as announce, shared, statusReadsBegun, voicesReady } from "./listenButton";
 
 /** Replies that finished before this time are not new. */
 let since = Date.now();
@@ -27,17 +27,60 @@ let before: Set<string> | null = null;
 let onScreenSince = 0;
 let checkingBalance = false;
 let subscribed = false;
-let notice: { fromStatus: boolean } | null = null;
+let notice: { fromStatus: boolean; held?: true } | null = null;
 let speakMode = false, blockedByStop = false, blockedByAi = false;
+/** The audio output failed, and what the notice says of it: each later reply would be charged and
+ *  fail too, until a Listen plays or a person selects Speak. */
+let blockedByError: string | null = null;
+/** The player's status at its previous update: an error is new only when this wasn't one. */
+let lastStatus = "idle";
+/** The status reads begun when the server last refused a charge: only a read begun after that can
+ *  say credits or AI Enabled came back. */
+let refusedAtRead = 0;
 /** Whether Speak reads replies now. Reading is charged to this Mac's credits, so never in someone else's project. */
-const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop &&
+const automatic = () => speakMode && !!drawn && !isGuestIn(drawn.project) && automaticReplyAllowed() && !blockedByStop && !blockedByError &&
   (!blockedByAi || (aiStatusNow()?.enabled === true && aiStatusNow()?.balance_units === 0));
 onSpeakMode(active => {
   speakMode = active;
   if (!active) say(null);
   queue.length = 0;
-  if (active) { blockedByStop = blockedByAi = false; since = Date.now(); watch(); }
+  if (active) { blockedByAi = false; since = Date.now(); watch(); }
+  // A rebuilt composer draws the notice again, after the click that may be a person picking
+  // Speak (which turns Speak on first, then lifts the hold) has run.
+  if (active) queueMicrotask(() => { if (speakMode && (blockedByStop || blockedByError)) showHeld(false); });
 });
+// Stop, Escape or failed audio holds until a person selects Speak; the composer turning Speak off and on
+// again when it is rebuilt doesn't lift it.
+onSpeakPicked(() => {
+  blockedByStop = false;
+  blockedByError = null;
+  if (notice?.held) say(null);
+});
+
+const HELD_NOTICE = "Speak paused. Select Speak to resume.";
+const ERROR_PAUSE = "New replies wait until Listen plays one or you select Speak.";
+/** The person closed this hold's notice: a rebuilt composer doesn't show it again. */
+let heldDismissed = false;
+
+/** Stop or Escape: no new reply is read until a person selects Speak, and Speak says so. */
+function hold() {
+  blockedByStop = true;
+  heldDismissed = false;
+  clearQueued();
+  // After the other Stop handlers: the composer turns Speak off on Stop, and then there's
+  // nothing paused to tell about.
+  queueMicrotask(() => { if (speakMode && blockedByStop) showHeld(true); });
+}
+
+/** Draws the notice; `spoken` the first time, when the hold begins. Not in someone else's project,
+ *  where Speak never reads. */
+function showHeld(spoken: boolean) {
+  if (notice?.held || heldDismissed || (drawn && isGuestIn(drawn.project))) return;
+  const text = blockedByStop || !blockedByError ? HELD_NOTICE : blockedByError;
+  notice = { fromStatus: false, held: true };
+  if (spoken) announce(text);
+  setReplyAudioNotice({ text, dismiss: () => { heldDismissed = true; say(null); } });
+}
 
 onSpeakEligibility(active => {
   if (!active) queue.length = 0;
@@ -119,38 +162,56 @@ function watch() {
       lease?.release(); lease = null;
     }
     const was = reading;
-    if (s.status === "playing" && notice && !notice.fromStatus) say(null);
+    const failed = s.status === "error" && lastStatus !== "error";
+    lastStatus = s.status;
+    // A spoken word, not "playing" (which the Mac voice reports before any sound), shows the output works.
+    if (s.status === "playing" && s.word && blockedByError) {
+      blockedByError = null;
+      if (notice?.held && !blockedByStop) say(null);
+    }
+    if (s.status === "playing" && notice && !notice.fromStatus && !notice.held) say(null);
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
     if (automatic() && s.stopped && was) {
-      blockedByStop = true;
       // Stop or Escape prevents the next queued reply from starting in its place.
-      clearQueued();
+      hold();
       return;
     }
     if (was && s.status === "refused" && s.key === mine && automatic()) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until the status recovers.
       blockedByAi = true;
+      refusedAtRead = statusReadsBegun();
       clearQueued();
       say(s.notice, true);
+      return;
+    }
+    if (failed && speakMode) {
+      // A reply, read by Speak or by Listen, was charged and couldn't play: the next would fail
+      // the same way, so read no more until a Listen plays, whoever played this one and even
+      // while the window is out of focus.
+      blockedByError = `Last playback attempt: ${s.notice} ${ERROR_PAUSE}`;
+      heldDismissed = false;
+      clearQueued();
+      showHeld(true);
       return;
     }
     if (s.status !== "playing" && s.status !== "charging") queueMicrotask(next);
   });
   onStop(() => {
     if (!automatic()) return;
-    blockedByStop = true;
-    clearQueued();
+    hold();
   });
-  onAiStatus((s) => {
-    if (s && !refusal(s)) blockedByAi = false;
+  onAiStatus((s, read) => {
+    // A healthy answer from a read begun before the refusal predates it: it can't lift the block.
+    const stale = read <= refusedAtRead;
+    if (s && !refusal(s) && !stale) blockedByAi = false;
     // Out of credits, the reply already paid for finishes; AI Enabled off has stopped it already.
     // An unreadable status is no answer: only AI Enabled off or no credits block playback.
     if (automatic() && s && refusal(s)) {
       blockedByAi = true;
       clearQueued();
       say(refusal(s));
-    } else if (notice?.fromStatus && s && !refusal(s)) {
+    } else if (notice?.fromStatus && s && !refusal(s) && !stale) {
       say(null);
     }
   });

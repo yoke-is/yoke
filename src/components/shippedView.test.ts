@@ -56,6 +56,13 @@ it("shows a tile as loading until the relay's answer comes, then the project's p
   expect(tile.querySelector<HTMLImageElement>("img.shipped-thumb")!.src).toBe("data:image/png;base64,AAAA");
 });
 
+it("spells who built a product as they do, on its picture too", async () => {
+  const { main } = await shown(project(), [product({ built_by: "drodio" })]);
+  const by = main.querySelector<HTMLElement>(".shipped-by")!;
+  const face = by.querySelector<HTMLElement>(".member-avatar")!;
+  expect([by.lastChild!.textContent, face.title, face.getAttribute("aria-label")]).toEqual(["DROdio", "DROdio", "DROdio"]);
+});
+
 /** The switch in `place` as drawn: each side's name, whether it's pressed, and whether it's off. */
 const sides = (place: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} .shipped-visibility button`)]
   .map((b) => `${b.textContent}${b.getAttribute("aria-pressed") === "true" ? " pressed" : ""}${b.disabled ? " off" : ""}`);
@@ -231,7 +238,7 @@ it("opens a private page as the host, whose bare address would ask for a sign-in
   expect(app.call).toHaveBeenCalledWith("site_preview_open", { id: "mine" });
   expect(app.call).not.toHaveBeenCalledWith("open_url", expect.anything());
   await flush();
-  expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't open Metrics dashboard. Sign in and try again.");
+  expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't open Metrics dashboard. Log in and try again.");
   app.call.mockImplementation(answer);
   document.querySelector<HTMLButtonElement>(".shipped-go")!.click();
   await flush();
@@ -288,9 +295,9 @@ it("switches, opens and reads the picture of a named product by its preview id",
   expect(app.call).toHaveBeenLastCalledWith("open_url", { url: named.url });
 });
 
-it("points to Deploy when nothing is shipped, and says so when the list can't be read", async () => {
+it("points to Ship when nothing is shipped, and says so when the list can't be read", async () => {
   const { main } = await shown(project(), []);
-  expect(main.textContent).toBe("Nothing shipped yet. Deploy puts it out.");
+  expect(main.textContent).toBe("Nothing shipped yet. Ship puts it out.");
   main.querySelector("button")!.click();
   expect(app.setView).toHaveBeenCalledWith("deploy");
   const failed = await shown(project(), new Error("x"));

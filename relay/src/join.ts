@@ -3,6 +3,9 @@
 // which browsers never send to a server. The page reads it once, clears it from
 // the address bar and history, and hands it to the app. It loads no analytics or
 // other outside script, and its CSP forbids any network request.
+//
+// This page serves links on the relay's own address. Links on yoke.is open on the
+// yoke.is site Worker's copy (yoke-is/yoke-site src/join.js); keep the two alike.
 
 import { parseInvitePath } from "../../src/invitePath";
 
@@ -14,10 +17,11 @@ interface JoinWindow extends Pick<EventTarget, "addEventListener" | "removeEvent
   document: Pick<EventTarget, "addEventListener"> & {
     hidden: boolean;
     hasFocus(): boolean;
-    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null } | null;
+    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null; after(node: unknown): void } | null;
   };
   setTimeout(fn: () => void, delay: number): number;
   clearTimeout(id: number): void;
+  navigator?: { userAgent?: string; maxTouchPoints?: number };
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
@@ -39,19 +43,35 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   if (!/(^|&)relay=[^&]+/.test(frag)) frag += "&relay=" + w.location.origin;
   var mac = d.getElementById("mac")!;
   var relay = ((frag.match(/(?:^|&)relay=([^&]+)/) || [])[1] || "").replace(/\/$/, "").toLowerCase();
-  // The deployed web app must be ready on the relay named in the invitation. It can't yet
-  // ask for a room key, so a single-use invite, which carries none, opens in the Mac app.
-  var app = relay === webRelay && /(^|&)k=[^&]+/.test(frag) ? webApp : "";
+  // The deployed web app must be ready on the relay named in the invitation. It opens both
+  // kinds of invite: one with the room key, and a single-use one, whose token it uses to ask
+  // the host's app for the key.
+  var app = relay === webRelay ? webApp : "";
   var open = d.getElementById("open")!;
+  // A single-use invite works once. Opened in the browser on a Mac, it would be spent there
+  // instead of in Yoke for Mac, so on a Mac that stays the main button, with the download under
+  // it for someone who doesn't have it yet. iPadOS Safari reports a Mac too, but a Mac has no
+  // touch points.
+  var nav = w.navigator;
+  var onMac = !!nav && /Macintosh/.test(nav.userAgent || "") && !((nav.maxTouchPoints || 0) > 0);
+  var macFirst = !app || (onMac && !/(^|&)k=[^&]+/.test(frag));
   open.hidden = !app;
-  download.hidden = !!app;
-  if (!app) mac.className = "button";
+  download.hidden = !macFirst;
+  if (macFirst) mac.className = "button";
+  if (app && macFirst) {
+    open.className = "mac";
+    // The smaller link goes to the right of the main button.
+    mac.after(open);
+  }
   var status = d.getElementById("mac-status")!;
   var launchCheck = 0;
   function setFallback(show: boolean) {
-    var help = app ? "Join in your browser." : "Download it, then open this invite again.";
-    status.textContent = show ? "Yoke for Mac didn’t open? " + help : "";
-    if (!app) {
+    // The Mac app may have opened and taken a single-use invite: then the browser can't use it.
+    var help = !macFirst ? "Yoke for Mac didn’t open? Join in your browser."
+      : app ? "If Yoke for Mac didn’t open, download it and open this invite again, or join in your browser."
+      : "Yoke for Mac didn’t open? Download it, then open this invite again.";
+    status.textContent = show ? help : "";
+    if (macFirst) {
       mac.className = show ? "mac" : "button";
       download.className = show ? "button" : "mac";
     }
@@ -107,7 +127,7 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   // This hint describes the invitation; the relay still enforces the stored role.
   var legacyRole = (frag.match(/(?:^|&)r=([^&]*)/) || [])[1];
   var role = legacyRole || invite?.role;
-  var action = role === "viewer" ? "view" : role === "owner" || role === "collaborator" ? "collaborate on" : "join";
+  var action = role === "viewer" ? "view" : role === "owner" || role === "lead" || role === "collaborator" ? "collaborate on" : "join";
   d.getElementById("invitation")!.textContent = "You're invited to " + action;
   // The apps accept the original path and read display hints from its fragment.
   if (legacyRole === undefined && role) frag += "&r=" + role;
@@ -132,6 +152,9 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
   a.mac { display: block; font-size: .875rem; margin-top: .75rem; color: #56564f; }
+  .ways { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1rem; }
+  .ways a.button { margin-right: 0; }
+  .ways a.mac { margin-top: 0; }
   a.button[hidden], a.mac[hidden] { display: none; }
   #mac-status { margin: .75rem 0 0; }
   #mac-status:empty { margin: 0; }
@@ -146,8 +169,10 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
   <section id="invite" hidden>
     <p class="lede" id="invitation">You're invited to join</p>
     <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
-    <a class="button" id="open" href="#">Open in browser</a>
-    <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
+    <div class="ways">
+      <a class="button" id="open" href="#">Open in browser</a>
+      <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
+    </div>
     <p id="mac-status" role="status"></p>
   </section>
   <section id="missing" hidden>

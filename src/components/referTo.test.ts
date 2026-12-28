@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const app = {
@@ -30,7 +31,7 @@ async function load() {
   const { referTo } = await import("./composer");
   // Showing the chat draws it, as main.ts does.
   app.setView.mockImplementation(() => void document.body.replaceChildren(chatView(p as never)));
-  const box = () => document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+  const box = () => document.querySelector<TextBox>(".composer-wrap .vc-text")!;
   /** The task the message is about, as its pill over the words shows it. */
   const pill = () => document.querySelector(".composer-wrap .vc-box .ref-chip .bead-pill")?.textContent ?? null;
   return { chatView, referTo, box, pill };
@@ -73,6 +74,19 @@ describe("writing about a task from its card", () => {
     expect(m.pill()).toBeNull();
   });
 
+  it("sends a quote on the line after the task, so it draws as a quote", async () => {
+    const m = await load();
+    const { markdown } = await import("./markdownView");
+    m.referTo(p as never, "yoke-1v8");
+    m.box().value = "> quoted";
+    m.box().dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    const { text } = app.call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)![1] as { text: string };
+    expect(text).toBe("re: yoke-1v8\n> quoted");
+    expect(markdown(text).map((el) => [el.tagName, el.textContent])).toEqual([["P", "re: yoke-1v8"], ["BLOCKQUOTE", "quoted"]]);
+  });
+
   it("a task picked while the message is on its way stays for the next one; a failed send keeps the pill", async () => {
     const m = await load();
     let arrive: (v: unknown) => void = () => {};
@@ -93,7 +107,8 @@ describe("writing about a task from its card", () => {
     m.box().dispatchEvent(new Event("input"));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
-    expect(app.call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-96ij.5 second" }));
+    const sent = app.call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1);
+    expect(sent).toEqual(["chat_send", expect.objectContaining({ text: "re: yoke-96ij.5 second" })]);
     expect(m.pill()).toBe("yoke-96ij.5");
   });
 
@@ -183,5 +198,31 @@ describe("writing about a task from its card", () => {
     expect(m.pill()).toBe("yoke-1v8");
     expect(m.box().value).toBe("");
     expect(document.activeElement).toBe(m.box());
+  });
+});
+
+describe("replying with words chosen from a message", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    app.setView.mockReset();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it("quotes them after the draft, then leaves an empty line with the caret on it", async () => {
+    const m = await load();
+    const { replyQuoting, quoteLines } = await import("./composer");
+    expect(quoteLines("  first line\n\nsecond line  \n")).toBe("> first line\n>\n> second line");
+    document.body.replaceChildren(m.chatView(p as never));
+    m.box().value = "half a thought  ";
+    replyQuoting(p as never, "Ship it on Friday?\nOr wait for QA.");
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    const want = "half a thought\n\n> Ship it on Friday?\n> Or wait for QA.\n\n";
+    expect(m.box().value).toBe(want);
+    expect(document.activeElement).toBe(m.box());
+    expect([m.box().selectionStart, m.box().selectionEnd]).toEqual([want.length, want.length]);
+    m.box().value = "";
+    replyQuoting(p as never, "Only this");
+    expect(m.box().value).toBe("> Only this\n\n");
   });
 });

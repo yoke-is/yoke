@@ -8,19 +8,10 @@ fn waiting(rig: &Rig) {
 }
 
 fn dismissible(rig: &Rig) {
-    let tool = rig.dir.path().join("kitchen");
-    let s = fs::read_to_string(&tool).unwrap();
-    fs::write(
-        &tool,
-        s.replace(
-            "  type|press) case",
-            &format!(
-                "  press) rm -f {}; echo '{{\"ok\":true}}' ;;\n  type|press) case",
-                crate::quote::sh_quote(rig.dir.path().join("peek.json").to_str().unwrap())
-            ),
-        ),
-    )
-    .unwrap();
+    rig.kitchen_cases(&format!(
+        "  press) rm -f {}; echo '{{\"ok\":true}}' ;;",
+        crate::quote::sh_quote(rig.dir.path().join("peek.json").to_str().unwrap())
+    ));
 }
 
 #[test]
@@ -122,16 +113,10 @@ fn changed_prompt_is_not_pressed() {
     let rig = Rig::new();
     let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
     waiting(&rig);
-    let tool = rig.dir.path().join("kitchen");
-    let original = fs::read_to_string(&tool).unwrap();
     let path = crate::quote::sh_quote(rig.dir.path().join("peek.json").to_str().unwrap());
-    let replacement =
-        format!("  peek) if [ -e {path} ]; then cat {path}; rm -f {path}; exit 0; fi\n");
-    fs::write(
-        tool,
-        original.replace("  peek) [ -e", &(replacement + "    [ -e")),
-    )
-    .unwrap();
+    rig.kitchen_cases(&format!(
+        "  peek) if [ -e {path} ]; then cat {path}; rm -f {path}; exit 0; fi; exit 99 ;;"
+    ));
     assert!(Threads::new(rig.bridge.store().dir())
         .send(&rig.bridge, &p.id, &p, "continue")
         .is_err());
@@ -223,7 +208,7 @@ fn stop_does_not_create_attention_rows() {
     fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
     let t = Threads::new(rig.bridge.store().dir());
     assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
-    assert!(t.load(&p.id).unwrap().is_empty());
+    assert!(crate::chat::shown(&t.load(&p.id).unwrap()).is_empty());
 }
 
 #[test]
@@ -239,7 +224,7 @@ fn repeated_recovery_failure_does_not_duplicate_attention() {
     for _ in 0..2 {
         assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
     }
-    assert_eq!(t.load(&p.id).unwrap().len(), 1);
+    assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
 }
 
 #[test]
@@ -318,6 +303,13 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     assert!(text.contains("was not delivered"));
     assert!(!text.contains("could not confirm delivery"));
     assert!(crate::chat::open_messages(&first, crate::chat::now_ms()).is_empty());
+    // The sender is a Concierge, not a connected session: its outbox says why, the chat doesn't.
+    let why = fs::read_to_string(outbox.join("sent/request.md.why")).unwrap();
+    assert!(
+        why.starts_with("Agent message was not delivered to AP: it is blocked at a prompt Yoke doesn't recognize."),
+        "{why}"
+    );
+    assert!(!text.contains("a prompt Yoke doesn't recognize"), "{text}");
     let request = first
         .iter()
         .find_map(|event| match event {
@@ -337,10 +329,15 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     .unwrap();
     fs::write(outbox.join("request.md"), payload).unwrap();
     assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events, first);
-    assert!(rig
-        .calls()
+    let calls = rig.calls();
+    assert!(calls.iter().all(|c| c[0] != "press"));
+    // Nothing goes to AP again; only the sender's swarm is told, once.
+    let tickets: Vec<_> = calls
         .iter()
-        .all(|c| c[0] != "press" && c[0] != "ticket"));
+        .filter(|c| c[0] == "ticket")
+        .map(|c| (c[2].as_str(), c[4].as_str()))
+        .collect();
+    assert_eq!(tickets, [("ad", "sous")]);
 }
 
 #[test]
@@ -407,12 +404,14 @@ fn different_attention_and_expiry_remain_visible() {
             project: p.id.clone(),
             mac: None,
             session: false,
+            person: false,
         },
         to: AgentPeer {
             name: "AP".into(),
             project: p.id.clone(),
             mac: None,
             session: false,
+            person: false,
         },
         text: format!("<!-- yoke:needs-answer -->\n{action}"),
         file: None,
@@ -422,6 +421,7 @@ fn different_attention_and_expiry_remain_visible() {
         activity: None,
         observed: None,
         resend_of: None,
+        thread: None,
     };
     t.recovery_activity(&p.id, &event(1, "Review the prompt"))
         .unwrap();

@@ -3,7 +3,7 @@
 ## Problem
 Each project's secrets sit in `.env` files that exist on one Mac only. If that Mac is lost or a
 folder gets wiped, the keys are lost with it, and a new machine or a fresh checkout has to be
-filled in by hand. Sparkle solved this with a 1Password pane. DROdio asked for the same thing in
+filled in by hand. Sparkle solved this with a 1Password pane. The founder asked for the same thing in
 Yoke.
 
 ## What Sparkle built (checked against its source)
@@ -31,7 +31,7 @@ Yoke.
 - `HOST_ONLY` in `lib.rs` lists the commands an invited person's window may never run. A test checks every
   command is in exactly one of `HOST_ONLY` and `GUEST_SAFE`.
 - Swarm cooks inherit the swarm's environment and read `.env` from their folder. Cooks that
-  need a vault use a vault-scoped service-account wrapper such as `yoke-op`. Yoke doesn't manage
+  need a vault use a vault-scoped service-account wrapper. Yoke doesn't manage
   that wrapper.
 
 ## Design (v1)
@@ -145,7 +145,7 @@ also has an Undo in the section's history:
 **What leaves the Mac.** A backup sends a `.env` file's contents to the person's 1Password
 account. That is a new kind of data leaving the Mac. The implementation PR adds a "1Password
 backup" entry to AGENTS.md's "What leaves the Mac" list and to the yoke.is privacy page, and it
-is built only once DROdio approves it (the question below). Nothing is sent before the person
+is built only once the founder approves it (the question below). Nothing is sent before the person
 picks a vault and presses Back up.
 
 **Native check (flagged, not settled).** 1Password's own developer tools (`op run`, `op inject`,
@@ -217,7 +217,7 @@ and about 300 lines of TypeScript and 150 of tests.
 - Every `op_*` and `env_*` command is in `HOST_ONLY`.
 - The UI gets mock-page screenshots of each setup step and of the ready table.
 
-## Open question for DROdio
+## Open question for the founder
 "Get it working in Yoke" can mean two things:
 1. Back up and restore `.env` files to a vault you choose (what Sparkle built, and this design).
    This sends their contents to your 1Password account, so it needs your OK as a new kind of

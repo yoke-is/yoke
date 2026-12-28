@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
+import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopNote, stopSince, stopTitle, type KitchenStop, type StopState } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -94,6 +94,16 @@ describe("the bar's kitchens", () => {
     expect(kitchensUnchecked({ ...base, settled: true, checked: true })).toBeNull();
   });
 
+  it("names this Mac's node while it hasn't confirmed Stop, and clears once it does", () => {
+    const all = { ...base, settled: true, checked: true, kitchens: [k({})] };
+    expect(stopTitle({ ...all, node_unconfirmed: true })).toBe("Not everything stopped");
+    expect(nodeUnconfirmed({ ...all, node_unconfirmed: true })).toBe("Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking.");
+    expect(stopTitle({ ...all, node_unconfirmed: false })).toBe("Everything is stopped");
+    expect(nodeUnconfirmed({ ...all, node_unconfirmed: false })).toBeNull();
+    expect(nodeUnconfirmed(all)).toBeNull();
+    expect(nodeUnconfirmed({ ...all, stopped: false, node_unconfirmed: true })).toBeNull();
+  });
+
   it("gives each kitchen a line, naming the host when it isn't this Mac", () => {
     expect(kitchenLine(k({}))).toBe("yoke: suspended");
     expect(kitchenLine(k({ before: "suspended" }))).toBe("yoke: was already suspended, and stays so on Resume");
@@ -144,6 +154,8 @@ describe("stopNote", () => {
     const [first, ...rest] = stopNote(s);
     expect(first).toMatch(/^⌃⌥⌘\. stops everything Yoke runs/);
     expect(first).toContain("Your own terminals keep running.");
+    expect(first).toContain("Emergency Stop… (⌘⇧.) in the Yoke menu asks you to confirm first; Stop Everything there stops immediately.");
+    expect(first).not.toContain("toolbar");
     expect(rest).toEqual([]);
   });
 
@@ -161,4 +173,12 @@ describe("stopNote", () => {
   it("doesn't claim the key failed before the state is known", () => {
     expect(stopNote(null)).toHaveLength(1);
   });
+});
+
+it("never shows Kitchen's own error on the stop bar", () => {
+  const base = { stopped: true, running: [], saved: true, global_key: true } as unknown as StopState;
+  const raw = "command failed: kitchen suspend on imac: ERR_KITCHEN supervisor unavailable";
+  expect(afterResume({ ...base, not_reopened: [`chef on imac: ${raw}`] })).toEqual(["Resumed, but couldn't reopen: chef on imac: its agents couldn't start again"]);
+  expect(kitchenLine({ host: "imac", name: "chef", result: "suspended", problem: raw })).toBe("chef on imac: suspended");
+  expect(kitchensUnchecked({ ...base, settled: true, checked: false, kitchens_problem: raw })).toBe("Agents may still run: Yoke couldn't check every project");
 });

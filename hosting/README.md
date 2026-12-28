@@ -15,16 +15,16 @@ This adapter is explicit: **it does not prove Cloudflare's namespace isolation, 
 From the repository root:
 
 ```sh
-CLOUDFLARE_ACCOUNT_ID='op://Yoke/Yoke Deploy Cloudflare/account id' \
-CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Deploy Cloudflare/credential' \
-/Users/drodio/.local/bin/yoke-op run -- node hosting/scripts/namespace.mjs --check
+CLOUDFLARE_ACCOUNT_ID=<hosting account id> \
+CLOUDFLARE_API_TOKEN=<token> \
+node hosting/scripts/namespace.mjs --check
 ```
 
-Use the same injection with `node hosting/scripts/staging-smoke.mjs --run /private/tmp/namespace-evidence.json` for a real platform test. It uploads uniquely named probe scripts into `yoke-user-staging`, deploys temporary dispatcher/outbound Workers, tests actual namespace invocation, credential stripping, untrusted request features, CPU termination, subrequest limits, egress denial and cache isolation when available, then deletes every probe and records cleanup. The temporary public endpoint requires a random test key. Its membership decision is explicitly simulated: this does not prove the real Clerk-to-relay sign-in flow. No production namespace, relay binding, DNS record or paid subscription is changed. The account must already have a `workers.dev` subdomain for the temporary endpoint; the probe does not complete account onboarding itself. Run only after the offline setup tests and local hosting check pass.
+Use the same two variables with `node hosting/scripts/staging-smoke.mjs --run /private/tmp/namespace-evidence.json` for a real platform test. It uploads uniquely named probe scripts into `yoke-user-staging`, deploys temporary dispatcher/outbound Workers, tests actual namespace invocation, credential stripping, untrusted request features, CPU termination, subrequest limits, egress denial and cache isolation when available, then deletes every probe and records cleanup. The temporary public endpoint requires a random test key. Its membership decision is explicitly simulated: this does not prove the real Clerk-to-relay sign-in flow. No production namespace, relay binding, DNS record or paid subscription is changed. The account must already have a `workers.dev` subdomain for the temporary endpoint; the probe does not complete account onboarding itself. Run only after the offline setup tests and local hosting check pass.
 
 ## Production configuration
 
-User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. The vault item is `Yoke Deploy Cloudflare`; inject its credential through `yoke-op run` when available. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
+User content uses the founder's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
 
 | Environment | Dispatch namespace | Content domain | `DEPLOY_HOST_SUFFIX` / `HOST_SUFFIX` | Relay origin |
 | --- | --- | --- | --- | --- |
@@ -44,9 +44,19 @@ The hosting account can be separate from the relay account: its access checks us
 
 Changing accounts or planes does not migrate an existing live Worker. Take existing previews down before changing their hosting configuration, then deploy them again.
 
+## Page views
+
+With `POSTHOG_PROJECT_TOKEN` set as a secret on the dispatcher, it counts views of hosted pages in PostHog (`src/views.ts`). Without it, it sends nothing. Use the token of a PostHog project of its own, and set it with `npx wrangler secret put POSTHOG_PROJECT_TOKEN --config hosting/wrangler.toml`, adding `--env production` for production. Never use the token of a project that a website or an app also sends to: anyone can read it there and post made-up views straight to PostHog, past every limit here. Deploy the relay first: until it hands out the secrets below, nothing is counted. Setting it starts the sending at once, so do it last. Before that, turn on 'Discard client IP data' in the hosted pages' own project (not the website's), and check on a test Worker, with a server that echoes headers, that Cloudflare doesn't add the visitor's address to what the dispatcher sends.
+
+Each page a person opens sends one `hosted_page_viewed` event with the preview's id (`page`), the Pacific day (as its first hour, never the moment) and a visitor's id: a keyed hash of their network address (an IPv6 one by its /64) and browser. The key is a random secret the relay makes for that preview and that day, answers with the access check and deletes when the day ends (`relay/src/visitorDay.ts`); Cloudflare's own backups of that storage last longer. So the same person has another id on another page and on another day. Unique visitors are counted per page and day: someone who comes on two days counts on each, someone whose network changes during the day counts again, and two people on one network with the same browser count once. Adding pages' visitors together counts someone once for each page they opened.
+
+The event leaves out the page's address, path and project name, the referrer, the country and who is signed in. It isn't sent for a page's files, a frame (Safari before 16.4 doesn't say it is loading one, so there it is), a prefetch (nor when the person then opens that page without it loading again), a refused or failed visit, a bot or headless browser that says it is one, or for a visitor who sends Do Not Track or Global Privacy Control. A page that changes view without loading again counts once.
+
+In a minute and Cloudflare location, about 60 views from one address count, 300 of one page, and 1,000 in all; the rest go uncounted. An office behind one address shares its 60. The shared limits hold down PostHog's bill, but a few addresses can use one up, and real views there then go uncounted: treat the counts as approximate. The limits are per location, so set a spending limit in PostHog as well.
+
 ## Isolation, versions and cleanup
 
-Each invocation sets a CPU budget of 50 ms and 50 subrequests; operator variables can select positive values up to 1,000. The dispatcher supplies the verified tenant to the outbound Worker. The policy refuses Yoke, Clerk and Sparkle hosts, numeric destinations and local/metadata names, and does not follow redirects around the check. Bindings bypass outbound interception, so the upload API supplies no privileged user bindings. [Cloudflare custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/), [outbound controls](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/).
+Each invocation sets a CPU budget of 50 ms and 50 subrequests; operator variables can select positive values up to 1,000. The dispatcher supplies the verified tenant to the outbound Worker. The policy refuses Yoke, Clerk and Sparkle hosts, numeric destinations and local/metadata names, and does not follow redirects around the check. Bindings bypass outbound interception, so the upload API supplies no privileged user bindings: a Worker project's own code (`relay/README.md`, `POST /api/deploys/<project>`) gets only its assets binding and plain-text variables, and goes only into the namespace. [Cloudflare custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/), [outbound controls](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/).
 
 Uploads get opaque organization and project tags derived from server-verified ownership, allowing bulk takedown by tag. Namespace scripts are immutable uploads with random version suffixes. The meter retains current and previous pointers; Roll back swaps them because namespace Workers have no deployment-version API. A third upload deletes the retired version. Failed deletion stays listed for later takedown. Account deletion, blocking and Take down remove every listed version. A preview that cannot renew loses its files and returns a paused response.
 

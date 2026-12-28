@@ -4,7 +4,7 @@ export const STAGING_NAMESPACE = 'yoke-user-staging';
 
 export function credentials(env = process.env) {
   const account = env.CLOUDFLARE_ACCOUNT_ID, token = env.CLOUDFLARE_API_TOKEN;
-  if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token) throw Error('Inject the separate hosting account and token through yoke-op.');
+  if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token) throw Error('Inject the separate hosting account and token as CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.');
   return { account, token };
 }
 

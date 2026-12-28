@@ -5,7 +5,28 @@
       {
         "hooks": [
           {
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/no-armed-push.py\"",
+            "timeout": 30,
+            "type": "command"
+          },
+          {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-push-protected-keys.sh\"",
+            "type": "command"
+          },
+          {
             "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-app-window.sh\"",
+            "type": "command"
+          },
+          {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-linked-npm-install.sh\"",
+            "type": "command"
+          },
+          {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-piped-commit.sh\"",
+            "type": "command"
+          },
+          {
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/no-loud-roborev-review.sh\"",
             "type": "command"
           }
         ],

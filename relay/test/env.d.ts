@@ -5,6 +5,9 @@ declare namespace Cloudflare {
     DIRECTORY: DurableObjectNamespace<import("../src/mail").Directory>;
     MAILBOX: DurableObjectNamespace<import("../src/mail").Mailbox>;
     DEPLOY_METERS: DurableObjectNamespace<import("../src/deployMeter").DeployMeter>;
+    NODES: DurableObjectNamespace<import("../src/nodes").NodeHub>;
+    NODE_DATA: DurableObjectNamespace<import("../src/nodeData").NodeData>;
+    VIDEOS: R2Bucket;
     CLERK_ISSUER: string;
     CLERK_AUDIENCE: string;
     TEST_JWT_PRIVATE: string;

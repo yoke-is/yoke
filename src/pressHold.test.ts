@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { holdForPress, installPressHold, PRESS_HOLD_MS, resetPressHold } from "./pressHold";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { holdForPress, holdWhileSelecting, installPressHold, PRESS_HOLD_MS, resetPressHold, SELECT_HOLD_MS } from "./pressHold";
 
 let now = 0;
 installPressHold(document);
@@ -35,6 +35,45 @@ it("holds a redraw during a click on a button and runs it once, after the click"
   vi.advanceTimersByTime(0);
   expect(draw).toHaveBeenCalledTimes(1);
   expect(holdForPress(draw)).toBe(false);
+});
+
+it("holds a redraw of its own for each view that asks, and drawing one leaves the other waiting", () => {
+  const app = vi.fn();
+  const older = vi.fn();
+  const list = vi.fn();
+  press("b");
+  expect(holdForPress(app)).toBe(true);
+  expect(holdForPress(older, "list")).toBe(true);
+  expect(holdForPress(list, "list")).toBe(true);
+  fire("click", "b");
+  // The click's own handler draws the list now, which leaves the app's redraw to come.
+  expect(holdForPress(list, "list")).toBe(false);
+  fire("pointerup", "b");
+  vi.advanceTimersByTime(0);
+  expect([app.mock.calls.length, older.mock.calls.length, list.mock.calls.length]).toEqual([1, 0, 0]);
+
+  press("b");
+  holdForPress(app);
+  holdForPress(list, "list");
+  fire("pointerup", "b");
+  vi.advanceTimersByTime(0);
+  expect([app.mock.calls.length, list.mock.calls.length]).toEqual([2, 1]);
+});
+
+it("runs every held redraw when one of them throws", () => {
+  const list = vi.fn();
+  const report = vi.fn();
+  vi.stubGlobal("reportError", report);
+  try {
+    press("b");
+    holdForPress(() => { throw new Error("no draw"); });
+    holdForPress(list, "list");
+    fire("pointermove", "b", 30, 10);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls.map(([e]) => (e as Error).message)).toEqual(["no draw"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("doesn't hold for a press on something that isn't clickable", () => {
@@ -128,4 +167,49 @@ it("a click on something else doesn't end the hold", () => {
   press("b");
   document.getElementById("d")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   expect(holdForPress(vi.fn())).toBe(true);
+});
+
+describe("a press selecting text", () => {
+  /** The text-selection handler's mousedown sees a press on text. */
+  const select = () => {
+    fire("pointerdown", "d");
+    holdWhileSelecting();
+  };
+
+  it("holds redraws however far the drag goes, and runs the last one after the release", () => {
+    const first = vi.fn();
+    const last = vi.fn();
+    select();
+    expect(holdForPress(first)).toBe(true);
+    fire("pointermove", "d", 300, 10);
+    expect(first).not.toHaveBeenCalled();
+    expect(holdForPress(last)).toBe(true);
+    now += PRESS_HOLD_MS * 3;
+    vi.advanceTimersByTime(PRESS_HOLD_MS * 3);
+    expect(last).not.toHaveBeenCalled();
+    fire("pointerup", "d", 300, 10);
+    vi.advanceTimersByTime(0);
+    expect(first).not.toHaveBeenCalled();
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(holdForPress(vi.fn())).toBe(false);
+  });
+
+  it("never holds redraws for good when the release is lost", () => {
+    const draw = vi.fn();
+    select();
+    expect(holdForPress(draw)).toBe(true);
+    now += SELECT_HOLD_MS;
+    vi.advanceTimersByTime(SELECT_HOLD_MS);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect(holdForPress(vi.fn())).toBe(false);
+  });
+
+  it("ends when the window loses focus mid-drag", () => {
+    const draw = vi.fn();
+    select();
+    expect(holdForPress(draw)).toBe(true);
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(0);
+    expect(draw).toHaveBeenCalledTimes(1);
+  });
 });

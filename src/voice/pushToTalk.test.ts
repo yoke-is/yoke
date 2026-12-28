@@ -1,9 +1,16 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bindPushToTalk } from "./pushToTalk";
 
+// These hold left ⌘, chosen in Settings; talkKey.test.ts covers the Fn default.
+const CODES: Record<string, string> = { Meta: "MetaLeft", v: "KeyV", a: "KeyA" };
+
 function key(type: "keydown" | "keyup", k: string, repeat = false): Event {
-  return Object.assign(new Event(type), { key: k, repeat });
+  return Object.assign(new Event(type), { key: k, code: CODES[k], repeat });
 }
+
+beforeEach(() => localStorage.setItem("yoke.voice.talkKey", "MetaLeft"));
+afterEach(() => localStorage.clear());
 
 function harness() {
   const target = new EventTarget();

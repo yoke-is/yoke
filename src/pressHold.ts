@@ -3,45 +3,76 @@
 // between them swallows the click. While a click is in progress on something clickable, redraws
 // from elsewhere (polls, timers, a queued frame) wait; the press's own handlers and the click's
 // draw at once.
+//
+// A press on text may be the start of a selection drag, and taking that text out of the page
+// collapses the selection being made. While such a press is held, redraws wait until it ends,
+// however far the pointer moves.
 
 /** How long a press may hold redraws: a press that never ends can't freeze the window. */
 export const PRESS_HOLD_MS = 1000;
+/** How long a press selecting text may hold redraws: dragging out a selection takes longer than a click. */
+export const SELECT_HOLD_MS = 15_000;
 /** Movement beyond this many pixels is a drag, which needs its redraws now. */
 const DRAG_SLOP = 4;
 const CLICKABLE =
-  'button, a[href], summary, label, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], [role="checkbox"], [role="switch"], input[type="checkbox"], input[type="radio"]';
+  'button, a[href], summary, label, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="option"], [role="checkbox"], [role="switch"], input[type="checkbox"], input[type="radio"], .thread-preview';
 
 let press: { at: number; x: number; y: number; on: Element } | null = null;
-let waiting: (() => void) | null = null;
+/** When a press on text that may select began, until it ends. */
+let selecting: number | null = null;
+/** The latest redraw waiting for each view that draws itself. */
+const waiting = new Map<string | object, () => void>();
 let limit: ReturnType<typeof setTimeout> | 0 = 0;
 /** A press's own pointerdown or mousedown is being handled: what it redraws draws now. */
 let inDispatch = false;
 
-/** Whether `run` must wait for the click in progress; if so, it runs once the click is through. */
-export function holdForPress(run: () => void): boolean {
-  // Drawing now draws whatever was waiting too.
-  if (!press || inDispatch) {
-    waiting = null;
+/** Whether `run` must wait for the click in progress; if so, it runs once the click is through.
+ *  `view` is what it draws: the app's window, unless a part that draws itself says otherwise. */
+export function holdForPress(run: () => void, view: string | object = "app"): boolean {
+  // Drawing a view now draws whatever was waiting for it too.
+  if (selecting !== null && selecting + SELECT_HOLD_MS <= performance.now()) selecting = null;
+  if ((!press || inDispatch) && selecting === null) {
+    waiting.delete(view);
     return false;
   }
-  const left = press.at + PRESS_HOLD_MS - performance.now();
+  const left = Math.max(press && !inDispatch ? press.at + PRESS_HOLD_MS : 0, selecting === null ? 0 : selecting + SELECT_HOLD_MS) - performance.now();
   if (left <= 0) {
     press = null;
-    waiting = null;
+    selecting = null;
+    waiting.delete(view);
     return false;
   }
-  waiting = run;
+  waiting.set(view, run);
   if (!limit) limit = setTimeout(release, left);
   return true;
 }
 
+/** Whether a click or a text selection is in progress that taking its element off the page would lose. */
+export function pressInProgress(): boolean {
+  const now = performance.now();
+  return (press !== null && press.at + PRESS_HOLD_MS > now) || (selecting !== null && selecting + SELECT_HOLD_MS > now);
+}
+
+/** A press on text that may become a selection drag: redraws wait until the press ends. */
+export function holdWhileSelecting() {
+  selecting = performance.now();
+}
+
 function release() {
   press = null;
+  selecting = null;
   if (limit) clearTimeout(limit);
   limit = 0;
-  const run = waiting;
-  waiting = null;
-  run?.();
+  const runs = [...waiting.values()];
+  waiting.clear();
+  for (const run of runs) {
+    // One view that can't draw doesn't cost another its redraw.
+    try {
+      run();
+    } catch (e) {
+      reportError(e);
+    }
+  }
 }
 
 /** Watch `doc` for presses. Capture phase, so a handler that stops propagation can't hide one. */
@@ -79,13 +110,13 @@ export function installPressHold(doc: Document) {
   doc.addEventListener(
     "pointermove",
     (e) => {
-      if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_SLOP) release();
+      if (press && selecting === null && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_SLOP) release();
     },
     true,
   );
   // The click comes after pointerup in the same turn: the held redraw goes in the next one.
   const end = () => {
-    if (press || waiting) setTimeout(release, 0);
+    if (press || selecting !== null || waiting.size) setTimeout(release, 0);
   };
   doc.addEventListener("pointerup", end, true);
   doc.addEventListener("pointercancel", end, true);
@@ -96,7 +127,8 @@ export function installPressHold(doc: Document) {
 export function resetPressHold() {
   inDispatch = false;
   press = null;
-  waiting = null;
+  selecting = null;
+  waiting.clear();
   if (limit) clearTimeout(limit);
   limit = 0;
 }

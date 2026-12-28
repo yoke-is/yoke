@@ -18,6 +18,11 @@ pub(crate) async fn show(
 
 #[cfg(any(target_os = "macos", test))]
 fn image_bytes(picture: &str) -> Result<Vec<u8>, BridgeError> {
+    image_parts(picture).map(|(_, bytes)| bytes)
+}
+
+/// A shared picture's media type and bytes, checked against what its data URL says it is.
+pub(crate) fn image_parts(picture: &str) -> Result<(&'static str, Vec<u8>), BridgeError> {
     use base64::Engine;
 
     fn invalid() -> BridgeError {
@@ -39,17 +44,20 @@ fn image_bytes(picture: &str) -> Result<Vec<u8>, BridgeError> {
     if bytes.len() > MAX_BYTES {
         return Err(too_large());
     }
-    let matches_kind = match kind.to_ascii_lowercase().as_str() {
-        "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "data:image/jpeg;base64" => bytes.starts_with(b"\xff\xd8\xff"),
-        "data:image/gif;base64" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "data:image/webp;base64" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        _ => false,
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "data:image/png;base64" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
+        "data:image/jpeg;base64" if bytes.starts_with(b"\xff\xd8\xff") => "image/jpeg",
+        "data:image/gif;base64" if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => {
+            "image/gif"
+        }
+        "data:image/webp;base64"
+            if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") =>
+        {
+            "image/webp"
+        }
+        _ => return Err(invalid()),
     };
-    if !matches_kind {
-        return Err(invalid());
-    }
-    Ok(bytes)
+    Ok((kind, bytes))
 }
 
 #[cfg(target_os = "macos")]

@@ -38,6 +38,7 @@ describe("Settings > Your voice", () => {
     expect(el.textContent).not.toContain(PASSAGE);
     expect(el.textContent).toContain("Saved.");
     expect(el.textContent).toContain("Recorded");
+    expect(button(el, "Forget my voice")!.classList.contains("danger")).toBe(true);
     button(el, "Forget my voice")!.click();
     await flush();
     expect(calls).toContain("voice_forget");

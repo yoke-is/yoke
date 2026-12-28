@@ -120,22 +120,29 @@ function accountPortal(issuer) {
 
 /** A hosted login may resume only this client's authorization, back to an approved native or web
  *  callback, at one of the places Clerk sends it from: the issuer's
- *  authorize endpoints, or the consent page on the issuer's account portal. */
-export function resumeUrl(value, issuer, client) {
+ *  authorize endpoints, or the consent page on the issuer's account portal. `mac` is the Mac app's
+ *  own client, whose authorizations may return only to the Mac's loopback listener; `web` is the web
+ *  app's own client, whose authorizations may return only to the web app's callbacks. With its
+ *  consent screen off, a client's sign-in comes back here from `/oauth/authorize/continue`. */
+export function resumeUrl(value, issuer, client, mac, web) {
   if (!value) return null;
   let url;
   try { url = new URL(value); } catch { throw new Error('invalid_resume'); }
   const origin = new URL(issuer).origin;
   const allowed = url.origin === origin
-    ? url.pathname === '/oauth/authorize' || url.pathname === '/oauth/authorize-with-immediate-redirect'
+    ? ['/oauth/authorize', '/oauth/authorize-with-immediate-redirect', '/oauth/authorize/continue'].includes(url.pathname)
     : url.origin === accountPortal(issuer) && url.pathname === '/oauth-consent';
   const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
   const returnsToWeb = ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback'].includes(one('redirect_uri'));
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
-  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
+  const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
+  // The iPhone app's own URL scheme, or the yoke.is address only it can claim (iOS 17.4 and newer).
+  const returnsToApp = returnsToMac || ['is.yoke.ios://oauth/callback', 'https://yoke.is/signed-in/iphone'].includes(one('redirect_uri'));
+  const forMac = !!mac && mac !== client && one('client_id') === mac;
+  const forWeb = !!web && web !== client && web !== mac && one('client_id') === web;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      !client || one('client_id') !== client || one('response_type') !== 'code' ||
+      !(forMac ? returnsToMac : forWeb ? returnsToWeb : client && one('client_id') === client) || one('response_type') !== 'code' ||
       // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
       (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')) ||
       !(returnsToApp || returnsToWeb))
@@ -153,22 +160,115 @@ export function errorCode(error) {
 const BLOCKED = new Set(['action_blocked']);
 
 /** Set just before this page sends the person on, so Clerk's bounce straight back here continues
- *  without asking again. It is used once, for the same session, within two minutes. */
+ *  without asking again. It is used once, for the same session and the same client, within two
+ *  minutes: another client's sign-in in this tab still asks, and picks a team where it must. */
 const CONTINUE = 'yoke-sign-in-continue';
-function rememberContinue(clerk) {
-  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, at: Date.now() })); } catch { /* storage off: ask as before */ }
+const clientOf = (next) => (next ? new URL(next).searchParams.get('client_id') : null);
+/** What a continue is for: the client `next` resumes, or with nothing to resume this page's own
+ *  home. A home whose sign-in uses the relay's own client (`homeClient`, the web app's) counts as that
+ *  client, so a Continue on yoke.is carries into the web app's sign-in; no other home does. */
+const continueFor = (next, config) => (next ? clientOf(next) : config.homeClient ?? `home:${config.home}`);
+function rememberContinue(clerk, next, config) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, client: continueFor(next, config), at: Date.now() })); } catch { /* storage off: ask as before */ }
 }
-function takeContinue(clerk) {
+function takeContinue(clerk, next, config) {
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
-  return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
+  const target = continueFor(next, config);
+  // A saved continue that names nothing matches nothing: it asks again.
+  return !!clerk.session?.id && saved?.session === clerk.session.id && typeof saved.client === 'string' && !!target &&
+    saved.client === target && Date.now() - saved.at < 120000;
+}
+
+/** Whether `next` resumes one of Yoke's own clients with Clerk's consent screen off (the Mac's, the
+ *  web app's). Clerk then shows no team picker and would sign a person in several teams into
+ *  whichever one it last used, so this page asks. */
+function skipsConsent(next, config) {
+  const client = clientOf(next);
+  return !!client && client !== config.client && (client === config.mac || client === config.web);
+}
+
+/** Ask a person in several teams which one this client signs into, make it the session's active team
+ *  (the one Clerk puts in the token), then `proceed`. A failure at either step stays on the list
+ *  to try again. Says whether it asked: one team, or none, needs no question. */
+async function pickTeam(clerk, root, proceed) {
+  const { data } = await clerk.user.getOrganizationMemberships({ pageSize: 100 });
+  const teams = data.map((m) => m.organization).filter((o) => o?.id);
+  if (teams.length < 2) return false;
+  const previous = root.querySelector('form'), form = previous.cloneNode(false);
+  previous.replaceWith(form);
+  root.querySelector('h1').textContent = 'Which team should Yoke use?';
+  const error = root.querySelector('[role="alert"]');
+  const current = teams.some((t) => t.id === clerk.organization?.id) ? clerk.organization.id : teams[0].id;
+  for (const team of teams) {
+    const label = root.createElement('label'), input = root.createElement('input');
+    label.className = 'team';
+    input.type = 'radio'; input.name = 'team'; input.value = team.id; input.checked = team.id === current;
+    label.append(input, team.name || team.id);
+    form.append(label);
+  }
+  const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true; error.textContent = '';
+    try {
+      await clerk.setActive({ organization: form.querySelector('input[name="team"]:checked').value });
+      await proceed();
+    }
+    catch { error.textContent = 'Could not continue with that team. Try again.'; }
+    finally { button.disabled = false; }
+  });
+  settle(root);
+  return true;
+}
+
+/** Whether others can see anything in `name`: the same rule as `personName` in text.ts, which this
+ *  page can't import. An email address isn't a name. */
+export function usableName(name) {
+  if (/[^\s@]+@[^\s@]+/.test(name)) return false;
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(/[\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, ''));
+}
+
+/** Ask someone whose account has no name for one, save it, then `proceed`. A name that can't be saved
+ *  never keeps them out: they go on without it. Says whether it asked. */
+function askName(clerk, root, proceed) {
+  const { firstName, lastName, username } = clerk.user;
+  if ([[firstName, lastName].filter(Boolean).join(' '), username ?? ''].some(usableName)) return false;
+  const previous = root.querySelector('form'), form = previous.cloneNode(false);
+  previous.replaceWith(form);
+  root.querySelector('h1').textContent = 'What should we call you?';
+  const error = root.querySelector('[role="alert"]');
+  const label = root.createElement('label'), input = root.createElement('input');
+  label.textContent = 'Your name, as others will see it';
+  input.name = 'name'; input.required = true; input.setAttribute('autocomplete', 'name');
+  label.append(input);
+  const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue';
+  form.append(label, button);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const name = input.value.trim().replace(/\s+/g, ' ');
+    error.textContent = name.includes('@') && !usableName(name) ? 'Type a name rather than an email address.'
+      : !usableName(name) ? 'Type a name people can see.' : [...name].length > 40 ? 'Use at most 40 characters.' : '';
+    if (error.textContent) { input.focus(); return; }
+    button.disabled = true;
+    const [first, ...rest] = name.split(' ');
+    try { await clerk.user.update({ firstName: first, lastName: rest.join(' ') }); }
+    catch (failure) { console.warn('Yoke sign-in:', errorCode(failure)); }
+    try { await proceed(); }
+    catch { error.textContent = 'Could not continue. Try again.'; }
+    finally { button.disabled = false; }
+  });
+  settle(root); input.focus();
+  return true;
 }
 
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
 export function mountExistingSession(clerk, config, root = document) {
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
@@ -182,9 +282,18 @@ export function mountExistingSession(clerk, config, root = document) {
     button.disabled = true; error.textContent = '';
     try {
       await ensureOrganization(clerk);
-      // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
-      if (pressed) rememberContinue(clerk);
-      await clerk.redirectWithAuth(next ?? config.home);
+      const proceed = async () => {
+        // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
+        if (pressed) rememberContinue(clerk, next, config);
+        await clerk.redirectWithAuth(next ?? config.home);
+      };
+      // An automatic continue comes straight back from answers already given, so only a press asks.
+      const onward = async () => {
+        if (pressed && skipsConsent(next, config) && await pickTeam(clerk, root, proceed)) return;
+        await proceed();
+      };
+      if (pressed && askName(clerk, root, onward)) return;
+      await onward();
     }
     catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
@@ -192,11 +301,11 @@ export function mountExistingSession(clerk, config, root = document) {
   form.addEventListener('submit', (event) => { event.preventDefault(); go(true); });
   toggle.addEventListener('click', async (event) => {
     event.preventDefault();
-    try { await clerk.signOut({ redirectUrl: location.href }); }
+    try { await clerk.signOut(() => {}); location.reload(); }
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
   // Going straight on keeps "Signing you in…" up; otherwise ask.
-  if (takeContinue(clerk)) go(false); else settle(root);
+  if (takeContinue(clerk, next, config)) go(false); else settle(root);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
@@ -204,8 +313,11 @@ export function mountEmailPage(clerk, config, root = document) {
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
-  let flow = null, result = null, busy = false, signingUp = true, names = false;
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
+  // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
+  // once, so the toggle's reload opens on Sign up, as its label says.
+  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
+  if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac, config.web);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;
@@ -218,14 +330,19 @@ export function mountEmailPage(clerk, config, root = document) {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
-      try { await ensureOrganization(clerk); }
+      const proceed = async () => { rememberContinue(clerk, next, config); await clerk.redirectWithAuth(next ?? config.home); };
+      const picking = () => skipsConsent(next, config) && pickTeam(clerk, root, proceed);
+      try {
+        await ensureOrganization(clerk);
+        if (askName(clerk, root, async () => { if (!await picking()) await proceed(); })) return;
+        if (await picking()) return;
+      }
       catch {
         mountExistingSession(clerk, config, root);
         error.textContent = 'Could not prepare project access. Try again or use a different account.';
         return;
       }
-      rememberContinue(clerk);
-      await clerk.redirectWithAuth(next ?? config.home); return;
+      await proceed(); return;
     }
     const missing = value.missingFields ?? [];
     if (flow.kind === 'sign_up' && missing.length && missing.every((f) => f === 'first_name' || f === 'last_name')) {
@@ -235,11 +352,17 @@ export function mountEmailPage(clerk, config, root = document) {
     }
     throw new Error('additional_verification_required');
   };
+  const showMode = () => {
+    button().textContent = signingUp ? 'Sign up' : 'Log in';
+    toggle.textContent = signingUp ? 'or log in' : 'or sign up';
+    // Either way an existing account gets a code to log in, so only Log in narrows the heading.
+    heading.textContent = signingUp ? 'Sign up or log in' : 'Log in';
+  };
+  if (!signingUp) showMode();
   toggle.addEventListener('click', (event) => {
     event.preventDefault(); if (busy) return;
     if (flow) { location.reload(); return; }
-    signingUp = !signingUp; button().textContent = signingUp ? 'Sign up' : 'Log in';
-    toggle.textContent = signingUp ? 'or log in' : 'or sign up'; form.querySelector('input')?.focus();
+    signingUp = !signingUp; showMode(); form.querySelector('input')?.focus();
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); if (busy || !form.reportValidity()) return;

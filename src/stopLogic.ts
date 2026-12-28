@@ -1,3 +1,5 @@
+import { isKitchenText } from "./kitchenWords";
+
 /** One project kitchen, as the stop left it. */
 export interface KitchenStop {
   host: string;
@@ -37,12 +39,14 @@ export interface StopState {
   saved: boolean;
   /** Whether ⌃⌥⌘. works system-wide; false when macOS refused it. */
   global_key: boolean;
+  /** While stopped: this Mac's node hasn't confirmed Stop, so its agents may still run. */
+  node_unconfirmed?: boolean;
 }
 
 /** Settings' lines about stopping: how, what still runs, and whether macOS took the key. */
 export function stopNote(s: StopState | null): string[] {
   const rest =
-    "In Yoke's window ⌘. does the same. Stop in the toolbar asks you to confirm first; Stop Everything in the Yoke menu stops immediately. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
+    "In Yoke's window ⌘. does the same. Emergency Stop… (⌘⇧.) in the Yoke menu asks you to confirm first; Stop Everything there stops immediately. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
   if (s && !s.global_key) {
     return [
       `⌃⌥⌘. stops everything Yoke runs while Yoke is in front. ${rest}`,
@@ -69,7 +73,9 @@ export function afterResume(s: StopState, now = Date.now()): string[] {
  *  imac". */
 function plainFailure(line: string): string {
   const m = /^(.* on (.+?)): can't reach /.exec(line);
-  return m ? `${m[1]}: Yoke couldn't reach ${m[2]}` : line;
+  if (m) return `${m[1]}: Yoke couldn't reach ${m[2]}`;
+  const named = /^(.*? on [^\s:]+): /.exec(line);
+  return named && isKitchenText(line) ? `${named[1]}: its agents couldn't start again` : line;
 }
 
 /** When a saved failure happened, by the local calendar: "today at 3:06 PM", "yesterday at
@@ -90,13 +96,18 @@ export function failedWhen(at: number, now: number): string {
  *  every project kitchen has been checked and is suspended. */
 export function stopTitle(s: StopState): string {
   const kitchens = s.settled !== false && s.checked !== false && !s.kitchens_problem && (s.kitchens ?? []).every((k) => k.result === "suspended");
-  return kitchens && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
+  return kitchens && !s.node_unconfirmed && s.running.every((r) => r === "Terminals") ? "Everything is stopped" : "Not everything stopped";
+}
+
+/** The bar's line for this Mac's node while it hasn't taken Stop. Yoke asks again by itself. */
+export function nodeUnconfirmed(s: StopState): string | null {
+  return s.stopped && s.node_unconfirmed ? "Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking." : null;
 }
 
 /** One kitchen's line on the bar. */
 export function kitchenLine(k: KitchenStop): string {
   const where = k.host === "local" ? k.name : `${k.name} on ${k.host}`;
-  const why = k.problem ? ` (${k.problem})` : "";
+  const why = k.problem && !isKitchenText(k.problem) ? ` (${k.problem})` : "";
   switch (k.result) {
     case "pending":
       return `${where}: stopping…`;
@@ -113,7 +124,7 @@ export function kitchenLine(k: KitchenStop): string {
  *  none has been checked yet (after a saved stop Yoke couldn't read, or one from before). Null
  *  while a check runs or once one has. */
 export function kitchensUnchecked(s: StopState): string | null {
-  if (s.kitchens_problem) return `Agents may still run: ${s.kitchens_problem}`;
+  if (s.kitchens_problem) return `Agents may still run: ${isKitchenText(s.kitchens_problem) ? "Yoke couldn't check every project" : s.kitchens_problem}`;
   if (s.settled === false || s.checked !== false) return null;
   return "Agents may still run: their swarms haven't been stopped yet.";
 }

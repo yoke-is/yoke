@@ -3,7 +3,7 @@
 //! first-run projects.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 pub const LOCAL: &str = "local";
+
+/// Before a swarm's id in `KitchenRef::name`, it selects that swarm by the runtime's id alone
+/// (`--kitchen-id`), never by a name that another swarm could take.
+pub const BY_KITCHEN_ID: &str = "kitchen-id:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KitchenRef {
@@ -45,14 +49,27 @@ pub struct Project {
     pub improving: bool,
 }
 
-/// The window's split of agents across its projects: whole-percent shares by project id
-/// that add up to 100, and the agent total the person typed, if any.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-pub struct Allocation {
+/// The split of agents across projects that earlier versions kept, as much of it as is still
+/// read.
+#[derive(Default, Deserialize)]
+struct OldSplit {
     #[serde(default)]
-    pub shares: BTreeMap<String, u32>,
+    shares: BTreeMap<String, u32>,
     #[serde(default)]
-    pub agents: Option<u32>,
+    agents: Option<u32>,
+}
+
+impl OldSplit {
+    /// The projects whose Concierge was told of a share: none with a single project, and a
+    /// share above 0% only once the person had typed a total.
+    fn told(self) -> impl Iterator<Item = String> {
+        let several = self.shares.len() > 1;
+        let total = self.agents.is_some();
+        self.shares
+            .into_iter()
+            .filter(move |(_, share)| several && (*share == 0 || total))
+            .map(|(id, _)| id)
+    }
 }
 
 impl Project {
@@ -117,12 +134,22 @@ pub struct Config {
     /// Allow proactive reviews for projects with Keep improving enabled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backlog_sweep: bool,
+    /// Allow the hourly lead audit of the Concierge's answers to the host (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lead_audit: bool,
+    /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_agent_sessions: bool,
     /// Sending prepared replies to the natural-voice provider requires a separate opt-in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub natural_speech: bool,
-    /// Escape hatch for reply review; ordinary replies are reviewed by default.
+    /// Escape hatch for the check of tasks that need the person, which is on by default. Replies
+    /// aren't checked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_reply_review: bool,
+    /// Project id to the existing cook the owner picked to handle incoming chat.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub front_desks: BTreeMap<String, String>,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
@@ -131,6 +158,18 @@ pub struct Config {
     /// this list until the host allows it in Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_agent_projects: Vec<String>,
+    /// Of those, the projects whose agents' terminal-session transcripts may go too. Ticking a
+    /// project in Settings allows them; one ticked before they were named stays out of this
+    /// list until the host allows it in Memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sparkle_transcript_projects: Vec<String>,
+    /// The swarm runtime's ids of the swarms whose lead was handed the host's iMessage: its
+    /// terminal session holds it, so no session of theirs goes to Sparkle for any project in them,
+    /// one that joins later included, whatever the lists above say. An id, not how a project
+    /// spells its swarm, which can name its Mac and the swarm several ways and change with a
+    /// rename. Never cleared, since nothing here tells when that session is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub imessage_swarms: Vec<String>,
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
@@ -138,6 +177,35 @@ pub struct Config {
     /// another of the person's accounts; 0 is off, and unset is the default (90).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_at: Option<u8>,
+    /// Whether the watcher moves agents paused on a limit to another of the person's accounts.
+    /// Off by default: a move can start their queued tickets again, which may be stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub move_paused: bool,
+    /// Whether this Mac's Claude Code and Codex token use goes to the Builder Index. Off unless
+    /// the person turns it on in Settings → Integrations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builder_index: bool,
+    /// The Builder Index username reports are filed under; its API key is in the Keychain
+    /// ([`crate::builder_index`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_username: Option<String>,
+    /// When the person consented to reporting: the moment the switch was on with both the
+    /// username and the key set by their own action. Cleared when the switch is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consented_at: Option<i64>,
+    /// Which disclosure that consent was given under ([`crate::builder_index::CONSENT_TERMS`]):
+    /// `None`, for consent saved before this was recorded, is the one that said each report
+    /// covers the last 7 days. Cleared with the consent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_consent_terms: Option<u32>,
+    /// This Mac's id at the Builder Index for the saved username, pinned once derived so the
+    /// days it already reported keep merging; cleared with the username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_client_id: Option<String>,
+    /// The id whose one-time backfill of the last 180 days the Builder Index stored; until it
+    /// matches the pinned id, each report covers those 180 days instead of the last week.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_index_backfilled: Option<String>,
 }
 
 impl Config {
@@ -152,14 +220,71 @@ impl Config {
         }
     }
 
-    /// Tick or untick a project's Memory: ticking sends its chat and its agents' conversations.
+    /// Tick or untick a project's Memory: ticking sends its chat, its agents' conversations and
+    /// their terminal-session transcripts.
     pub fn set_sparkle(&mut self, project: &str, on: bool) {
         self.sparkle_projects.retain(|p| p != project);
         self.sparkle_agent_projects.retain(|p| p != project);
+        self.sparkle_transcript_projects.retain(|p| p != project);
         if on {
             self.sparkle_projects.push(project.to_string());
             self.sparkle_agent_projects.push(project.to_string());
+            self.sparkle_transcript_projects.push(project.to_string());
         }
+    }
+
+    /// Whether a ticked project, in the swarm the runtime knows by `swarm` (its ids), still waits
+    /// for the host to allow its agents' terminal-session transcripts: never one whose sessions
+    /// can't go.
+    pub fn sparkle_transcripts_pending(&self, project: &str, swarm: &[String]) -> bool {
+        self.sparkle_transcripts_unasked(project) && self.swarm_unheld(swarm)
+    }
+
+    /// Whether the host allowed a project's agents' terminal-session transcripts: ticked, and
+    /// allowed by ticking or by the host's yes in Memory. What its swarm's lead was handed is
+    /// `sparkle_transcripts_allowed`'s to check, after this.
+    pub fn sparkle_transcripts_chosen(&self, project: &str) -> bool {
+        self.sparkle_projects.iter().any(|p| p == project)
+            && self
+                .sparkle_transcript_projects
+                .iter()
+                .any(|p| p == project)
+    }
+
+    /// Whether a ticked project waits for the host's yes to its agents' terminal-session
+    /// transcripts, before asking whether its sessions could go at all.
+    pub fn sparkle_transcripts_unasked(&self, project: &str) -> bool {
+        self.sparkle_projects.iter().any(|p| p == project)
+            && !self
+                .sparkle_transcript_projects
+                .iter()
+                .any(|p| p == project)
+    }
+
+    /// Whether the terminal-session transcripts of a project's agents, in the swarm the runtime
+    /// knows by `swarm` (its ids), may go to Sparkle: ticked, allowed by ticking or by the host's
+    /// yes in Memory, and no lead of that swarm was handed the host's iMessage. No ids, a swarm
+    /// that couldn't be found, never goes. `KitchenBridge::sparkle_transcripts_allowed` finds
+    /// them.
+    pub fn sparkle_transcripts_allowed(&self, project: &str, swarm: &[String]) -> bool {
+        self.sparkle_transcripts_chosen(project) && self.swarm_unheld(swarm)
+    }
+
+    /// Whether `swarm` (its ids) was found and none of them was handed the host's iMessage.
+    fn swarm_unheld(&self, swarm: &[String]) -> bool {
+        !swarm.is_empty() && !swarm.iter().any(|id| self.imessage_swarms.contains(id))
+    }
+
+    /// Note that the lead of the swarm the runtime knows by `swarm` (its ids) is about to be
+    /// handed the host's iMessage. False when it already was.
+    pub fn hold_imessage_swarm(&mut self, swarm: &[String]) -> bool {
+        let before = self.imessage_swarms.len();
+        for id in swarm {
+            if !self.imessage_swarms.contains(id) {
+                self.imessage_swarms.push(id.clone());
+            }
+        }
+        self.imessage_swarms.len() > before
     }
 
     /// Whether a ticked project still waits for the host to allow its agents' conversations.
@@ -182,14 +307,20 @@ impl Config {
         }
     }
 
-    /// Let a ticked project's agents' conversations go to Sparkle too. False when the project
-    /// isn't ticked, so an unticked one can't be allowed through this.
+    /// Let a ticked project's agents' conversations and terminal-session transcripts go to
+    /// Sparkle too: Memory's one question names both. False when the project isn't ticked, so
+    /// an unticked one can't be allowed through this.
     pub fn allow_sparkle_agents(&mut self, project: &str) -> bool {
         if !self.sparkle_projects.iter().any(|p| p == project) {
             return false;
         }
-        if !self.sparkle_agent_projects.iter().any(|p| p == project) {
-            self.sparkle_agent_projects.push(project.to_string());
+        for list in [
+            &mut self.sparkle_agent_projects,
+            &mut self.sparkle_transcript_projects,
+        ] {
+            if !list.iter().any(|p| p == project) {
+                list.push(project.to_string());
+            }
         }
         true
     }
@@ -240,8 +371,22 @@ struct ActionsFile {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ProjectsFile {
     projects: Vec<Project>,
+    // The provider change and its log entry are one atomic projects.json write.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tracker_changes: BTreeMap<String, Vec<TrackerChange>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    storage: BTreeMap<String, crate::storage::Plan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repo_history: BTreeMap<String, Vec<crate::registry::Change>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     preview_cleanup: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TrackerChange {
+    at: u64,
+    from: crate::storage::Tasks,
+    to: crate::storage::Tasks,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -263,6 +408,8 @@ pub struct Store {
     dir: PathBuf,
     /// Serializes read-modify-write of the files; commands run on many threads.
     lock: Mutex<()>,
+    /// Only memory mutations for the same project wait for a slow provider.
+    memory_writes: Mutex<BTreeMap<String, std::sync::Arc<Mutex<()>>>>,
 }
 
 impl Store {
@@ -270,6 +417,7 @@ impl Store {
         Store {
             dir,
             lock: Mutex::new(()),
+            memory_writes: Default::default(),
         }
     }
 
@@ -361,31 +509,23 @@ impl Store {
         fs::rename(tmp, path)
     }
 
-    /// How the person split the agents across projects; the default (no shares) until the
-    /// window first saves one, or when the file can't be read.
-    pub fn allocation(&self) -> Allocation {
-        read_json(&self.path("allocation.json"))
-            .unwrap_or_else(|e| {
-                eprintln!("yoke: allocation.json unreadable, sending without it: {e}");
-                None
-            })
-            .unwrap_or_default()
+    /// The projects whose Concierge earlier versions told a share of agents. Their two files are only read: an
+    /// older Yoke opened again still finds them.
+    pub(crate) fn projects_once_shared(&self) -> BTreeSet<String> {
+        ["allocation.json", "allocation-announced.json"]
+            .iter()
+            .filter_map(|f| read_json::<OldSplit>(&self.path(f)).ok().flatten())
+            .flat_map(OldSplit::told)
+            .collect()
     }
 
-    pub fn set_allocation(&self, a: &Allocation) -> io::Result<()> {
-        write_json(&self.path("allocation.json"), a)
+    /// The projects whose Concierge has been told that shares of agents are gone.
+    pub(crate) fn told_shares_gone(&self) -> io::Result<BTreeSet<String>> {
+        Ok(read_json(&self.path("shares-gone.json"))?.unwrap_or_default())
     }
 
-    /// The split each project's sous was last told about; empty before the first notice.
-    pub fn announced_allocation(&self) -> Allocation {
-        read_json(&self.path("allocation-announced.json"))
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-    }
-
-    pub fn set_announced_allocation(&self, a: &Allocation) -> io::Result<()> {
-        write_json(&self.path("allocation-announced.json"), a)
+    pub(crate) fn set_told_shares_gone(&self, told: &BTreeSet<String>) -> io::Result<()> {
+        write_json(&self.path("shares-gone.json"), told)
     }
 
     fn load_projects_file(&self) -> io::Result<Option<ProjectsFile>> {
@@ -419,19 +559,189 @@ impl Store {
         folder: &str,
         kitchen: KitchenRef,
     ) -> io::Result<Project> {
+        self.add_with_storage(new_id(), name, folder, kitchen, Default::default())
+    }
+
+    pub(crate) fn storage_plans(&self) -> io::Result<BTreeMap<String, crate::storage::Plan>> {
+        Ok(self.load_projects_file()?.unwrap_or_default().storage)
+    }
+
+    pub(crate) fn storage(&self, id: &str) -> io::Result<crate::storage::Plan> {
+        Ok(self
+            .load_projects_file()?
+            .and_then(|f| f.storage.get(id).copied())
+            .unwrap_or_default())
+    }
+
+    fn memory_lock(&self, id: &str) -> std::sync::Arc<Mutex<()>> {
+        self.memory_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// Hold from the first read through the last write, including provider changes.
+    /// Never hold the projects file lock across a provider request.
+    pub(crate) fn with_memory<T>(
+        &self,
+        id: &str,
+        expected: crate::storage::Memories,
+        work: impl FnOnce() -> crate::bridge::Result<T>,
+    ) -> crate::bridge::Result<T> {
+        let lock = self.memory_lock(id);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // A missing plan defaults to Beads only while the project still exists.
+        self.get_project(id)?;
+        if self.storage(id)?.memories != expected {
+            return Err(crate::bridge::BridgeError::Refused(
+                "Memory storage changed. Reopen the project before editing.".into(),
+            ));
+        }
+        work()
+    }
+
+    pub(crate) fn change_storage(
+        &self,
+        id: &str,
+        select: impl FnOnce(crate::storage::Plan) -> crate::bridge::Result<crate::storage::Plan>,
+        apply: impl FnOnce(
+            crate::storage::Plan,
+            &dyn Fn() -> io::Result<()>,
+        ) -> crate::bridge::Result<()>,
+    ) -> crate::bridge::Result<()> {
+        let _guard = self.lock();
+        let mut file = self.load_projects_file()?.unwrap_or_default();
+        if !file.projects.iter().any(|p| p.id == id) {
+            return Err(not_found(id).into());
+        }
+        let old = file.storage.get(id).copied().unwrap_or_default();
+        let plan = select(old)?;
+        let (from, to) = (old.tasks, plan.tasks);
+        if plan == Default::default() {
+            file.storage.remove(id);
+        } else {
+            file.storage.insert(id.to_owned(), plan);
+        }
+        if from != to {
+            file.tracker_changes
+                .entry(id.to_owned())
+                .or_default()
+                .push(TrackerChange {
+                    at: crate::chat::now_ms(),
+                    from,
+                    to,
+                });
+        }
+        apply(old, &|| self.save_projects_file(&file))
+    }
+
+    // The change log, current list and undo target are one atomic write.
+    pub(crate) fn registry(
+        &self,
+        id: &str,
+        edit: Option<crate::registry::Edit>,
+    ) -> io::Result<(crate::registry::Registry, Option<Vec<String>>)> {
+        use crate::registry::{repositories, Change, Registry};
+        let _guard = self.lock();
+        let mut file = self.load_projects_file()?.ok_or_else(|| not_found(id))?;
+        if !file.projects.iter().any(|p| p.id == id) {
+            return Err(not_found(id));
+        }
+        let history = file.repo_history.entry(id.to_owned()).or_default();
+        let mut current = match history.last() {
+            Some(c) => repositories(&c.repositories)?,
+            None => Vec::new(),
+        };
+        let mut changed = false;
+        if let Some(edit) = edit {
+            if edit.revision != history.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The repository list changed. Reopen the registry and try again.",
+                ));
+            }
+            let next = repositories(&edit.repositories)?;
+            if next != current {
+                current = next;
+                history.push(Change {
+                    at: crate::chat::now_ms(),
+                    repositories: current.clone(),
+                });
+                changed = true;
+            }
+        }
+        let revision = history.len();
+        let previous = match revision {
+            0 => None,
+            1 => Some(Vec::new()),
+            n => Some(repositories(&history[n - 2].repositories)?),
+        };
+        if changed {
+            self.save_projects_file(&file)?;
+        }
+        Ok((
+            Registry {
+                project_id: id.into(),
+                repositories: current,
+                storage: file.storage.get(id).copied().unwrap_or_default(),
+                revision,
+            },
+            previous,
+        ))
+    }
+
+    pub(crate) fn add_with_storage(
+        &self,
+        id: String,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+        plan: crate::storage::Plan,
+    ) -> io::Result<Project> {
+        self.add_record(id, name, folder, kitchen, plan, None)
+    }
+
+    /// Record one of the person's other Macs: a swarm there that shows with their Macs in every
+    /// project, never under Projects. Written once, so it is never a project even for a moment.
+    pub fn add_mac(&self, name: &str, folder: &str, kitchen: KitchenRef) -> io::Result<Project> {
+        self.add_record(
+            new_id(),
+            name,
+            folder,
+            kitchen,
+            Default::default(),
+            Some(true),
+        )
+    }
+
+    fn add_record(
+        &self,
+        id: String,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+        plan: crate::storage::Plan,
+        remote_agent: Option<bool>,
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
-            id: new_id(),
+            id,
             name: name.trim().to_string(),
             folder: folder.to_string(),
             kitchen,
             chief: String::new(),
             subtitle: String::new(),
-            remote_agent: None,
+            remote_agent,
             improving: false,
         };
         validate(&p)?;
+        refuse_help(&p.name)?;
+        if plan != Default::default() {
+            file.storage.insert(p.id.clone(), plan);
+        }
         file.projects.push(p.clone());
         self.save_projects_file(&file)?;
         Ok(p)
@@ -454,6 +764,13 @@ impl Store {
         let mut p = slot.clone();
         change(&mut p);
         validate(&p)?;
+        // One already called "help" keeps its name through any other change.
+        if p.name != slot.name {
+            refuse_help(&p.name)?;
+        }
+        if p.chief != slot.chief {
+            refuse_help(&p.chief)?;
+        }
         *slot = p.clone();
         self.save_projects_file(&file)?;
         Ok(p)
@@ -486,6 +803,13 @@ impl Store {
 
     /// Turn Keep improving on or off for the project.
     pub fn set_improving(&self, id: &str, on: bool) -> io::Result<Project> {
+        // The improver schedule runs bd ready. Don't announce a working
+        // schedule to the Concierge if it would check the wrong tracker.
+        if on && self.storage(id)?.tasks != crate::storage::Tasks::Beads {
+            return Err(io::Error::other(
+                "Keep improving requires Beads for tasks in this project.",
+            ));
+        }
         self.modify_project(id, |p| p.improving = on)
     }
 
@@ -500,6 +824,10 @@ impl Store {
     }
 
     fn remove_project_record(&self, id: &str, relay: Option<&str>) -> io::Result<()> {
+        // Take these in the same order as a provider change. A write in progress
+        // must finish before its plan and Keychain entry go away.
+        let memory = self.memory_lock(id);
+        let _memory = memory.lock().unwrap_or_else(|e| e.into_inner());
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let project = file
@@ -511,7 +839,17 @@ impl Store {
             file.preview_cleanup.insert(id.into(), relay.into());
         }
         file.projects.retain(|p| p.id != id);
-        self.save_projects_file(&file)
+        file.tracker_changes.remove(id);
+        file.repo_history.remove(id);
+        let plan = file.storage.remove(id);
+        self.save_projects_file(&file)?;
+        drop(_g);
+        if plan.is_some_and(|p| p.remote()) {
+            crate::storage::disconnect(id);
+        }
+        // Its agents' output stops going to the server now, not once its room is closed.
+        crate::node_server::follow_later(self.dir.clone());
+        Ok(())
     }
 
     pub fn pending_preview_cleanup(&self) -> io::Result<BTreeMap<String, String>> {
@@ -599,6 +937,19 @@ impl Store {
     }
 }
 
+/// Keep a local project with id `id` in the store at `dir`, for a test whose room names it.
+#[cfg(test)]
+pub(crate) fn keep_test_project(dir: &Path, id: &str) {
+    let store = Store::new(dir.to_path_buf());
+    let kitchen = KitchenRef {
+        host: LOCAL.into(),
+        name: String::new(),
+    };
+    let mut project = store.add_project(id, "/work/p", kitchen).unwrap();
+    project.id = id.into();
+    store.save_projects(&[project]).unwrap();
+}
+
 pub fn new_id() -> String {
     ulid::Ulid::new().to_string()
 }
@@ -610,8 +961,13 @@ fn data_dir(chosen: Option<std::ffi::OsString>, dev: bool, home: &Path) -> PathB
     match chosen.filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None if dev => home.join("Library/Application Support/is.yoke.app.dev"),
-        None => home.join("Library/Application Support/is.yoke.app"),
+        None => installed_dir(home),
     }
+}
+
+/// The installed app's own folder under `home`.
+pub fn installed_dir(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/is.yoke.app")
 }
 
 pub fn home() -> PathBuf {
@@ -632,6 +988,10 @@ fn validate(p: &Project) -> io::Result<()> {
         return bad("kitchen host is empty");
     }
     Ok(())
+}
+
+fn refuse_help(name: &str) -> io::Result<()> {
+    crate::preamble::refuse_help(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
 }
 
 fn not_found(id: &str) -> io::Error {
@@ -769,6 +1129,23 @@ mod tests {
     }
 
     #[test]
+    fn every_way_a_project_leaves_the_list_tells_the_node_at_once() {
+        let (_d, s) = store();
+        let told = || crate::node_server::told(s.dir());
+        let a = s.add_project("A", "/a", local("a")).unwrap();
+        let b = s.add_project("B", "/b", local("b")).unwrap();
+        assert_eq!(told(), 0);
+        s.remove_project(&a.id).unwrap();
+        assert_eq!(told(), 1, "as Undo of an add, or a worker's disconnect");
+        s.remove_project_with_preview_cleanup(&b.id, "https://relay.example")
+            .unwrap();
+        assert_eq!(told(), 2, "as Remove");
+        // One that isn't there changes nothing, so there is nothing to tell.
+        assert!(s.remove_project("gone").is_err());
+        assert_eq!(told(), 2);
+    }
+
+    #[test]
     fn first_run_has_no_projects_file() {
         let (_d, s) = store();
         assert_eq!(s.load_projects().unwrap(), None);
@@ -879,6 +1256,67 @@ mod tests {
     }
 
     #[test]
+    fn nothing_saved_is_newly_named_help_and_a_project_already_named_it_keeps_it() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        for name in ["help", "Help"] {
+            let why = format!("{name} is used by Yoke's Help: choose another name.");
+            let refused = [
+                s.add_project(name, "/tmp/b", local("b")),
+                s.add_mac(name, "/tmp/b", local("b")),
+                s.rename_project(&a.id, name, None),
+                s.set_chief(&a.id, name),
+            ];
+            for r in refused {
+                let e = crate::bridge::BridgeError::from(r.unwrap_err());
+                assert_eq!(e, crate::bridge::BridgeError::Invalid(why.clone()));
+            }
+        }
+        assert_eq!(
+            s.load_projects().unwrap().unwrap(),
+            std::slice::from_ref(&a)
+        );
+        s.add_project("helper", "/tmp/c", local("c")).unwrap();
+
+        // Saved before the name was kept for Help.
+        let old = Project {
+            name: "Help".into(),
+            chief: "help".into(),
+            ..a
+        };
+        s.save_projects(std::slice::from_ref(&old)).unwrap();
+        let s = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(s.get_project(&old.id).unwrap(), old);
+        let p = s.rename_project(&old.id, "Help", Some("the desk")).unwrap();
+        assert_eq!((p.name.as_str(), p.subtitle.as_str()), ("Help", "the desk"));
+        let p = s.set_improving(&old.id, true).unwrap();
+        assert_eq!((p.name.as_str(), p.chief.as_str()), ("Help", "help"));
+        assert_eq!(s.set_chief(&old.id, "AD").unwrap().name, "Help");
+        assert_eq!(
+            s.rename_project(&old.id, "Desk", None).unwrap().name,
+            "Desk"
+        );
+    }
+
+    #[test]
+    fn a_mac_is_written_as_a_mac_in_one_save() {
+        let (d, s) = store();
+        let kitchen = KitchenRef {
+            host: "mini.local".into(),
+            name: "k".into(),
+        };
+        let m = s
+            .add_mac("Mac mini", "/Users/me/Projects", kitchen)
+            .unwrap();
+        assert_eq!(m.remote_agent, Some(true));
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(
+            reopened.get_project(&m.id).unwrap().remote_agent,
+            Some(true)
+        );
+    }
+
+    #[test]
     fn remote_agent_choice_persists_and_old_files_have_none() {
         let (d, s) = store();
         let a = s
@@ -909,6 +1347,25 @@ mod tests {
         assert!(reopened.get_project(&a.id).unwrap().improving);
         assert!(!s.set_improving(&a.id, false).unwrap().improving);
         assert!(s.set_improving("nope", true).is_err());
+    }
+
+    #[test]
+    fn keep_improving_cannot_schedule_beads_on_another_tracker() {
+        use crate::storage::{Plan, Tasks};
+        let (_dir, s) = store();
+        for tasks in [Tasks::Linear, Tasks::Postgres] {
+            let plan = Plan {
+                tasks,
+                ..Plan::default()
+            };
+            let p = s
+                .add_with_storage(new_id(), "Alpha", "/tmp/a", local("a"), plan)
+                .unwrap();
+            let error = s.set_improving(&p.id, true).unwrap_err();
+            assert!(error.to_string().contains("requires Beads"));
+            assert!(!s.get_project(&p.id).unwrap().improving);
+            assert!(!s.set_improving(&p.id, false).unwrap().improving);
+        }
     }
 
     #[test]
@@ -1041,6 +1498,74 @@ mod tests {
         c.set_sparkle("old", false);
         assert!(c.sparkle_agent_projects.iter().all(|p| p != "old"));
         assert!(!c.sparkle_agents_pending("old"));
+    }
+
+    #[test]
+    fn a_project_ticked_before_transcripts_were_named_waits_for_the_host() {
+        // Ticked, and agents' conversations already allowed in Memory, before transcripts.
+        let mut c: Config = serde_json::from_str(
+            r#"{"sparkle_projects":["old"],"sparkle_agent_projects":["old"]}"#,
+        )
+        .unwrap();
+        assert!(!c.sparkle_agents_pending("old"));
+        assert!(c.sparkle_transcripts_pending("old", &chef()));
+        assert!(!c.sparkle_transcripts_allowed("old", &chef()));
+        assert!(!c.sparkle_transcripts_pending("never", &chef()));
+        assert!(!c.sparkle_transcripts_allowed("never", &chef()));
+        // Ticking in Settings names transcripts, so it allows them at once.
+        c.set_sparkle("new", true);
+        assert!(c.sparkle_transcripts_allowed("new", &chef()));
+        assert!(!c.sparkle_transcripts_pending("new", &chef()));
+        // Memory's yes allows them, and is kept.
+        assert!(c.allow_sparkle_agents("old"));
+        assert!(c.sparkle_transcripts_allowed("old", &chef()));
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(back.sparkle_transcripts_allowed("old", &chef()));
+        // Unticking forgets it.
+        c.set_sparkle("old", false);
+        assert!(!c.sparkle_transcripts_allowed("old", &chef()));
+        assert!(c.sparkle_transcript_projects.iter().all(|p| p != "old"));
+    }
+
+    /// The ids the swarm runtime knows a swarm by.
+    fn chef() -> Vec<String> {
+        vec!["i1".into()]
+    }
+
+    #[test]
+    fn a_swarm_whose_lead_was_handed_an_imessage_sends_no_session_to_memory() {
+        let other = vec!["i2".to_string()];
+        let mut c = Config::default();
+        c.set_sparkle("p1", true);
+        c.set_sparkle("p2", true);
+        assert!(c.sparkle_transcripts_allowed("p1", &chef()));
+        assert!(c.hold_imessage_swarm(&chef()));
+        assert!(!c.hold_imessage_swarm(&chef()), "noted once");
+        // Every project in that swarm, not only the one whose lead was handed it.
+        assert!(!c.sparkle_transcripts_allowed("p1", &chef()));
+        assert!(!c.sparkle_transcripts_allowed("p2", &chef()));
+        assert!(
+            c.sparkle_transcripts_allowed("p2", &other),
+            "another swarm's still go"
+        );
+        assert!(
+            !c.sparkle_transcripts_allowed("p2", &[]),
+            "a swarm that couldn't be found never sends"
+        );
+        // Memory doesn't ask for them, and neither ticking again nor its yes lets them go.
+        let mut old: Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p3"],"sparkle_agent_projects":["p3"]}"#)
+                .unwrap();
+        assert!(old.sparkle_transcripts_pending("p3", &chef()));
+        old.hold_imessage_swarm(&chef());
+        assert!(!old.sparkle_transcripts_pending("p3", &chef()));
+        c.set_sparkle("p1", false);
+        c.set_sparkle("p1", true);
+        c.allow_sparkle_agents("p1");
+        assert!(!c.sparkle_transcripts_allowed("p1", &chef()));
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.imessage_swarms, chef());
+        assert!(!back.sparkle_transcripts_allowed("p1", &chef()));
     }
 
     #[test]

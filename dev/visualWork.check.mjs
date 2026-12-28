@@ -1,8 +1,10 @@
+// Headless check of visual work (live preview, Stop, sketches, task media) in Chromium and WebKit.
+// Run it through dev/previewChecks.sh, which records the Rust preview fixture it needs (docs/visual-work.md).
 import {chromium,webkit} from 'playwright-core';
 import {readFile,mkdir} from 'node:fs/promises';
 import assert from 'node:assert/strict';
-assert.ok(process.env.PREVIEW_ORIGIN,'PREVIEW_ORIGIN must name the owned local mock server');
-assert.ok(process.env.PREVIEW_FIXTURE,'PREVIEW_FIXTURE must name the Rust protocol-response fixture');
+assert.ok(process.env.PREVIEW_ORIGIN,'PREVIEW_ORIGIN must name the owned local mock server: run this through dev/previewChecks.sh (docs/visual-work.md)');
+assert.ok(process.env.PREVIEW_FIXTURE,'PREVIEW_FIXTURE must name the Rust protocol-response fixture: run this through dev/previewChecks.sh (docs/visual-work.md)');
 const wrapper=JSON.parse(await readFile(process.env.PREVIEW_FIXTURE,'utf8'));
 const out=process.env.SCREENSHOT_DIR||'/private/tmp/visual-work';await mkdir(out,{recursive:true});
 for (const engine of ['chromium','webkit']) {
@@ -10,9 +12,11 @@ const browser=await (engine==='chromium'?chromium.launch({headless:true,executab
  args:['--disable-features=LocalNetworkAccessChecks']}):webkit.launch({headless:true}));
 try{
  const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];
- // The first visit seeds the thread and reloads; WebKit reports the mock poll that reload cancels as a page error.
- let seeding=true;const seedPoll=/\/dev\/beads\.local\.json due to access control checks\.$/;
- page.on('pageerror',error=>{if(!(seeding&&engine==='webkit'&&seedPoll.test(error.message)))errors.push(error.message);});
+ // The first visit seeds the thread and reloads. WebKit reports a mock poll (with or without ?t=) that a
+ // reload cancels as a page error, though the mock catches it. An answer that CORS really refuses gives
+ // the same message with an empty stack, so it still counts.
+ const cancelledPoll=/^Fetch API cannot load \S+\/dev\/beads\.local\.json(\?t=\d+)? due to access control checks\.\n/;
+ page.on('pageerror',error=>{if(!(engine==='webkit'&&cancelledPoll.test(error.stack)))errors.push(error.message);});
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
  await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  // The fixture uses the built-in board, independently of any developer's optional local dump.
@@ -30,7 +34,6 @@ try{
  await page.locator('html[data-mock-ready]').waitFor({state:'attached'});
  const card=page.locator('.page-preview').first();
  try{await card.waitFor({timeout:30000});}catch(error){console.log('PAGE ERRORS',errors);console.log((await page.locator('body').innerText()).slice(0,7000));await page.screenshot({path:out+'/debug.png'});throw error;}
- seeding=false;
  assert.equal(await page.locator('.image-choices .message-image').count(),3);
  assert.equal(await card.locator('iframe').count(),0);
  await page.screenshot({path:out+'/'+engine+'-conversation.png'});
@@ -69,8 +72,8 @@ try{
  await sketch.getByLabel('Sketch note',{exact:true}).fill('Give the title more room');
  await sketch.locator('label:has([data-testid="toolbar-freedraw"])').click();
  const canvas=sketch.locator('canvas').last();const box=await canvas.boundingBox();assert.ok(box);
- await page.mouse.move(box.x+100,box.y+130);await page.mouse.down();await page.mouse.move(box.x+220,box.y+170,{steps:12});await page.mouse.up();
- await sketch.getByRole('button',{name:'Attach sketch',exact:true}).waitFor();
+ await page.mouse.move(box.x+300,box.y+130);await page.mouse.down();await page.mouse.move(box.x+420,box.y+170,{steps:12});await page.mouse.up();
+ await sketch.getByRole('button',{name:'Send to chat',exact:true}).waitFor();
  await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-sketch-')&&JSON.parse(JSON.parse(localStorage.getItem(k)).scene).elements.some(e=>!e.isDeleted)));
  await sketch.getByRole('button',{name:'Keep draft',exact:true}).click();
  await page.reload();await page.locator('html[data-mock-ready]').waitFor({state:'attached'});await page.getByRole('button',{name:'Draw on a canvas',exact:true}).click();
@@ -78,16 +81,18 @@ try{
  await page.waitForFunction(()=>document.querySelector('.inline-sketch input')?.value==='Give the title more room');
  await page.waitForTimeout(300);
  await page.screenshot({path:out+'/'+engine+'-sketch.png'});
- await sketch.getByRole('button',{name:'Attach sketch',exact:true}).click();
+ // Beside a message being written, the sketch waits for its Send.
+ await page.locator('.composer-wrap .vc-text').evaluate(el=>{el.value='re: yoke-7k2.6 Please use this sketch.';el.dispatchEvent(new Event('input'));});
+ await sketch.getByRole('button',{name:'Send to chat',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
- await page.locator('.composer-wrap textarea').fill('re: yoke-7k2.6 Please use this sketch.');
  await page.locator('.composer-wrap .vc-send').click();
  const sent=page.locator('.msg.me').filter({hasText:'Please use this sketch.'});
  await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));
- await sent.locator('.message-image').waitFor();
+ // A sent picture shows as a tile in the message's attachment strip.
+ await sent.locator('.attach-image img.attach-thumb').waitFor();
  console.log(engine+': draft, matching attachments and normal Send passed; task media');
- await page.getByRole('button',{name:/^Board(?:,|$)/}).click();
+ await page.locator('.view-toggle button[aria-label^="Build"]').click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();
  const media=page.locator('.task-media');await media.waitFor();
  assert.equal(await media.locator('.message-image').count(),4,'three seeded alternatives plus the sent sketch');assert.equal(await media.locator('.page-preview').count(),1);

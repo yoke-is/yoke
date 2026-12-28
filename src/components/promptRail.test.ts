@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ago, currentPrompt, lineLength, placeDots, promptRail, stepTarget, type RailPrompt } from "./promptRail";
+import { textBox } from "../voice/textBox";
 
 describe("dot placement", () => {
   it("places each prompt by its share of the thread, on a rail the view's height", () => {
@@ -71,18 +72,20 @@ describe("the rail", () => {
   let thread: HTMLElement;
   let prompts: RailPrompt[];
   let reads = 0;
+  /** Each measure of the thread or a prompt, and each redraw of the rail's line, in order. */
+  let steps: string[] = [];
 
   // 100 prompts 400 px apart in a 40 000 px thread, seen 400 px at a time.
   beforeEach(() => {
     document.body.replaceChildren();
     thread = document.createElement("div");
     let top = 0;
-    Object.defineProperty(thread, "scrollHeight", { value: 40_000 });
-    Object.defineProperty(thread, "clientHeight", { value: 400 });
-    Object.defineProperty(thread, "scrollTop", { get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, 40_000 - 400))) });
+    Object.defineProperty(thread, "scrollHeight", { get: () => (steps.push("measure"), 40_000) });
+    Object.defineProperty(thread, "clientHeight", { get: () => (steps.push("measure"), 400) });
+    Object.defineProperty(thread, "scrollTop", { get: () => (steps.push("measure"), top), set: (v: number) => (top = Math.max(0, Math.min(v, 40_000 - 400))) });
     prompts = Array.from({ length: 100 }, (_, i) => {
       const el = document.createElement("div");
-      Object.defineProperty(el, "offsetTop", { get: () => (reads++, i * 400) });
+      Object.defineProperty(el, "offsetTop", { get: () => (steps.push("measure"), reads++, i * 400) });
       thread.append(el);
       return { el, text: `prompt ${i}\nsecond line`, at: Date.now() - 120_000, who: i % 2 ? "You" : "Ada" };
     });
@@ -96,6 +99,52 @@ describe("the rail", () => {
     return r.el;
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
+
+  it("previews a prompt's words without its Markdown marks", () => {
+    prompts[0].text = "## Testing (ignore)\n> **A. The agent**";
+    const el = mount();
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe("Testing (ignore)\nA. The agent");
+  });
+
+  it("measures everything before it writes, and nothing when told of a place to go back to", () => {
+    const r = promptRail(thread, prompts);
+    document.body.append(r.el);
+    const line = r.el.querySelector<HTMLElement>(".rail-line")!;
+    const write = line.replaceChildren.bind(line);
+    line.replaceChildren = (...nodes) => { steps.push("write"); write(...nodes); };
+    steps = [];
+    r.back({ el: prompts[3].el, at: Date.now(), stay: 1_000, fade: 1_000, open: () => {} });
+    r.back(null);
+    expect(steps).toEqual([]);
+    r.layout();
+    expect(steps.filter((s) => s === "write")).toHaveLength(1);
+    expect(steps.at(-1)).toBe("write");
+    // The dot of the prompt being read still shows, from what was measured.
+    expect(line.querySelectorAll("i.cur")).toHaveLength(1);
+  });
+
+  it("ends the line at its lowest mark only near the end of the chat, and runs it past one far up", () => {
+    // The chat is 100 views tall, so a message's place on the 400 px rail is a hundredth of its place there.
+    const at = (top: number, answer?: number) => {
+      const place = (y: number) => {
+        const el = document.createElement("div");
+        Object.defineProperty(el, "offsetTop", { get: () => y * 100 });
+        return el;
+      };
+      const r = promptRail(thread, []);
+      r.update([{ el: place(top), text: "hello", at: 0, who: "Ada" }], answer === undefined ? [] : [{ el: place(answer), label: "Needs you", open: () => {} }]);
+      r.layout();
+      return r.el.querySelector<HTMLElement>(".rail-line")!.style.getPropertyValue("--rail-end");
+    };
+    expect(at(120)).toBe("");
+    expect(at(331)).toBe("");
+    expect(at(332)).toBe("328px");
+    expect(at(360)).toBe("356px");
+    // A waiting question's mark counts as one too, near the end or not.
+    expect(at(40, 120)).toBe("");
+    expect(at(40, 360)).toBe("358.5px");
+  });
 
   it("draws a dot per prompt (or cluster) and fills the current one", () => {
     const rail = mount();
@@ -272,6 +321,19 @@ describe("the rail", () => {
     expect(thread.scrollTop).toBe(400 - 16);
   });
 
+  it("treats the chat box as a field: Option+arrow steps when it is empty and moves its caret when it isn't", () => {
+    mount();
+    const key = (target: EventTarget) => target.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true }));
+    const box = textBox({ label: "Message", className: "vc-text" });
+    document.body.append(box);
+    box.value = "one\ntwo";
+    key(box);
+    expect(thread.scrollTop).toBe(0);
+    box.value = "";
+    key(box);
+    expect(thread.scrollTop).toBe(400 - 16);
+  });
+
   it("scrolling moves the current mark without re-measuring the prompts or redrawing the dots", () => {
     const rail = mount();
     const first = rail.querySelector(".rail-line i");
@@ -299,9 +361,211 @@ describe("the rail", () => {
     expect(r.el.classList.contains("scrub")).toBe(true);
   });
 
+  describe("where the line ends", () => {
+    const end = (r: { el: HTMLElement }) => r.el.querySelector<HTMLElement>(".rail-line:not(.rail-answers)")!.style.getPropertyValue("--rail-end");
+
+    it("fades out by the top of the lowest prompt's mark", () => {
+      const r = promptRail(thread, prompts);
+      document.body.append(r.el);
+      r.layout();
+      const dots = placeDots(prompts.map((p) => p.el.offsetTop), 40_000, 400);
+      // The current prompt's mark, the largest, is 8 px across.
+      expect(end(r)).toBe(`${dots[dots.length - 1].y - 4}px`);
+    });
+
+    it("ends above a red answer mark drawn below every prompt", () => {
+      const r = promptRail(thread, prompts.slice(0, 50));
+      document.body.append(r.el);
+      const msg = prompts[90].el;
+      r.update(prompts.slice(0, 50), [{ el: msg, label: "Answer Ada's question", open: () => {} }]);
+      r.layout();
+      const tick = r.el.querySelector<HTMLElement>(".rail-answer")!;
+      // The red bar is 3 px tall, centred on the tick's place.
+      expect(end(r)).toBe(`${parseFloat(tick.style.top) - 1.5}px`);
+    });
+
+    it("runs the rail's whole height with no mark on it", () => {
+      const r = promptRail(thread, []);
+      document.body.append(r.el);
+      r.layout();
+      expect(end(r)).toBe("");
+    });
+  });
+
+  describe("a red tick for a question waiting on an answer", () => {
+    const setup = () => {
+      const r = promptRail(thread, prompts);
+      document.body.append(r.el);
+      const msg = prompts[10].el;
+      msg.dataset.msg = "ask-10";
+      const opened: string[] = [];
+      const answer = (tag: string) => ({ el: msg, label: "Answer Ada's question", open: () => opened.push(tag) });
+      r.update(prompts, [answer("first")]);
+      r.layout();
+      const tick = () => r.el.querySelector<HTMLButtonElement>(".rail-answer")!;
+      return { r, answer, opened, tick };
+    };
+
+    it("opens when a render moves the rail between press and release, on the newest question", () => {
+      const { r, answer, opened, tick } = setup();
+      const pressed = tick();
+      pressed.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      // A render builds a new box for the thread and moves the rail into it; a browser drops the
+      // native click of a press whose element left the page, so the release alone has to open it.
+      r.update(prompts.slice(), [answer("second")]);
+      r.el.remove();
+      document.body.append(r.el);
+      r.layout();
+      expect(tick()).toBe(pressed);
+      pressed.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(opened).toEqual(["second"]);
+    });
+
+    it("scrubs the thread when dragged from, and isn't opened by the drag", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(true);
+      pointer(r.el, "pointerup", 200);
+      expect(thread.scrollTop).toBe(20_000 - 16);
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it("ends a press released off the rail, so a later hover doesn't scrub", () => {
+      const { r, opened, tick } = setup();
+      tick().dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true }));
+      expect(r.el.classList.contains("scrub")).toBe(false);
+      pointer(r.el, "pointermove", 200);
+      expect(thread.scrollTop).toBe(0);
+      expect(opened).toEqual([]);
+    });
+
+    it("isn't opened by a right-click or a Control-click", () => {
+      const { opened, tick } = setup();
+      const t = tick();
+      for (const init of [{ button: 2 }, { button: 0, ctrlKey: true }]) {
+        t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true, ...init }));
+        t.dispatchEvent(new PointerEvent("pointerup", { clientY: 40, bubbles: true, ...init }));
+      }
+      expect(opened).toEqual([]);
+    });
+
+    it("opens once on a press that stays put, without jumping the thread, and from the keyboard", () => {
+      const { r, opened, tick } = setup();
+      const t = tick();
+      t.dispatchEvent(new PointerEvent("pointerdown", { clientY: 40, bubbles: true }));
+      t.dispatchEvent(new PointerEvent("pointermove", { clientY: 41, bubbles: true }));
+      expect(r.el.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+      t.dispatchEvent(new PointerEvent("pointerup", { clientY: 41, bubbles: true }));
+      // The browser's own click after that release doesn't open it a second time.
+      t.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+      expect(opened).toEqual(["first"]);
+      expect(thread.scrollTop).toBe(0);
+      // Enter or Space: a click with no pointer behind it.
+      t.dispatchEvent(new MouseEvent("click", { detail: 0, bubbles: true }));
+      expect(opened).toEqual(["first", "first"]);
+    });
+  });
+
   it("stepTarget finds nothing past either end", () => {
     const tops = [0, 400, 800];
     expect(stepTarget(tops, 0, 400, 1200, -1)).toBe(-1);
     expect(stepTarget(tops, 800, 400, 1200, 1)).toBe(-1);
+  });
+});
+
+describe("the place a send left", () => {
+  it("keeps one button for a mark through redraws, so its fade isn't restarted, and a new mark replaces it", () => {
+    const thread = document.createElement("div");
+    const msg = document.createElement("div");
+    thread.append(msg);
+    const r = promptRail(thread, []);
+    let opened = 0;
+    const at = Date.now() - 5_000;
+    r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
+    const dot = r.el.querySelector<HTMLButtonElement>(".rail-back")!;
+    expect(dot.getAttribute("aria-label")).toBe("Back to where you were reading");
+    expect(dot.style.animationDuration).toBe("4000ms");
+    expect(parseInt(dot.style.animationDelay)).toBeGreaterThan(24_000);
+    expect(parseInt(dot.style.animationDelay)).toBeLessThanOrEqual(25_000);
+    r.back({ el: msg, at, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
+    expect(r.el.querySelector(".rail-back")).toBe(dot);
+    dot.click();
+    expect(opened).toBe(1);
+    r.back({ el: msg, at: at + 1, stay: 30_000, fade: 4_000, open: () => {} });
+    r.layout();
+    expect(r.el.querySelectorAll(".rail-back")).toHaveLength(1);
+    expect(r.el.querySelector(".rail-back")).not.toBe(dot);
+    // Fading, it still goes back.
+    r.back({ el: msg, at: Date.now() - 33_000, stay: 30_000, fade: 4_000, open: () => opened++ });
+    r.layout();
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(opened).toBe(2);
+    // Faded, its button no longer goes back, even before it is taken away.
+    let late = 0;
+    r.back({ el: msg, at: Date.now() - 34_001, stay: 30_000, fade: 4_000, open: () => late++ });
+    r.layout();
+    r.el.querySelector<HTMLButtonElement>(".rail-back")!.click();
+    expect(late).toBe(0);
+    r.back(null);
+    expect(r.el.querySelector(".rail-back")).toBeNull();
+  });
+});
+
+describe("a resized thread", () => {
+  it("is measured for its marks once, on the next frame, never in the observer", () => {
+    const resized: (() => void)[] = [], frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+    try {
+      const thread = document.createElement("div"), msg = document.createElement("div");
+      thread.append(msg);
+      document.body.append(thread);
+      let height = 1000, measured = 0;
+      Object.defineProperty(msg, "offsetTop", { get: () => 500 });
+      Object.defineProperty(thread, "clientHeight", { get: () => 400 });
+      Object.defineProperty(thread, "scrollHeight", { get: () => { measured++; return height; } });
+      const rail = promptRail(thread, [{ el: msg, text: "Pick an icon", at: 0, who: "You" }]);
+      rail.layout();
+      const top = () => rail.el.querySelector<HTMLElement>(".rail-line:not(.rail-answers) i")!.style.top;
+      expect(top()).toBe("200px");
+      expect(resized).toHaveLength(1);
+      height = 2000;
+      measured = 0;
+      resized[0]();
+      resized[0]();
+      expect(measured).toBe(0);
+      expect(frames).toHaveLength(1);
+      frames.shift()!(0);
+      expect(top()).toBe("100px");
+      resized[0]();
+      expect(frames).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("puts the mark of a message that isn't drawn at the end of the rail it is past, in one button through redraws", () => {
+    const thread = document.createElement("div"), msg = document.createElement("div");
+    msg.dataset.msg = "m";
+    Object.defineProperty(msg, "offsetTop", { get: () => 500 });
+    Object.defineProperty(thread, "clientHeight", { get: () => 400 });
+    Object.defineProperty(thread, "scrollHeight", { get: () => 1000 });
+    const rail = promptRail(thread, []);
+    const show = (label: string) => {
+      rail.update([], [{ el: "start", label, open: () => {} }, { el: msg, label: "here", open: () => {} }, { el: "end", label: "later", open: () => {} }]);
+      rail.layout();
+      return [...rail.el.querySelectorAll<HTMLElement>(".rail-answer")];
+    };
+    const marks = show("earlier");
+    expect(marks.map((b) => b.style.top)).toEqual(["8px", "200px", "392px"]);
+    const again = show("even earlier");
+    expect(again.every((b, i) => b === marks[i])).toBe(true);
+    expect(again[0].getAttribute("aria-label")).toBe("even earlier");
   });
 });

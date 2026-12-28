@@ -9,6 +9,13 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SYNTHESIS_END_GRACE: Duration = Duration::from_millis(250);
+/// Outputs one utterance may move to after its device goes away (headphones unplugged, say).
+const MAX_REOPENS: usize = 3;
+/// Core Audio names the new default output shortly after the old one disappears.
+const REOPEN_DELAY: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 200 });
+const OUTPUT_LOST: &str = "The audio output stopped. Try Listen again.";
+
+type Events = mpsc::Sender<(Instant, SynthEvent)>;
 
 #[derive(Clone)]
 pub struct Output {
@@ -194,19 +201,57 @@ impl Output {
     }
 
     fn run(self, sink: Sink) {
-        let (events, receiver) = mpsc::channel();
-        let stream = self.open(events);
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(message) => {
-                if !self.stopped.swap(true, Ordering::AcqRel) {
-                    sink(SynthEvent::Error(message));
-                }
-                return;
+        self.drive(sink, |events, lost| self.open(events, lost));
+    }
+
+    /// Plays until done, error or stop. When the device goes away mid-utterance, the queued
+    /// samples move to the current default output, so the reply goes on without being
+    /// synthesized or charged again.
+    fn drive<S>(
+        &self,
+        sink: Sink,
+        mut open: impl FnMut(Events, mpsc::Sender<()>) -> Result<S, String>,
+    ) {
+        let fail = |message: String| {
+            if !self.stopped.swap(true, Ordering::AcqRel) {
+                sink(SynthEvent::Error(message));
             }
         };
+        let (events, receiver) = mpsc::channel();
+        // Each stream reports its loss on its own channel, so a late report from a stream
+        // already replaced is dropped with it.
+        let mut open_one = || {
+            let (lost, gone) = mpsc::channel();
+            open(events.clone(), lost).map(|stream| (stream, gone))
+        };
+        let mut current = match open_one() {
+            Ok(stream) => Some(stream),
+            Err(message) => return fail(message),
+        };
+        let mut reopens = 0;
         let mut pending = VecDeque::new();
         while !self.stopped.load(Ordering::Acquire) {
+            if current
+                .as_ref()
+                .is_some_and(|(_, gone)| gone.try_recv().is_ok())
+            {
+                current = None;
+                let mut error = OUTPUT_LOST.to_string();
+                while reopens < MAX_REOPENS && self.wait(REOPEN_DELAY) {
+                    reopens += 1;
+                    match open_one() {
+                        Ok(next) => {
+                            current = Some(next);
+                            break;
+                        }
+                        Err(message) => error = message,
+                    }
+                }
+                if current.is_none() {
+                    fail(error);
+                    break;
+                }
+            }
             pending.extend(receiver.try_iter());
             while pending.front().is_some_and(|(at, _)| *at <= Instant::now()) {
                 let (_, event) = pending.pop_front().unwrap();
@@ -219,10 +264,22 @@ impl Output {
             }
             std::thread::sleep(Duration::from_millis(4));
         }
-        drop(stream);
+        drop(current);
     }
 
-    fn open(&self, events: mpsc::Sender<(Instant, SynthEvent)>) -> Result<cpal::Stream, String> {
+    /// Waits `delay` unless stopped first; true when the wait ran its course.
+    fn wait(&self, delay: Duration) -> bool {
+        let end = Instant::now() + delay;
+        while Instant::now() < end {
+            if self.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(4).min(end - Instant::now()));
+        }
+        !self.stopped.load(Ordering::Acquire)
+    }
+
+    fn open(&self, events: Events, lost: mpsc::Sender<()>) -> Result<cpal::Stream, String> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or("No audio output found. Choose one in System Settings > Sound.")?;
@@ -231,10 +288,10 @@ impl Output {
             .map_err(|_| "Couldn't read the audio output. Try Listen again.")?;
         let config = supported.config();
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => self.build::<f32>(&device, &config, events),
-            SampleFormat::I16 => self.build::<i16>(&device, &config, events),
-            SampleFormat::I32 => self.build::<i32>(&device, &config, events),
-            SampleFormat::U16 => self.build::<u16>(&device, &config, events),
+            SampleFormat::F32 => self.build::<f32>(&device, &config, events, lost),
+            SampleFormat::I16 => self.build::<i16>(&device, &config, events, lost),
+            SampleFormat::I32 => self.build::<i32>(&device, &config, events, lost),
+            SampleFormat::U16 => self.build::<u16>(&device, &config, events, lost),
             _ => Err("This audio output format isn't supported. Choose another output in System Settings > Sound.".into()),
         }?;
         stream
@@ -247,13 +304,13 @@ impl Output {
         &self,
         device: &cpal::Device,
         config: &cpal::StreamConfig,
-        events: mpsc::Sender<(Instant, SynthEvent)>,
+        events: Events,
+        lost: mpsc::Sender<()>,
     ) -> Result<cpal::Stream, String> {
         let state = self.state.clone();
         let stopped = self.stopped.clone();
         let rate = config.sample_rate.0;
         let channels = config.channels as usize;
-        let errors = events.clone();
         let mut raised = Vec::with_capacity(4);
         device
             .build_output_stream(
@@ -282,10 +339,7 @@ impl Output {
                     }
                 },
                 move |_| {
-                    let _ = errors.send((
-                        Instant::now(),
-                        SynthEvent::Error("The audio output stopped. Try Listen again.".into()),
-                    ));
+                    let _ = lost.send(());
                 },
                 None,
             )
@@ -426,5 +480,105 @@ mod tests {
         render.finish_if_due(late_drained_at + SYNTHESIS_END_GRACE);
         render.sample(1000, &mut events);
         assert!(matches!(events.last(), Some(SynthEvent::Done)));
+    }
+
+    /// Drives an output whose fake device is lost `losses` times; the last opened device
+    /// finishes the utterance. `missing` makes every reopen find no output, and `stale` has
+    /// each replaced stream report its loss again after the next one opens.
+    fn device_changes(losses: usize, missing: bool, stale: bool) -> (Vec<String>, usize) {
+        let output = Output {
+            state: Arc::new(Mutex::new(Render::new(1.0))),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let sink: Sink = Arc::new(move |event| {
+            log.lock().unwrap().push(match event {
+                SynthEvent::Done => "done".to_string(),
+                SynthEvent::Error(message) => message,
+                _ => "other".into(),
+            })
+        });
+        let mut opens = 0;
+        let mut replaced: Vec<mpsc::Sender<()>> = Vec::new();
+        output.drive(sink, |events: Events, lost: mpsc::Sender<()>| {
+            opens += 1;
+            if opens > 1 && missing {
+                return Err("No audio output found. Choose one in System Settings > Sound.".into());
+            }
+            if stale {
+                for old in &replaced {
+                    let _ = old.send(());
+                }
+            }
+            if opens <= losses {
+                lost.send(()).unwrap();
+            } else {
+                // Playing on for a while gives a late report time to be noticed.
+                let end = Instant::now() + Duration::from_millis(50);
+                events.send((end, SynthEvent::Done)).unwrap();
+            }
+            replaced.push(lost);
+            Ok(())
+        });
+        let seen = seen.lock().unwrap().clone();
+        (seen, opens)
+    }
+
+    #[test]
+    fn a_lost_output_moves_to_the_new_default_and_the_reply_goes_on() {
+        assert_eq!(
+            device_changes(1, false, false),
+            (vec!["done".to_string()], 2)
+        );
+    }
+
+    #[test]
+    fn a_late_loss_report_from_a_replaced_output_is_ignored() {
+        assert_eq!(
+            device_changes(1, false, true),
+            (vec!["done".to_string()], 2)
+        );
+    }
+
+    #[test]
+    fn with_no_output_left_the_reply_says_so_once() {
+        let (seen, opens) = device_changes(1, true, false);
+        assert_eq!(opens, MAX_REOPENS + 1);
+        assert_eq!(
+            seen,
+            ["No audio output found. Choose one in System Settings > Sound."]
+        );
+    }
+
+    #[test]
+    fn an_output_that_keeps_failing_stops_after_a_few_moves() {
+        let (seen, opens) = device_changes(MAX_REOPENS + 5, false, false);
+        assert_eq!(opens, MAX_REOPENS + 1);
+        assert_eq!(seen, [OUTPUT_LOST]);
+    }
+
+    #[test]
+    fn stop_while_the_output_is_lost_ends_quietly() {
+        let output = Output {
+            state: Arc::new(Mutex::new(Render::new(1.0))),
+            stopped: Arc::new(AtomicBool::new(false)),
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let sink: Sink = Arc::new(move |_| log.lock().unwrap().push(()));
+        let stopper = output.clone();
+        let mut opens = 0;
+        output.drive(sink, |_: Events, lost: mpsc::Sender<()>| {
+            opens += 1;
+            if opens == 1 {
+                lost.send(()).unwrap();
+                return Ok(());
+            }
+            stopper.stop();
+            Err("No audio output found. Choose one in System Settings > Sound.".into())
+        });
+        assert_eq!(opens, 2);
+        assert!(seen.lock().unwrap().is_empty());
     }
 }

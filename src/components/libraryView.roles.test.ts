@@ -8,9 +8,11 @@ const call = vi.fn(answer);
 const app = {
   call,
   render: vi.fn(),
-  state: { role: "host", joined: null as { access: string } | null },
+  state: { role: "host", joined: [] as { room: string; access: string }[] },
 };
 vi.mock("../app", () => app);
+let browserGuest = false;
+vi.mock("../platform", () => ({ get browserGuest() { return browserGuest; } }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
@@ -18,7 +20,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 async function page(role: "host" | "guest", access?: string) {
   vi.resetModules();
   app.state.role = role;
-  app.state.joined = access ? { access } : null;
+  app.state.joined = access ? [{ room: "p", access }] : [];
   const { libraryView } = await import("./libraryView");
   libraryView(p as never);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_list", { id: "p" }));
@@ -30,15 +32,25 @@ describe("the Library page at each role", () => {
   // A test that swaps in its own answers can't leak them into the next, even when it fails.
   beforeEach(() => {
     call.mockReset().mockImplementation(answer);
+    browserGuest = false;
   });
 
-  it("gives a Viewer the items to open, with nothing to add or remove", async () => {
+  it.each(["owner", "collaborator", "viewer"])("only reads in the web app, for an invited %s", async (access) => {
+    browserGuest = true;
+    const el = await page("guest", access);
+    expect(el.textContent).toContain("Meeting notes");
+    for (const gone of [".lib-adders", '[aria-label^="Remove"]', '[aria-label^="Edit"]', '[aria-label^="Download"]']) expect(el.querySelector(gone)).toBeNull();
+    expect(el.querySelector(".lib-guest")?.textContent).toBe("Kept on the project owner's Mac.");
+  });
+
+  it("gives a Viewer the items to look at, with nothing to add or remove", async () => {
     const el = await page("guest", "viewer");
     expect(el.textContent).toContain("Meeting notes");
     expect(el.querySelector(".lib-adders")).toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
     expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    expect(el.textContent).toContain("As a Viewer you can look at and open items.");
+    // A guest can't open a file (a PDF or spreadsheet shows only its kind), so the note says nothing of opening.
+    expect(el.querySelector(".lib-guest")?.textContent).not.toMatch(/\bopen\b/i);
     // Open and Download act on the host's Mac: not a guest's.
     expect(el.querySelector('[aria-label^="Download"]')).toBeNull();
     expect(el.querySelector('[aria-label="Open Meeting notes"]')).toBeNull();
@@ -55,15 +67,18 @@ describe("the Library page at each role", () => {
   it("lets an Owner add, edit and remove", async () => {
     const el = await page("guest", "owner");
     expect(el.querySelector(".lib-adders")).not.toBeNull();
+    expect([...el.querySelectorAll(".help-ask-host")].map((host) => [host.className, host.querySelector("button.help-ask")?.getAttribute("aria-label")]), "a ? on the add buttons and on View").toEqual([
+      ["lib-adders help-ask-host", "Ask about adding to the Library"], ["lib-tools help-ask-host", "Ask about the Library's views"],
+    ]);
     expect(el.querySelector('[aria-label="Edit Meeting notes"]')).not.toBeNull();
     expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
-    expect(el.textContent).toContain("as an Owner you can also edit and remove items");
+    expect(el.textContent).toContain("as an Admin you can also edit and remove items");
   });
 
   it.each([
-    ["viewer", "Kept on the project owner's Mac. As a Viewer you can look at and open items."],
+    ["viewer", "Kept on the project owner's Mac."],
     ["collaborator", "Kept on the project owner's Mac. What you add is saved there under your name."],
-    ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items."],
+    ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items."],
   ])("tells an invited %s where the Library is kept, naming the project owner", async (access, note) => {
     const el = await page("guest", access);
     expect(el.querySelector(".lib-guest")?.textContent).toBe(note);
@@ -147,5 +162,40 @@ describe("the Library page at each role", () => {
     expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
     undo.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_restore", { id: "p", item: "01ITEM", edit: { before: { title: "Meeting notes", file: "01ITEM.txt" }, expected: { title: "Kickoff notes", file: "01ITEM.edited.txt" } } }));
+  });
+});
+
+describe("the Library's items for another view", () => {
+  beforeEach(() => call.mockReset().mockImplementation(answer));
+
+  it("reads the host's own Library, and again when asked fresh", async () => {
+    vi.resetModules();
+    app.state.role = "host";
+    app.state.joined = [];
+    const { libraryItemsIn } = await import("./libraryView");
+    expect(libraryItemsIn(p as never)).toBe("loading");
+    await vi.waitFor(() => expect(libraryItemsIn(p as never)).toEqual([item]));
+    expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(1);
+    libraryItemsIn(p as never, true);
+    expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(2);
+  });
+
+  it("takes an answer that isn't a list as a failed read, which other views say", async () => {
+    vi.resetModules();
+    app.state.role = "host";
+    app.state.joined = [];
+    call.mockImplementation(async () => null);
+    const { libraryItemsIn } = await import("./libraryView");
+    libraryItemsIn(p as never);
+    await vi.waitFor(() => expect(libraryItemsIn(p as never)).toBe("Yoke couldn't read the Library."));
+  });
+
+  it("never asks the host's app from an invited person's window, where the Library isn't open", async () => {
+    vi.resetModules();
+    app.state.role = "guest";
+    app.state.joined = [{ room: "p", access: "collaborator" }];
+    const { libraryItemsIn } = await import("./libraryView");
+    expect(libraryItemsIn(p as never, true)).toBe("unread");
+    expect(call).not.toHaveBeenCalledWith("library_list", expect.anything());
   });
 });

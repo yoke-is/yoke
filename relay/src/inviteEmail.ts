@@ -10,7 +10,7 @@ import { parseInvitePath } from "../../src/invitePath";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
-   *  app opens the host's mail app instead. */
+   *  app offers the host a link to send instead. */
   RESEND_API_KEY?: string;
   /** Sender, e.g. `Yoke <invites@yoke.is>`; on a domain verified in Resend. */
   INVITE_FROM?: string;
@@ -42,7 +42,7 @@ export function isEmail(s: string): boolean {
  *  The field lengths match the app's limits, including the canvas id in src-tauri/src/canvas.rs.
  *  Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
 const FRAGMENT =
-  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?(?:&r=(owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?)?$/;
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?(?:&r=(owner|lead|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?)?$/;
 
 /** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
  *  says; else null. The link goes into the email exactly as given. */
@@ -66,7 +66,7 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
   return day;
 }
 
-const ROLE_LABELS: Record<string, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_LABELS: Record<string, string> = { owner: "Admin", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 
 /** The email: plain text, naming who invited them, to what, as which role. */
 export function inviteMail(i: { inviter: string; project: string; role: string; link: string }) {
@@ -79,6 +79,21 @@ export function inviteMail(i: { inviter: string; project: string; role: string; 
       `${inviter} invited you to ${project} on Yoke as ${role}.\n\n` +
       `Open this on your Mac (works once, within 7 days):\n${i.link}\n\n` +
       `Whoever opens it first can join, so don't forward it.\n` +
+      `Not expecting this? You can ignore it.\n`,
+  };
+}
+
+/** The email for an invite to the address itself: it carries no link that lets anyone in. */
+export function addressInviteMail(i: { inviter: string; project: string; role: string; to: string; app: string }) {
+  const inviter = cleanName(i.inviter) || "Someone";
+  const project = cleanName(i.project) || "a Yoke project";
+  return {
+    subject: `${inviter} invited you to ${project} on Yoke`,
+    text:
+      `${inviter} invited you to ${project} on Yoke as ${ROLE_LABELS[i.role] ?? "Collaborator"}.\n\n` +
+      `Sign up or log in with ${i.to} to join, in any browser:\n${i.app}\n\n` +
+      `Only someone signed in with this address can use the invite.\n` +
+      `If you can't see the invite there, ask whoever invited you for a secret link.\n` +
       `Not expecting this? You can ignore it.\n`,
   };
 }

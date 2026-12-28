@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:test';
+import worker from '../src/index';
 import { signInPage } from '../src/sign-in';
 const config = { CLERK_ISSUER: 'https://clerk.yoke.test', CLERK_AUDIENCE: 'desktop-test', CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
 
@@ -49,9 +51,42 @@ describe('hosted Yoke sign-in page', () => {
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeLessThan(html.indexOf('<main'));
     expect(html).toContain("sessionStorage.getItem('yoke-sign-in-continue')");
   });
+  it("tells only the web app's page that its home signs in with the relay's own client", async () => {
+    const pageConfig = (html: string) => JSON.parse(/mountExistingSession\(window\.Clerk, (\{.*?\})\);/.exec(html)![1]);
+    expect(pageConfig(await signInPage(config, { home: 'https://app.yoke.is/', webHome: true }).text()).homeClient).toBe(config.CLERK_AUDIENCE);
+    expect(pageConfig(await signInPage(config, { home: 'https://yoke.is/preview-open/ydp-1' }).text())).not.toHaveProperty('homeClient');
+    expect(pageConfig(await signInPage(config).text())).not.toHaveProperty('homeClient');
+  });
+  it("keeps a phone's browser from zooming in on its fields, and gives the log-in link a full tap", async () => {
+    const html = await signInPage(config).text();
+    const rule = (selector: string) => new RegExp(`(?:^|[}>])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{([^}]*)\\}`).exec(html)?.[1] ?? '';
+    const px = (decls: string, prop: string) => Number(new RegExp(`(?:^|;)${prop}:(\\d+(?:\\.\\d+)?)px`).exec(decls)?.[1] ?? NaN);
+    // iPhone Safari zooms the page when a field under 16px takes focus.
+    for (const selector of ['input', '.team']) expect(px(rule(selector), 'font-size'), selector).toBeGreaterThanOrEqual(16);
+    const link = rule('.switch');
+    expect(link).toContain('display:block');
+    expect(px(link, 'min-height')).toBeGreaterThanOrEqual(44);
+  });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
       expect(signInPage(value).status).toBe(503);
+  });
+});
+
+describe("the sign-in page and the Mac app's own client", () => {
+  const config_of = async (env: Parameters<typeof signInPage>[0], search = '') =>
+    JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await signInPage(env, { search }).text())![1]);
+  it('gives the page each instance\'s own Mac client, and none when it is not set', async () => {
+    expect(await config_of(config)).not.toHaveProperty('mac');
+    expect(await config_of({ ...config, CLERK_MAC_AUDIENCE: 'mac-test' })).toMatchObject({ client: 'desktop-test', mac: 'mac-test' });
+    const alt = { ...config, CLERK_MAC_AUDIENCE: 'mac-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_MAC_AUDIENCE: 'mac-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?resume=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toMatchObject({ client: 'desktop-next', mac: 'mac-next' });
+  });
+  it("gives the page each instance's own web client, and none when it is not set", async () => {
+    expect(await config_of(config)).not.toHaveProperty('web');
+    expect(await config_of({ ...config, CLERK_WEB_AUDIENCE: 'web-test' })).toMatchObject({ client: 'desktop-test', web: 'web-test' });
+    const alt = { ...config, CLERK_WEB_AUDIENCE: 'web-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_WEB_AUDIENCE: 'web-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?redirect_url=' + encodeURIComponent('https://clerk.next.test/oauth/authorize/continue'))).toMatchObject({ client: 'desktop-next', web: 'web-next' });
   });
 });
 
@@ -89,5 +124,28 @@ describe('the sign-in page with a second Clerk instance', () => {
 
   it("refuses a second instance whose key names another host", () => {
     expect(signInPage({ ...both, CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.other.test') }, { search: resume('https://clerk.next.test') }).status).toBe(503);
+  });
+});
+
+describe('where the page sends someone once Clerk is done', () => {
+  const live = { ...env, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
+  const home = async (url: string) => {
+    const page = await worker.fetch(new Request(url), live);
+    expect(page.status, url).toBe(200);
+    return JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await page.text())![1]).home;
+  };
+  it("lands in the web app after signing up or in from yoke.is, with nothing to resume", async () => {
+    expect(await home('https://yoke.is/sign-up')).toBe('https://app.yoke.is/');
+    expect(await home('https://yoke.is/sign-in')).toBe('https://app.yoke.is/');
+  });
+  it('keeps the default on any other host', async () => {
+    expect(await home('https://relay-staging.yoke.is/sign-up')).toBe('https://yoke.is/');
+    expect(await home('https://app.yoke.is.evil.test/sign-in')).toBe('https://yoke.is/');
+  });
+  it("says only yoke.is's page goes on to a home that signs in with the relay's own client", async () => {
+    const pageConfig = async (url: string) => JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await (await worker.fetch(new Request(url), live)).text())![1]);
+    expect((await pageConfig('https://yoke.is/sign-in')).homeClient).toBe(live.CLERK_AUDIENCE);
+    for (const url of ['https://relay-staging.yoke.is/sign-in', 'https://app.yoke.is.evil.test/sign-in'])
+      expect(await pageConfig(url), url).not.toHaveProperty('homeClient');
   });
 });
