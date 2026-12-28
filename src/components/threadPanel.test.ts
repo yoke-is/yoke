@@ -7,6 +7,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 let next = 0;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
   cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null);
+const firstAnswers = call.getMockImplementation()!;
 const app = {
   call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), inboxShown: () => true, statusWriter: vi.fn(), selectedProject: () => p,
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } },
@@ -62,8 +63,8 @@ describe("the thread panel", () => {
   beforeAll(async () => { await start(); }, 60_000);
   beforeEach(() => {
     vi.resetModules();
-    // Its first answers too, which some tests replace.
-    call.mockReset();
+    // Its first answers too, which some tests replace and others build on.
+    call.mockReset().mockImplementation(firstAnswers);
     document.body.replaceChildren();
   });
 
@@ -740,7 +741,7 @@ describe("the thread panel", () => {
       ]) {
         await to(key[0]);
         // The helper's name stays on its words; the message goes to whoever was asked first.
-        if (key === "h#0") expect(box().placeholder).toMatch(/^Reply to AD…/);
+        if (key === "h#0") expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
         const answered = await press(stage, wait);
         expect(answered).toMatchObject({ id: key[0], source });
         expect(answered).not.toHaveProperty("thread");
