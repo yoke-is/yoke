@@ -22,6 +22,11 @@ describe("audit log rows", () => {
     });
   });
 
+  it("dates an entry whose time was written in seconds as the day it happened", () => {
+    const rows = auditRows({ broken_at: null, entries: [entry({ at: 1798239600 }), entry({ at: 1798239600123 })] });
+    expect(rows.map((r) => new Date(r.at).toISOString())).toEqual(["2026-12-25T23:00:00.123Z", "2026-12-25T23:00:00.000Z"]);
+  });
+
   it("spells a person recorded as drodio as DROdio, on screen and in the saved file", () => {
     const by = "drodio";
     const log = { broken_at: null, entries: [
