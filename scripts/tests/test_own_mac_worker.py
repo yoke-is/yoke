@@ -14,9 +14,8 @@ SCRIPT = os.path.join(os.path.dirname(__file__), "..", "ci", "own-mac-worker.py"
 @unittest.skipUnless(sys.platform == "darwin", "macOS only")
 class OwnMacWorker(unittest.TestCase):
     def setUp(self):
-        # Under the home folder: a job may not write there, and the sandbox names real paths.
-        self.root = os.path.realpath(tempfile.mkdtemp(prefix=".own-mac-worker-test-", dir=os.path.expanduser("~")))
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="own-mac-worker-test-"))  # The sandbox names real paths.
+        self.addCleanup(self.remove)
         shutil.copy(SCRIPT, self.root)
         self.shared = [f"{self.root}/tmp0", f"{self.root}/tmp1"]
         for d in self.shared:
@@ -46,6 +45,13 @@ class OwnMacWorker(unittest.TestCase):
         os.chmod(worker, 0o755)
         r = subprocess.run(["/usr/bin/python3", "-B", f"{self.root}/run.py", *args], capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
+
+    def remove(self):
+        """A test that fails can leave files a job locked, which a plain delete can't remove."""
+        for _ in range(2):  # Opening a folder up lets the second pass reach what is in it.
+            for undo in (["/usr/bin/chflags", "-R", "-P", "0"], ["/bin/chmod", "-R", "-P", "-N"], ["/bin/chmod", "-R", "-P", "u+rwx"]):
+                subprocess.run([*undo, self.root], stderr=subprocess.DEVNULL)
+        shutil.rmtree(self.root)
 
     def left(self):
         return sorted(os.listdir(self.root))
