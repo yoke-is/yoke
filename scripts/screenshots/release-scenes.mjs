@@ -1476,7 +1476,7 @@ export const SCENES = {
     alt: 'The chat’s Channels panel, adding a channel for one agent and two people',
     query: 'members=3&relay=up',
     steps: [
-      { text: 'Add a channel beside General.', at: '.channels .channel-add' },
+      { text: 'Choose New channel under the list.', at: '.channels .channel-add' },
       { text: 'Choose which agents can be asked there.', at: '.channels .channel-agent' },
       { text: 'Choose who it’s meant for. Everyone invited can still read it.', at: '.channels .channel-person' },
     ],
@@ -1484,7 +1484,7 @@ export const SCENES = {
       await view(page, 'chat');
       const panel = page.getByRole('navigation', { name: 'Channels' });
       await panel.locator('.channel-row').first().waitFor();
-      await panel.getByRole('button', { name: 'Add a channel' }).click();
+      await panel.getByRole('button', { name: 'New channel' }).click();
       await panel.getByRole('textbox', { name: 'Channel name' }).fill('launch');
       await panel.locator('.channel-every').uncheck();
       await panel.locator('.channel-agent').first().check();
@@ -1614,7 +1614,7 @@ export const SCENES = {
       await view(page, 'chat');
       const panel = page.getByRole('navigation', { name: 'Channels' });
       await panel.locator('.channel-row').first().waitFor();
-      await panel.getByRole('button', { name: 'Add a channel' }).click();
+      await panel.getByRole('button', { name: 'New channel' }).click();
       await panel.getByRole('textbox', { name: 'Channel name' }).fill('budget');
       await panel.locator('.channel-everyone').uncheck();
       await panel.locator('.channel-pick .channel-old').first().waitFor();
@@ -1633,7 +1633,7 @@ export const SCENES = {
       await view(page, 'chat');
       const panel = page.getByRole('navigation', { name: 'Channels' });
       await panel.locator('.channel-row').first().waitFor();
-      await panel.getByRole('button', { name: 'Add a channel' }).click();
+      await panel.getByRole('button', { name: 'New channel' }).click();
       await panel.getByRole('textbox', { name: 'Channel name' }).fill('launch');
       await panel.locator('.channel-every').uncheck();
       await panel.locator('.channel-agent[value="app"]').check();

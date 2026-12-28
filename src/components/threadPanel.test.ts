@@ -510,6 +510,29 @@ describe("the thread panel", () => {
     await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
   });
 
+  it("a click on another channel leaves a reply being written with its thread, and takes the channel's own words along", async () => {
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: {} } : cmd === "chat_send" ? null : usual(cmd, a));
+    try {
+      const { to } = await start();
+      await vi.waitFor(() => expect(document.querySelectorAll(".channel-row")).toHaveLength(2));
+      const row = (id: string) => document.querySelector<HTMLButtonElement>(`.channel-row[data-channel="${id}"]`)!;
+      const asks = () => document.querySelector(".words-for-said")?.textContent ?? "";
+      write("For everyone");
+      await to("a");
+      write("Half a reply");
+      row("c1").click();
+      await flush();
+      expect([box().value, box().placeholder.split(" — ")[0], asks()]).toEqual(["For everyone", "Message AD in #launch", ""]);
+      row("general").click();
+      await to("a");
+      await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
+      expect(asks()).toBe("");
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("answers one message picked in the open thread, and says to whom", async () => {
     const { chat, draw, to } = await start();
     const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." });

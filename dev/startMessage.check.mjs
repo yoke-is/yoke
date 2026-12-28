@@ -43,6 +43,16 @@ try {
     await page.keyboard.type(words);
     await page.keyboard.press("Enter");
     await page.locator(".thread .msg", { hasText: words }).first().waitFor();
+    if (size === "narrow") {
+      // With the terminal open the column is one line, where the button is only as wide as its words.
+      await page.locator(".composer-wrap").getByRole("button", { name: /terminal/i }).first().click();
+      await page.locator("main.chat.narrow > .term-drawer").waitFor();
+      const { width } = await add.boundingBox();
+      assert.ok(width < 150, `New channel takes ${width}px of the line`);
+      await add.click();
+      await panel.getByRole("textbox", { name: "Channel name" }).waitFor();
+      if (out) await page.screenshot({ path: `${out}/start-message-terminal.png` });
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }

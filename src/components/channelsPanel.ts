@@ -10,7 +10,7 @@ import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, c
 import { isGuestIn, joinedIn as joinedProject } from "../role";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash } from "lucide";
-import { closeThreadList, dropThread, listThreads, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, dropThread, heldAt, listThreads, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -450,13 +450,14 @@ export function showChannel(project: string, channel: string) {
   render();
 }
 
-/** The person chose `channel`: the chat shows it, and what they are writing goes there. */
-export function choose(project: string, channel: string) {
+/** The person chose `channel`: the chat shows it, and the words kept under `words`, by default what
+ *  the message box holds, go there. */
+export function choose(project: string, channel: string, words = project) {
   if (channel !== currentChannel(project) || waitingWords(project)) leaving(project);
   closeThreadList();
   chosen.set(project, channel);
-  if (written.has(project)) written.set(project, [channel]);
-  unplaced.place(project);
+  if (written.has(words)) written.set(words, [channel]);
+  if (words === project) unplaced.place(project);
   if (settings?.project === project && settings.channel !== channel) shutSettings();
   render();
 }
@@ -621,7 +622,8 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
       () => {
         // The message box is the open thread's while there is one: a click here is to write in the channel.
         dropThread();
-        choose(p.id, c.id);
+        // The channel's own words go along. A reply being written in the thread stays with the thread.
+        choose(p.id, c.id, heldAt(p.id, ""));
         opened(p.id);
       },
       c.id === current ? "channel-row current" : "channel-row",
