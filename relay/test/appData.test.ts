@@ -212,6 +212,17 @@ describe("when a hosted app's data goes", () => {
     expect(await alarm()).toBeNull();
   });
 
+  it("waits 30 days again when a renewal finds the app taken down some other way", async () => {
+    await (await browser(owner))("PUT", "words", { body: "1" });
+    await meter().takenDown();
+    await meter().beforeDeploy(owner, "site", name);
+    await ledger(owner).setDeployLive("site", false);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61 * DAY });
+    expect(await runDurableObjectAlarm(meter())).toBe(true);
+    expect(await stored()).toContain(`app_value:${owner}:words`);
+    expect(await runInDurableObject(meter(), (_, state) => state.storage.getAlarm())).toBe(Date.now() + APP_DATA_KEEP_MS);
+  });
+
   it("goes when its person deletes their account, and none is kept for them after", async () => {
     // One id is the start of the other, so deleting by the id alone would take both.
     const longer = `${guest}0`;
