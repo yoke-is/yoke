@@ -261,8 +261,14 @@ try {
 
   await scene('tabs', 'terminal-buttons', BASE, async (page) => {
     await twoTerminals(page);
-    await page.locator('.term-tabs').getByRole('tab').nth(1).waitFor();
+    const tabs = page.locator('.term-tabs').getByRole('tab');
+    await tabs.nth(1).waitFor();
     await page.waitForTimeout(300);
+    // The first is shown, so closing it below shows the other.
+    await tabs.nth(0).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    assert.equal(await tabs.nth(0).getAttribute('aria-selected'), 'true');
     await page.locator('.term-new').focus();
     await redraw(page);
     await page.waitForTimeout(100);
