@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 pub(super) const M1: &str = "01M1AAAAAAAAAAAAAAAAAAAAAA";
 const M2: &str = "01M2AAAAAAAAAAAAAAAAAAAAAA";
+/// A message its project's thread doesn't have.
+pub(super) const M3: &str = "01M3AAAAAAAAAAAAAAAAAAAAAA";
 const R1: &str = "01R1AAAAAAAAAAAAAAAAAAAAAA";
 const R2: &str = "01R2AAAAAAAAAAAAAAAAAAAAAA";
 const U1: &str = "01V1AAAAAAAAAAAAAAAAAAAAAA";
@@ -272,6 +274,16 @@ pub(super) fn unnamed() -> Vec<String> {
         format!("yoke/replies/shown/{U1}.md"),
         "yoke/yoked/agents/a-1/system-prompt.txt".into(),
         "yoke/progress/one/ann.picture".into(),
+        "data/jobs.json.unreadable-7".into(),
+        "data/lead-audits.json.bad-7".into(),
+        // One that doesn't read, of a message in the thread.
+        format!("data/front-line/{M1}.json"),
+        format!("data/front-line/{M1}.json.7.1.tmp"),
+        format!("data/front-line/{M3}.json"),
+        format!("yoke/handoffs/waiting/lead/{M3}.2.md"),
+        format!("yoke/handoffs/waiting/lead/.{M1}.1.md.7"),
+        format!("yoke/handoffs/taken/ann/{M1}.1.md"),
+        format!("yoke/handoffs/withdrawn/{M1}.3.md"),
     ]
 }
 
@@ -294,6 +306,14 @@ fn left() -> Vec<String> {
         "yoke/replies/shown/plan.md".into(),
         "yoke/replies/shown/plan.md.msg".into(),
         "yoke/progress/two/bo.picture".into(),
+        "data/jobs.json.unreadable-8".into(),
+        "data/lead-audits.json.bad-8".into(),
+        format!("data/front-line/{M2}.json"),
+        format!("data/front-line/{M1}.lock"),
+        "yoke/handoffs/take".into(),
+        "yoke/handoffs/waiting/.DS_Store".into(),
+        format!("yoke/handoffs/taken/ann/{M2}.1.md"),
+        format!("yoke/handoffs/withdrawn/{M2}.1.md"),
     ]
 }
 
@@ -373,6 +393,35 @@ pub(super) fn a_mac(dir: &Path) -> Vec<Source> {
         format!("msg-{M1}\n"),
     );
     put(dir, "yoke/replies/shown/plan.md.msg", format!("msg-{M2}\n"));
+    // Cut short, as when the disk was full. The first holds both projects.
+    for (path, bytes) in [
+        (
+            "data/jobs.json.unreadable-7",
+            r#"{"p-2": {"marketing": {"rules": ["two's"]}}, "p-1": {"marketing": {"rules": ["one's"#,
+        ),
+        (
+            "data/lead-audits.json.bad-7",
+            r#"{"p-1": {"since": 1, "pending": {"answer": "one's"#,
+        ),
+        (
+            "data/jobs.json.unreadable-8",
+            r#"{"p-10": {"marketing": {"rules": ["ten's, as in p-1"#,
+        ),
+        (
+            "data/lead-audits.json.bad-8",
+            r#"{"p-2": {"since": 1, "pending": {"answer": "two's"#,
+        ),
+    ] {
+        put(dir, path, bytes);
+    }
+    for (id, project, words) in [(M3, "p-1", "one's"), (M2, "p-2", "two's")] {
+        let record = json!({"id": id, "scope": {"project": project}, "reply": {"text": words}});
+        put(
+            dir,
+            &format!("data/front-line/{id}.json"),
+            record.to_string(),
+        );
+    }
     let agents =
         json!({"a-1": {"project": "p-1"}, "a-2": {"project": "p-2"}, "a-3": {"project": "room-1"}});
     put(dir, "yoke/yoked/agents/agents.json", agents.to_string());

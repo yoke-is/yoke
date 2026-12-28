@@ -28,6 +28,8 @@ const HOUR: u64 = 60 * 60 * 1000;
 /// How long an audit's answer is waited for before the chat says none came.
 const ANSWER_FOR: u64 = 2 * HOUR;
 const FILE: &str = "lead-audits.json";
+/// What one that doesn't parse is renamed to, before the time it was.
+pub(crate) const ASIDE: &str = "lead-audits.json.bad-";
 /// The longest line of the hour an audit carries, and all of them together; the newest are kept.
 const MAX_LINE: usize = 1_500;
 const MAX_WINDOW: usize = 40_000;
@@ -318,7 +320,7 @@ pub(crate) fn tick(
         // A file that doesn't parse would stop every audit: it is kept aside and starts again,
         // which forgets each project's audit waiting for an answer, and the hour it ended.
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            let aside = path.with_extension(format!("json.bad-{now}"));
+            let aside = path.with_file_name(format!("{ASIDE}{now}"));
             let kept = match std::fs::rename(path, &aside) {
                 Ok(()) => format!("kept as {}", aside.display()),
                 Err(e) => format!("couldn't be kept aside ({e})"),

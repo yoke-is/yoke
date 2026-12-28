@@ -22,6 +22,8 @@ use crate::store::{read_json, write_json};
 /// The jobs a project can turn on.
 pub const JOBS: [&str; 2] = ["marketing", "engineering"];
 const FILE: &str = "jobs.json";
+/// What an unreadable one is renamed to, before the time it was.
+pub(crate) const ASIDE: &str = "jobs.json.unreadable-";
 pub const LOG: &str = "jobs.jsonl";
 
 const MAX_RULES: usize = 20;
@@ -283,7 +285,7 @@ pub fn start_over(dir: &Path) -> Result<()> {
     if read_json::<Saved>(&path).is_ok() {
         return Ok(());
     }
-    let aside = dir.join(format!("{FILE}.unreadable-{}", crate::chat::now_ms()));
+    let aside = dir.join(format!("{ASIDE}{}", crate::chat::now_ms()));
     std::fs::rename(&path, aside)?;
     Ok(())
 }

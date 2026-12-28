@@ -379,7 +379,7 @@ const PICTURES: [&str; 3] = ["yoke-shots", "yoke-images", "yoke-clips"];
 /// A record that can't be tied to exactly one project stays where it is and goes into no image: a
 /// review from before they named one, its reviewer's answer, an answer from the phone to something no
 /// longer known, a picture from a swarm two projects share, a line cut short before it says whose it
-/// is or with another written onto it, and a file that Yoke couldn't read and set aside.
+/// is or with another written onto it, and a file set aside as unreadable that doesn't have its id.
 pub(super) fn sources(
     roots: &Roots,
     project: &str,
@@ -437,6 +437,39 @@ pub(super) fn sources(
             app.push(path);
         }
     }
+    // A quick handoff's record, `<message id>.json`, and what a stopped write of it left.
+    let records_of = names(roots.app, "front-line")?;
+    for name in records_of.iter().filter(|n| n.ends_with(".json")) {
+        // One of a message in the thread is the project's whether or not it reads.
+        if !ids.reply(name) {
+            let record = document(roots.app, &format!("front-line/{name}"))?;
+            if ids.project(&record["scope"]["project"]) {
+                ids.replies
+                    .extend(name.strip_suffix(".json").map(String::from));
+            }
+        }
+    }
+    app.extend(
+        (records_of.iter())
+            .filter(|n| !n.ends_with(".lock") && ids.reply(n))
+            .map(|n| format!("front-line/{n}")),
+    );
+
+    // Set aside as it didn't read, so its parts can't be told apart. Yoke reads it no more, so it
+    // goes whole with the first of its projects that moves.
+    let id = format!("\"{project}\"");
+    for name in names(roots.app, ".")? {
+        if [crate::jobs::ASIDE, crate::lead_audit::ASIDE]
+            .iter()
+            .any(|a| name.starts_with(a))
+        {
+            let bytes = read(&roots.app.join(&name))?;
+            if bytes.windows(id.len()).any(|w| w == id.as_bytes()) {
+                app.push(name);
+            }
+        }
+    }
+
     let review = &document(roots.app, "unblock-reviews.json")?["projects"][project];
     let retired = review["retired"].as_array().into_iter().flatten();
     ids.replies.extend(strings(
@@ -491,6 +524,22 @@ pub(super) fn sources(
             };
             if ids.reply(file) || ids.replies.contains(&of) {
                 ids.replies.insert(file.into());
+                yoke.push(format!("{folder}/{name}"));
+            }
+        }
+    }
+
+    // The words an agent takes a quick handoff by, `<message id>.<n>.md`, with a dot first while it is
+    // being written.
+    let mut handoffs = vec!["handoffs/withdrawn".to_string()];
+    for folder in ["handoffs/waiting", "handoffs/taken"] {
+        // No agent's name starts with a dot. Finder's file does.
+        let agents = names(roots.yoke, folder)?.into_iter();
+        handoffs.extend((agents.filter(|a| !a.starts_with('.'))).map(|a| format!("{folder}/{a}")));
+    }
+    for folder in handoffs {
+        for name in names(roots.yoke, &folder)? {
+            if ids.reply(name.strip_prefix('.').unwrap_or(&name)) {
                 yoke.push(format!("{folder}/{name}"));
             }
         }
