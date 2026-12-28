@@ -86,18 +86,16 @@ def main():
     args = parser.parse_args()
     pattern = re.compile(args.pattern, re.M)
     os.chdir(os.fsdecode(run("git", "rev-parse", "--show-toplevel").stdout.rstrip(b"\n")))
-    branch = run("git", "branch", "--show-current").stdout.decode().strip()
     live_main = run("git", "ls-remote", "--exit-code", "origin", "refs/heads/main").stdout.split()[0].decode()
     if missing_commits({live_main}):
         fetch([live_main])
     prs = json.loads(run(
         "gh", "pr", "list", "--repo", "yoke-is/yoke", "--state", "open", "--limit", "1000",
-        "--json", "number,title,baseRefName,baseRefOid,headRefOid,headRefName,isCrossRepository",
+        "--json", "number,title,baseRefName,baseRefOid,headRefOid",
     ).stdout)
     if len(prs) == 1000:
         raise ValueError("the open PR list reached its limit")
 
-    prs = [pr for pr in prs if not branch or pr["isCrossRepository"] or pr["headRefName"] != branch]
     for pr in prs:
         # A PR's recorded base can be older than the main it has merged since.
         if pr["baseRefName"] == "main":

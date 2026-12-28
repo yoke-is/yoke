@@ -67,10 +67,11 @@ it("names the open PRs that add a pattern, and each one it couldn't read", () =>
       "#2 PR 2", "  dev/split.mjs:1: wait(",
       "#3 PR 3", "  dev/gap.mjs:1: wait(",
       "#6 PR 6", "  src/six.ts:1: wait(async src)",
-      "Read 7 open PRs, 4 add the pattern, 0 not read", "",
+      "#8 PR 8", "  dev/eight.mjs:1: wait(async mine)",
+      "Read 8 open PRs, 5 add the pattern, 0 not read", "",
     ].join("\n"));
     expect(all.status).toBe(1);
-    expect(run(readable, pattern, "src").stdout).toBe("#6 PR 6\n  src/six.ts:1: wait(async src)\nRead 7 open PRs, 1 add the pattern, 0 not read\n");
+    expect(run(readable, pattern, "src").stdout).toBe("#6 PR 6\n  src/six.ts:1: wait(async src)\nRead 8 open PRs, 1 add the pattern, 0 not read\n");
     expect(run([near, merged, stacked], pattern).status).toBe(0);
 
     expect(run([blank], "^\\s*wait\\(").status).toBe(0);
