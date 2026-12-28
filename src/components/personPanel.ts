@@ -17,6 +17,7 @@ import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention, type Person } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
+import { openAsksIn } from "../taskAsks";
 import { memberAvatar, photoAt } from "../photos";
 import { featuresIn, isGuestIn, joinedIn } from "../role";
 import { roleName } from "../roleNames";
@@ -54,7 +55,7 @@ export function placeBefore(p: Project, who: Author): string {
 }
 
 /** Whether `who` is the person at this window. */
-function isViewer(p: Project, who: Author): boolean {
+export function isViewer(p: Project, who: Author): boolean {
   return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === joinedIn(p.id)?.member : who.role === "host";
 }
 
@@ -92,7 +93,9 @@ function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement
   const hostKnown = named.some((m) => m.person.host);
   const theirs = (x: Person) => (who.role === "host" ? !hostKnown || !!x.host : !x.host && (!who.id || !x.id || x.id === who.id));
   const handles = named.filter((m) => theirs(m.person)).map((m) => m.handle);
-  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
+  const events = chat.threads.get(p.id) ?? [];
+  const still = new Set(openAsksIn(p.id, events, who, writableAgents(p)));
+  const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host").filter((e) => still.has(e));
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
@@ -148,7 +151,7 @@ function library(p: Project, name: string, fresh: boolean): HTMLElement | null {
 }
 
 /** "Message Mark": a direct message to them, where this window may write to them. */
-function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement | null {
+export function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement | null {
   const to = messageTarget(p, who, facts.note);
   if (!to) return null;
   return button(`Message ${facts.name.split(/\s+/)[0]}`, () => {
