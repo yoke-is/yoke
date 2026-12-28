@@ -38,6 +38,7 @@ import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, 
 import { GENERAL, channelAgent } from "./channelsLogic";
 import { sentAttachments } from "./attachLogic";
 import type { OwnerAgentMention } from "./ownerAgentsLogic";
+import { spelled } from "./spelledName";
 
 /** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
  *  under, or its group's when it goes to several agents. */
@@ -437,7 +438,7 @@ const MAX_OWNER_ASK = 20_000;
 function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn): string | null {
   const at = `@${to.handle}`;
   if (!saysSomething(recipientText.replace(leadingMention(recipientText)?.[0] ?? "", ""))) return `Say something after ${at}.`;
-  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${to.owned.owner.trim() || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
+  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${spelled(to.owned.owner) || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
   if (context) return `${at} takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.`;
   if (sketches.length || sentAttachments(text) || /!\[[^\]]*\]\(data:/.test(text)) return `${at} runs on another Mac and takes words only. Remove what's attached.`;
   // Characters as the host's app counts them, which refuses it only after a guest's box has let it go.
