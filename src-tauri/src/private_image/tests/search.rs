@@ -3,7 +3,7 @@
 //! data file Yoke writes, so that a new one can't be left out of it unseen.
 
 use super::moving::{contents, OWN};
-use super::shared::{a_mac, listed, parts, put, put_in_use, unnamed, with_roots, M1, S1};
+use super::shared::{a_mac, listed, parts, put, put_in_use, unnamed, with_roots, M1, M3, S1};
 use super::*;
 use crate::private_image::move_in::{copy_in, direct_sources, take_out};
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,6 +73,7 @@ fn left_readable(dir: &Path) -> Vec<String> {
 /// `path` with the ids the Mac of [`a_mac`] has.
 fn real(path: &str) -> String {
     path.replace("{M1}", M1)
+        .replace("{M3}", M3)
         .replace("{S1}", S1)
         .replace("{A}", &"a".repeat(64))
         .replace("{P1}", &crate::canvas::scene_sha("p-1"))
@@ -94,8 +95,12 @@ fn a_marked_mac(dir: &Path) {
     a_mac(dir);
     let whole = OWN.iter().map(|(from, _)| from.to_string());
     for path in whole.chain(unnamed()).chain(direct()) {
-        // A review and the thread say whose other files are, so theirs keep their own shape, below.
-        let shaped = path.starts_with("data/reply-reviews/") || path == "data/threads/p-1.jsonl";
+        // These say whose they or other files are, so they keep their own shape, below.
+        let shaped = path.starts_with("data/reply-reviews/")
+            || path == "data/threads/p-1.jsonl"
+            || path == real("data/front-line/{M3}.json")
+            || path.contains(".json.unreadable-")
+            || path.contains(".json.bad-");
         if !shaped && !path.ends_with(".msg") {
             put(dir, &path, format!("{MARK} of {path}"));
         }
@@ -271,20 +276,20 @@ const FILES: &[(&str, &str, Holds)] = &[
     ("hired_on.rs", "hired-on.json", NoWords("ids and names")),
     ("ideas.rs", "{project}.jsonl", Words(&["data/ideas/p-1.jsonl"])),
     ("imessage_inbound.rs", "imessage-inbound-state.json imessage-inbound.json", NoWords("ids of messages")),
-    ("instant/files.rs", "$root/taken/$1/$2.md $root/waiting/$1/$2.md {id}.{n}.md", NoWords("nothing yet: no part of the app writes these. List them here and in shared.rs when one does")),
-    ("instant/record.rs", "{ulid}.json", NoWords("nothing yet, the same")),
+    ("instant/files.rs", "$root/taken/$1/$2.md $root/waiting/$1/$2.md {id}.{n}.md", Words(&["yoke/handoffs/waiting/lead/{M3}.2.md", "yoke/handoffs/waiting/lead/.{M1}.1.md.7", "yoke/handoffs/taken/ann/{M1}.1.md", "yoke/handoffs/withdrawn/{M1}.3.md"])),
+    ("instant/record.rs", "{ulid}.json", Words(&["data/front-line/{M1}.json", "data/front-line/{M3}.json"])),
     ("instant/said.rs", "../../front-line/v1.md", NoWords("in the app itself")),
-    ("instant/scope.rs", "{project}.json", NoWords("nothing yet, the same")),
+    ("instant/scope.rs", "{project}.json", NoWords("counts, by id")),
     ("instruction_updates.rs", ".json AGENTS.md CLAUDE.md instruction-updates.json", NoWords("Yoke's own words")),
     ("instructions.rs", "agent-instructions.md {role}.md", NoWords("an agent's instructions, kept with its swarm")),
     ("item_shares.rs", "item-shares.json", Words(&["data/item-shares.json"])),
-    ("jobs.rs", "jobs.json jobs.jsonl", Words(&["data/jobs.json", "data/jobs.jsonl"])),
+    ("jobs.rs", "jobs.json jobs.jsonl", Words(&["data/jobs.json", "data/jobs.jsonl", "data/jobs.json.unreadable-7"])),
     ("kitchen_revive.rs", "kitchens-seen.json", NoWords("ids and names")),
     ("knightwatch.rs", "knightwatch.json", NoWords("settings")),
     ("knightwatch_reviews.rs", "${{f%/verdict.json}}/accepted/aggregator.md", NoWords("another program's file")),
     ("knightwatch_runner.rs", "knightwatch-queue.json", NoWords("pull requests, by number")),
     ("knightwatch_setup.rs", ".claude.json", NoWords("another program's file")),
-    ("lead_audit.rs", "lead-audits.json", Words(&["data/lead-audits.json"])),
+    ("lead_audit.rs", "lead-audits.json", Words(&["data/lead-audits.json", "data/lead-audits.json.bad-7"])),
     ("library.rs", ".png changes.jsonl items.json {item}.{}.txt", Words(&["data/library/p-1/items.json", "data/library/p-1/files/a.pdf"])),
     ("limit_move.rs", "limit-full-until.json limit-keep-paused.json limit-move-tickets.json limit-moves.jsonl", NoWords("agents moved between accounts, by name")),
     ("limit_move/remote.rs", "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json", NoWords("another program's file")),
