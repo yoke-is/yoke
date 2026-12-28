@@ -1634,6 +1634,39 @@ fn over_http(
 }
 
 #[test]
+fn an_idea_says_it_may_have_been_added_only_when_it_was_sent() {
+    use crate::bridge::BridgeError::{Refused, Unconfirmed};
+    use crate::site_deploy::tests::{relay, token};
+    let add = |url: &str, token: crate::relay::Token| {
+        let server = Project::new(url, "r1", token);
+        board::add_labelled(&server, "Pocket", "Words", &["yoke:idea"])
+    };
+    // Nobody listens there, so nothing is sent, signed in or not.
+    let nowhere = "http://127.0.0.1:9";
+    let signed_out: crate::relay::Token = std::sync::Arc::new(|_: &str| Err("Signed out.".into()));
+    assert_eq!(add(nowhere, signed_out), Err(Refused("Signed out.".into())));
+    assert_eq!(
+        add(nowhere, token()),
+        Err(Refused(
+            "Yoke couldn't connect to the project server: Connection Failed.".into()
+        ))
+    );
+    let (url, _) = relay(vec![("401 Unauthorized", "{}")]);
+    assert_eq!(
+        add(&url, token()),
+        Err(Refused("The project server didn't accept your sign-in. Sign out, log in again, then try again.".into()))
+    );
+    // It was sent, and the answer doesn't say what became of it.
+    for (body, why) in [
+        ("oops", "Yoke couldn't read the project server's answer, so it can't tell whether that change was made."),
+        ("{}", "the project server didn't say what it added"),
+    ] {
+        let (url, _) = relay(vec![("200 OK", body)]);
+        assert_eq!(add(&url, token()), Err(Unconfirmed(why.into())), "{body}");
+    }
+}
+
+#[test]
 fn a_write_the_server_may_have_taken_says_so() {
     const GARBLED: &str =
         "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
