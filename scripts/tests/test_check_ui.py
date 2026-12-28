@@ -166,6 +166,29 @@ server.serve_forever()
         self.assertIn("links to a copy other checkouts share", message)
         self.assertNotIn("run npm ci", message)
 
+    def test_a_checker_that_exits_as_it_is_stopped_still_gets_the_server_stopped(self):
+        # macOS refuses killpg with PermissionError for a child that has exited but hasn't been reaped.
+        spawn, killpg = subprocess.Popen, os.killpg
+        for refused in (signal.SIGTERM, signal.SIGKILL):
+            checkers = []
+            def started(*args, **kwargs):
+                child = spawn(*args, **kwargs)
+                if "-c" in child.args:
+                    checkers.append(child.pid)
+                return child
+            def refuse(pid, sig):
+                if pid not in checkers:
+                    return killpg(pid, sig)
+                if sig == refused:
+                    killpg(pid, signal.SIGKILL)
+                    raise PermissionError(1, "Operation not permitted")
+            with self.subTest(refused.name), patch.object(ui.subprocess, "Popen", side_effect=started), \
+                    patch.object(ui.os, "killpg", side_effect=refuse):
+                self.assertEqual(self.run_check("import time; time.sleep(60)", timeout=0.2), 124)
+            self.assertEqual(len(checkers), 1)
+            self.assert_server_gone()
+            self.port = self.free_port()
+
     def test_failed_check_preserves_exit_status_and_stops_owned_server(self):
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
