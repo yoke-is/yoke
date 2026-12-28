@@ -120,7 +120,7 @@ describe("a hosted page installed as an app", () => {
     expect(new URL((f.fetch.mock.calls[0]![0] as Request).url).pathname).toBe("/");
     return r.json<Record<string, unknown>>();
   };
-  const LINK = '<link rel="manifest" href="/__yoke/app.webmanifest" crossorigin="use-credentials">';
+  const LINK = '<link rel="manifest" href="https://' + host + '/__yoke/app.webmanifest" crossorigin="use-credentials">';
 
   it("links a manifest that is asked for with the page's cookie, first in the head", async () => {
     expect(await page("<html><head><title>Words</title></head><body><p>hi</p></body></html>")).toContain(`<head>${LINK}<title>`);
@@ -130,7 +130,7 @@ describe("a hosted page installed as an app", () => {
     expect(await page("<!doctype html><title>Words</title>Loading<p>hi</p>")).toContain(`${LINK}<title>Words</title>Loading<p>hi</p>`);
     expect(await page("<html><title>Words</title><script src=/app.js></script></html>")).toContain(`<html>${LINK}<title>`);
     expect((await page("<head><title>Words</title><body><p>hi</p>")).split(LINK)).toHaveLength(2);
-    expect(await page("<head></head>", "/deck?n=2")).toContain('<head><link rel="manifest" href="/__yoke/app.webmanifest?page=%2Fdeck%3Fn%3D2" crossorigin="use-credentials">');
+    expect(await page("<head></head>", "/deck?n=2")).toContain('<head><link rel="manifest" href="https://' + host + '/__yoke/app.webmanifest?page=%2Fdeck%3Fn%3D2" crossorigin="use-credentials">');
   });
 
   it("leaves a piece of a page that a script asks for as it is", async () => {
@@ -157,6 +157,21 @@ describe("a hosted page installed as an app", () => {
     f.fetch.mockImplementation(async (r: Request) => r.headers.get("sec-fetch-dest") === "document" && r.headers.get("sec-fetch-mode") === "navigate" && r.headers.get("accept") === "text/html" ? html(`<title>${new URL(r.url).pathname}</title><link rel="apple-touch-icon" href="i.png?a=1&amp;b=2">`) : new Response(null, { status: 404 }));
     const r = await dispatcher.fetch(at("/__yoke/app.webmanifest?page=%2Fapp%2Fdeck%3Fn%3D2", { "sec-fetch-dest": "manifest", "sec-fetch-mode": "cors", accept: "*/*" }), f.env);
     expect(await r.json()).toEqual({ id: "/app/deck?n=2", name: "/app/deck", start_url: "/__yoke/open?to=%2Fapp%2Fdeck%3Fn%3D2", scope: "/", display: "standalone", icons: [{ src: "/app/i.png?a=1&b=2", sizes: "180x180" }] });
+  });
+
+  it("reads a page's addresses from where the page says they start", async () => {
+    const f = fixture(), asked: string[] = [];
+    let link = "";
+    f.fetch.mockImplementation(async (r: Request) => {
+      asked.push(new URL(r.url).pathname);
+      return asked.length % 2 ? html(`<base href="/assets/"><base href="/no/"><title>Words</title><link rel="icon" sizes="192x192" href="icon.png">${link}`) : html('{"name":"Own"}');
+    });
+    const read = async () => (await dispatcher.fetch(at("/__yoke/app.webmanifest?page=%2Fapp%2Fdeck"), f.env)).json<Record<string, unknown>>();
+    expect(await read()).toMatchObject({ id: "/app/deck", start_url: "/__yoke/open?to=%2Fapp%2Fdeck", icons: [{ src: "/assets/icon.png" }] });
+    asked.length = 0;
+    link = '<link rel="manifest" href="own.json">';
+    expect(await read()).toMatchObject({ name: "Own", start_url: "/__yoke/open" });
+    expect(asked).toEqual(["/app/deck", "/assets/own.json"]);
   });
 
   it("names a page with no title by its project, with its first letter for an icon", async () => {
@@ -195,6 +210,7 @@ describe("a hosted page installed as an app", () => {
     expect((await read('{"share_target":{"action":"share","params":{"url":"url"}}}', { href: "/app/own.json" })).own.share_target).toEqual({ action: `https://${host}/app/share`, params: { url: "url" } });
     // Written in the page itself, or linked with an address of two parts.
     for (const href of ["data:application/manifest+json,%7B%22name%22%3A%22In%C3%A9%22%7D", `data:application/json;base64,${btoa('{"name":"In\\u00e9"}')}`]) expect(await read("", { href })).toEqual({ asked: ["/"], own: { name: "Iné", id: "/", start_url: "/__yoke/open", scope: "/" } });
+    expect((await read("", { href: "data:application/json,{&quot;name&quot;:&quot;100% Words&quot;}" })).own.name).toBe("100% Words");
     expect((await read("{}", { href: "/own.json?a=1&amp;b=2" })).asked).toEqual(["/", "/own.json?a=1&b=2"]);
     const opens = async (start: string) => (await read(JSON.stringify({ start_url: start }))).own.start_url;
     // One on another site isn't this page's, as browsers have it too.

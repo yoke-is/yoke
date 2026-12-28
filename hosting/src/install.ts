@@ -26,9 +26,9 @@ const openAt = (path: string) => path === "/" ? OPEN : `${OPEN}?to=${encodeURICo
  *  page's own manifest is still what it is installed as, since [`manifestFor`] answers with that. */
 export function installable(request: Request, response: Response): Response {
   let whole = ["document", null].includes(request.headers.get("sec-fetch-dest"));
-  const { pathname, search } = new URL(request.url), page = insidePath(pathname + search);
-  // With the cookie, which a browser leaves out unless told: a private page answers nobody it doesn't know.
-  const link = `<link rel="manifest" href="${MANIFEST}${page === "/" ? "" : `?page=${encodeURIComponent(page)}`}" crossorigin="use-credentials">`;
+  const { pathname, search, origin } = new URL(request.url), page = insidePath(pathname + search);
+  // With its host, since a page can say its addresses start elsewhere. With the cookie, which a browser leaves out unless told: a private page answers nobody it doesn't know.
+  const link = `<link rel="manifest" href="${origin}${MANIFEST}${page === "/" ? "" : `?page=${encodeURIComponent(page)}`}" crossorigin="use-credentials">`;
   let linked = false;
   return new HTMLRewriter().onDocument({ doctype() { whole = true; } }).on("*", { element(e) {
     whole ||= e.tagName === "html" || e.tagName === "head";
@@ -51,11 +51,11 @@ const decoded = (html: string) => html.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})
 interface Icon { src: string; sizes: string; type?: string }
 
 /** An icon large enough to install with: browsers want 144 px or more, or one that scales. */
-function icon(at: URL, rel: string[], href: string | null, sizes: string | null, type: string | null): Icon | null {
+function icon(at: URL, base: URL, rel: string[], href: string | null, sizes: string | null, type: string | null): Icon | null {
   const apple = rel.includes("apple-touch-icon");
   if (!href || !(apple || rel.includes("icon"))) return null;
   let url: URL;
-  try { url = new URL(href, at); } catch { return null; }
+  try { url = new URL(href, base); } catch { return null; }
   if (url.origin !== at.origin && url.protocol !== "https:" && url.protocol !== "data:") return null;
   const svg = type === "image/svg+xml" || /\.svg$/i.test(url.pathname) || href.startsWith("data:image/svg+xml");
   const said = svg ? "any" : words(sizes).find(s => s === "any" || Number(/^(\d+)x\d+$/.exec(s)?.[1] ?? 0) >= 144);
@@ -69,7 +69,7 @@ function icon(at: URL, rel: string[], href: string | null, sizes: string | null,
  *  asks the hosted site for an address. */
 export async function manifestFor(at: URL, get: (at: URL) => Promise<Response>, fallback: string): Promise<Record<string, unknown>> {
   const page = await get(at);
-  let manifest = "";
+  let manifest = "", base: URL | undefined; // Where the page says its addresses start.
   let title = "", within = false, done = false, drawing = 0;
   const icons: Icon[] = [];
   if (page.ok && page.headers.get("content-type")?.startsWith("text/html")) {
@@ -84,16 +84,19 @@ export async function manifestFor(at: URL, get: (at: URL) => Promise<Response>, 
         element() { within = !done && !drawing; done ||= within; },
         text(t) { if (within) { title += t.text; if (t.lastInTextNode) within = false; } },
       })
+      .on("base[href]", { element(e) {
+        try { base ??= new URL(decoded(e.getAttribute("href")!), at); } catch { /* As if it said none. */ }
+      } })
       .on("link[rel]", { element(e) {
         const rel = words(e.getAttribute("rel"));
         if (rel.includes("manifest")) manifest ||= decoded(e.getAttribute("href") ?? "").trim();
-        const found = icon(at, rel, decoded(e.getAttribute("href") ?? ""), e.getAttribute("sizes"), e.getAttribute("type"));
+        const found = icon(at, base ?? at, rel, decoded(e.getAttribute("href") ?? ""), e.getAttribute("sizes"), e.getAttribute("type"));
         if (found && icons.length < 10) icons.push(found);
       } })
       .transform(page);
     await textWithin(read);
   }
-  const own = manifest && await ownManifest(manifest, at, get);
+  const own = manifest && await ownManifest(manifest, at, base ?? at, get);
   if (own) return own;
   const name = [...(decoded(title).replace(/\s+/g, " ").trim() || fallback)].slice(0, MOST_NAME).join("");
   const letter = /[\p{L}\p{N}]/u.exec(name)?.[0] ?? "Y";
@@ -118,18 +121,18 @@ function placed(value: unknown, at: URL): unknown {
 /** What a `data:` address holds. */
 function inline(href: string): string {
   const [, base64, data] = /^data:[^,]*?(;base64)?,(.*)$/is.exec(href)!;
-  const text = decodeURIComponent(data!);
+  const text = decodeURIComponent(data!.replace(/%(?![0-9a-f]{2})/gi, "%25"));
   return base64 ? new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0))) : text;
 }
 
 /** The manifest the page at `page` links as `href`, opening through Yoke; null when it is on another site or can't
  *  be read. */
-async function ownManifest(href: string, page: URL, get: (at: URL) => Promise<Response>): Promise<Record<string, unknown> | null> {
+async function ownManifest(href: string, page: URL, base: URL, get: (at: URL) => Promise<Response>): Promise<Record<string, unknown> | null> {
   try {
-    let at = new URL(href, page), text: string | null;
+    let at = new URL(href, base), text: string | null;
     if (at.protocol === "data:") {
       text = inline(href);
-      at = page;
+      at = base;
     } else {
       if (at.origin !== page.origin) return null;
       const answer = await get(at);
@@ -138,10 +141,10 @@ async function ownManifest(href: string, page: URL, get: (at: URL) => Promise<Re
     }
     const own = placed(JSON.parse(text ?? ""), at) as Record<string, unknown> | null;
     if (!own || typeof own !== "object" || Array.isArray(own)) return null;
-    let start = new URL("/", at);
+    let start = new URL("/", page);
     if (own.start_url && typeof own.start_url === "string") {
       const asked = new URL(own.start_url, at);
-      if (asked.origin === at.origin) start = asked;
+      if (asked.origin === page.origin) start = asked;
     }
     const path = insidePath(start.pathname + start.search + start.hash);
     // Its id is its start address when it says none, and must stay that one. Its scope has to hold both
