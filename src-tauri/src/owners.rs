@@ -248,8 +248,15 @@ fn only_person(store: &Store, all: &Owners, me: &Person, theirs: &Earlier) -> bo
         }
 }
 
+/// Logs in the app's folder that name the account signed in when each line was written, and where.
+const NAMING_LOGS: [(&str, &str); 3] = [
+    ("deploys.jsonl", "account"),
+    ("node-pairing.jsonl", "user"),
+    ("memory-removals.jsonl", "user"),
+];
+
 /// Every account Yoke's files on this Mac show was signed in here: those recorded since owners were,
-/// and those that left Memory, notes to themselves or a joined project before that.
+/// and those that left Memory, notes to themselves, a joined project or a logged action before that.
 fn signed_in_here(store: &Store, all: &Owners) -> std::io::Result<BTreeSet<String>> {
     let current = all.projects.values().flat_map(BTreeMap::values);
     let owners = current.chain(all.past.values().flatten().map(|p| &p.owner));
@@ -258,6 +265,17 @@ fn signed_in_here(store: &Store, all: &Owners) -> std::io::Result<BTreeSet<Strin
     ids.extend(crate::memory_store::people(store.dir())?);
     ids.extend(crate::dm::Store::to_self(store.dir()).people()?);
     ids.extend(crate::guest::joined_as(store.dir())?);
+    for (log, account) in NAMING_LOGS {
+        let lines = match std::fs::read_to_string(store.dir().join(log)) {
+            Ok(lines) => lines,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        for line in lines.lines().filter(|l| !l.trim().is_empty()) {
+            let line: serde_json::Value = serde_json::from_str(line)?;
+            ids.extend(line[account].as_str().map(String::from));
+        }
+    }
     Ok(ids)
 }
 
@@ -1402,8 +1420,19 @@ pub(crate) mod tests {
             "guest-rooms/r.json",
             &joined("user_pat")
         )));
+        let aside = "guest-unopened/r.json";
+        for path in ["guest.unreadable.json", aside] {
+            assert!(asks(&|s| write(s, path, &joined("user_pat"))), "{path}");
+        }
+        for (log, key) in NAMING_LOGS {
+            let line = |who: &str| format!("{{\"at\":1}}\n{{\"{key}\":\"{who}\"}}\n");
+            assert!(asks(&|s| write(s, log, &line("user_pat"))), "{log}");
+            assert!(!asks(&|s| write(s, log, &line("user_now"))), "{log}");
+        }
         // What can't be read may name someone else.
-        assert!(asks(&|s| write(s, "guest.json", "{")));
+        for path in ["guest.json", aside, "deploys.jsonl", "guest-rooms"] {
+            assert!(asks(&|s| write(s, path, "{")), "{path}");
+        }
         // Their own traces, and a room joined under no account, name nobody else.
         assert!(!asks(&|s| {
             write(s, "memory-accounts/user_now/m.json", "");

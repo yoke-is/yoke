@@ -18,6 +18,7 @@ vi.mock("./channelsPanel", () => ({
   channelsOf: () => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["a"] }], placed: {} }),
 }));
 const { openNewChat, recipients } = await import("./newChat");
+const { setCmdReturnSends } = await import("../sendKey");
 
 const p = { id: "p" } as never;
 const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(`.new-chat-dialog ${s}`)!;
@@ -140,4 +141,26 @@ it("keeps what was written when closed without sending", async () => {
   expect(shown()).toBe(false);
   await openNewChat(p);
   expect($<HTMLTextAreaElement>("textarea").value).toBe("Half a thought");
+});
+
+it("sends on the key the person picked, and adds a line on the other", async () => {
+  const press = (init: KeyboardEventInit) => {
+    const e = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, ...init });
+    $("textarea").dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  tick("#General");
+  write("half a message");
+  expect(document.querySelector(".new-chat-dialog .send-key-hint")).not.toBeNull();
+  setCmdReturnSends(true);
+  try {
+    expect(press({})).toBe(false);
+    expect(m.sendMessage).not.toHaveBeenCalled();
+    expect(press({ metaKey: true })).toBe(true);
+    expect(m.sendMessage).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(shown()).toBe(false);
+  } finally {
+    setCmdReturnSends(false);
+  }
 });

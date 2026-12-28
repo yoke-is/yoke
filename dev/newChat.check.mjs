@@ -54,6 +54,12 @@ try {
     await dialog.waitFor();
     await dialog.getByLabel('Engineering', { exact: true }).check();
     await dialog.getByRole('textbox', { name: 'Message' }).fill('Hi @engineering, standup moves to 10');
+    // Return on a choice, or in the search, sends nothing: only the message box and Send do.
+    for (const at of [dialog.getByLabel('Engineering', { exact: true }), dialog.locator('.new-chat-find')]) {
+      await at.press('Enter');
+      await page.waitForTimeout(200);
+      assert.ok(await dialog.isVisible(), `${name}: Return there sent the message`);
+    }
     await shot('to-group');
     await dialog.getByRole('button', { name: 'Send', exact: true }).click();
     await dialog.waitFor({ state: 'detached' });

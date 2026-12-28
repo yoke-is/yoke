@@ -93,15 +93,28 @@ fn more_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The accounts that joined the rooms kept in `dir`. A room joined before Yoke had sign-in names a
-/// member of no account, which isn't one.
+/// The accounts that joined the rooms kept in `dir`, those that couldn't be opened included. A room
+/// joined before Yoke had sign-in names a member of no account, which isn't one.
 pub fn joined_as(dir: &Path) -> io::Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Member {
         member: String,
     }
+    let mut files = vec![dir.join(FILE), dir.join(UNREADABLE)];
+    for folder in [MORE, UNOPENED] {
+        match std::fs::read_dir(dir.join(folder)) {
+            Ok(entries) => {
+                for entry in entries {
+                    files.push(entry?.path());
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    files.retain(|p| p.extension().is_some_and(|x| x == "json"));
     let mut found = Vec::new();
-    for path in std::iter::once(dir.join(FILE)).chain(more_files(dir)) {
+    for path in files {
         let words = match std::fs::read_to_string(path) {
             Ok(words) => words,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
