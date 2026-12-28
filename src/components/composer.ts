@@ -565,7 +565,9 @@ function assemble(p: Project, text: string) {
  *  redraw doesn't take the focus off its buttons. */
 function showWhere(b: Built) {
   const p = current;
-  const was = p && waitingWords(p.id);
+  // While a message goes, the box can still hold the words of a thread that was left: they stay with it.
+  const leavingThread = (id: string) => shown?.id === id && !!placeOf(id) && placeOf(id) !== shownPlace;
+  const was = p && (leavingThread(p.id) ? null : waitingWords(p.id));
   const words = !!b.text.value.trim() || carries(p?.id);
   const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
   if (b.where.dataset.key === key) return;

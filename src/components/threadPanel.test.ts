@@ -533,6 +533,33 @@ describe("the thread panel", () => {
     }
   });
 
+  it("asks nothing about a thread's next reply when another channel is clicked while the last one is still sending", async () => {
+    const usual = call.getMockImplementation()!;
+    let sentOff = () => {};
+    call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "launch", at: 1 }], placed: {} } : cmd === "chat_send" ? new Promise<null>((done) => (sentOff = () => done(null))) : usual(cmd, a));
+    try {
+      const { to } = await start();
+      await vi.waitFor(() => expect(document.querySelectorAll(".channel-row")).toHaveLength(2));
+      const row = (id: string) => document.querySelector<HTMLButtonElement>(`.channel-row[data-channel="${id}"]`)!;
+      await to("a");
+      write("First reply");
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(box().value).toBe(""));
+      write("Second reply");
+      row("c1").click();
+      await flush();
+      expect(document.querySelector(".words-for")).toBeNull();
+      sentOff();
+      await vi.waitFor(() => expect([box().value, box().placeholder.split(" — ")[0]]).toEqual(["", "Message AD in #launch"]));
+      row("general").click();
+      await to("a");
+      await vi.waitFor(() => expect(box().value).toBe("Second reply"));
+      expect(document.querySelector(".words-for")).toBeNull();
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("answers one message picked in the open thread, and says to whom", async () => {
     const { chat, draw, to } = await start();
     const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." });
