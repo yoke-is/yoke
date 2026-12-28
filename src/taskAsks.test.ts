@@ -114,3 +114,16 @@ it("has a new version whenever a question may be over or wait again, and only th
   expect(news(() => read(206))).toBe(false);
   expect(news(() => read(208))).toBe(true);
 });
+
+it("starts the time again after a restart too, when the label had come back", () => {
+  read(100, "y-1");
+  read(100.1);
+  read(100.2, "y-1");
+  forgetTaskAsks();
+  read(900);
+  expect(over(100, "task-1 needs you")).toBe(false);
+  // The time it did go off survives a restart.
+  forgetTaskAsks();
+  read(902);
+  expect(over(100, "task-1 needs you")).toBe(true);
+});

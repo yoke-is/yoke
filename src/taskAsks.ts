@@ -71,7 +71,9 @@ export function noteNeeds(project: string, needs: ReadonlySet<string>, ids: read
   }
   const same = Object.keys(now.needs).join() === Object.keys(was.needs).join();
   if (!same) changed(project);
-  if (!same || (Object.keys(now.needs).length && began - (savedAt.get(project) ?? 0) >= SAVE_MS)) save(project, now, began);
+  // The time a label went off is saved, and cleared, at once: a stale one would settle a question after a restart.
+  const timed = (s: Seen) => Object.values(s.needs).map(([, , off]) => off).join();
+  if (!same || timed(now) !== timed(was) || (Object.keys(now.needs).length && began - (savedAt.get(project) ?? 0) >= SAVE_MS)) save(project, now, began);
   else seen.set(project, now);
   return taskAsksVersion(project) !== before;
 }
