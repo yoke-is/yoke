@@ -834,18 +834,22 @@ fn who_can_read_a_channel_that_can_t_be_checked_gets_no_answer() {
 
 #[test]
 fn a_node_that_starts_no_session_says_why_and_never_a_raw_error() {
-    let couldn_t = "This Mac's Yoke node couldn't start an instant-reply session.";
-    for (reason, says) in [(Reason::Replacing, "zqxv"), (Reason::Failed, couldn_t)] {
-        let (set, node) = set();
-        *node.refuse.lock().unwrap() = Some(reason);
-        let pool = Pool::with(Box::new(set));
-        wait_for("the refusal", || {
-            let s = pool.0.lock();
-            !s.book.refused.is_empty() && s.book.starting.is_empty()
-        });
-        let got = pool.take(&scope("general", Writer::Host), HANG).err();
-        assert_eq!(got.unwrap().to_string(), says, "{reason:?}");
-    }
+    let (set, node) = set();
+    let refuse = |reason| *node.refuse.lock().unwrap() = Some(reason);
+    let general = scope("general", Writer::Host);
+    refuse(Reason::Replacing);
+    let pool = Pool::with(Box::new(set));
+    let says = |words: &str| {
+        let got = pool.take(&general, Duration::ZERO).err();
+        got == Some(NoSession::Node(words.into()))
+    };
+    wait_for("the node's own words", || says("zqxv"));
+    // Once that is over, what stands in the way now is said, not that.
+    refuse(Reason::Failed);
+    wait_for("the plain words", || {
+        says("This Mac's Yoke node couldn't start an instant-reply session.")
+    });
+    assert!(!says("zqxv"));
 }
 
 #[test]

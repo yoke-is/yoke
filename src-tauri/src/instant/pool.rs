@@ -116,7 +116,7 @@ struct Book {
     /// Accounts a session couldn't start on: until when, and how many times in a row.
     resting: BTreeMap<AccountId, (Instant, u32)>,
     paused_until: Option<Instant>,
-    /// Why the last session that didn't start didn't.
+    /// What the node said when it refused, for [`Book::paused_until`].
     refused: String,
 }
 
@@ -314,9 +314,7 @@ impl Book {
                 self.refused = why.clone();
                 self.paused_until = Some(now + PAUSE);
             }
-            // Its own words can be a program's raw error: they are in the log.
             Err(_) => {
-                self.refused = NOT_STARTED.into();
                 let (until, times) = self.resting.entry(account.clone()).or_insert((now, 0));
                 *until = now + REST.saturating_mul(1 << (*times).min(10)).min(REST_MOST);
                 *times += 1;
@@ -551,8 +549,11 @@ impl Pool {
                     NoSession::Accounts
                 } else if s.book.total() >= MOST {
                     NoSession::Full
-                } else {
+                } else if before(s.book.paused_until, now) {
                     NoSession::Node(s.book.refused.clone())
+                } else {
+                    // What the node said can be a program's raw error: it is in the log.
+                    NoSession::Node(NOT_STARTED.into())
                 });
             }
             let left = until.saturating_duration_since(now);
