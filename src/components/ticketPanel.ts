@@ -150,8 +150,13 @@ function make(p: Project, o: OpenTicket): Drawn {
       go();
     }
   });
+  // Closed, its unsent words are gone: the next ticket's box doesn't take them.
+  const close = () => {
+    drawn = null;
+    closeTicket();
+  };
   const form = h("div", { class: "ticket-compose" }, note, box, h("div", { class: "ticket-actions" }, error, send));
-  const panel = sidePanel({ name: "ticket", label: "Support ticket", kicker: "Yoke support", icon: LifeBuoy, title: "New ticket", onClose: closeTicket }, top, list, form);
+  const panel = sidePanel({ name: "ticket", label: "Support ticket", kicker: "Yoke support", icon: LifeBuoy, title: "New ticket", onClose: close }, top, list, form);
   panel.classList.add("ticket-panel");
   if (!o.selection) toBox(box);
   const picture = o.selection && h("img", { class: "ticket-picture", src: o.selection.picture, alt: "The part of the window you selected" });

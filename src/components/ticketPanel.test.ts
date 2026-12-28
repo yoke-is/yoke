@@ -182,3 +182,18 @@ it("doesn't offer to send again a selection's ticket that was made but not kept,
   expect(ticketPanel(p)!.querySelector(".ticket-picture")).toBeNull();
   resetTicket();
 });
+
+it("closing the panel throws its draft away, also where nothing redraws it before the next one", async () => {
+  const { reportSelection, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  const p = { id: "p1", name: "Site" } as never;
+  const s = { context: "", picture: "data:image/png;base64,aGk=" };
+  reportSelection(p, s);
+  const panel = ticketPanel(p)!;
+  panel.querySelector("textarea")!.value = "zqxv";
+  panel.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+  reportSelection(p, s);
+  expect(ticketPanel(p)!.querySelector("textarea")!.value).toBe("");
+  resetTicket();
+});
