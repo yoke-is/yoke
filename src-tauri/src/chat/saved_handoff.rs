@@ -479,7 +479,8 @@ impl Threads {
                 started = h.latest_note(r).is_some();
                 left = h.seat(&a.to.name) == Seat::Empty;
             }
-            if open {
+            // A started one is only reminded, and `remind` saves that once it has gone.
+            if open && !started {
                 r.ask_again(h)?;
             }
             Ok(open)
@@ -570,6 +571,10 @@ impl Threads {
         if let Some(mut r) = locked.read()? {
             if let Some(now) = r.handoff.as_mut().filter(|now| now.n == a.n) {
                 now.ticket.clone_from(&ticket);
+                if now.to.words {
+                    r.attention = false;
+                    r.asked_at = Some(now_ms());
+                }
                 locked.save(&r)?;
             }
         }
@@ -2433,6 +2438,16 @@ mod tests {
             assert!(w.record().unwrap().needs_attention(), "left: {left}");
             let line = w.status_line().unwrap();
             let sent = w.tickets().len();
+            if !left {
+                // A reminder that couldn't go changes nothing.
+                w.flag("closed", true);
+                assert!(w.ask_again().is_err());
+                w.flag("closed", false);
+                assert_eq!(w.record().unwrap().asked_at, None);
+                w.later(1);
+                assert!(w.record().unwrap().needs_attention());
+                assert_eq!(w.status_line().unwrap(), line);
+            }
             let asked = w.ask_again();
             if left {
                 assert_eq!(
@@ -2441,6 +2456,10 @@ mod tests {
                 );
                 assert!(asked.unwrap_err().to_string().contains("has left"));
                 assert_eq!(w.tickets().len(), sent);
+                assert_eq!(w.record().unwrap().asked_at, None);
+                w.later(1);
+                assert!(w.record().unwrap().needs_attention());
+                assert_eq!(w.status_line().unwrap(), line);
                 continue;
             }
             assert!(line.ends_with("Ask again or cancel it."), "{line}");
@@ -2450,8 +2469,8 @@ mod tests {
             ));
             let (agent, text) = w.tickets().pop().unwrap();
             assert!(agent == "eng1" && text.contains("Reminder: msg-"), "{text}");
-            assert_eq!(w.tickets().len(), sent + 1);
-            assert!(!w.record().unwrap().needs_attention(), "it was just asked");
+            let r = w.record().unwrap();
+            assert!(!r.needs_attention() && r.asked_at.is_some());
         }
     }
 
