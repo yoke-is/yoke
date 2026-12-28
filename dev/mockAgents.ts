@@ -267,7 +267,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
       return (await realScreen()) ?? fakeScreen(a.cook, String(a.full) === "true");
-    case "progress_pictures": {
+    case "progress_pictures": case "room_pictures": {
       if (!params.has("pictures")) return [];
       if (a.id === "01SEEDLOCAL") pictureReads++;
       const have = (a as unknown as { have: Record<string, string> }).have;

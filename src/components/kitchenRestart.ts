@@ -1,10 +1,12 @@
 import { state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
-import type { Project } from "../logic";
+import { isRemote, type Project } from "../logic";
 import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
+import { browserGuest } from "../platform";
 import { connectionsRunning } from "../stopSignal";
 import { openReport } from "./reportProblem";
+import { openTroubleshoot } from "./troubleshoot";
 
 /** The Details the person opened, by where each is and what it says. */
 const detailsOpen = new Set<string>();
@@ -60,7 +62,11 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
   const stuck = connectionsRunning() && (r.state === "failed" || r.saved);
   return h("div", { class: `note restart-${r.state}`, ...(r.state === "failed" ? { "data-failure": failureKey(p.id, r.details) } : {}) },
     h("p", {}, says),
-    stuck ? h("p", { class: "restart-unsafe" }, NO_SAFE_RESTART, " ", withContext(focusKeyed(button("Report a problem", openReport, "link"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p))) : null,
+    stuck ? h("p", { class: "restart-unsafe" }, NO_SAFE_RESTART) : null,
+    stuck ? h("div", { class: "restart-acts" },
+      withContext(focusKeyed(button("File a ticket", openReport, "btn primary"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p)),
+      // A browser has no diagnostics to give.
+      browserGuest ? null : withContext(focusKeyed(button("Troubleshoot in Claude Code", () => openTroubleshoot({ failed: r.state === "failed", otherMac: isRemote(p.kitchen.host) }), "btn"), `restart-troubleshoot:${place}:${p.id}`), controlContext(`Words to paste into Claude Code about ${p.name}'s agents not running`, p))) : null,
     kitchenDetails(`${place}:${p.id}`, r.details));
 }
 

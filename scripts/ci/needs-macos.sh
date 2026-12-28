@@ -15,6 +15,7 @@ full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limit
 full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
 # CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
 full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
+full+='|^scripts/private-image-tracker-probe\.py$'
 # Also read through include_str!: the moments Memory asks Sparkle for.
 full+='|^src/memory/momentCatalog\.json$'
 # The script tests, and the Tauri CLI the release-script tests run.
