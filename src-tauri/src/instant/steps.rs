@@ -155,6 +155,7 @@ impl Record {
             reached: false,
             last_turn: false,
             attention: false,
+            had: false,
             asked_again_at: 0,
             asked_at: None,
             leftovers: Vec::new(),
@@ -687,9 +688,9 @@ impl Record {
         if asked || self.attention {
             self.attention = false;
             self.asked_again_at = n;
-            self.asked_at = Some(h.now());
-            h.save(self)?;
         }
+        self.asked_at = Some(h.now());
+        h.save(self)?;
         Ok(asked)
     }
 
@@ -885,6 +886,7 @@ impl Record {
     }
 
     fn to(&mut self, state: State, h: &mut dyn Hands) -> io::Result<()> {
+        self.had |= state == State::Taken;
         if let Some(a) = self.handoff.as_mut() {
             a.go(state)?;
         }

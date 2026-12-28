@@ -277,12 +277,10 @@ impl Threads {
         let Some(a) = &r.handoff else {
             return Ok(());
         };
-        // Whether an agent has had it, in this attempt or one before.
-        let had = a.n > 1 || a.taken_at.is_some();
         let state = match a.state {
             // Nothing goes again until the person asks: it never went, or its agents had it and
             // didn't answer, and the thread offers to ask again either way.
-            State::Saved | State::Withdrawn if r.attention && !had => Delivered::Refused,
+            State::Saved | State::Withdrawn if r.attention && !r.had => Delivered::Refused,
             State::Saved | State::Withdrawn if r.attention => Delivered::Queued,
             State::Saved | State::Held | State::Withdrawn => Delivered::Saved,
             State::Refused => Delivered::Refused,
@@ -452,8 +450,14 @@ impl Threads {
         let Some(now) = attempt()?.filter(|_| asked == Some(true)) else {
             return no("That message is over, so there is nothing to ask again.");
         };
-        let went = |a: &Handoff| (a.n, a.ticket.clone());
-        let again = before.as_ref().map(went) != Some(went(&now));
+        // One that was still to go went with this ask.
+        let again = before.is_none_or(|b| {
+            let unsent = matches!(
+                b.state,
+                State::Saved | State::Held | State::Withdrawn | State::Refused
+            );
+            unsent || (b.n, &b.ticket) != (now.n, &now.ticket)
+        });
         let (resent, ticket) = match now.state {
             State::Queued | State::Unconfirmed | State::Taken if again => (true, now.ticket),
             State::Taken => (false, self.remind(bridge, thread, id, &now)?),
@@ -503,13 +507,15 @@ impl Threads {
         let moved = (a.ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
         let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
-        let words = ask_again::reminder(id, *at, now_ms(), text);
         let ticket = match &a.slot {
             Some(slot) => {
-                let words = format!("{words}\n\nWrite your findings where the message said: ~/.yoke/replies/{slot}.md.");
+                let words = format!(
+                    "Reminder: your findings on msg-{id}, which the project lead handed you, are still waited for. This is that same message, not a new request. Write them to ~/.yoke/replies/{slot}.md, as the message said, and leave any work it asks for, staffing, reviews and merges to the lead. If you have already written them, there is nothing to do."
+                );
                 bridge.send_yoke_ask(&project, &agent, &words)?
             }
             None => {
+                let words = ask_again::reminder(id, *at, now_ms(), text);
                 let yoke = ask_again::yoke();
                 let sent = bridge.send_ticket_in_thread(
                     &project, &agent, &words, None, &yoke, id, thread, self, false,
@@ -1257,6 +1263,7 @@ mod tests {
     [ -e "$d/down" ] && { echo "supervisor did not answer" >&2; exit 1; }
     case "$*" in *--full*) exec cat "$d/full.json" ;; *) exec cat "$d/plain.json" ;; esac ;;
   ticket) d=$(dirname "$0"); echo x >> "$d/count"
+    [ -e "$d/closed" ] && { echo "ERR_KITCHEN unknown kitchen k" >&2; exit 1; }
     [ -e "$d/unsure" ] && { echo "connection lost" >&2; exit 1; }
     echo "{\"status\":\"queued\",\"ticket\":\"t$(wc -l < "$d/count" | tr -d ' ')\"}" ;;"#,
             );
@@ -1708,6 +1715,76 @@ mod tests {
             }
             assert_eq!(w.tickets().len(), usize::from(!cancel));
         }
+    }
+
+    #[test]
+    fn one_no_agent_had_shows_as_not_sent_after_a_day_though_it_moved_to_the_lead() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        // Its next attempt is the lead's, and that ticket certainly doesn't go.
+        w.says(&["sous"], &[]);
+        w.flag("closed", true);
+        w.later(MINUTE);
+        let r = w.record().unwrap();
+        assert_eq!((r.state(), r.handoff.unwrap().n), (Some(State::Saved), 2));
+        assert_eq!(w.delivered(), Some(Delivered::Saved));
+        w.later(2 * SEND_WITHIN);
+        assert!(w.record().unwrap().attention);
+        assert_eq!(w.delivered(), Some(Delivered::Refused));
+    }
+
+    #[test]
+    fn asking_again_for_an_old_one_that_may_then_have_gone_says_it_went() {
+        let mut w = World::on(LOCAL);
+        w.flag("down", true);
+        w.message("sous", false);
+        w.later(2 * SEND_WITHIN);
+        w.flag("down", false);
+        w.flag("unsure", true);
+        let asked = w.ask_again().unwrap();
+        assert!(matches!(
+            asked,
+            Event::AskedAgain {
+                resent: true,
+                ticket: None,
+                ..
+            }
+        ));
+        assert_eq!(w.delivered(), Some(Delivered::Unconfirmed));
+        assert_eq!(w.tickets().len(), 1);
+    }
+
+    #[test]
+    fn asking_again_gives_a_message_another_day() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let day_old = || w.record().unwrap().asked_at.unwrap();
+        let sent = day_old();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(matches!(
+            w.ask_again(),
+            Ok(Event::AskedAgain { resent: false, .. })
+        ));
+        assert!(day_old() > sent, "a reminder counts as asking");
+    }
+
+    #[test]
+    fn a_researcher_is_reminded_of_its_findings_alone() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        assert!(matches!(
+            w.ask_again(),
+            Ok(Event::AskedAgain { resent: false, .. })
+        ));
+        let (agent, text) = w.tickets().pop().unwrap();
+        assert_eq!(agent, "researcher-1");
+        assert!(text.contains(&format!("{slot}.md")) && text.contains("to the lead"));
+        assert!(!text.contains("do its work once"), "{text}");
     }
 
     #[test]

@@ -249,6 +249,9 @@ pub struct Record {
     /// It needs a person: Ask again or Cancel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attention: bool,
+    /// An agent has had the message, in this attempt or one before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub had: bool,
     /// The attempt a person last asked again at; `MAX_ATTEMPTS` counts from it.
     #[serde(default)]
     pub asked_again_at: u32,
