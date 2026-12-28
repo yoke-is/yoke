@@ -200,14 +200,15 @@ it("still counts a settled question as over however often Yoke stops reading wit
   read(100, "y-1");
   off(101);
   const waiting = Array.from({ length: 15 }, (_, i) => `z-${i}`);
-  for (let gap = 1; gap <= 300; gap++) read(gap * 1000, ...waiting);
-  off(300_001);
+  for (let gap = 1; gap <= 100; gap++) watch(gap * 1000, gap * 1000 + 3, ...waiting);
+  off(100_004);
   expect(over(100, "task-1 needs you")).toBe(true);
 });
 
-it("is still over after a night of single reads, minutes apart, while the task goes on needing the person", () => {
-  read(100, "y-1");
-  for (let gap = 1; gap <= 300; gap++) read(100 + gap * 5, "y-1");
+it("is still over after a night of single reads, minutes apart, while many tasks go on needing the person", () => {
+  const others = Array.from({ length: 25 }, (_, i) => `z-${i}`);
+  read(100, "y-1", ...others);
+  for (let gap = 1; gap <= 300; gap++) read(100 + gap * 5, "y-1", ...others);
   off(1700);
   expect(over(100, "task-1 needs you")).toBe(true);
 });
