@@ -143,7 +143,7 @@ impl Setup {
     }
 }
 
-/// The checks the CLI's README lists. `run` runs a shell command and returns whether it
+/// The checks the CLI's README lists, and tmux. `run` runs a shell command and returns whether it
 /// succeeded and its stdout (None when it couldn't start); `claude_json` is
 /// `~/.claude.json`, where Claude Code records which folders it trusts.
 pub(crate) fn check(
@@ -159,12 +159,16 @@ pub(crate) fn check(
     if !matches!(run("gh auth status"), Some((true, _))) {
         missing.push("Sign in to GitHub: gh auth login".into());
     }
-    let kitchen = run("kitchen --version").filter(|(ok, _)| *ok);
-    let version = kitchen
-        .as_ref()
-        .and_then(|(_, out)| last_line(out, "kitchen "));
-    if !version.is_some_and(kitchen_new_enough) {
-        missing.push(format!("Update kitchen to release {MIN_KITCHEN} or newer"));
+    match run("kitchen --version").filter(|(ok, _)| *ok) {
+        None => missing.push(format!("Install kitchen release {MIN_KITCHEN} or newer")),
+        Some((_, out)) if !last_line(&out, "kitchen ").is_some_and(kitchen_new_enough) => {
+            missing.push(format!("Update kitchen to release {MIN_KITCHEN} or newer"));
+        }
+        Some(_) => {}
+    }
+    // Kitchen runs each review in it.
+    if !matches!(run("tmux -V"), Some((true, _))) {
+        missing.push("Install tmux: brew install tmux".into());
     }
     let claude = run("claude auth status --json")
         .and_then(|(_, out)| serde_json::from_str::<serde_json::Value>(last_line(&out, "{")?).ok());
@@ -213,22 +217,29 @@ fn kitchen_new_enough(version: &str) -> bool {
     build == "local" || build.parse::<u32>().is_ok_and(|n| n >= MIN_KITCHEN)
 }
 
-/// The PATH a login shell starts from, for its profile to add to: Yoke's own, then the folder of the
-/// kitchen setup installs (`install_kitchen` in setup.rs), which no profile names.
-pub(crate) fn login_path(home: &Path) -> String {
-    let path = std::env::var("PATH").unwrap_or_default();
-    let kitchen = home.join(".yoke/kitchen/current");
-    format!("{path}:{}", kitchen.display())
+/// `cmd` for a login shell, with the folders Yoke's setup installs into after the shell's own PATH:
+/// `~/.local/bin` for claude and tmux, and kitchen's (`install_kitchen` in setup.rs), which a profile
+/// may not name. The command adds them, since a profile that sets PATH from scratch would drop them.
+pub(crate) fn with_setup_tools(home: &Path, cmd: &str) -> String {
+    let folders = format!(
+        ":{}:{}",
+        home.join(".local/bin").display(),
+        home.join(".yoke/kitchen/current").display()
+    );
+    format!(
+        "export PATH=\"$PATH\"{}; {cmd}",
+        crate::quote::sh_quote(&folders)
+    )
 }
 
 /// Whether `cmd` succeeded in the login shell `shell`, and its stdout.
 fn in_login_shell(shell: &str, home: &Path, cmd: &str) -> Option<(bool, String)> {
-    let args = vec!["-lc".to_string(), cmd.to_string()];
+    let args = vec!["-lc".to_string(), with_setup_tools(home, cmd)];
     crate::exec::run(crate::exec::Spec {
         program: shell,
         args: &args,
         cwd: Path::new("/"),
-        path: &login_path(home),
+        path: &std::env::var("PATH").unwrap_or_default(),
         stdin: None,
         timeout: Duration::from_secs(20),
     })
@@ -237,7 +248,7 @@ fn in_login_shell(shell: &str, home: &Path, cmd: &str) -> Option<(bool, String)>
 }
 
 /// `check` on this Mac, running each command in the person's login shell so it finds the
-/// same tools their Terminal does.
+/// same tools their Terminal does, and those Yoke's setup installed.
 pub fn check_this_mac(dir: &Path) -> io::Result<Setup> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     let home = crate::store::home();
@@ -392,22 +403,76 @@ mod tests {
         assert!(s.ready, "{s:?}");
     }
 
-    #[test]
-    fn a_login_shell_finds_the_kitchen_setup_installed() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join(".yoke/kitchen/current");
-        fs::create_dir_all(&folder).unwrap();
-        let tool = folder.join("yoke-test-kitchen");
-        fs::write(&tool, "#!/bin/sh\necho 'kitchen 0.1.0 (39)'\n").unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            in_login_shell("/bin/zsh", home.path(), "yoke-test-kitchen --version")
-                .map(|(ok, out)| (ok, last_line(&out, "kitchen ").map(str::to_string))),
-            Some((true, Some("kitchen 0.1.0 (39)".into())))
+    fn tool(folder: &Path, name: &str, body: &str) {
+        fs::create_dir_all(folder).unwrap();
+        let path = folder.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A home whose profile sets PATH from scratch and names none of setup's folders, with gh and
+    /// codex where that PATH finds them, and claude, tmux and kitchen where setup puts them. Its
+    /// login shell reads that profile, not the one of whoever runs the test.
+    fn home_with_setups_tools() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let own = home.join("own");
+        for name in ["gh", "codex"] {
+            tool(&own, name, "exit 0");
+        }
+        let bin = home.join(".local/bin");
+        tool(&bin, "claude", r#"echo '{"loggedIn":true}'"#);
+        tool(&bin, "tmux", "echo 'tmux 3.5a'");
+        let kitchen = home.join(".yoke/kitchen/current");
+        tool(&kitchen, "kitchen", "echo 'kitchen 0.1.0 (39)'");
+        let profile = format!("PATH='{}:/usr/bin:/bin'\nexport PATH\n", own.display());
+        fs::write(home.join(".zprofile"), profile).unwrap();
+        let shell = format!(
+            "HOME='{0}' ZDOTDIR='{0}' exec /bin/zsh \"$@\"",
+            home.display()
         );
-        // After every folder Yoke started with, so a kitchen of the person's own there comes first.
-        assert!(login_path(home.path()).ends_with(&format!(":{}", folder.display())));
+        tool(home, "login-shell", &shell);
+        let shell = home.join("login-shell").display().to_string();
+        (dir, shell)
+    }
+
+    fn missing_in(home: &Path, shell: &str) -> Vec<String> {
+        let trusted = serde_json::json!({"projects": {home.to_string_lossy(): {"hasTrustDialogAccepted": true}}});
+        let run = |cmd: &str| in_login_shell(shell, home, cmd);
+        check(true, &run, Some(&trusted.to_string()), home).missing
+    }
+
+    #[test]
+    fn tools_only_yokes_setup_installed_are_found_whatever_the_profile_does_to_path() {
+        let (home, shell) = home_with_setups_tools();
+        assert_eq!(missing_in(home.path(), &shell), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_tool_that_isnt_there_is_the_one_named() {
+        for (file, want) in [
+            (".local/bin/claude", "Sign in to Claude Code"),
+            (".local/bin/tmux", "Install tmux"),
+            (".yoke/kitchen/current/kitchen", "Install kitchen"),
+        ] {
+            let (home, shell) = home_with_setups_tools();
+            fs::remove_file(home.path().join(file)).unwrap();
+            let missing = missing_in(home.path(), &shell);
+            assert_eq!(missing.len(), 1, "{file}: {missing:?}");
+            assert!(missing[0].starts_with(want), "{file}: {missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_persons_own_copy_comes_before_the_one_setup_installed() {
+        let (home, shell) = home_with_setups_tools();
+        tool(
+            &home.path().join("own"),
+            "kitchen",
+            "echo 'kitchen 0.1.0 (28)'",
+        );
+        let missing = missing_in(home.path(), &shell);
+        assert_eq!(missing, ["Update kitchen to release 29 or newer"]);
     }
 
     #[test]
