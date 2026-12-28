@@ -1079,7 +1079,6 @@ function build(): Built {
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
         ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
-        if (ok) used("message_sent");
       } catch (error) {
         failed = { error };
       }
@@ -1088,6 +1087,7 @@ function build(): Built {
       if (ok) retries.delete(p.id);
       else retries.set(p.id, { same, at: Date.now(), id: messageId });
       if (ok) {
+        used("message_sent");
         settled();
         sentWith(p.id, outgoing);
         if (chosen) clearReply(p.id, chosen);
