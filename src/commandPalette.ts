@@ -24,6 +24,7 @@ import { keepInlineSketch } from "./components/inlineSketch";
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
+import { pointTo } from "./components/activeOption";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
@@ -221,9 +222,7 @@ function messageResults(query: string): PaletteEntry[] {
 function highlight(current: Palette) {
   const rows = current.list.querySelectorAll<HTMLElement>(".command-option");
   rows.forEach((row, index) => row.setAttribute("aria-selected", String(index === current.selected)));
-  const active = rows[current.selected];
-  if (active) current.input.setAttribute("aria-activedescendant", active.id);
-  else current.input.removeAttribute("aria-activedescendant");
+  pointTo(current.input, rows[current.selected]);
 }
 function activate(entry: PaletteEntry) {
   const returnTo = palette?.returnTo ?? null;
