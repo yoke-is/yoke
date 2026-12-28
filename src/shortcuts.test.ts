@@ -141,6 +141,17 @@ it("ignores inline Sketch rows for outside Escape and Back, but leaves editor po
   expect(app.setMode).not.toHaveBeenCalled();
 });
 
+it("leaves Back on the collapsed drawing surface to the editor", () => {
+  dispose = installShortcuts();
+  const host = document.createElement("div"); host.className = "canvas-host";
+  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div><div class="drawing-surface" tabindex="0"></div>';
+  document.body.append(host);
+  expect(press("ArrowLeft", { metaKey: true }, host.querySelector(".drawing-surface")!).defaultPrevented).toBe(false);
+  expect(nav.goBack).not.toHaveBeenCalled();
+  expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(nav.goBack).toHaveBeenCalledOnce();
+});
+
 it("treats an open native dialog as a modal, and ⌘/ still works over one", () => {
   dispose = installShortcuts();
   const d = document.createElement("dialog");
