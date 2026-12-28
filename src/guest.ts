@@ -1021,6 +1021,7 @@ function forgetBrowserRoom(room: string) {
   }
   const active = !!joinedIn(room);
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
+  forgetCardDrafts(room);
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {
