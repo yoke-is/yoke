@@ -111,6 +111,30 @@ it("signed out, your messages say You and your panel has this Mac's name for you
   expect(title()).toBe("Ana at the Mac");
 }, 20_000);
 
+it("signed out, the card over your picture or You has this Mac's name for you too", async () => {
+  const { on, draw } = await open();
+  const { installPersonCard, redrawPersonCard, CARD_OPEN_MS } = await import("./personCard");
+  installPersonCard();
+  // happy-dom lays nothing out, and a card opens only beside something in view.
+  const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.matches(".person-card") ? new DOMRect(0, 0, 220, 160) : this.matches(".person-face, .person-pill") ? new DOMRect(260, 400, 34, 34) : new DOMRect();
+  });
+  const over = (el: Element) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+  const cards = () => [...document.querySelectorAll(".person-card")].map((c) => c.getAttribute("aria-label"));
+  for (const part of ["face", "pill"] as const) {
+    draw();
+    over(on("own", part));
+    await vi.waitFor(() => expect(document.querySelector(".person-card")).not.toBeNull(), CARD_OPEN_MS * 5);
+    // The Mac's name is read once the card asks for it.
+    await new Promise((r) => setTimeout(r, 0));
+    redrawPersonCard();
+    expect(cards()).toEqual(["About Ana at the Mac"]);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    over(document.body);
+  }
+  box.mockRestore();
+}, 20_000);
+
 it("someone invited opens the owner's panel and their own the same way", async () => {
   app.state.joined = [{ member: "m1", room: "p", name: "Mark Smith", outbox: [], admitted: true, access: "owner", host: { name: "Ana Lee" }, host_id: "h1" }];
   const { press, title } = await open();

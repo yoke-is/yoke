@@ -204,6 +204,11 @@ export function closePersonPanel(): void {
 
 onHide("person", (project) => { if (open?.project === project) open = null; });
 
+/** `who`, or for the viewer's own message that carries no name, the viewer by their name. */
+export function named(p: Project, who: Author): Author {
+  return who.role === "host" && isViewer(p, who) && !who.name.trim() ? { ...who, name: ownName() } : who;
+}
+
 /** The open person's panel in project `p`, if there is one and a channel's settings don't cover it. */
 export function personPanel(p: Project): HTMLElement | null {
   if (settingsInFront(p.id)) return null;
@@ -211,9 +216,7 @@ export function personPanel(p: Project): HTMLElement | null {
     drawn = null;
     return null;
   }
-  // The owner's own message can carry no name.
-  const unnamed = open.who.role === "host" && isViewer(p, open.who) && !open.who.name.trim();
-  const who = unnamed ? { ...open.who, name: ownName() } : open.who;
+  const who = named(p, open.who);
   const facts = factsIn(p, who);
   const key = `${p.id}|${open.key}`;
   // Kept across redraws, so the panel's scroll and its edge's width stay where the person left them.
