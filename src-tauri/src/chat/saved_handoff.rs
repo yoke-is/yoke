@@ -246,8 +246,6 @@ impl Threads {
         reach.take_in_findings(r)?;
         let had = r.state();
         r.tick(reach)?;
-        // Whether the whole reply may show is asked once more just before it does.
-        self.front_text_over(reach.thread, &id, r.reply.shown && r.reply.written);
         // The lead can take it and answer between two looks.
         let had_by_agent = |state: Option<State>| {
             matches!(
@@ -255,6 +253,8 @@ impl Threads {
                 Some(State::Taken | State::FindingsIn | State::Answered)
             )
         };
+        // Whether the whole reply may show is asked once more just before it does.
+        self.front_text_over(reach.thread, &id, r.reply.shown && r.reply.written);
         let read = (r.handoff.as_ref())
             .filter(|a| a.to.name == LEAD && had_by_agent(Some(a.state)) && !had_by_agent(had));
         if let Some(at) = read.and_then(|a| a.at) {
@@ -1800,6 +1800,233 @@ mod tests {
         assert_eq!(w.tickets().len(), 1);
     }
 
+    /// The line under the message, as the window gets it.
+    fn line(w: &World) -> serde_json::Value {
+        let polled = w.threads.history_from(&w.project.id, None).unwrap();
+        serde_json::to_value(polled.handoffs.first()).unwrap()
+    }
+
+    #[test]
+    fn the_window_is_told_of_each_step_even_when_the_thread_gets_no_line_for_it() {
+        let mut w = World::on(LOCAL);
+        let (tell, told) = std::sync::mpsc::channel();
+        w.threads
+            .on_change(move |t| tell.send(t.to_string()).unwrap());
+        w.message("sous", true);
+        assert_eq!(line(&w)["stage"], "replying");
+        w.word(|r, h| {
+            r.line(FL, Line::Handoff(target("researcher-1")), h)
+                .map(|_| ())
+        });
+        assert_eq!(line(&w)["stage"], "replying", "its reply isn't whole yet");
+        w.word(|r, h| r.finish(FL, PROMISE, h));
+        let sent = line(&w);
+        assert_eq!(
+            sent,
+            serde_json::json!({"id": w.id, "stage": "sent", "to": "researcher-1", "ask": false})
+        );
+        w.agents_run();
+        let lines = w.events().len();
+        told.try_iter().for_each(drop);
+        w.later(LOOK_MS);
+        assert_eq!(w.events().len(), lines, "the thread says nothing new");
+        assert_eq!(told.try_iter().next(), Some(w.project.id.clone()));
+        let picked = line(&w);
+        assert_eq!(
+            (&picked["stage"], &picked["to"]),
+            (&"picked_up".into(), &"researcher-1".into())
+        );
+        assert_eq!(
+            picked["at"].as_u64(),
+            w.record().unwrap().handoff.unwrap().taken_at
+        );
+        assert!(picked["at"].is_u64());
+        w.later(LOOK_MS);
+        assert_eq!(told.try_iter().count(), 0, "nothing moved");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.writes(
+            &slot,
+            &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+        );
+        w.later(LOOK_MS);
+        let found = line(&w);
+        assert_eq!(
+            (&found["stage"], &found["lead_ticket"]),
+            (&"findings_in".into(), &"t2".into())
+        );
+        w.writes(&w.id, "It was the badge.");
+        w.later(LOOK_MS);
+        assert!(line(&w).is_null(), "answered");
+    }
+
+    #[test]
+    fn a_ticket_that_may_have_gone_can_be_asked_again_from_the_line() {
+        let mut w = World::on(LOCAL);
+        w.flag("unsure", true);
+        w.hand_to("sous");
+        let line = line(&w);
+        assert_eq!(
+            (&line["stage"], &line["ask"]),
+            (&"unconfirmed".into(), &true.into())
+        );
+    }
+
+    /// What the window is given of a reply as it is written.
+    fn pieces(w: &World) -> std::sync::mpsc::Receiver<Option<String>> {
+        let (tell, told) = std::sync::mpsc::channel();
+        w.threads
+            .on_front_text(move |p: FrontText| tell.send(p.text).unwrap());
+        told
+    }
+
+    fn writes_so_far(w: &World, text: &str) -> bool {
+        w.threads
+            .front_line_text(&w.rig.bridge, &w.project.id, &w.id, FL, text)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reply_shows_as_it_is_written_and_only_the_whole_one_is_saved() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        assert!(
+            !writes_so_far(&w, "Too early"),
+            "nothing before its decision"
+        );
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        assert!(writes_so_far(&w, "I'm passing"));
+        assert!(writes_so_far(&w, PROMISE));
+        assert!(w.replies().is_empty(), "the thread has none of it");
+        w.word(|r, h| r.finish(FL, PROMISE, h));
+        assert_eq!(w.replies(), [(None, PROMISE.to_string(), false)]);
+        let shown: Vec<_> = told.try_iter().collect();
+        // Nothing is taken back: the thread's own copy takes its place.
+        assert_eq!(shown, [Some("I'm passing".into()), Some(PROMISE.into())]);
+    }
+
+    #[test]
+    fn a_reply_cut_off_is_taken_back() {
+        for how in ["ended", "cancelled", "stopped"] {
+            let w = World::on(LOCAL);
+            let told = pieces(&w);
+            w.message("sous", true);
+            w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+            assert!(writes_so_far(&w, "Half a rep"));
+            match how {
+                "ended" => w.word(|r, h| r.session_ended(FL, h)),
+                "cancelled" => {
+                    let (b, t) = (&w.rig.bridge, &w.project.id);
+                    w.threads.cancel(b, t, &w.id).unwrap();
+                }
+                _ => {
+                    fs::write(w.rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+                    assert!(!writes_so_far(&w, "Half a reply"));
+                }
+            }
+            let shown: Vec<_> = told.try_iter().collect();
+            assert_eq!(shown, [Some("Half a rep".into()), None], "{how}");
+            assert!(!writes_so_far(&w, "Half a reply"), "{how}");
+            assert_eq!(told.try_iter().count(), 0, "{how}");
+        }
+    }
+
+    #[test]
+    fn a_reply_that_may_not_show_after_all_is_taken_back() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        assert!(writes_so_far(&w, PROMISE));
+        w.word(|r, h| {
+            r.finish(FL, PROMISE, h)?;
+            // Whoever wrote the message has lost access since.
+            r.scope.author = crate::instant::scope::Writer::Guest {
+                id: "gone".into(),
+                name: "Sam".into(),
+            };
+            Ok(())
+        });
+        assert!(w.replies().iter().all(|(_, text, _)| text != PROMISE));
+        assert_eq!(told.try_iter().last(), Some(None));
+    }
+
+    #[test]
+    fn a_piece_that_may_not_show_or_fails_leaves_nothing_wrong_on_screen() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        // Nothing said yet, and a second decision.
+        assert!(writes_so_far(&w, " \n"));
+        assert!(writes_so_far(&w, "I'm passing\nHANDOFF lead"));
+        // A mark is Yoke's to act on, and goes from the finished reply too.
+        for so_far in ["<", "<!-", "<!--", "<!-- yoke:urg", "<!-- yoke:urgent -->"] {
+            assert!(writes_so_far(&w, so_far));
+        }
+        assert_eq!(told.try_iter().count(), 0);
+        assert!(writes_so_far(&w, "<!-- yoke:urgent -->\nI'm passing"));
+        let record = (w.rig.bridge.store().dir()).join(format!("front-line/{}.json", w.id));
+        fs::write(record, "{").unwrap();
+        let (b, t) = (&w.rig.bridge, &w.project.id);
+        assert!((w.threads.front_line_text(b, t, &w.id, FL, "I'm passing it")).is_err());
+        let shown: Vec<_> = told.try_iter().collect();
+        assert_eq!(shown, [Some("I'm passing".into()), None]);
+    }
+
+    /// Every state of the attempt under the line, with what else it depends on.
+    #[test]
+    fn the_line_claims_only_what_the_record_shows() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("sous");
+        let sent = w.record().unwrap();
+        // state, attention, had before, this agent took it, its ticket holds the words
+        let says = |state, attention, had, took: bool, words| {
+            let mut r = sent.clone();
+            (r.attention, r.had) = (attention, had || took);
+            let a = r.handoff.as_mut().unwrap();
+            (a.state, a.taken_at, a.to.words) = (state, took.then_some(5), words);
+            HandoffLine::of(&r).map(|l| (l.stage, l.to.is_some(), l.unseen, l.ask))
+        };
+        use Stage::*;
+        let (n, y) = (false, true);
+        for state in [
+            State::Saved,
+            State::Sending,
+            State::Refused,
+            State::Withdrawn,
+        ] {
+            assert_eq!(says(state, n, n, n, n), Some((Saved, y, n, n)), "{state:?}");
+            assert_eq!(says(state, n, y, n, n), Some((Saved, y, n, n)), "{state:?}");
+            // The thread says that it wasn't sent.
+            assert_eq!(says(state, y, n, n, n), None, "{state:?}");
+            assert_eq!(says(state, y, n, y, n), Some((Unanswered, y, n, y)));
+            // The agent before had it, so this one isn't named.
+            assert_eq!(says(state, y, y, n, n), Some((Unanswered, n, n, y)));
+        }
+        assert_eq!(says(State::Held, n, n, n, n), Some((Held, y, n, n)));
+        assert_eq!(says(State::Queued, n, n, n, n), Some((Sent, y, n, n)));
+        assert_eq!(says(State::Queued, n, n, n, y), Some((Sent, y, y, n)));
+        assert_eq!(says(State::Queued, y, n, n, y), Some((Sent, y, y, y)));
+        assert_eq!(
+            says(State::Unconfirmed, n, n, n, n),
+            Some((Unconfirmed, y, n, y))
+        );
+        assert_eq!(says(State::Taken, n, n, y, n), Some((PickedUp, y, n, n)));
+        assert_eq!(says(State::Taken, y, n, y, n), Some((PickedUp, y, n, y)));
+        assert_eq!(
+            says(State::FindingsIn, n, n, y, n),
+            Some((FindingsIn, y, n, n))
+        );
+        assert_eq!(
+            says(State::FindingsIn, y, n, y, n),
+            Some((FindingsIn, y, n, y))
+        );
+        for state in [State::Answered, State::Ended] {
+            assert_eq!(says(state, n, y, y, n), None, "{state:?}");
+        }
+    }
+
     #[test]
     fn asking_again_gives_a_message_another_day() {
         let mut w = World::on(LOCAL);
@@ -2300,232 +2527,5 @@ mod tests {
             (w.threads).send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, true);
         assert!(sent.is_err());
         assert!(w.events().is_empty());
-    }
-
-    /// The line under the message, as the window gets it.
-    fn line(w: &World) -> serde_json::Value {
-        let polled = w.threads.history_from(&w.project.id, None).unwrap();
-        serde_json::to_value(polled.handoffs.first()).unwrap()
-    }
-
-    #[test]
-    fn the_window_is_told_of_each_step_even_when_the_thread_gets_no_line_for_it() {
-        let mut w = World::on(LOCAL);
-        let (tell, told) = std::sync::mpsc::channel();
-        w.threads
-            .on_change(move |t| tell.send(t.to_string()).unwrap());
-        w.message("sous", true);
-        assert_eq!(line(&w)["stage"], "replying");
-        w.word(|r, h| {
-            r.line(FL, Line::Handoff(target("researcher-1")), h)
-                .map(|_| ())
-        });
-        assert_eq!(line(&w)["stage"], "replying", "its reply isn't whole yet");
-        w.word(|r, h| r.finish(FL, PROMISE, h));
-        let sent = line(&w);
-        assert_eq!(
-            sent,
-            serde_json::json!({"id": w.id, "stage": "sent", "to": "researcher-1", "ask": false})
-        );
-        w.agents_run();
-        let lines = w.events().len();
-        told.try_iter().for_each(drop);
-        w.later(LOOK_MS);
-        assert_eq!(w.events().len(), lines, "the thread says nothing new");
-        assert_eq!(told.try_iter().next(), Some(w.project.id.clone()));
-        let picked = line(&w);
-        assert_eq!(
-            (&picked["stage"], &picked["to"]),
-            (&"picked_up".into(), &"researcher-1".into())
-        );
-        assert_eq!(
-            picked["at"].as_u64(),
-            w.record().unwrap().handoff.unwrap().taken_at
-        );
-        assert!(picked["at"].is_u64());
-        w.later(LOOK_MS);
-        assert_eq!(told.try_iter().count(), 0, "nothing moved");
-        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
-        w.writes(
-            &slot,
-            &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
-        );
-        w.later(LOOK_MS);
-        let found = line(&w);
-        assert_eq!(
-            (&found["stage"], &found["lead_ticket"]),
-            (&"findings_in".into(), &"t2".into())
-        );
-        w.writes(&w.id, "It was the badge.");
-        w.later(LOOK_MS);
-        assert!(line(&w).is_null(), "answered");
-    }
-
-    #[test]
-    fn a_ticket_that_may_have_gone_can_be_asked_again_from_the_line() {
-        let mut w = World::on(LOCAL);
-        w.flag("unsure", true);
-        w.hand_to("sous");
-        let line = line(&w);
-        assert_eq!(
-            (&line["stage"], &line["ask"]),
-            (&"unconfirmed".into(), &true.into())
-        );
-    }
-
-    /// What the window is given of a reply as it is written.
-    fn pieces(w: &World) -> std::sync::mpsc::Receiver<Option<String>> {
-        let (tell, told) = std::sync::mpsc::channel();
-        w.threads
-            .on_front_text(move |p: FrontText| tell.send(p.text).unwrap());
-        told
-    }
-
-    fn writes_so_far(w: &World, text: &str) -> bool {
-        w.threads
-            .front_line_text(&w.rig.bridge, &w.project.id, &w.id, FL, text)
-            .unwrap()
-    }
-
-    #[test]
-    fn a_reply_shows_as_it_is_written_and_only_the_whole_one_is_saved() {
-        let w = World::on(LOCAL);
-        let told = pieces(&w);
-        w.message("sous", true);
-        assert!(
-            !writes_so_far(&w, "Too early"),
-            "nothing before its decision"
-        );
-        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
-        assert!(writes_so_far(&w, "I'm passing"));
-        assert!(writes_so_far(&w, PROMISE));
-        assert!(w.replies().is_empty(), "the thread has none of it");
-        w.word(|r, h| r.finish(FL, PROMISE, h));
-        assert_eq!(w.replies(), [(None, PROMISE.to_string(), false)]);
-        let shown: Vec<_> = told.try_iter().collect();
-        // Nothing is taken back: the thread's own copy takes its place.
-        assert_eq!(shown, [Some("I'm passing".into()), Some(PROMISE.into())]);
-    }
-
-    #[test]
-    fn a_reply_cut_off_is_taken_back() {
-        for how in ["ended", "cancelled", "stopped"] {
-            let w = World::on(LOCAL);
-            let told = pieces(&w);
-            w.message("sous", true);
-            w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
-            assert!(writes_so_far(&w, "Half a rep"));
-            match how {
-                "ended" => w.word(|r, h| r.session_ended(FL, h)),
-                "cancelled" => {
-                    let (b, t) = (&w.rig.bridge, &w.project.id);
-                    w.threads.cancel(b, t, &w.id).unwrap();
-                }
-                _ => {
-                    fs::write(w.rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
-                    assert!(!writes_so_far(&w, "Half a reply"));
-                }
-            }
-            let shown: Vec<_> = told.try_iter().collect();
-            assert_eq!(shown, [Some("Half a rep".into()), None], "{how}");
-            assert!(!writes_so_far(&w, "Half a reply"), "{how}");
-            assert_eq!(told.try_iter().count(), 0, "{how}");
-        }
-    }
-
-    #[test]
-    fn a_reply_that_may_not_show_after_all_is_taken_back() {
-        let w = World::on(LOCAL);
-        let told = pieces(&w);
-        w.message("sous", true);
-        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
-        assert!(writes_so_far(&w, PROMISE));
-        w.word(|r, h| {
-            r.finish(FL, PROMISE, h)?;
-            // Whoever wrote the message has lost access since.
-            r.scope.author = crate::instant::scope::Writer::Guest {
-                id: "gone".into(),
-                name: "Sam".into(),
-            };
-            Ok(())
-        });
-        assert!(w.replies().iter().all(|(_, text, _)| text != PROMISE));
-        assert_eq!(told.try_iter().last(), Some(None));
-    }
-
-    #[test]
-    fn a_piece_that_may_not_show_or_fails_leaves_nothing_wrong_on_screen() {
-        let w = World::on(LOCAL);
-        let told = pieces(&w);
-        w.message("sous", true);
-        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
-        // Nothing said yet, and a second decision.
-        assert!(writes_so_far(&w, " \n"));
-        assert!(writes_so_far(&w, "I'm passing\nHANDOFF lead"));
-        // A mark is Yoke's to act on, and goes from the finished reply too.
-        for so_far in ["<", "<!-", "<!--", "<!-- yoke:urg", "<!-- yoke:urgent -->"] {
-            assert!(writes_so_far(&w, so_far));
-        }
-        assert_eq!(told.try_iter().count(), 0);
-        assert!(writes_so_far(&w, "<!-- yoke:urgent -->\nI'm passing"));
-        let record = (w.rig.bridge.store().dir()).join(format!("front-line/{}.json", w.id));
-        fs::write(record, "{").unwrap();
-        let (b, t) = (&w.rig.bridge, &w.project.id);
-        assert!((w.threads.front_line_text(b, t, &w.id, FL, "I'm passing it")).is_err());
-        let shown: Vec<_> = told.try_iter().collect();
-        assert_eq!(shown, [Some("I'm passing".into()), None]);
-    }
-
-    /// Every state of the attempt under the line, with what else it depends on.
-    #[test]
-    fn the_line_claims_only_what_the_record_shows() {
-        let mut w = World::on(LOCAL);
-        w.hand_to("sous");
-        let sent = w.record().unwrap();
-        // state, attention, had before, this agent took it, its ticket holds the words
-        let says = |state, attention, had, took: bool, words| {
-            let mut r = sent.clone();
-            (r.attention, r.had) = (attention, had || took);
-            let a = r.handoff.as_mut().unwrap();
-            (a.state, a.taken_at, a.to.words) = (state, took.then_some(5), words);
-            HandoffLine::of(&r).map(|l| (l.stage, l.to.is_some(), l.unseen, l.ask))
-        };
-        use Stage::*;
-        let (n, y) = (false, true);
-        for state in [
-            State::Saved,
-            State::Sending,
-            State::Refused,
-            State::Withdrawn,
-        ] {
-            assert_eq!(says(state, n, n, n, n), Some((Saved, y, n, n)), "{state:?}");
-            assert_eq!(says(state, n, y, n, n), Some((Saved, y, n, n)), "{state:?}");
-            // The thread says that it wasn't sent.
-            assert_eq!(says(state, y, n, n, n), None, "{state:?}");
-            assert_eq!(says(state, y, n, y, n), Some((Unanswered, y, n, y)));
-            // The agent before had it, so this one isn't named.
-            assert_eq!(says(state, y, y, n, n), Some((Unanswered, n, n, y)));
-        }
-        assert_eq!(says(State::Held, n, n, n, n), Some((Held, y, n, n)));
-        assert_eq!(says(State::Queued, n, n, n, n), Some((Sent, y, n, n)));
-        assert_eq!(says(State::Queued, n, n, n, y), Some((Sent, y, y, n)));
-        assert_eq!(says(State::Queued, y, n, n, y), Some((Sent, y, y, y)));
-        assert_eq!(
-            says(State::Unconfirmed, n, n, n, n),
-            Some((Unconfirmed, y, n, y))
-        );
-        assert_eq!(says(State::Taken, n, n, y, n), Some((PickedUp, y, n, n)));
-        assert_eq!(says(State::Taken, y, n, y, n), Some((PickedUp, y, n, y)));
-        assert_eq!(
-            says(State::FindingsIn, n, n, y, n),
-            Some((FindingsIn, y, n, n))
-        );
-        assert_eq!(
-            says(State::FindingsIn, y, n, y, n),
-            Some((FindingsIn, y, n, y))
-        );
-        for state in [State::Answered, State::Ended] {
-            assert_eq!(says(state, n, y, y, n), None, "{state:?}");
-        }
     }
 }
