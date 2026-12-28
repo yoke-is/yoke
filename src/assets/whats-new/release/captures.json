@@ -1,48 +1,72 @@
 {
-  "version": "0.1.44",
-  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
+  "version": "0.1.48",
+  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
   "images": [
     {
-      "id": "task-layers",
-      "file": "task-layers.png",
-      "alt": "A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below",
+      "id": "sketch-send",
+      "file": "sketch-send.png",
+      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
       "steps": [
         {
-          "text": "The title has a line of its own, with what the task says under it.",
-          "x": 70.2,
-          "y": 9.7
+          "text": "Send the sketch and its note to the chat.",
+          "x": 79.8,
+          "y": 77.3
         },
         {
-          "text": "Status, priority, size and risk sit in a quiet column, one to a line.",
-          "x": 88.7,
-          "y": 19.3
-        },
-        {
-          "text": "Who’s Accountable, Responsible, Consulted and Informed is below them.",
-          "x": 88.7,
-          "y": 51.2
-        },
-        {
-          "text": "The chat runs under both.",
-          "x": 58.4,
-          "y": 73.5
+          "text": "Or pick one or more people to send it to as a DM.",
+          "x": 21.1,
+          "y": 85.4
         }
       ]
     },
     {
-      "id": "inbox-card",
-      "file": "inbox-card.png",
-      "alt": "An Inbox question open as a card, with the recommendation and Approve",
+      "id": "agent-queue",
+      "file": "agent-queue.png",
+      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
       "steps": [
         {
-          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
-          "x": 26.3,
-          "y": 35
+          "text": "Approved once, this agent starts by itself when it’s its turn.",
+          "x": 46.1,
+          "y": 41.6
         },
         {
-          "text": "The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.",
-          "x": 20.2,
-          "y": 83.5
+          "text": "Changed your mind? Deny it before it starts.",
+          "x": 92.3,
+          "y": 36.4
+        }
+      ]
+    },
+    {
+      "id": "reply-model",
+      "file": "reply-model.png",
+      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
+      "steps": [
+        {
+          "text": "The Concierge’s reply, in the message’s thread.",
+          "x": 58.6,
+          "y": 41.9
+        },
+        {
+          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
+          "x": 61.7,
+          "y": 38.4
+        }
+      ]
+    },
+    {
+      "id": "selection-help",
+      "file": "selection-help.png",
+      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
+      "steps": [
+        {
+          "text": "Drag over any part of Yoke to select it.",
+          "x": 50,
+          "y": 48.6
+        },
+        {
+          "text": "Press Help to ask about it.",
+          "x": 63.2,
+          "y": 77.6
         }
       ]
     }
