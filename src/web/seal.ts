@@ -4,6 +4,8 @@
 // associated data. The receiver chooses the expected sender; relay labels never do.
 // The cipher is @noble/ciphers (MIT; see LICENSES/MIT-noble-ciphers.txt).
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 export type Sender = "host" | "guest" | "remote";
 
@@ -42,6 +44,11 @@ export function decode(text: string): Uint8Array | null {
 export function parseKey(text: string): Uint8Array | null {
   const key = decode(text);
   return key?.length === 32 ? key : null;
+}
+
+/** The tag the host's app marks a member's agents with (`owner_tag` in src-tauri/src/seal.rs). */
+export function ownerTag(key: Uint8Array, room: string, member: string): string {
+  return encode(hkdf(sha256, key, undefined, new TextEncoder().encode(`yoke-agent-owner-v1\0${room}\0${member}`), 16));
 }
 
 const aad = (sender: Sender, kind: string, room: string, id: string) =>

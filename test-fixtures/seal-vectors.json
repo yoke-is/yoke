@@ -1,5 +1,10 @@
 {
   "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "owner_tag": [
+    {"room": "0123456789abcdef0123456789abcdef", "member": "user_ana", "tag": "XGXc3pvw87lnOX5-jKlK1A"},
+    {"room": "0123456789abcdef0123456789abcdef", "member": "user_bo", "tag": "13KVpeoWL7bzPd3Do4vCnA"},
+    {"room": "ffffffffffffffffffffffffffffffff", "member": "user_ana", "tag": "G91yTeYyGRi8GbkYGBfINg"}
+  ],
   "seal": [
     {
       "sender": "host",

@@ -605,7 +605,7 @@ mod tests {
             };
             // As the room gathers them: the tasks, then the agents, which use the tasks just read.
             sous.beads().unwrap();
-            let v = sous.agents(&Default::default()).unwrap();
+            let v = sous.agents(&Default::default(), &|_| None).unwrap();
             let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
             assert_eq!(lists, 1, "the tasks were read again: {:?}", rig.calls());
             let status = &v["job_status"]["marketing"];
@@ -624,7 +624,7 @@ mod tests {
                 "the tasks can't be read without the folder"
             );
             std::fs::create_dir_all(&p2.folder).unwrap();
-            let v = sous.agents(&Default::default()).unwrap();
+            let v = sous.agents(&Default::default(), &|_| None).unwrap();
             assert_eq!(v["job_status"]["marketing"]["to_review"], 0, "{v}");
         }
 

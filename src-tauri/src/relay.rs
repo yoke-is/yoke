@@ -1594,7 +1594,9 @@ impl Read<'_> {
 /// One look at the project for the room, without the room locked.
 fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicBool) -> Gathered {
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
-    let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
+    let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads), &|id| {
+        lock().owner_tag(id)
+    });
     let deadline = Instant::now() + SHRINK_FOR;
     // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
     let from = lock().shown();
@@ -4006,6 +4008,7 @@ mod tests {
         fn agents(
             &self,
             _: &std::collections::BTreeSet<String>,
+            _: &dyn Fn(&str) -> Option<String>,
         ) -> Result<serde_json::Value, String> {
             Err("not read".into())
         }
@@ -4118,6 +4121,7 @@ mod tests {
         fn agents(
             &self,
             _: &std::collections::BTreeSet<String>,
+            _: &dyn Fn(&str) -> Option<String>,
         ) -> Result<serde_json::Value, String> {
             Err("not read".into())
         }
@@ -4191,6 +4195,7 @@ mod tests {
         fn agents(
             &self,
             _: &std::collections::BTreeSet<String>,
+            _: &dyn Fn(&str) -> Option<String>,
         ) -> Result<serde_json::Value, String> {
             Err("not read".into())
         }

@@ -175,7 +175,7 @@ describe("directory", () => {
   });
 
   it("with no host name yet, the host is You", () => {
-    expect(directory("", null, [])[0]).toEqual({ key: "you", name: "You", photo: null, you: true, mac: null, roles: [], agents: [] });
+    expect(directory("", null, [])[0]).toEqual({ key: "you", name: "You", photo: null, you: true, mac: null, ownerOnly: null, roles: [], agents: [] });
   });
 
   it("keys each person apart, even two who share a name, as a mention of them is keyed", () => {
@@ -221,9 +221,11 @@ describe("directory for an invited person", () => {
   it("puts the host first, not as you; the viewer is their own member; each agent under its owner", () => {
     const people = directory("DROdio", v("sam"), joinedProject(agents), { member: "sam", hostId: "host-1", hostPhoto: "https://img.clerk.com/host" });
     expect(shown(people)).toEqual([
-      ["DROdio", false, "id:host-1", "AD,app,old"],
+      ["DROdio", false, "id:host-1", "AD,app"],
       // A Mac account's agents stay that account's, on the host's Mac.
       ["Bo", false, personKey({ name: "Bo", mac: "the owner's Mac" }), "reviewer"],
+      // The host's name with nothing to say it is the host's account.
+      ["DROdio", false, 'owner:["unknown","drodio"]', "old"],
       ["Kim", false, "id:kim", "moss"],
       ["Sam", true, "you", ""],
     ]);
@@ -232,10 +234,41 @@ describe("directory for an invited person", () => {
     expect(people[1].mac).toBe("the owner's Mac");
   });
 
-  it("before the relay names the host, finds the host's agents by name and lists the host once", () => {
-    const people = directory("DROdio", v("sam"), joinedProject(agents), { member: "sam", hostId: null, hostPhoto: null });
-    expect(people.filter((p) => p.name === "DROdio")).toHaveLength(1);
-    expect(people[0].agents.map((a) => a.key)).toEqual(["AD", "app", "old"]);
+  it("never gives the host an agent for its owner's name alone, whether or not the relay has named the host", () => {
+    // The host's app leaves `whose` out when it can't tell, and an older one always does.
+    const named = (name: string, whose?: string | null) => ({ name, role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false, whose } });
+    for (const hostId of [null, "host-1"]) {
+      const project = joinedProject([named("proven", "host"), named("untold"), named("nulled", null)]);
+      const people = directory("DROdio", v("sam"), project, { member: "sam", hostId, hostPhoto: null });
+      const got = people.filter((p) => p.name === "DROdio").map((p) => [p.ownerOnly, p.agents.map((a) => a.key).join(",")]);
+      expect(got, String(hostId)).toEqual([[null, "proven"], ["unknown", "untold,nulled"]]);
+    }
+    // Nor for an account id, before the relay has said which one is the host's.
+    const early = directory("DROdio", v("sam"), joinedProject(agents), { member: "sam", hostId: null, hostPhoto: null });
+    expect(early[0].agents.map((a) => a.key)).toEqual(["AD"]);
+  });
+
+  it("goes by whose the host's app says each agent is, never by a name it shares", () => {
+    // As `shared_agents` in src-tauri/src/room.rs sends them: no account id.
+    const by = (name: string, whose: string | undefined, owner: string, this_mac = false) => ({ name, role: "eng", state: "idle", owner: { name: owner, this_mac, whose } });
+    const project = joinedProject([
+      by("now", "host", "DROdio"), by("older", "host", "Dan"), by("mac", "host", "dro-mac", true),
+      by("mine", "you", "Sammy"), by("kims", "tag-kim", "DROdio"),
+      by("namesake", "other", "DROdio"), by("late", "tag-late", "Kim"), by("untold", undefined, "Kim"),
+    ]);
+    project[0].members = project[0].members.map((m) => ({ ...m, owner_tag: `tag-${m.id}` }));
+    const people = directory("DROdio", v("sam"), project, { member: "sam", hostId: "host-1", hostPhoto: null });
+    const got = people.map((p) => [p.name, p.key.split(":")[0], p.mac, p.ownerOnly, p.agents.map((a) => a.key).join(",")]);
+    expect(got[0]).toEqual(["DROdio", "id", null, null, "now,older,mac"]);
+    expect(got.slice(1)).toHaveLength(5);
+    expect(got.slice(1)).toEqual(expect.arrayContaining([
+      ["DROdio", "owner", null, "other", "namesake"],
+      ["Kim", "id", null, null, "kims"],
+      ["Kim", "owner", null, "member", "late"],
+      ["Kim", "owner", null, "unknown", "untold"],
+      ["Sam", "you", null, null, "mine"],
+    ]));
+    expect(new Set(people.map((p) => p.key)).size).toBe(people.length);
   });
 
   it("lists no one as you when the viewer isn't in the member list yet, and never lists the host as a member", () => {
@@ -244,7 +277,7 @@ describe("directory for an invited person", () => {
     const people = directory("DROdio", v("sam"), project, { member: "sam", hostId: "host-1", hostPhoto: null });
     expect(people.some((p) => p.you)).toBe(false);
     expect(people[0].roles.map((r) => r.role)).toEqual(["host"]);
-    expect(people.filter((p) => p.name === "DROdio")).toHaveLength(1);
+    expect(people.filter((p) => p.name === "DROdio" && !p.ownerOnly)).toHaveLength(1);
   });
 });
 

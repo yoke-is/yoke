@@ -206,7 +206,7 @@ pub fn for_window(
 /// An agent recorded while nobody was signed in has no account. It is asked about too, once: whoever
 /// signed in later needn't be who added it, so only a yes makes it theirs. Once one person said yes
 /// to it, nobody else is asked.
-fn earlier_accounts(store: &Store, me: &Person) -> Result<(Owners, Earlier)> {
+pub fn earlier_accounts(store: &Store, me: &Person) -> Result<(Owners, Earlier)> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -342,12 +342,12 @@ impl MacAgents {
 }
 
 /// The ids of someone's earlier accounts ([`earlier_accounts`]).
-struct Earlier {
+pub struct Earlier {
     /// Clerk verified the address they have now for these too, while they were signed in here, or
     /// they said these are theirs.
-    proven: BTreeSet<String>,
+    pub proven: BTreeSet<String>,
     /// Known only by a shown name that reads as that address, which anyone could have typed.
-    named: BTreeSet<String>,
+    pub named: BTreeSet<String>,
     /// Known only by a shown name, and not asked about yet; or [`THIS_MAC`]'s, for agents of no account.
     ask: BTreeSet<String>,
     mac: MacAgents,
