@@ -196,17 +196,17 @@ it("reaches back two minutes from a label first seen, but not from the first rea
   expect(over(9.1, "task-2 needs you")).toBe(true);
 });
 
-it("still counts a settled question as over however often Yoke stops reading with other tasks waiting", () => {
+it.each([["go on waiting", 25, false], ["are settled too", 15, true]] as const)("still counts a settled question as over after 100 closings of Yoke, when the other tasks %s", (_, n, settled) => {
   read(100, "y-1");
   off(101);
-  const waiting = Array.from({ length: 15 }, (_, i) => `z-${i}`);
+  const waiting = Array.from({ length: n }, (_, i) => `z-q${i}`);
   for (let gap = 1; gap <= 100; gap++) watch(gap * 1000, gap * 1000 + 3, ...waiting);
-  off(100_004);
+  if (settled) off(100_004);
   expect(over(100, "task-1 needs you")).toBe(true);
 });
 
 it("is still over after a night of single reads, minutes apart, while many tasks go on needing the person", () => {
-  const others = Array.from({ length: 25 }, (_, i) => `z-${i}`);
+  const others = Array.from({ length: 25 }, (_, i) => `z-q${i}`);
   read(100, "y-1", ...others);
   for (let gap = 1; gap <= 300; gap++) read(100 + gap * 5, "y-1", ...others);
   off(1700);
