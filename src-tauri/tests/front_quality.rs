@@ -1,4 +1,5 @@
 //! `yoke-front-quality` as it is run, with a stand-in for `claude`.
+#![cfg(feature = "dev-tools")]
 
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
