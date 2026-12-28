@@ -273,7 +273,7 @@ const handler = {
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
     if (m) {
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
-      if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
+      if (env.ROOMS_RL && request.method === "POST" && /^\/(shares\/[0-9a-f]{32}\/join|back-in)$/.test(m[2])) {
         const key = `join:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }

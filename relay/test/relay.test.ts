@@ -4321,6 +4321,104 @@ describe("asking to join a project from a shared item", () => {
   });
 });
 
+describe("a member asking to get back in", () => {
+  const back = (r: Room_, tok?: string, method = "POST", body?: unknown) =>
+    call(`/api/rooms/${r.room}/back-in`, { method, token: tok, from: `198.18.12.${++ip % 250}`, ...(body !== undefined && { body }) });
+  const requests = async (r: Room_) =>
+    (await (await call(`/api/rooms/${r.room}/join-requests`, { method: "GET", token: r.hostToken })).json() as Msg).requests as Msg[];
+  const roles = async (r: Room_) =>
+    ((await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json() as Msg).members as Msg[]).map((m) => [m.id, m.role, m.admitted]);
+
+  it.each(["team", "project"])("records it for the host, marked as theirs, and changes nothing about them, in a %s room", async (scope) => {
+    const r = await createRoom();
+    if (scope === "project") await runInDurableObject(stub(r.room), (_, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('guest_scope', 'project')");
+    });
+    const ada = await guest(r, { access: "collaborator" });
+    expect(await (await back(r, ada.token, "GET")).json()).toEqual({ status: "none" });
+    const was = await roles(r);
+    // What they send is not read: not a role, not who they are.
+    const asked = await back(r, ada.token, "POST", { role: "owner", member: r.host });
+    expect(asked.status).toBe(201);
+    expect(await asked.json()).toEqual({ status: "requested" });
+    expect((await back(r, ada.token)).status).toBe(200);
+    expect(await (await back(r, ada.token, "GET")).json()).toEqual({ status: "requested" });
+    const listed = await requests(r);
+    expect(listed).toEqual([expect.objectContaining({ member: ada.member, name: "Ada Lovelace", email: "ada@example.com", status: "open", returning: false, back: true })]);
+    expect(listed[0]).not.toHaveProperty("role");
+    expect(await roles(r)).toEqual(was);
+  });
+
+  it("is for members the host let in, and nobody else", async () => {
+    const r = await createRoom();
+    expect((await back(r)).status).toBe(401);
+    const teammate = await token(seat(r.org, "Tess"));
+    const outsider = await token(seat(newOrg(), "Sam"));
+    for (const tok of [teammate, outsider]) for (const method of ["GET", "POST"]) {
+      const refused = await back(r, tok, method);
+      expect([refused.status, await refused.json()]).toEqual([403, { error: "not_member" }]);
+    }
+    const waiting = await guest(r, { admit: false });
+    expect(await (await back(r, waiting.token)).json()).toEqual({ error: "waiting" });
+    expect(await (await back(r, r.hostToken)).json()).toEqual({ error: "is_host" });
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("goes when they are removed, and someone removed can't ask", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await back(r, ada.token)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    expect(await requests(r)).toEqual([]);
+    expect((await back(r, ada.token)).status).toBe(403);
+    expect(await requests(r)).toEqual([]);
+  });
+
+  it("goes once they use an invite in the role they had, which leaves them let in", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "collaborator" });
+    expect((await back(r, ada.token)).status).toBe(201);
+    const used = await redeem(r.room, await invite(r, "collaborator"), ada.token);
+    expect(used.status).toBe(201);
+    expect(await used.json()).toMatchObject({ role: "collaborator", admitted: true });
+    expect(await requests(r)).toEqual([]);
+    expect(await (await back(r, ada.token, "GET")).json()).toEqual({ status: "none" });
+  });
+
+  it("counts against the cap on open requests", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      for (let i = 0; i < JOIN_REQUESTS_MAX; i++)
+        state.storage.sql.exec("INSERT INTO join_requests (id, name, email, photo, share, status, created) VALUES (?, 'x', 'x@example.com', NULL, 's', 'open', ?)", `user_fill${i}`, Date.now());
+    });
+    const refused = await back(r, ada.token);
+    expect([refused.status, await refused.json()]).toEqual([429, { error: "requests_full" }]);
+  });
+
+  it("isn't needed in a project on the server, which opens with a sign-in alone", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    await runInDurableObject(stub(r.room), (_, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES ('tasks_on_server', '1')");
+    });
+    const refused = await back(r, ada.token);
+    expect([refused.status, await refused.json()]).toEqual([409, { error: "tasks_on_server" }]);
+  });
+
+  it("shares the budget of asks per address", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    const limit = vi.fn(async () => ({ success: false }));
+    const refused = await worker.fetch(new Request(`${BASE}/api/rooms/${r.room}/back-in`, {
+      method: "POST", headers: { authorization: `Bearer ${ada.token}`, "cf-connecting-ip": "198.18.9.2" },
+    }), { ...(env as unknown as Env), ROOMS_RL: { limit } });
+    expect(refused.status).toBe(429);
+    expect(limit.mock.calls).toEqual([[{ key: "join:198.18.9.2" }]]);
+    expect(await requests(r)).toEqual([]);
+  });
+});
+
 describe("replying from a shared item page", () => {
   const share = "e".repeat(32);
   const sealedReply = "C".repeat(60);

@@ -76,7 +76,7 @@ What the server stores for a moved project in plain text, and which members can 
 | Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
 | Members' verified email addresses, as Clerk lists them | No one: the server only matches them against invites | Until they leave or are removed |
 | Invites to an email address: the address, role and when | The creator | Until the person joins, the creator withdraws it, or 30 days |
-| People who asked to join, kept by the project's room: name, email and photo | The creator | Until they join, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
+| People who asked to join, or to get back in, kept by the project's room: name, email and photo | The creator | Until they use an invite, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
 | An unfinished import: its tasks and their comments | The creator | Until the import finishes or is tried again from the start, or the project is deleted |
 
 A message's writer can delete it. Nothing else in the log is edited or removed on its own: changing a task adds a version and keeps the old one.

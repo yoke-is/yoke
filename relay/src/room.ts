@@ -138,6 +138,8 @@ export const RETRY_MS = 30 * 1000;
 export const HELD_MAX = 20;
 /** Requests to join that a room holds open at once: more wait until the host answers some. */
 export const JOIN_REQUESTS_MAX = 50;
+/** The `share` of a request from a member asking to get back in, which no shared item's id can be. */
+const BACK_IN = "";
 /** How many people who aren't in the project a room remembers Clerk's answer for, in memory. */
 const PASSING_MAX = 200;
 /** A guest's ask for the room key (src-tauri/src/keywrap.rs): its public key and a MAC, unsealed. The
@@ -1164,19 +1166,56 @@ export class Room extends DurableObject<RoomEnv> {
     if (user === this.meta("owner")) return error("is_host", 409);
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
     if (member) return method === "GET" ? json({ status: member.admitted === 1 ? "member" : "waiting" }) : error("already_member", 409);
-    const asked = this.sql.exec("SELECT 1 FROM join_requests WHERE id = ?", user).toArray().length > 0;
-    // A dismissed request reads as still asked, so the visitor isn't told the host said no.
-    if (method === "GET" || !person) return json({ status: asked ? "requested" : "none" });
+    if (method === "GET" || !person) return json({ status: this.askStands(user) });
+    return this.recordAsk(user, person, id, sent?.body?.asks_name);
+  }
+
+  /** A member the host let in, whose new Mac has no room key, asks the host for a way back in (POST),
+   *  or reads whether they have (GET). Like `askToJoin` it only records who asked: the key still comes
+   *  from the host's app alone, under an invite the host makes. Nothing the caller sends is kept, their
+   *  role included: the host's app goes by its own record of them. */
+  private async askBackIn(request: Request): Promise<Response> {
+    const method = request.method;
+    if (method !== "GET" && method !== "POST") return error("method_not_allowed", 405);
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    const { user, person } = caller;
+    // Read after Clerk and after any other ask of theirs: they may have been removed meanwhile.
+    for (;;) {
+      if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
+      const noting = this.noting.get(user);
+      if (!noting) break;
+      await noting;
+    }
+    if (user === this.meta("owner")) return error("is_host", 409);
+    const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
+    if (!member) return error("not_member", 403);
+    if (member.admitted !== 1) return error("waiting", 409);
+    // A project on the server opens with a sign-in alone: there is no key to ask for.
+    if (this.meta("tasks_on_server")) return error("tasks_on_server", 409);
+    return method === "GET" ? json({ status: this.askStands(user) }) : this.recordAsk(user, person, BACK_IN);
+  }
+
+  /** Where `user`'s ask stands, for them to read. A dismissed one reads as still asked, so they aren't
+   *  told the host said no. */
+  private askStands(user: string): "requested" | "none" {
+    return this.sql.exec("SELECT 1 FROM join_requests WHERE id = ?", user).toArray().length ? "requested" : "none";
+  }
+
+  /** Keeps `user`'s request for the host to answer, asked from the shared item `share`, or `BACK_IN`.
+   *  `asksName` as in `nameNeeded`. */
+  private async recordAsk(user: string, person: Person, share: string, asksName?: unknown): Promise<Response> {
+    const asked = this.askStands(user) === "requested";
     if (!asked) {
       const open = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM join_requests WHERE status = 'open'").one().n;
       if (open >= JOIN_REQUESTS_MAX) return error("requests_full", 429);
     }
-    if (this.nameNeeded(user, person, sent?.body?.asks_name)) return error("name_needed", 409);
+    if (this.nameNeeded(user, person, asksName)) return error("name_needed", 409);
     // Asking again keeps the request's status and age, so it can't climb back up a dismissed list.
     this.sql.exec(
       `INSERT INTO join_requests (id, name, email, photo, share, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
        ON CONFLICT (id) DO UPDATE SET name = ?2, email = ?3, photo = ?4, share = ?5`,
-      user, person.name, person.email, person.photo ?? null, id, Date.now(),
+      user, person.name, person.email, person.photo ?? null, share, Date.now(),
     );
     // Without that note, deleting their account would leave the request here.
     const noting = this.noteAsked(user).catch(() => false);
@@ -1282,6 +1321,11 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
+    if (pathname === "/back-in") {
+      const response = await this.askBackIn(request);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (pathname === "/call") {
       const response = method === "POST" ? await this.call(request) : error("method_not_allowed", 405);
       response.headers.set("cache-control", "no-store");
@@ -1399,7 +1443,7 @@ export class Room extends DurableObject<RoomEnv> {
           "SELECT id AS member, name, email, photo, share, status, created FROM join_requests ORDER BY created, rowid",
         )
         .toArray()
-        .map((r) => ({ ...r, name: hostsName(r.name), returning: this.isRemoved(r.member) }));
+        .map((r) => ({ ...r, name: hostsName(r.name), returning: this.isRemoved(r.member), ...(r.share === BACK_IN && { back: true }) }));
       return json({ requests });
     }
     m = pathname.match(/^\/join-requests\/(user_\w+)$/);
@@ -1447,6 +1491,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (chain === "forget") forgetMemberKeys(this.sql, member, "forget");
     else noteChainDomain(this.sql, member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
+    // Asking to get back in was theirs as a member.
+    this.sql.exec("DELETE FROM join_requests WHERE id = ? AND share = ?", member, BACK_IN);
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.endInvitesTo(member);
     this.sql.exec("DELETE FROM people WHERE id = ?", member);

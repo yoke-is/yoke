@@ -20,7 +20,7 @@ vi.mock("./signin", () => ({
   awaitsSignIn: () => false,
   signedInPerson: () => null,
 }));
-const { roomFacts, prepareInvite, watchRooms, COPIED_MS } = await import("./room");
+const { roomFacts, prepareInvite, waitingCards, watchRooms, COPIED_MS } = await import("./room");
 const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
@@ -742,6 +742,43 @@ it("says an Admit's invite couldn't be emailed, keeps the request, and copies a 
   copyInvite()!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#i=cy"));
   expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, name: "Site", role: "viewer" });
+});
+
+it.each([
+  ["collaborator", "a Collaborator invite"],
+  ["owner", "an Admin invite"],
+])("shows a member asking to get back in, and invites them as the %s they are", async (role, invite) => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  const asking = {
+    ...openRoom,
+    members: [{ id: "u9", name: "Cy", role, admitted: true }],
+    requests: [{ member: "u9", name: "Cy", email: "cy@example.com", status: "open", back: true, item: null }],
+  };
+  answers.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "room_view") return asking;
+    if (cmd === "room_join_request" && args?.act === "admit") throw { kind: "invite_not_emailed", message: "Not emailed." };
+    if (cmd === "room_invite") return { id: "i3", link: "https://example.test/join/r#i=cy" };
+    return null;
+  });
+  const p = project(`sharing-back-in-${role}`);
+  mount(p);
+  const row = () => document.querySelector(".share-person.request");
+  const press = (words: string) => [...row()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === words)!.click();
+  await vi.waitFor(() => expect(row()?.textContent).toContain("cy@example.comAsked to get back in"));
+  const [card] = waitingCards(p);
+  expect(card!.querySelector("h3")!.textContent).toContain("Cy asked to get back in");
+  expect(card!.querySelector(".question")!.textContent).toBe(
+    `cy@example.com. They're in this project already, but the Mac they're on can't open it. Admit sends them ${invite}. They're let in when they use it.`,
+  );
+  // An invite that can't be emailed is offered as a link in that role too, never a lower one.
+  press("Admit Cy");
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalled());
+  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, name: "Site", role });
+  press("Dismiss");
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Dismissed Cy's request to get back in."));
 });
 
 it("emails an invite with the picked role, and asks for an address first", async () => {

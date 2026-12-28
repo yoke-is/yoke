@@ -208,6 +208,7 @@
 //   namesake            with macs: one more agent, of another account with Marlow's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
+//   backin              with members=N: Priya Nair, let in as an Admin, asks to get back in from a new Mac
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
 //                       Yoke is starting its agents again, or couldn't;
@@ -452,6 +453,12 @@ if (params.has("members") && params.has("requests"))
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
     { member: "user_omar", name: "Omar Haddad", email: "omar@example.com", photo: null, status: "invited", item: { kind: "epic", id: "yoke-7k2" } },
   ];
+if (params.has("members") && params.has("backin")) {
+  const r = rooms.get("01SEEDLOCAL") as { members: { id: string; name: string; role?: string }[]; requests?: unknown[] };
+  const m = r.members.find((x) => x.name === "Priya Nair")!;
+  m.role = "owner";
+  r.requests = [{ member: m.id, name: m.name, email: "priya@example.com", photo: null, status: "open", item: null, back: true }, ...(r.requests ?? [])];
+}
 // `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
 (window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
   for (const [id, r] of rooms) {

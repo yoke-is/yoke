@@ -1422,8 +1422,8 @@ impl Rooms {
         failed.map_or(Ok(n), Err)
     }
 
-    /// Admit on `member`'s request to join: a single-use Viewer invite, emailed to them by the
-    /// relay when it says it can and nothing was `stopped` by then. Their ask for the room key
+    /// Admit on `member`'s request to join: a single-use invite (a Viewer's, or in the role they
+    /// have for a member asking to get back in), emailed to them by the relay when it says it can and nothing was `stopped` by then. Their ask for the room key
     /// under it admits them. An invite the relay didn't say it sent is withdrawn and the request
     /// opened again, while everything is stopped too.
     pub fn admit_request(
@@ -1436,9 +1436,7 @@ impl Rooms {
         let seen = self.links_seen(project);
         let (made, mailer) = self.with(project, |h, _, api| {
             let rooms = self.join_rooms(project, api, seen);
-            let made = h.invite_requester(member, name, &rooms, || {
-                api.new_invite(room::RoomRole::Viewer)
-            });
+            let made = h.invite_requester(member, name, &rooms, |role| api.new_invite(role));
             let made = made.map(|i| {
                 let mailer = i.emails.then(|| api.clone());
                 (i, mailer)
@@ -1447,9 +1445,8 @@ impl Rooms {
         })?;
         self.log_request(project, "admit", member, Some(&made.id), None);
         let mailer = mailer.filter(|_| !stopped());
-        let (id, link) = (made.id, made.link);
+        let (id, link, role) = (made.id, made.link, made.role);
         let invite = Invite { id, link };
-        let role = room::RoomRole::Viewer;
         if self.emailed(project, mailer, &made.email, &invite, role, name) {
             return Ok(());
         }
@@ -1917,17 +1914,12 @@ impl room::Members for JoinRooms {
 
 /// The requests to join Share shows: open or invited ones, from someone not let in yet. The links
 /// room keeps a request its invite answered after the person joined the project's own room. One
-/// the host removed is not let in, even while a lost answer leaves them listed as admitted.
+/// the host removed is not let in, even while a lost answer leaves them listed as admitted. A
+/// request to get back in is the other way round: only from someone let in.
 fn shown_requests(h: &HostRoom) -> impl Iterator<Item = &room::JoinRequest> {
-    h.requests().iter().filter(|r| {
-        r.status != room::JoinStatus::Dismissed
-            && (h.room.revoked.contains(&r.member)
-                || !h
-                    .room
-                    .members
-                    .iter()
-                    .any(|m| m.id == r.member && m.admitted))
-    })
+    h.requests()
+        .iter()
+        .filter(move |r| r.status != room::JoinStatus::Dismissed && r.back == h.let_in(&r.member))
 }
 
 fn same_relay(a: &str, b: &str) -> bool {
@@ -3155,7 +3147,7 @@ mod tests {
 
         let _: Vec<String> = seen.try_iter().collect();
         let made = h
-            .invite_requester("user_links", "Project", members, || {
+            .invite_requester("user_links", "Project", members, |_| {
                 rooms.own.new_invite(RoomRole::Viewer)
             })
             .unwrap();
@@ -3225,6 +3217,63 @@ mod tests {
         }
         let shown: Vec<&str> = shown_requests(&h).map(|r| r.member.as_str()).collect();
         assert_eq!(shown, ["user_waiting", "user_new", "user_removed"]);
+        // Asking to get back in shows only from someone who is let in.
+        let read = h
+            .requests()
+            .iter()
+            .cloned()
+            .map(|r| room::JoinRequest { back: true, ..r });
+        let read: Vec<room::JoinRequest> = read.collect();
+        let before = h.answers();
+        assert!(h.set_requests(read, before));
+        let shown: Vec<&str> = shown_requests(&h).map(|r| r.member.as_str()).collect();
+        assert_eq!(shown, ["user_in"]);
+    }
+
+    #[test]
+    fn admit_on_a_member_asking_to_get_back_in_emails_an_invite_in_their_own_role() {
+        for sent in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (base, seen) = relay_routes(move |line| match line {
+                // An invite for any other role is refused by the app (`invite_answer`).
+                l if l.contains("/invites HTTP") => json_reply(
+                    "201 Created",
+                    r#"{"id":"i1","secret":"s3cret","role":"collaborator","email":true}"#,
+                ),
+                l if l.contains("/invite-email HTTP") => {
+                    json_reply("200 OK", &format!(r#"{{"sent":{sent}}}"#))
+                }
+                _ => json_reply("200 OK", "{}"),
+            });
+            let r = hosting(d.path(), &base);
+            r.with("p", |h, _, _| {
+                h.room.members.push(Member {
+                    id: "user_x".into(),
+                    role: room::RoomRole::Collaborator,
+                    admitted: true,
+                    ..Member::default()
+                });
+                let mut asked: room::JoinRequest =
+                    serde_json::from_str(&join_request("user_x", "", 1)).unwrap();
+                asked.back = true;
+                let before = h.answers();
+                assert!(h.set_requests(vec![asked], before));
+                (Ok(()), Vec::new())
+            })
+            .unwrap();
+            let refused = r.admit_request("p", "user_x", "Site", || false).err();
+            let status = r.with("p", |h, _, _| (Ok(h.requests()[0].status), Vec::new()));
+            if sent {
+                assert_eq!((refused, status), (None, Ok(room::JoinStatus::Invited)));
+            } else {
+                assert_eq!(refused.as_deref(), Some(REQUESTER_NOT_EMAILED));
+                assert_eq!(status, Ok(room::JoinStatus::Open));
+                let withdrew = format!("DELETE /api/rooms/{ROOM}/invites/i1 HTTP/1.1");
+                assert!(seen.try_iter().any(|l| l == withdrew));
+            }
+            let links = std::fs::read_to_string(d.path().join("room-links.jsonl")).unwrap();
+            assert!(links.contains(r#""role":"collaborator""#), "{links}");
+        }
     }
 
     #[test]

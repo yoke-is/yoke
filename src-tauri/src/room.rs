@@ -1221,6 +1221,7 @@ pub enum JoinStatus {
 
 /// Someone signed in who asked, from one of the project's shared items, to join it, as the
 /// relay lists them: their Clerk id, name, email and photo, and the shared item they asked from.
+/// Or someone in the project already who asked to get back in, from a Mac without its key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JoinRequest {
     pub member: String,
@@ -1234,6 +1235,9 @@ pub struct JoinRequest {
     /// The host removed them before.
     #[serde(default)]
     pub returning: bool,
+    /// They asked to get back in, as a member; `share` is empty.
+    #[serde(default)]
+    pub back: bool,
 }
 
 /// The invite Admit on a request to join made, not sent yet.
@@ -1245,6 +1249,7 @@ pub struct RequesterInvite {
     pub email: String,
     /// The relay said it can email this invite.
     pub emails: bool,
+    pub role: RoomRole,
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -4659,8 +4664,8 @@ impl HostRoom {
         self.room.members.iter().find(|m| m.id == id)
     }
 
-    /// An invited person the host has let in and not removed: who may have direct messages.
-    fn let_in(&self, id: &str) -> bool {
+    /// An invited person the host has let in and not removed.
+    pub(crate) fn let_in(&self, id: &str) -> bool {
         self.member(id)
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == id))
     }
@@ -5450,9 +5455,11 @@ impl HostRoom {
                 old = Some((std::mem::replace(&mut x.name, name.clone()), x.admitted));
                 x.photo = photo;
                 // More power than the host admitted them with: a link meant for someone
-                // else, perhaps. They wait for Admit again.
+                // else, perhaps, or one Admit made before the host lowered them. They wait for
+                // Admit again.
                 if role.rank() > x.role.rank() {
                     x.admitted = false;
+                    self.room.join_invites.retain(|_, m| m != id);
                 }
                 x.role = role;
             }
@@ -5658,6 +5665,9 @@ impl HostRoom {
             eprintln!("yoke: an invite made for a request to join was used by someone else");
             return frames;
         }
+        // The relay dropped it when they used the invite; a read out since before then is stale.
+        self.answers += 1;
+        self.requests.retain(|r| !(r.back && r.member == member));
         let (more, done) = self.admit(member, sous, members);
         let error = done.as_ref().err().cloned();
         if let Err(e) = &done {
@@ -5706,16 +5716,29 @@ impl HostRoom {
         true
     }
 
-    /// Admit on `member`'s request to join: `make` a single-use invite, as Viewer, that admits
-    /// them with no second press once their own ask for the room key proves it, and mark the
-    /// request invited on the relay. The invite is withdrawn when that mark fails. Its link,
-    /// naming the project `name`, and the address to send it to.
+    /// Whether `r` is from someone still in the project who asked to get back in. By this Mac's
+    /// own record, whatever the relay says of them.
+    fn asks_back_in(&self, r: &JoinRequest) -> bool {
+        r.back && self.let_in(&r.member)
+    }
+
+    fn waits_to_get_back_in(&self, member: &str) -> bool {
+        self.requests
+            .iter()
+            .any(|r| r.member == member && self.asks_back_in(r))
+    }
+
+    /// Admit on `member`'s request to join: `make` a single-use invite that admits them with no
+    /// second press once their own ask for the room key proves it, and mark the request invited on
+    /// the relay. It is a Viewer's, or for a member asking to get back in, in the role this Mac
+    /// has for them. The invite is withdrawn when that mark fails. Its link, naming the project
+    /// `name`, and the address to send it to.
     pub fn invite_requester(
         &mut self,
         member: &str,
         name: &str,
         members: &dyn Members,
-        make: impl FnOnce() -> Result<(String, String, bool), String>,
+        make: impl FnOnce(RoomRole) -> Result<(String, String, bool), String>,
     ) -> Result<RequesterInvite, String> {
         let request = self
             .requests
@@ -5725,13 +5748,18 @@ impl HostRoom {
         if request.status == JoinStatus::Invited || self.requester_invite(member).is_some() {
             return Err("They're invited already.".into());
         }
+        let role = match self.member(member) {
+            Some(m) if self.asks_back_in(request) => m.role,
+            _ if request.back => return Err(NO_REQUEST.into()),
+            _ => RoomRole::Viewer,
+        };
         let email = request.email.clone();
         if !crate::links::is_email(&email) {
             return Err("That request to join has no usable email address.".into());
         }
-        let (id, secret, emails) = make()?;
+        let (id, secret, emails) = make(role)?;
         let link = invite_link_named(
-            invite_link_role(self.keyless_invite(&id, &secret), RoomRole::Viewer),
+            invite_link_role(self.keyless_invite(&id, &secret), role),
             name,
         );
         self.room.join_invites.insert(id.clone(), member.into());
@@ -5748,17 +5776,19 @@ impl HostRoom {
             link,
             email,
             emails,
+            role,
         })
     }
 
     /// Undo Admit on `member`'s request to join: withdraw its invite and open the request again.
-    /// Refused once they are in the project: Remove takes them out then.
+    /// Refused once they are in the project: Remove takes them out then. Someone who asked to get
+    /// back in has been all along, so for them it is refused once they used the invite.
     pub fn uninvite_requester(
         &mut self,
         member: &str,
         members: &dyn Members,
     ) -> Result<(), String> {
-        if self.member(member).is_some() {
+        if self.member(member).is_some() && !self.waits_to_get_back_in(member) {
             return Err(REQUESTER_JOINED.into());
         }
         if let Some(id) = self.requester_invite(member) {
@@ -5806,7 +5836,7 @@ impl HostRoom {
     /// request marked invited.
     pub fn answered_since(&self, member: &str, id: &str) -> bool {
         match self.requester_invite(member) {
-            _ if self.member(member).is_some() => false,
+            _ if self.member(member).is_some() && !self.waits_to_get_back_in(member) => false,
             Some(now) => now != id,
             None => !(self.requests.iter())
                 .any(|r| r.member == member && r.status == JoinStatus::Invited),
@@ -6625,6 +6655,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        self.room.join_invites.retain(|_, m| m != member);
         self.unlist(member);
         // In the removal's own write, so a key change follows it even after a crash.
         self.room.rekey = self.host_keys.is_some();
@@ -16576,8 +16607,8 @@ pub(crate) mod tests {
     fn admit_request(h: &mut HostRoom, relay: &Asking) -> String {
         h.set_requests(relay.join_requests().unwrap(), h.answers());
         let made = h
-            .invite_requester("m1", "Proj", relay, || {
-                relay.invite(RoomRole::Viewer).map(|(i, s)| (i, s, true))
+            .invite_requester("m1", "Proj", relay, |role| {
+                relay.invite(role).map(|(i, s)| (i, s, true))
             })
             .unwrap();
         assert_eq!(made.email, "ada@example.com");
@@ -16604,7 +16635,7 @@ pub(crate) mod tests {
             [("m1".to_string(), JoinStatus::Invited)]
         );
         assert_eq!(h.requests()[0].status, JoinStatus::Invited);
-        let again = h.invite_requester("m1", "Proj", &relay, || unreachable!("no second invite"));
+        let again = h.invite_requester("m1", "Proj", &relay, |_| unreachable!("no second invite"));
         assert!(again.is_err());
         let parsed = crate::guest::parse_link(&link, "").unwrap();
         assert!(link.contains("viewer"), "{link}");
@@ -16664,6 +16695,117 @@ pub(crate) mod tests {
         assert!(!h.member("m1").is_some_and(|m| m.admitted));
     }
 
+    /// m1, let in as `role`, asks to get back in from a Mac without the project's key.
+    fn asking_back_in(dir: &Path, role: RoomRole) -> (HostRoom, Asking) {
+        let mut relay = asking(&["m1"]);
+        relay.members[0].role = role;
+        relay.requests[0].share = String::new();
+        relay.requests[0].back = true;
+        let mut h = linked_room(dir);
+        h.room.members = vec![Member {
+            admitted: true,
+            ..relay.members[0].clone()
+        }];
+        (h, relay)
+    }
+
+    /// The relay's word that m1 is a member as `role`.
+    fn now_as(seq: u64, role: &str) -> Frame {
+        relay_frame(&format!(
+            r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"m1","name":"Ada","role":"{role}"}}"#
+        ))
+    }
+
+    #[test]
+    fn admit_on_a_member_asking_to_get_back_in_invites_them_in_the_role_they_have() {
+        for (role, word, in_link) in [
+            (RoomRole::Viewer, "viewer", "viewer"),
+            (RoomRole::Collaborator, "collaborator", "editor"),
+            (RoomRole::Owner, "owner", "owner"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let sous = FakeSous::default();
+            let (mut h, relay) = asking_back_in(d.path(), role);
+            let link = admit_request(&mut h, &relay);
+            assert!(link.contains(&format!("/{in_link}/")), "{link}");
+            assert!(h.member("m1").unwrap().admitted, "still in meanwhile");
+            h.on_frame(now_as(1, word), &sous, &relay);
+            let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
+            let (secret, ask) = key_ask(&h, 2, "m1", &token);
+            let out = h.on_frame(ask, &sous, &relay);
+            assert!(hands_key(&h, &out, &secret, &token), "{word}");
+            let m = h.member("m1").unwrap();
+            assert!(m.admitted && !m.asked_again, "no second press");
+            assert_eq!(m.role, role);
+            assert!(h.requests().is_empty(), "answered");
+            assert_eq!(
+                h.uninvite_requester("m1", &relay),
+                Err(REQUESTER_JOINED.into())
+            );
+        }
+    }
+
+    #[test]
+    fn undoing_admit_on_a_member_asking_to_get_back_in_withdraws_the_invite_until_they_use_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, relay) = asking_back_in(d.path(), RoomRole::Collaborator);
+        admit_request(&mut h, &relay);
+        assert!(!h.answered_since("m1", "req-inv"));
+        assert!(h.answered_since("m1", "an-older-one"));
+        h.uninvite_requester("m1", &relay).unwrap();
+        assert_eq!(*relay.dropped.borrow(), ["req-inv"]);
+        assert_eq!(h.requests()[0].status, JoinStatus::Open);
+        assert!(h.member("m1").unwrap().admitted, "Undo takes nothing else");
+    }
+
+    #[test]
+    fn a_member_lowered_after_admit_on_getting_back_in_waits_for_the_hosts_own_admit() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, relay) = asking_back_in(d.path(), RoomRole::Owner);
+        let link = admit_request(&mut h, &relay);
+        h.on_frame(now_as(1, "viewer"), &sous, &relay);
+        // They use the older invite, which gives them Owner on the relay.
+        h.on_frame(now_as(2, "owner"), &sous, &relay);
+        let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
+        let (_, ask) = key_ask(&h, 3, "m1", &token);
+        assert!(h.on_frame(ask, &sous, &relay).is_empty());
+        assert!(!h.member("m1").unwrap().admitted);
+    }
+
+    #[test]
+    fn a_member_removed_after_admit_on_getting_back_in_isnt_let_in_by_that_invite() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let (mut h, relay) = asking_back_in(d.path(), RoomRole::Collaborator);
+        let link = admit_request(&mut h, &relay);
+        h.revoke("m1", &relay).unwrap();
+        assert!(h.requester_invite("m1").is_none());
+        let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
+        let (_, ask) = key_ask(&h, 1, "m1", &token);
+        assert!(h.on_frame(ask, &sous, &relay).is_empty());
+        assert!(!h.member("m1").is_some_and(|m| m.admitted));
+    }
+
+    #[test]
+    fn a_relay_cant_have_someone_this_mac_didnt_let_in_asked_back_in() {
+        let none = |h: &mut HostRoom, relay: &Asking| {
+            h.set_requests(relay.join_requests().unwrap(), h.answers());
+            let made = h.invite_requester("m1", "Proj", relay, |_| unreachable!("no invite"));
+            assert_eq!(made.unwrap_err(), NO_REQUEST);
+        };
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, relay) = asking_back_in(d.path(), RoomRole::Owner);
+        h.room.members[0].admitted = false;
+        none(&mut h, &relay);
+        h.room.members[0].admitted = true;
+        h.room.revoked.push("m1".into());
+        none(&mut h, &relay);
+        h.room.revoked.clear();
+        h.room.members.clear();
+        none(&mut h, &relay);
+    }
+
     #[test]
     fn an_invite_the_relay_wont_mark_as_answering_the_request_is_withdrawn() {
         let d = tempfile::tempdir().unwrap();
@@ -16673,8 +16815,8 @@ pub(crate) mod tests {
         };
         let mut h = linked_room(d.path());
         h.set_requests(relay.join_requests().unwrap(), h.answers());
-        let made = h.invite_requester("m1", "Proj", &relay, || {
-            relay.invite(RoomRole::Viewer).map(|(i, s)| (i, s, true))
+        let made = h.invite_requester("m1", "Proj", &relay, |role| {
+            relay.invite(role).map(|(i, s)| (i, s, true))
         });
         assert!(made.is_err());
         assert_eq!(*relay.dropped.borrow(), ["req-inv"]);
@@ -16758,7 +16900,7 @@ pub(crate) mod tests {
         relay.requests[0].email = "ada@example.com?bcc=eve@example.com".into();
         let mut h = linked_room(d.path());
         h.set_requests(relay.join_requests().unwrap(), h.answers());
-        let made = h.invite_requester("m1", "Proj", &relay, || unreachable!("no invite"));
+        let made = h.invite_requester("m1", "Proj", &relay, |_| unreachable!("no invite"));
         assert_eq!(
             made.unwrap_err(),
             "That request to join has no usable email address."
