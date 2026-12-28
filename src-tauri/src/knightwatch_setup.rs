@@ -169,13 +169,16 @@ pub(crate) fn check(
         Some(_) => {}
     }
     // Kitchen runs each review in it.
-    if !has_tmux(run) {
-        installed &= !own_tmux;
-        missing.push(if own_tmux {
-            "tmux, which reviews run in, isn't installed yet".into()
-        } else {
-            "Install tmux: brew install tmux".to_string()
-        });
+    match tmux(run) {
+        Tmux::Works => {}
+        Tmux::Absent if own_tmux => {
+            installed = false;
+            missing.push("tmux, which reviews run in, isn't installed yet".into());
+        }
+        Tmux::Absent => missing.push("Install tmux: brew install tmux".into()),
+        Tmux::Unsure => {
+            missing.push("tmux, which reviews run in, didn't answer: tmux -V".into());
+        }
     }
     let claude = run("claude auth status --json")
         .and_then(|(_, out)| serde_json::from_str::<serde_json::Value>(last_line(&out, "{")?).ok());
@@ -204,8 +207,23 @@ pub(crate) fn check(
     }
 }
 
-fn has_tmux(run: &dyn Fn(&str) -> Option<(bool, String)>) -> bool {
-    matches!(run("tmux -V"), Some((true, _)))
+#[derive(Debug, PartialEq)]
+enum Tmux {
+    Works,
+    /// The shell looked and has none.
+    Absent,
+    /// One is there and fails, or the shell couldn't be asked.
+    Unsure,
+}
+
+fn tmux(run: &dyn Fn(&str) -> Option<(bool, String)>) -> Tmux {
+    if matches!(run("tmux -V"), Some((true, _))) {
+        return Tmux::Works;
+    }
+    match run("command -v tmux >/dev/null || echo no-tmux") {
+        Some((true, out)) if last_line(&out, "no-tmux").is_some() => Tmux::Absent,
+        _ => Tmux::Unsure,
+    }
 }
 
 /// The last line of `out` starting with `prefix`: a login shell's profile may print first.
@@ -279,9 +297,23 @@ pub fn check_this_mac(dir: &Path) -> io::Result<Setup> {
     ))
 }
 
-/// Whether reviews would find no tmux and this build has one to install.
-pub fn needs_own_tmux() -> bool {
-    crate::setup::bundled_tmux().is_some() && !has_tmux(&on_this_mac)
+/// Install what Yoke can: the pinned CLI, then its own tmux through `add_tmux` where there is none.
+pub fn install_tools(dir: &Path, add_tmux: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    install(dir)?;
+    let own_tmux = crate::setup::bundled_tmux().is_some();
+    add_missing_tmux(own_tmux, &on_this_mac, add_tmux)
+}
+
+/// Runs `add` only when the shell says it has no tmux: it would replace one that is there.
+fn add_missing_tmux(
+    own_tmux: bool,
+    run: &dyn Fn(&str) -> Option<(bool, String)>,
+    add: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    if own_tmux && tmux(run) == Tmux::Absent {
+        add()?;
+    }
+    Ok(())
 }
 
 /// [`in_login_shell`], with the person's own shell and home.
@@ -496,6 +528,7 @@ mod tests {
     fn a_missing_tmux_is_yokes_to_install_when_this_build_has_one() {
         let no_tmux = |cmd: &str| match cmd {
             "tmux -V" => Some((false, String::new())),
+            c if c.contains("no-tmux") => Some((true, "no-tmux\n".into())),
             _ => all_signed_in(cmd),
         };
         let checked = |own| check(true, own, &no_tmux, Some(TRUSTED), Path::new("/h"));
@@ -507,6 +540,36 @@ mod tests {
         );
         assert!(!without.ready && without.installed, "{without:?}");
         assert_eq!(without.missing, ["Install tmux: brew install tmux"]);
+    }
+
+    #[test]
+    fn yokes_tmux_is_added_only_where_the_shell_has_none() {
+        let added_with = |own: bool, run: &dyn Fn(&str) -> Option<(bool, String)>| {
+            let added = std::cell::Cell::new(false);
+            add_missing_tmux(own, run, &|| {
+                added.set(true);
+                Ok(())
+            })
+            .unwrap();
+            added.get()
+        };
+        let (home, shell) = home_with_setups_tools();
+        let run = |cmd: &str| in_login_shell(&shell, home.path(), cmd);
+        let bin = home.path().join(".local/bin");
+        assert!(!added_with(true, &run), "one that works");
+        tool(&bin, "tmux", "exit 1");
+        assert!(!added_with(true, &run), "one that is there and fails");
+        assert_eq!(
+            missing_in(home.path(), &shell),
+            ["tmux, which reviews run in, didn't answer: tmux -V"]
+        );
+        fs::remove_file(bin.join("tmux")).unwrap();
+        assert!(added_with(true, &run), "none");
+        assert!(!added_with(false, &run), "none, in a build without one");
+        assert!(
+            !added_with(true, &|_| None),
+            "a shell that couldn't be asked"
+        );
     }
 
     #[test]
