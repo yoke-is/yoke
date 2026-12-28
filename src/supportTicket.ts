@@ -2,7 +2,7 @@
 // ticket made on yoke.is (its number, its link and both sides of its conversation) stays in a side
 // panel. Nothing is made until the first Send, so opening the panel and closing it costs nothing. A ticket
 // about a selected part of the window is sent by the press that asks for it, with its picture.
-import { call, render } from "./app";
+import { call, render, setMode, state } from "./app";
 import { toast } from "./components/toast";
 import { describe, parseContextBlock } from "./drag/selection";
 import { provideBugReport, provideHelpOffer } from "./help";
@@ -248,6 +248,8 @@ export function provideTicket(makeRoom: (project: string) => void) {
 export function provideSelectionTicket(makeRoom: (project: string) => void) {
   if (browserGuest) return;
   provideBugReport((p, s) => {
+    // Settings, the Inbox and the like draw no ticket panel, which says whether it went. Their forms keep what was typed.
+    if (state.mode.kind !== "view") setMode({ kind: "view" });
     makeRoom(p.id);
     reportSelection(p, s);
   });

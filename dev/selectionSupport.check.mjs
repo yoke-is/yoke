@@ -97,6 +97,15 @@ try {
   assert.match(big.picture, /^data:image\/jpeg;base64,/);
   assert.ok(big.picture.length <= 400 * 1024);
 
+  // From a screen that draws no ticket panel, the press goes to the project, where it says what became of it.
+  for (const kind of ["settings", "inbox"]) {
+    const page = await open("&support=fail");
+    await page.evaluate(async (kind) => (await import("/src/app.ts")).setMode({ kind }), kind);
+    await (await select(page)).getByRole("button", { name: "Get support" }).click();
+    await page.locator("aside.ticket-panel").getByRole("button", { name: "Try again" }).waitFor({ timeout: 5000 });
+    await page.close();
+  }
+
   const down = await open("&support=fail");
   await (await select(down)).getByRole("button", { name: "Get support" }).click();
   const failed = down.locator("aside.ticket-panel");

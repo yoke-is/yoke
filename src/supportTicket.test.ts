@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn() }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), setMode: vi.fn(), state: { mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
 const stop = vi.hoisted(() => ({ running: true }));
 vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running }));
@@ -264,6 +264,7 @@ describe("support ticket", () => {
     app.call.mockReturnValueOnce(made.promise);
     bugReport()!(P, SELECTION);
     expect(room).toHaveBeenCalledExactlyOnceWith("p1");
+    expect(app.setMode).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledExactlyOnceWith("support_ticket_create", { message: MESSAGE, bug: true, picture: SELECTION.picture }));
     // While it is out: another press on the button, another selection, and Create ticket.
     expect(await t.sendSelection()).toBe(false);
@@ -317,6 +318,17 @@ describe("support ticket", () => {
     waiting[3]();
     await new Promise((r) => setTimeout(r));
     expect(app.call).toHaveBeenCalledTimes(1);
+    expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    t.resetTicket();
+  });
+
+  it("sends nothing when everything is stopped while the picture is being made smaller", async () => {
+    const t = await import("./supportTicket");
+    t.reportSelection(P, SELECTION);
+    expect(t.openTicket()?.sending).toBe(true);
+    stop.running = false;
+    await vi.waitFor(() => expect(t.openTicket()?.sending).toBe(false));
+    expect(app.call).not.toHaveBeenCalled();
     expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
     t.resetTicket();
   });

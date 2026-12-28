@@ -126,8 +126,8 @@ function toBox(box: HTMLTextAreaElement) {
 
 function make(p: Project, o: OpenTicket): Drawn {
   const box = h("textarea", { class: "ticket-box", rows: "4", "aria-label": "Message to Yoke's support" }) as HTMLTextAreaElement;
-  // Words not sent yet when Get support took the panel stay in the box.
-  const kept = o.selection && drawn?.open.project === p.id && drawn.box.value !== drawn.prefill ? drawn.box.value : "";
+  // Words not sent yet stay in the box when Get support takes the panel, and when a ticket of its that didn't go gives it back.
+  const kept = (o.selection || (drawn?.open.selection && !drawn.open.ticket)) && drawn?.open.project === p.id && drawn.box.value !== drawn.prefill ? drawn.box.value : "";
   box.value = kept || o.prefill;
   const error = h("p", { class: "ticket-error", role: "alert" });
   error.hidden = true;

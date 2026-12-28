@@ -148,6 +148,15 @@ it("thanks the person for a selection's ticket, shows what went, keeps an unsent
   expect(top().querySelector(".ticket-created")!.textContent).toContain("Created ticket #42");
   const box = compose().querySelector("textarea")!;
   expect([compose().hidden, box.value, box.placeholder]).toEqual([false, "My half-written words", "Add a comment (optional)"]);
+  // Create ticket after one that didn't go: the words are still there.
+  reportSelection(p, { context, picture });
+  ticketPanel(p);
+  startTicket(p, "I need support for...");
+  expect([compose().hidden, compose().querySelector("textarea")!.value]).toEqual([false, "My half-written words"]);
+  reportSelection(p, { context, picture });
+  app.call.mockResolvedValueOnce(made);
+  signin.then!();
+  await vi.waitFor(() => expect(button("View all your tickets")).toBeTruthy());
   app.call.mockResolvedValueOnce(null);
   button("View all your tickets")!.click();
   expect(app.call).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/support/mine" });
