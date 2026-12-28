@@ -37,6 +37,7 @@ import { addedHires, answerHeld, heldRequests, type HeldRequest } from "../room"
 import { approveLabel, approveTip, denyTip, heldTo, heldSince, hireNote, hireStep, needsHost } from "../heldLogic";
 import { matchesAll, searchSummary, searchWords } from "../inboxSearchLogic";
 import { priorityIcon } from "./chiclet";
+import { toast } from "./toast";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
@@ -574,7 +575,9 @@ function shippedSection(f: InboxFilter, now: number): HTMLElement | null {
         leaveInboxFor(project);
         setMode({ kind: "view" });
         select(project);
-        showInChat(project, message);
+        // The chat leaves out what was said inside an Inbox card, so there is nothing there to mark.
+        const card = cardOf({ project, key: message });
+        showInChat(project, message, card ? () => toast(`You wrote that inside an Inbox card, not in the chat. The card is about: ${firstLine(card.about, 120)}`, { plain: true }) : undefined);
       });
     })));
 }
@@ -693,7 +696,7 @@ function open(item: InboxItem, answer: boolean) {
 }
 
 /** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
-function cardOf(item: InboxItem): CardChat | null {
+function cardOf(item: Pick<InboxItem, "project" | "key">): CardChat | null {
   const e = savedThread(item.project)?.find((x) => x.type === "sent" && x.id === item.key);
   const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
   return c && !c.moved ? c : null;
