@@ -2278,8 +2278,8 @@ mockIPC(async (cmd, args) => {
       if (params.has("whose") && guestIn(a.id)) {
         const by = (name: string, role: string, owner: string, whose: string | undefined, this_mac = false) => ({ name, role, state: "idle", active: null, backend: "claude", owner: { name: owner, this_mac, whose } });
         return { ...status, agents: [
-          by("sous", "sous", "DROdio", "host"), by("app", "eng", "dro-mac", "host", true), by("hazel", "eng", "Sam", "you"),
-          by("moss", "eng", "Ana", "tag-user_ana"), by("twin", "eng", "DROdio", "other"), by("untold", "eng", "Ana", undefined), by("unplaced", "eng", "DROdio", undefined),
+          by("sous", "sous", "Marlow", "host"), by("app", "eng", "marlow-mac", "host", true), by("hazel", "eng", "Sam", "you"),
+          by("moss", "eng", "Ana", "tag-user_ana"), by("twin", "eng", "Marlow", "other"), by("untold", "eng", "Ana", undefined), by("unplaced", "eng", "Marlow", undefined),
         ] };
       }
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
