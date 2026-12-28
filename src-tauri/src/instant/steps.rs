@@ -114,6 +114,10 @@ pub trait Hands {
 pub enum Line {
     Answer,
     Handoff(Target),
+    /// It chose one that can't have the message, so this one gets it.
+    Instead(Target),
+    /// No first line the instructions allow.
+    Unusable,
 }
 
 /// Where the message stands with `authorize`, for the steps after a handoff is saved.
@@ -213,20 +217,29 @@ impl Record {
 
     // ---- The decision
 
-    /// `session`'s decision line. False: another was first, so its output is thrown away.
+    /// `session`'s decision line. False: its output is thrown away, because another was first or
+    /// the line is unusable, in which case Yoke decides.
     pub fn line(&mut self, session: &str, line: Line, h: &mut dyn Hands) -> io::Result<bool> {
         if self.decision.state != DecisionState::Open {
             return Ok(false);
         }
-        let to = match line {
-            // A target the person named always gets the message itself.
-            Line::Answer if !self.settled => None,
-            Line::Answer => Some(self.target.clone()),
-            Line::Handoff(_) if self.settled => Some(self.target.clone()),
-            // An invited person's words go to the lead, whatever a model says.
-            Line::Handoff(_) if self.scope.guest().is_some() => Some(h.lead()),
-            Line::Handoff(to) => Some(to),
+        let chose = match &line {
+            Line::Handoff(to) => Some(to.name.clone()),
+            _ => None,
         };
+        let to = match line {
+            Line::Unusable => return self.decide(h).map(|()| false),
+            // A target Yoke settled always gets the message itself.
+            Line::Answer if !self.settled => None,
+            _ if self.settled => Some(self.target.clone()),
+            // An invited person's words go to the lead, whatever a model says.
+            _ if self.scope.guest().is_some() => Some(h.lead()),
+            Line::Handoff(to) | Line::Instead(to) => Some(to),
+            Line::Answer => None,
+        };
+        let changed = to
+            .as_ref()
+            .is_some_and(|to| chose.as_ref() != Some(&to.name));
         self.decision = Decision {
             state: DecisionState::Made,
             by: Some(session.into()),
@@ -239,6 +252,11 @@ impl Record {
             self.attempt(to);
         }
         h.save(self)?;
+        // Its words are about another target than the real one, so none of them are shown.
+        if changed && self.publish(session, h)? {
+            self.reply.text = Some(passing_line(&self.current_target()));
+            h.save(self)?;
+        }
         Ok(true)
     }
 
@@ -326,6 +344,9 @@ impl Record {
     pub fn finish(&mut self, session: &str, text: &str, h: &mut dyn Hands) -> io::Result<()> {
         if !self.publish(session, h)? {
             return Ok(());
+        }
+        if !super::said::can_show(text) {
+            return self.winner_failed(h);
         }
         // The model wrote about the target it chose; if another has it by now, say who.
         let moved = self.handoff.as_ref().filter(|a| a.n > 1);
