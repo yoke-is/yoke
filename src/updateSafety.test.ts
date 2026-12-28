@@ -39,6 +39,11 @@ describe("window update safety", () => {
     chat.pollError.set("w", "offline"); expect(updateSafety().replying).toBe(true);
     chat.pollError.clear();
   });
+  it("doesn't wait for an agent's answer to a message to people", () => {
+    chat.threads.set("q", [{ type: "sent", id: "d", at: 1, text: "@Dana look at this", to: "q", label: "AD", unwatched: true, author: HOST }]);
+    expect(updateSafety().replying).toBe(false);
+    chat.pollError.set("d", "offline"); expect(updateSafety().replying).toBe(false);
+  });
   it("does not mistake an unread conversation or failed poll for a safe moment", () => {
     chat.threads.delete("q"); expect(updateSafety().replying).toBe(true);
     chat.threads.set("q", []); chat.pollError.set("m", "offline"); expect(updateSafety().replying).toBe(true);
@@ -58,7 +63,7 @@ describe("window update safety", () => {
     expect(updateSafety().editing).toBe(true);
   });
   it("protects a task's unsent discussion message and live-terminal input even when they are not focused", () => {
-    const input = document.createElement("textarea"); input.name = "discussion"; input.value = "not sent"; document.body.append(input);
+    const input = document.createElement("textarea"); input.dataset.updateDraft = ""; input.value = "not sent"; document.body.append(input);
     expect(updateSafety().draft).toBe(true); input.value = ""; expect(updateSafety().draft).toBe(false);
   });
 });

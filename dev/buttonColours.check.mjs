@@ -17,7 +17,8 @@ const PAGES = [
   ['task', '', async (page) => {
     await view('board')(page);
     await page.locator('.board-view .card:has-text("Ask for microphone access") > button.t').click();
-  }, { '.unblock-actions .approve': CALL_OUT, '.unblock-actions button:not(.approve)': REGULAR }],
+    await page.locator('.drawer .blocked-button').click();
+  }, { '.unblock-actions .approve': CALL_OUT }],
   ['deploy', '', view('deploy'), { '.deploy-refresh': REGULAR, '.deploy-site': CALL_OUT }],
   ['deploy-stop', '?site=live&ci=pr', view('deploy'), { '.deploy-take-down': RED, '.ci-close': RED }],
   ['waiting', '?members=1&relay=up', async () => {}, { '.agent-prompt[aria-label$="waiting to join"] .options .btn:not(.primary)': RED }],
@@ -35,7 +36,6 @@ const PAGES = [
     { '.board-prompt [type="submit"]': RED }],
   ['inbox', '?hands', async (page) => {
     await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-    await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
   }, { '.hands-list > li > button': REGULAR, '.hands-list .pr-pill': 'rgb(21, 20, 15) on rgba(0, 0, 0, 0)' }],
 ];
 

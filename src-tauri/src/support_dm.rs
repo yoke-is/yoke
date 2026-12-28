@@ -1,6 +1,6 @@
 //! Messages between the signed-in person and Yoke's customer success group, kept by yoke.is
 //! (`/api/support/messages` on the site). The two people share no project and so no key: the site
-//! stores the words as sent and can read them, which the panel says. Every failure is told in fixed
+//! stores the words as sent and can read them, which the privacy page says. Every failure is told in fixed
 //! words; nothing the site said is shown.
 use std::io::Read;
 use std::time::Duration;

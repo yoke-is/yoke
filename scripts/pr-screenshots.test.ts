@@ -88,15 +88,11 @@ it("refuses a PR number that isn't a number", () => {
 function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env: NodeJS.ProcessEnv = {}) {
   const remote = join(dir, "remote.git");
   const work = join(dir, "work");
-  const hooks = join(dir, "hooks");
-  mkdirSync(hooks);
-  // Configure hooks during init too, before the repository-local config exists.
-  const init = ["-c", `core.hooksPath=${hooks}`, "init", "-q"];
   const options = { env: gitFixtureEnv(env) };
-  execFileSync("git", [...init, "--bare", remote], options);
-  execFileSync("git", [...init, work], options);
-  git(work, "config", "--local", "core.hooksPath", hooks);
-  git(remote, "config", "--local", "core.hooksPath", hooks);
+  execFileSync("git", ["init", "-q", "--bare", remote], options);
+  execFileSync("git", ["init", "-q", work], options);
+  // The receiving side of a push reads only config files, so the fixture's environment can't turn its hooks off.
+  git(remote, "config", "--local", "core.hooksPath", "/dev/null");
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
   return { dir, remote, work };
 }
