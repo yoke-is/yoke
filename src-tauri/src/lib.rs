@@ -350,6 +350,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_move_back",
     "agent_move_paused",
     "agent_move_plan",
+    "agent_owner_assumed",
     "agent_owner_claim",
     "agent_paste_image",
     "agent_peek",
@@ -1224,8 +1225,12 @@ async fn auth_sign_in(
     log_in: Option<bool>,
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
+    let bridge = Arc::clone(b.inner());
     let person = on_auth(move || {
         let person = auth::sign_in(log_in.unwrap_or(false))?;
+        if let Err(e) = owners::signed_in(bridge.store(), &person) {
+            eprintln!("yoke: couldn't record who signed in on this Mac: {e}");
+        }
         g.signed_in();
         Ok(person)
     })
@@ -8975,6 +8980,12 @@ async fn agent_keep_paused(
     .await
 }
 
+/// The agents Yoke took as the signed-in person's without asking; see `owners::assumed`.
+#[tauri::command]
+async fn agent_owner_assumed(b: State<'_, Bridge>) -> R<Vec<owners::Assumed>> {
+    blocking(&b, |b| Ok(owners::assumed(b.store())?)).await
+}
+
 /// The person's answer to whether the agents recorded under account `was` are theirs, or with no
 /// `yours`, that answer taken back; see `owners::claim`.
 #[tauri::command]
@@ -11302,6 +11313,7 @@ pub fn run() {
             agent_move_plan,
             agent_move_back,
             agent_keep_paused,
+            agent_owner_assumed,
             agent_owner_claim,
             agent_instructions,
             agent_instructions_set,
