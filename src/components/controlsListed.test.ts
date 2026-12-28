@@ -1,5 +1,6 @@
-// Every menu, tab list and modal window in src/ is driven from the keyboard by dev/controls.check.mjs, or
-// says here why not.
+// Every menu, tab list and aria-modal window written out in src/ is driven from the keyboard by
+// dev/controls.check.mjs, or says here why not. A window made with modal() or a native <dialog> isn't
+// listed: the helper and the browser give each of those its keyboard behaviour.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -52,11 +53,27 @@ const controls = (readdirSync("src", { recursive: true }) as string[])
   .flatMap(([file, source]) => (/menu|tablist|aria-modal/.test(source) ? controlsIn(file, source) : []));
 
 const check = ts.createSourceFile("check.mjs", readFileSync("dev/controls.check.mjs", "utf8"), ts.ScriptTarget.Latest, true);
-const checked = new Set(words(check).flatMap((w) => w.match(/\.[a-z][\w-]*/g) ?? []));
+/** The control each row of the check's lists drives, by the last class of its selector. What a row only
+ *  opens it with, or gives focus back to, doesn't count. */
+const COLUMN: Record<string, number> = { windows: 3, menus: 4 };
+const checked = new Set<string>();
+const read = (node: ts.Node) => {
+  if (ts.isVariableDeclaration(node) && ["windows", "menus", "tabLists"].includes(node.name.getText())) {
+    const list = node.name.getText();
+    const row = (at: ts.Node): void => {
+      const cell = list === "tabLists" ? at : ts.isArrayLiteralExpression(at) ? at.elements[COLUMN[list]] : undefined;
+      if (cell && ts.isStringLiteralLike(cell)) checked.add(cell.text.match(/\.[a-z][\w-]*/g)!.at(-1)!);
+      else ts.forEachChild(at, row);
+    };
+    ts.forEachChild(node.initializer!, row);
+  }
+  ts.forEachChild(node, read);
+};
+read(check);
 
 it("the browser check drives every menu, tab list and modal window", () => {
   const missing = controls.filter((c) => !checked.has(c) && !(c in LEFT_OUT));
-  expect(missing, "Add each to dev/controls.check.mjs by its last class, or to LEFT_OUT above with the reason").toEqual([]);
+  expect(missing, "Add each to the lists in dev/controls.check.mjs by its last class, or to LEFT_OUT above with the reason").toEqual([]);
 });
 
 it("each has a last class of its own, so one in the check can't stand for another", () => {
@@ -66,6 +83,11 @@ it("each has a last class of its own, so one in the check can't stand for anothe
 
 it("leaves out only what is there and isn't checked", () => {
   expect(Object.keys(LEFT_OUT).filter((c) => !controls.includes(c) || checked.has(c))).toEqual([]);
+});
+
+it("counts what the check drives, not what it opens it with", () => {
+  expect([...checked]).toEqual(expect.arrayContaining([".release-notes", ".items", ".prio-menu", ".term-tabs"]));
+  expect([".account-row", ".more-btn", ".drawer", ".panel"].filter((c) => checked.has(c))).toEqual([]);
 });
 
 it("finds a control however it is made", () => {

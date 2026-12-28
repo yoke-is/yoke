@@ -93,6 +93,7 @@ it("Review opens the approval card, whose Open on the Board opens the task; the 
   const { inboxView } = await inbox();
   const ask = inboxView().querySelectorAll(".merge-ask")[1];
   expect(text(ask)).not.toContain("Approve");
+  expect(ask.querySelector<HTMLElement>(".merge-review")!.dataset.focusKey, "focus comes back to it when the card closes").toMatch(/^inbox:merge:/);
   press(ask, "Review");
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "task", news: { project: "p", id: "t-1", title: "Show the total" } });

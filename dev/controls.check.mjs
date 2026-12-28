@@ -30,6 +30,7 @@ const board = async (p) => {
   await p.locator('.board-view [data-bead]').first().waitFor();
 };
 
+// src/components/controlsListed.test.ts reads these three lists.
 // [name, query, how it opens, the window, where focus goes back to (null: it opened by itself)]
 const windows = [
   ['invite', BASE, enter('.side button.people-invite'), '.dialog[aria-label^="Share the"]', '.side button.people-invite'],
@@ -79,6 +80,7 @@ const menus = [
   }, '.drawer .prio[role=button]:visible', '.prio-menu']),
   ['rank', `${BASE}&epics=1`, board, '.board-view .rank[role=button]', '.rank-menu'],
 ];
+const tabLists = ['.term-tabs'];
 
 const browser = await (kind === 'webkit' ? webkit : chromium).launch({ headless: true });
 const failures = [];
@@ -228,7 +230,7 @@ try {
   await scene('tabs', 'terminal', BASE, async (page) => {
     await page.getByRole('button', { name: 'Terminal', exact: true }).first().click();
     await page.locator('.term-new').click();
-    const tabs = page.locator('.term-tabs').getByRole('tab');
+    const tabs = page.locator(tabLists[0]).getByRole('tab');
     await tabs.nth(1).waitFor();
     await page.waitForTimeout(300);
     assert.deepEqual(await tabs.evaluateAll((all) => all.map((t) => t.tabIndex)), [-1, 0], 'one Tab stop, the tab shown');
