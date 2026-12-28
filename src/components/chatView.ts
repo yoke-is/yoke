@@ -78,7 +78,7 @@ import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { beingWritten, handoffOf } from "../frontLine";
-import { handoffWords, isReceived, type HandoffLine } from "../handoffLogic";
+import { handoffWords, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread } from "../threadLogic";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -1463,16 +1463,17 @@ function step(s: Scroller) {
   else if (s.fromBottom !== null) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
-  const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
+  const room = s.fromBottom === null ? makeRoom(s) : 0;
   keepingFocus(() => { target = next.show(); });
   s.restore = { ...place, target, refocus: next.refocus };
   if (target !== null) dropRoom(s);
   putBack(s, target === null ? room : 0);
 }
 
-/** Room below the thread for a step taken at the end, and how much; `pin` drops it. A thread that gets shorter
- *  (older turns leave the window as new ones come in) would otherwise be moved up by the browser,
- *  to a position: that undoes a scroll the page hasn't heard of, as a written one does. */
+/** Room below the thread for a step taken at the end or near it, and how much; `putBack` drops it. A
+ *  thread that gets shorter (older turns leave the window as new ones come in, or a waiting line
+ *  becomes a shorter bar) would otherwise be moved up by the browser, to a position: that undoes a
+ *  scroll the page hasn't heard of, as a written one does, and reads as the reader's own move. */
 function makeRoom({ el, col }: Scroller): number {
   if (!col) return 0;
   const before = el.scrollHeight;
@@ -1529,6 +1530,10 @@ function putBack(s: Scroller, room = 0) {
     s.anchor = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
     s.pinned = null;
     hold(s);
+    if (room) {
+      dropRoom(s);
+      s.top = s.el.scrollTop;
+    }
     // The redraw took that message away: keep the place by another from here on.
     if (s.anchor && !anchorIn(s.el, s.anchor)) s.anchor = topVisible(s.el);
   }
@@ -2268,8 +2273,10 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const has = roster.find((a) => a.name === line.to);
   const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
   const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
-  const blocked = (line.stage === "sent" || line.stage === "picked_up") && has?.state === "blocked";
-  const words = blocked ? `Waiting for ${to}, who is blocked` : handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time);
+  // Kitchen can call an agent busy and say beside it that it is held.
+  const on = roster.find((a) => a.name === waitsOn(line));
+  const blocked = on?.state === "blocked" || !!on?.blocked;
+  const words = handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time, blocked);
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
   const ask = line.ask && own ? askAgainButton(p, t, name, grouped) : null;
@@ -2277,7 +2284,7 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
   return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
     err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
-    t.cook && line.to === t.cook && has?.state === "busy" ? interruptControl(p, t, name) : null);
+    t.cook && line.to === t.cook && has?.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
 }
 
 /** Cancel in words, for a message with no dots to hover: nothing sends it until the person asks. */

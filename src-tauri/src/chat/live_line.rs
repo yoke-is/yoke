@@ -157,6 +157,8 @@ impl Threads {
         session: &str,
         text: &str,
     ) -> Result<bool> {
+        // As the finished reply is judged.
+        let text = &crate::reply_review::without_attention_markers(text);
         let shown = self.front_line(bridge, thread, id, |r, h| {
             let may = r.publish(session, h)?;
             // Under the record's lock, so no piece comes after it was taken back.

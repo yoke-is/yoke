@@ -21,9 +21,17 @@ export interface HandoffLine {
   ask: boolean;
 }
 
+/** Which agent's turn message `h` waits on now, by name; none while no agent has it. */
+export function waitsOn(h: HandoffLine): string | undefined {
+  if (h.stage === "findings_in") return "sous";
+  return h.stage === "sent" || h.stage === "picked_up" ? h.to : undefined;
+}
+
 /** Where message `h` stands. `lead` and `to` are what the chat calls the lead and the agent that has
- *  it, `active` is the ticket the lead is on, and `clock` gives a time as the chat writes it. */
-export function handoffWords(h: HandoffLine, lead: string, to: string, active: string | null | undefined, clock: (at: number) => string): string {
+ *  it, `active` is the ticket the lead is on, `clock` gives a time as the chat writes it, and `blocked`
+ *  says that the agent it waits on is. */
+export function handoffWords(h: HandoffLine, lead: string, to: string, active: string | null | undefined, clock: (at: number) => string, blocked = false): string {
+  if (blocked && waitsOn(h)) return h.stage === "findings_in" ? `Findings are in, waiting for ${lead}, who is blocked` : `Waiting for ${to}, who is blocked`;
   switch (h.stage) {
     case "replying":
       return `${lead} is replying`;

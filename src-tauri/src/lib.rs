@@ -3139,7 +3139,7 @@ async fn kitchen_status(
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
         let limits = remote_limits::read(&project, &st);
-        let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
+        let mut st = owners::for_window(b.store(), &id, st, auth::last_known_person().as_ref())?;
         remote_limits::stamp(&limits, &mut st);
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
@@ -9195,9 +9195,11 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
-        let (server, node) = node_local::paired(&yoked::contract::dir(&home))
-            .map_err(BridgeError::Refused)?
-            .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
+        let start = || node_local::ensure(&home);
+        let (server, node) =
+            node_local::to_unpair(&yoked::contract::dir(&home), &person.user_id, start)
+                .map_err(BridgeError::Refused)?
+                .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
         if !relay::trusted(&server, &relay::base()) {
             return Err(BridgeError::Invalid(
@@ -9206,7 +9208,8 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             .into());
         }
         let token = auth::access_token_for(&server).map_err(node_sign_in)?;
-        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
+        node_server::unpair(&server, &token, &home, &node, &person.user_id)
+            .map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
@@ -9228,7 +9231,11 @@ async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
         let base = relay::base();
         let macs = with_node_sign_in(auth::access_token_for(&base), |token| {
-            let this = node_local::this_node(&yoked::contract::dir(&store::home()));
+            let dir = yoked::contract::dir(&store::home());
+            let this = match auth::local_user() {
+                auth::LocalUser::Known(user) => node_local::this_node(&dir, &user),
+                _ => None,
+            };
             node_server::macs(&base, token, this.as_deref())
         })?;
         Ok(macs)

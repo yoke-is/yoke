@@ -91,10 +91,22 @@ it("keeps what a person has to act on in view of the handoff", () => {
   const line = (el: HTMLElement) => el.querySelector(".working")?.textContent;
   try {
     expect(line(draw())).toMatch(/^With eng1 · picked up .+ · Interrupt$/);
-    const eng = roster.agents.at(-1) as { state: string };
-    eng.state = "blocked";
-    expect(line(draw())).toBe("Waiting for eng1, who is blocked");
-    eng.state = "busy";
+    const eng = roster.agents.at(-1)!, lead = roster.agents[0];
+    const was = { ...eng }, held = { blocked: { reason: "needs approval: Bash" } };
+    for (const how of [{ state: "blocked" }, { state: "busy", ...held }, { state: "idle", ...held }]) {
+      Object.assign(eng, how);
+      expect(line(draw()), JSON.stringify(how)).toBe("Waiting for eng1, who is blocked");
+    }
+    Object.assign(eng, { blocked: undefined }, was);
+    // Once the findings are in, it waits on the lead alone.
+    stands({ stage: "findings_in", to: "eng1", lead_ticket: "t2" });
+    Object.assign(eng, held);
+    expect(line(draw())).toMatch(/^Dragon is finishing the answer/);
+    Object.assign(eng, { blocked: undefined });
+    Object.assign(lead, held);
+    expect(line(draw())).toMatch(/^Findings are in, waiting for Dragon, who is blocked/);
+    Object.assign(lead, { blocked: undefined });
+    stands({ stage: "picked_up", to: "eng1", at });
     chat.pollError.set("m1", "the Mac didn't answer");
     expect(line(draw())).toContain("can't check for a reply right now (the Mac didn't answer)");
     chat.pollError.delete("m1");

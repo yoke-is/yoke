@@ -17,6 +17,16 @@ describe("the line under a message the front line took", () => {
     expect(words({ stage: "unanswered" })).toBe("Researcher 1 had it and didn't answer");
   });
 
+  it("says that the agent it waits on is blocked, whatever that agent was doing", () => {
+    const blocked = (line: Partial<HandoffLine>) => handoffWords({ id: "m1", stage: "sent", to: "researcher-1", ask: false, ...line }, "Dragon", "Researcher 1", "t2", () => "6:41 PM", true);
+    for (const stage of ["sent", "picked_up"] as const) expect(blocked({ stage, at: 5 })).toBe("Waiting for Researcher 1, who is blocked");
+    for (const over of [{}, { lead_ticket: "t2" }, { ask: true }]) expect(blocked({ stage: "findings_in", ...over })).toBe("Findings are in, waiting for Dragon, who is blocked");
+    // Nothing of an agent's is waited for.
+    expect(blocked({ stage: "replying" })).toBe("Dragon is replying");
+    expect(blocked({ stage: "saved" })).toBe("Waiting to go to Researcher 1");
+    expect(blocked({ stage: "unanswered" })).toBe("Researcher 1 had it and didn't answer");
+  });
+
   it("claims no more than Yoke knows of who had it", () => {
     // Its ticket holds the words, so nothing tells Yoke of the pickup.
     expect(words({ stage: "sent", unseen: true })).toBe("Sent to Researcher 1");

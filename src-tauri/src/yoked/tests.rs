@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod front;
 mod wake;
 mod work;
 
@@ -94,6 +95,8 @@ fn node_keyed(
         new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
         talks: Mutex::default(),
+        front: Mutex::new(super::front::Front::open(&yoke.join("yoked")).unwrap()),
+        accounts: crate::store::Store::new(yoke.join("app")),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -2979,6 +2982,7 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["result"], key.id(), "{r:?}");
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["node"], key.id());
+    assert_eq!(body(&r)["paired"]["user"], "user_abc");
 
     // An agent can write the file, but naming another server there, with nothing confirmed,
     // leaves the node paired with none.
@@ -2994,7 +2998,16 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     fs::write(&file, good).unwrap();
     let r = c.ask("s1c", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["server"], "https://yoke.is");
-    let r = c.ask("p6", "node.unpaired", json!({}));
+    // An unpair for another account leaves this account's pairing as it is.
+    let r = c.ask("p6a", "node.unpaired", json!({"user": "user_other"}));
+    assert_eq!(
+        body(&r)["error"],
+        super::pairing::PAIRED_TO_ANOTHER,
+        "{r:?}"
+    );
+    let r = c.ask("s1d", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"]["user"], "user_abc");
+    let r = c.ask("p6", "node.unpaired", json!({"user": "user_abc"}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null);
@@ -5892,6 +5905,8 @@ fn a_report_with_no_words_is_refused_and_not_recorded() {
         bare: false,
         system: None,
         partial: false,
+        unsaved: false,
+        login: None,
     };
     let mut codex = crate::adapters::adapter("codex").unwrap().protocol(&want);
     let tools = CountReports::default();
