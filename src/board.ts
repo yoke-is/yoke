@@ -1323,7 +1323,9 @@ class Board {
   }
 
   private async returnFromCanvas() {
-    if (await this.closeCanvas()) this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")?.focus({ preventScroll: true });
+    if (!(await this.closeCanvas())) return;
+    (this.content.querySelector<HTMLButtonElement>(".task-canvas-toggle")
+      ?? this.content.querySelector<HTMLButtonElement>(".drawer button.close"))?.focus({ preventScroll: true });
   }
 
   /** Back to the card's details. The canvas saves first; if it can't, it stays open

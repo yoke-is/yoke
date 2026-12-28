@@ -786,8 +786,12 @@ describe("a card's canvases in a room", () => {
     editor.mounts[0].link!.onRemote((els) => drawn.push(...els));
     await vi.waitFor(() => expect(drawn).toEqual([box]));
     editor.mounts[0].onChange({ text: "guest edit", empty: false });
-    canvasToggle(el, true).click();
-    await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+    document.body.append(el);
+    try {
+      el.querySelector<HTMLButtonElement>(".canvas-panel button.close")!.click();
+      await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
+      expect(document.activeElement).toBe(el.querySelector(".drawer button.close"));
+    } finally { el.remove(); }
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_load");
     expect(cmds).not.toContain("canvas_save");
