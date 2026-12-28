@@ -63,6 +63,15 @@ describe("leads view", () => {
     return agentsPanel(p as never);
   }
 
+  it("lists the project's own Mac to the host with the others' Macs", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const none = { working: 0, idle: 0, blocked: 0, other: 0 };
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: [{ name: "Studio", here: true, role: "ci", agents: none }, { name: "Bravo", by_hand: true }] }]]);
+    const el = await panel();
+    expect([...el.querySelectorAll(".mac-head")].map((r) => r.textContent)).toEqual(["This MacRuns CINo agents", "BravoYoke can't see its agents"]);
+  });
+
   it("lists the agents as before, without the control, in a project with no job on", async () => {
     answers.jobs_list = { jobs: { marketing: { on: false, version: 0 } }, changes: {} };
     answers.jobs_status = {};

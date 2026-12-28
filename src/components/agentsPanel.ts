@@ -93,13 +93,18 @@ function swarmAgents(p: Project): HTMLElement {
   const members = macsByMember(everyMac, myId);
   const hostMacs = otherHostMacs(everyMac, guest ? [] : macs.map((r) => r.name));
   const myMacs = guest ? everyMac.filter((m) => !!m.member && m.member === myId) : hostMacs;
+  /** The Mac the project's agents run on, and it as a row of its own, for when it heads none of them:
+   *  not in the host's window when it has a row there already, or when no other Mac is listed. */
+  const here = everyMac.find((m) => !m.member && m.here);
+  const hostLists = !guest && (macs.length > 0 || myMacs.length > 0 || members.length > 0);
+  const hereRow = !here || (!guest && (!hostLists || macs.some((r) => r.name === here.name))) ? [] : [!guest && p.kitchen.host === "local" ? { ...here, name: "This Mac" } : here];
   const macRole = (r: Project) => ownRoleChip(everyMac, r.name);
   /** Whether the note only says to wait: the agents are being read, or are starting again. */
   const passing = st === undefined || st === "loading" || restartOf(st)?.state === "starting";
   /** The Macs without agents listed here, below the jobs: the viewer's own, then each person's. */
   const macsAlone = () => {
     const head = (key: string, name: string, theirs: SharedMac[]) => theirs.length ? [personHead(p, { key, owner: { name, this_mac: false }, you: false, agents: [] }), ...(isFolded(p.id, `person:${key}`) ? [] : theirs.map((m) => sharedMacRow(m)))] : [];
-    return [...myMacs.map((m) => sharedMacRow(m)), ...(guest ? head("host", hostsName(p), everyMac.filter((m) => !m.member)) : []), ...members.flatMap((m) => head(`id:${m.member}`, m.name, m.macs))];
+    return [...(guest ? myMacs : [...hereRow, ...myMacs]).map((m) => sharedMacRow(m)), ...(guest ? head("host", hostsName(p), [...hereRow, ...hostMacs]) : []), ...members.flatMap((m) => head(`id:${m.member}`, m.name, m.macs))];
   };
   /** The project's own agents by person and Mac, or `note` in their place while they can't be listed. */
   const everyone = (ordered: AgentState[], note: Node | null = null) => {
@@ -139,12 +144,10 @@ function swarmAgents(p: Project): HTMLElement {
       // agent on it.
       const personShut = !!person && isFolded(p.id, `person:${g.key}`);
       // The Mac the project's agents run on heads them once anyone's Macs are listed.
-      const here = everyMac.find((m) => !m.member && m.here);
-      const hostsHere = !guest && g.you && (macs.length > 0 || myMacs.length > 0 || members.length > 0);
+      const hostsHere = hostLists && g.you;
       const onMacs = hostsHere || (g.key === hosts && !!here);
       const heads = g.agents.length > 0 || !!note;
-      // With none of its agents to head, it is a row like the rest, unless it has one already.
-      const alone = onMacs && !heads && here && !(hostsHere && macs.some((r) => r.name === here.name)) ? [hostsHere && p.kitchen.host === "local" ? { ...here, name: "This Mac" } : here] : [];
+      const alone = onMacs && !heads ? hereRow : [];
       const theirMacs = [...alone, ...(macsOf.get(g.key) ?? [])];
       const mac = !onMacs || !heads ? null : hostsHere ? thisMacHead(p, here?.role) : sharedMacRow(here!, false);
       if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", hostsHere ? "the agents on this Mac" : `the agents on ${here!.name}`, person ? `person:${g.key}` : undefined));
