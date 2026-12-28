@@ -1119,7 +1119,20 @@ describe("the thread panel", () => {
       await flush();
     };
     const offer = () => { const b = document.querySelector<HTMLButtonElement>(".thread-new-replies")!; return b.hidden ? null : b.textContent; };
-    return { list, scrollTo, arrive, offer, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
+    // The panel writes a position only in a frame, so with the frames held a slow machine can't run
+    // it before the test's own scroll. Gives back what lets them go.
+    const hold = () => {
+      const held = new Map<number, FrameRequestCallback>();
+      let id = 0;
+      const ask = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((then) => (held.set(--id, then), id));
+      const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => void held.delete(id));
+      return () => {
+        ask.mockRestore();
+        cancel.mockRestore();
+        for (const then of held.values()) then(performance.now());
+      };
+    };
+    return { list, scrollTo, arrive, offer, hold, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
   }
   const post = (id: string, at: number) => ({ type: "posted", id, at, file: `${id}.md`, text: `Post ${id}.`, answers: "b" });
 
@@ -1147,14 +1160,16 @@ describe("the thread panel", () => {
   });
 
   it("lets a scroll that has just left the end run on, and follows once it is over if it came back", async () => {
-    const { list, scrollTo, arrive, offer } = await laidOut();
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
     for (const [back, id] of [[false, "f"], [true, "g"]] as const) {
       const end = list.scrollHeight - 100;
       scrollTo(end - 10);
       list.dispatchEvent(new Event("wheel"));
+      const letGo = hold();
       await arrive(post(id, id === "f" ? 6 : 7));
       expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
       scrollTo(back ? end : end - 100);
+      letGo();
       if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
       else {
         await new Promise((done) => setTimeout(done, 500));
@@ -1165,87 +1180,76 @@ describe("the thread panel", () => {
   });
 
   it("follows a reader who went on to the new end before the next reply came", async () => {
-    const { list, scrollTo, arrive, offer } = await laidOut();
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
     const end = list.scrollHeight - 100;
     scrollTo(end);
     list.dispatchEvent(new Event("wheel"));
+    const letGo = hold();
     await arrive(post("f", 6));
     scrollTo(end + 60);
     list.dispatchEvent(new Event("wheel"));
     await arrive(post("g", 7));
+    letGo();
     await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
     expect(offer()).toBeNull();
   });
 
   it.each([0, 40])("goes by where a scroll under way as a reply came stops: %ipx short of the end", async (short) => {
-    const { STILL } = await import("../scrollStill");
-    STILL.ms = 200;
-    try {
-      const { list, scrollTo, arrive, offer } = await laidOut();
-      const end = list.scrollHeight - 100;
-      scrollTo(end - 60);
-      await arrive(post("f", 6));
-      // No wheel step or key: the glide outlasts them.
-      scrollTo(end - short);
-      await new Promise((done) => setTimeout(done, 900));
-      expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight);
-      expect(offer()).toBe(short ? "1 new reply" : null);
-    } finally {
-      STILL.ms = 0;
-    }
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end - 60);
+    const letGo = hold();
+    await arrive(post("f", 6));
+    // No wheel step or key: the glide outlasts them.
+    scrollTo(end - short);
+    letGo();
+    if (short) await new Promise((done) => setTimeout(done, 300));
+    else await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight);
+    expect(offer()).toBe(short ? "1 new reply" : null);
   });
 
   it("follows two replies that come before it has gone to the first, and offers one further up at once", async () => {
-    const { STILL } = await import("../scrollStill");
-    STILL.ms = 200;
-    try {
-      const { list, scrollTo, arrive, offer } = await laidOut();
-      scrollTo(list.scrollHeight - 100);
-      await arrive(post("f", 6));
-      await arrive(post("g", 7));
-      await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 3000);
-      expect(offer()).toBeNull();
-      scrollTo(0);
-      await arrive(post("h", 8));
-      expect(offer()).toBe("1 new reply");
-    } finally {
-      STILL.ms = 0;
-    }
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    scrollTo(list.scrollHeight - 100);
+    const letGo = hold();
+    await arrive(post("f", 6));
+    await arrive(post("g", 7));
+    letGo();
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(offer()).toBeNull();
+    scrollTo(0);
+    const letGoAgain = hold();
+    await arrive(post("h", 8));
+    expect(offer()).toBe("1 new reply");
+    letGoAgain();
   });
 
   it("gives a scroll it hasn't heard of yet time to arrive before it follows", async () => {
-    const { STILL } = await import("../scrollStill");
-    const { list, scrollTo, arrive, offer } = await laidOut();
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
     const end = list.scrollHeight - 100;
     scrollTo(end);
-    STILL.ms = 50;
-    try {
-      await arrive(post("f", 6));
-      expect(list.scrollTop, "not written at once").toBe(end);
-      list.scrollTop = end - 60;
-      await vi.waitFor(() => expect(offer()).toBe("1 new reply"), 2000);
-      expect(list.scrollTop).toBe(end - 60);
-    } finally {
-      STILL.ms = 0;
-    }
+    const letGo = hold();
+    await arrive(post("f", 6));
+    expect(list.scrollTop, "not written at once").toBe(end);
+    list.scrollTop = end - 60;
+    letGo();
+    await vi.waitFor(() => expect(offer()).toBe("1 new reply"), 2000);
+    expect(list.scrollTop).toBe(end - 60);
   });
 
   it("leaves a reader who went down into the new replies where they are", async () => {
-    const { STILL } = await import("../scrollStill");
-    STILL.ms = 200;
-    try {
-      const { list, scrollTo, arrive, offer } = await laidOut();
-      const end = list.scrollHeight - 100;
-      scrollTo(end);
-      list.dispatchEvent(new Event("wheel"));
-      await arrive(post("f", 6), post("g", 7), post("h", 8));
-      scrollTo(end + 60);
-      await new Promise((done) => setTimeout(done, 900));
-      expect(list.scrollTop).toBe(end + 60);
-      expect(offer()).toBe("2 new replies");
-    } finally {
-      STILL.ms = 0;
-    }
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    const letGo = hold();
+    await arrive(post("f", 6), post("g", 7), post("h", 8));
+    scrollTo(end + 60);
+    letGo();
+    await new Promise((done) => setTimeout(done, 500));
+    expect(list.scrollTop).toBe(end + 60);
+    expect(offer()).toBe("2 new replies");
   });
 
   it("goes to the first new reply on the page, whichever came first", async () => {
