@@ -10,7 +10,7 @@ const deps = {
   noted: vi.fn(async (_readable: boolean) => {}),
   set: vi.fn(async (on: boolean) => void Object.assign(core, { on, ask: false })),
   opened: vi.fn(async (_signedIn: boolean | null) => {}),
-  tab: vi.fn(async (_tab: string) => {}),
+  count: vi.fn(async (_feature: string) => {}),
   sent: vi.fn(async () => ({ lines: ["newer", "older"], more: false })),
   signedIn: () => signedIn,
   render: () => draw(),
@@ -47,11 +47,11 @@ it("says nothing is used until the note is on screen, then what was already open
   await usage.start();
   expect(note()!.textContent).toContain("Yoke shares anonymous usage.");
   expect(deps.opened).not.toHaveBeenCalled();
-  expect(deps.tab).not.toHaveBeenCalled();
+  expect(deps.count).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1000);
   expect(deps.noted.mock.calls).toEqual([[false]]);
   expect(deps.opened.mock.calls).toEqual([[true]]);
-  expect(deps.tab.mock.calls).toEqual([["projects"]]);
+  expect(deps.count.mock.calls).toEqual([["projects"]]);
 });
 
 it("calls the note readable only after ten minutes in sight", async () => {
@@ -113,7 +113,7 @@ it("counts a tab once each time another was shown, and none while sharing is off
   core = { available: true, on: true, ask: false, sent: false };
   await usage.start();
   for (const tab of ["projects", "projects", "waiting", "projects"] as const) usage.shown(tab);
-  expect(deps.tab.mock.calls).toEqual([["projects"], ["waiting"], ["projects"]]);
+  expect(deps.count.mock.calls).toEqual([["projects"], ["waiting"], ["projects"]]);
   const box = () => document.querySelector<HTMLInputElement>("input")!;
   box().click();
   await vi.advanceTimersByTimeAsync(0);
@@ -122,9 +122,22 @@ it("counts a tab once each time another was shown, and none while sharing is off
   box().click();
   await vi.advanceTimersByTimeAsync(0);
   usage.shown("settings");
-  expect(deps.tab).toHaveBeenCalledTimes(3);
+  expect(deps.count).toHaveBeenCalledTimes(3);
   expect(deps.set.mock.calls).toEqual([[false], [true]]);
   expect(deps.opened.mock.calls).toEqual([[true]]);
+});
+
+it("counts voice only once the note is up, and not while sharing is off", async () => {
+  await usage.start();
+  usage.voiceUsed();
+  expect(deps.count).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1000);
+  usage.voiceUsed();
+  usage.voiceUsed();
+  expect(deps.count.mock.calls).toEqual([["voice_used"], ["voice_used"]]);
+  await press("Turn off", note()!);
+  usage.voiceUsed();
+  expect(deps.count).toHaveBeenCalledTimes(2);
 });
 
 it("tells the core each time the app comes back, and leaves out a sign-in it doesn't know", async () => {
@@ -162,5 +175,5 @@ it("shows nothing and says nothing in a build that shares none, or outside the a
     await vi.advanceTimersByTimeAsync(5000);
     expect(usage.parts()).toEqual({});
   }
-  for (const f of [deps.noted, deps.opened, deps.tab, deps.set]) expect(f).not.toHaveBeenCalled();
+  for (const f of [deps.noted, deps.opened, deps.count, deps.set]) expect(f).not.toHaveBeenCalled();
 });

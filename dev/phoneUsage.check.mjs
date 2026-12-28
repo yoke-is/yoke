@@ -69,8 +69,8 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     const main = await page.locator('.phone-page').boundingBox();
     assert.ok(main.height > 150, `leaves room for the page: ${main.height}`);
     await shot(page, `note-${name}`);
-    await page.waitForFunction(() => window.core.calls.some(([c]) => c === 'usage_tab'));
-    assert.deepEqual(await told(page), [['usage_noted', { readable: false }], ['usage_opened', { signedIn: true }], ['usage_tab', { tab: 'projects' }]]);
+    await page.waitForFunction(() => window.core.calls.some(([c]) => c === 'usage_count'));
+    assert.deepEqual(await told(page), [['usage_noted', { readable: false }], ['usage_opened', { signedIn: true }], ['usage_count', { feature: 'projects' }]]);
     if (link.kind === 'unpaired') {
       const scan = await page.getByRole('button', { name: 'Scan the code' }).boundingBox();
       assert.ok(scan.y + scan.height <= main.y + main.height, 'pairing is still on screen');
@@ -82,6 +82,9 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.getByRole('button', { name: 'Garden plan' }).click();
     await page.getByRole('textbox', { name: 'Message' }).waitFor();
     assert.equal(await note.count(), 0, 'not over the chat');
+    await page.getByRole('button', { name: 'Speak' }).click();
+    await page.getByText('Listening. Pause to send.').waitFor();
+    assert.deepEqual((await told(page)).slice(3), [['usage_count', { feature: 'voice_used' }]], 'voice counts, by its name alone');
     await page.close();
   }
 

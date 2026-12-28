@@ -1,5 +1,5 @@
 // Anonymous usage on the phone: the note that asks once, the switch in Settings, and telling the app
-// core which tab was shown. The core decides whether anything is counted (src-tauri-ios/src/usage.rs).
+// core what only the page sees: which tab was shown, and that voice was used. The core decides whether anything is counted (src-tauri-ios/src/usage.rs).
 
 import { button, h } from "../dom";
 import type { Tab } from "./shellLogic";
@@ -12,7 +12,7 @@ export interface UsageDeps {
   noted(readable: boolean): Promise<unknown>;
   set(on: boolean): Promise<unknown>;
   opened(signedIn: boolean | null): Promise<unknown>;
-  tab(tab: Tab): Promise<unknown>;
+  count(feature: Tab | "voice_used"): Promise<unknown>;
   sent(): Promise<UsageRecord>;
   /** Whether someone is signed in; null while that isn't known. */
   signedIn(): boolean | null;
@@ -24,8 +24,8 @@ const READING_MS = 10 * 60_000;
 /** How often to look whether it is. */
 const LOOK_MS = 1000;
 
-const SENT = "Yoke sends how often you use its tabs, pairing, signing in and out, and Stop. It also sends whether this phone is paired and signed in, when Yoke is installed and opened, your Yoke and iOS versions and your phone's chip. It goes with a random id for this install.";
-const NEVER = "It never sends messages, names, files, tasks, project names, links or your account.";
+const SENT = "Yoke sends how often you use its tabs, chat, voice, pairing, signing in and out, and Stop. It also sends whether this phone is paired and signed in, when Yoke is installed and opened, your Yoke and iOS versions and your phone's chip. It goes with a random id for this install.";
+const NEVER = "It never sends what you write or say, names, files, tasks, project names, links or your account.";
 const WHERE = "It goes to yoke.is when you open Yoke, and yoke.is passes it to PostHog (posthog.com) without your network address. Turning this off deletes whatever hasn't been sent, and sharing again starts with a new id. What is already on its way can't be called back, PostHog keeps what it already has, and this phone keeps the record of what was sent, with the old id in it.";
 
 export function createUsage(deps: UsageDeps) {
@@ -134,7 +134,7 @@ export function createUsage(deps: UsageDeps) {
     if (shown === counted) return;
     // Also while sharing is off, so turning it on doesn't count a tab shown before.
     counted = shown;
-    if (shown && view.on) void deps.tab(shown).catch(() => {});
+    if (shown && view.on) void deps.count(shown).catch(() => {});
   }
 
   /** Whether all of the note can be read now. */
@@ -199,6 +199,10 @@ export function createUsage(deps: UsageDeps) {
     shown(tab: Tab) {
       shown = tab;
       tell();
+    },
+    /** The person used Push to Talk or Speak. */
+    voiceUsed() {
+      if (counting()) void deps.count("voice_used").catch(() => {});
     },
     /** What goes on the page: the note until it is answered, and Settings' section. */
     parts: () => (view?.available ? { note: up ? note : null, section } : {}),

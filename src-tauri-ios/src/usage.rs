@@ -61,23 +61,29 @@ pub enum Feature {
     SignedOut,
     /// The Mac said it took the phone's Stop.
     StopUsed,
+    /// The Mac said it took a chat message.
+    MessageSent,
+    /// Push to Talk or Speak was pressed and the mic opened.
+    VoiceUsed,
 }
 
 /// The features the page may name. The rest are counted where the core sees them succeed.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Tab {
+pub enum OnPage {
     Projects,
     Waiting,
     Settings,
+    VoiceUsed,
 }
 
-impl From<Tab> for Feature {
-    fn from(t: Tab) -> Self {
-        match t {
-            Tab::Projects => Feature::Projects,
-            Tab::Waiting => Feature::Waiting,
-            Tab::Settings => Feature::Settings,
+impl From<OnPage> for Feature {
+    fn from(f: OnPage) -> Self {
+        match f {
+            OnPage::Projects => Feature::Projects,
+            OnPage::Waiting => Feature::Waiting,
+            OnPage::Settings => Feature::Settings,
+            OnPage::VoiceUsed => Feature::VoiceUsed,
         }
     }
 }

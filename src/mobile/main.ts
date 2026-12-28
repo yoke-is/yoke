@@ -62,7 +62,7 @@ const usage = createUsage({
   noted: (readable) => invoke("usage_noted", { readable }),
   set: (on) => invoke("usage_set", { on }),
   opened: (signedIn) => invoke("usage_opened", { signedIn }),
-  tab: (tab) => invoke("usage_tab", { tab }),
+  count: (feature) => invoke("usage_count", { feature }),
   sent: () => invoke<UsageRecord>("usage_sent"),
   signedIn: () => (state.account && state.account.kind !== "unknown" ? state.account.kind === "signed_in" : null),
   render: () => render(),
@@ -133,6 +133,7 @@ const chat = createChat({
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
   voice: phoneVoice,
+  voiceUsed: () => usage.voiceUsed(),
   back: () => {
     openProject = null;
     render();

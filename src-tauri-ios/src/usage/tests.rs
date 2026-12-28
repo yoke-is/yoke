@@ -68,8 +68,11 @@ fn names(body: &Option<Value>) -> Vec<String> {
 fn a_batch_is_exactly_this() {
     let (usage, _) = sharing("exact");
     usage.opened(Some(false), Some(true), &on_day(0));
-    usage.count(Tab::Projects.into(), &on_day(0));
-    usage.count(Tab::Projects.into(), &on_day(0));
+    usage.count(OnPage::Projects.into(), &on_day(0));
+    usage.count(OnPage::Projects.into(), &on_day(0));
+    usage.count(OnPage::VoiceUsed.into(), &on_day(0));
+    usage.count(Feature::MessageSent, &on_day(0));
+    usage.count(Feature::MessageSent, &on_day(0));
     usage.count(Feature::Paired, &on_day(0));
     let mut body = send(&usage, &on_day(1), Sent::Taken).unwrap();
     let id = body["id"].take();
@@ -86,6 +89,8 @@ fn a_batch_is_exactly_this() {
                 {"event": "app_day", "at": "2026-12-28T12:00:00Z", "paired": true, "signed_in": true},
                 {"event": "app_feature_used", "at": "2026-12-28T12:00:00Z", "feature": "projects", "count": 2},
                 {"event": "app_feature_used", "at": "2026-12-28T12:00:00Z", "feature": "paired", "count": 1},
+                {"event": "app_feature_used", "at": "2026-12-28T12:00:00Z", "feature": "message_sent", "count": 2},
+                {"event": "app_feature_used", "at": "2026-12-28T12:00:00Z", "feature": "voice_used", "count": 1},
             ],
         })
     );
@@ -97,7 +102,16 @@ fn every_word_is_one_yoke_is_takes_from_the_iphone() {
     use Feature::*;
     // Copied from `FEATURES.ios` in yoke-is/yoke-website's src/app-events.js.
     let all = [
-        Projects, Waiting, Settings, Paired, Unpaired, SignedIn, SignedOut, StopUsed,
+        Projects,
+        Waiting,
+        Settings,
+        Paired,
+        Unpaired,
+        SignedIn,
+        SignedOut,
+        StopUsed,
+        MessageSent,
+        VoiceUsed,
     ];
     assert_eq!(
         json!(all),
@@ -109,9 +123,22 @@ fn every_word_is_one_yoke_is_takes_from_the_iphone() {
             "unpaired",
             "signed_in",
             "signed_out",
-            "stop_used"
+            "stop_used",
+            "message_sent",
+            "voice_used"
         ])
     );
+}
+
+#[test]
+fn the_page_can_name_only_what_the_core_cant_see() {
+    let names = |v: Value| serde_json::from_value::<OnPage>(v).is_ok();
+    for ok in ["projects", "waiting", "settings", "voice_used"] {
+        assert!(names(json!(ok)), "{ok}");
+    }
+    for not in ["message_sent", "stop_used", "signed_in", "paired", "zqxv"] {
+        assert!(!names(json!(not)), "{not}");
+    }
 }
 
 #[test]

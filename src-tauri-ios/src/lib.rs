@@ -444,6 +444,15 @@ enum Settled {
     Failed(String),
 }
 
+/// A command the Mac took, by its kind.
+fn count_taken(op: &str, usage: &usage::Usage, now: &Now) {
+    match op {
+        "stop" => usage.count(Feature::StopUsed, now),
+        "send" => usage.count(Feature::MessageSent, now),
+        _ => {}
+    }
+}
+
 /// Only a sign-in that finished: one the person closed also ends well, as things stood before.
 fn count_sign_in(settled: &Settled, usage: &usage::Usage, now: &Now) {
     if matches!(settled, Settled::Now(_)) {
@@ -511,8 +520,8 @@ fn usage_opened(
 }
 
 #[tauri::command(async)]
-fn usage_tab(tab: usage::Tab, usage: tauri::State<'_, Usage>) {
-    usage.count(tab.into(), &Now::read());
+fn usage_count(feature: usage::OnPage, usage: tauri::State<'_, Usage>) {
+    usage.count(feature.into(), &Now::read());
 }
 
 #[tauri::command(async)]
@@ -603,8 +612,8 @@ pub fn run() {
                             "control-command",
                             serde_json::json!({"id": id, "state": state}),
                         ),
-                        link::Update::StopTaken => {
-                            usage.count(Feature::StopUsed, &Now::read());
+                        link::Update::Taken { op } => {
+                            count_taken(&op, &usage, &Now::read());
                             Ok(())
                         }
                     };
@@ -632,7 +641,7 @@ pub fn run() {
             usage_noted,
             usage_set,
             usage_opened,
-            usage_tab,
+            usage_count,
             usage_sent
         ])
         .run(tauri::generate_context!())
@@ -757,6 +766,19 @@ mod tests {
             settle(Ok(jane.clone())),
             Settled::Now(Account::SignedIn { person }) if person == jane
         ));
+    }
+
+    #[test]
+    fn a_message_or_stop_the_mac_took_counts_and_other_commands_dont() {
+        let (usage, now) = usage::tests::sharing("taken");
+        let send = message("p1", "zqxv").unwrap();
+        for op in ["stop", send["op"].as_str().unwrap(), "zqxv"] {
+            count_taken(op, &usage, &now);
+        }
+        assert_eq!(
+            usage::tests::counted(&usage),
+            serde_json::json!({"stop_used": 1, "message_sent": 1})
+        );
     }
 
     #[test]
