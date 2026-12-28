@@ -138,6 +138,8 @@ async function run(engine) {
     // A link to a reply opens its thread there.
     await inApp(page, '/src/components/chatView.ts', (chat, id) => { chat.showInChat(id, 'd#0'); }, ID);
     await panel.locator('[data-msg="d#0"].shown').waitFor();
+    // The channel clears its pending jump when its matching highlight is drawn, after the panel's.
+    await channel.locator('[data-msg="d"].shown').waitFor();
 
     // A long conversation opens at its newest message, ready to keep writing.
     const long = Array.from({ length: 30 }, (_, n) => [
