@@ -1862,14 +1862,14 @@ pub(crate) fn saved_members(app_dir: &Path, project: &str) -> io::Result<Vec<Mem
 
 /// The invited Owners who count now in each open room, by its file: what [`HostRoom::save`] last
 /// published, and none once anything puts it in doubt. With each, its `confirmed`.
-type Owners = BTreeMap<PathBuf, (BTreeSet<String>, u64)>;
-static OWNERS: std::sync::Mutex<Owners> = std::sync::Mutex::new(BTreeMap::new());
+type OwnerSets = BTreeMap<PathBuf, (BTreeSet<String>, u64)>;
+static OWNERS: std::sync::Mutex<OwnerSets> = std::sync::Mutex::new(BTreeMap::new());
 
 /// How long the invited Owners count after the relay last confirmed them, this Mac asleep or
 /// awake: three of the connection's pings.
 const OWNERS_FOR_MS: u64 = 60_000;
 
-fn owners<T>(f: impl FnOnce(&mut Owners) -> T) -> T {
+fn owners<T>(f: impl FnOnce(&mut OwnerSets) -> T) -> T {
     f(&mut OWNERS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
