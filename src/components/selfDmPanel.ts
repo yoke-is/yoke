@@ -5,6 +5,7 @@ import { render } from "../app";
 import { button, h } from "../dom";
 import { addNote, closeSelf, deleteNotes, selfDeleted, selfNotes, selfOpen, selfReadError, undeleteNotes, type SelfNote } from "../selfDm";
 import { TO_SELF } from "../sendDm";
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { sidePanel } from "./sidePanel";
 import { syncTo } from "./toRow";
 
@@ -55,13 +56,13 @@ function make(account: string): Drawn {
   const forget = button("Delete notes", () => run(() => deleteNotes(account)), "link dm-forget");
   forget.title = "Delete all your notes to yourself from this Mac";
   box.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsNow(e)) {
       e.preventDefault();
       save();
     }
   });
   const form = h("div", { class: "dm-compose" },
-    h("p", { class: "note dm-notice" }, ON_THIS_MAC), box,
+    h("p", { class: "note dm-notice" }, ON_THIS_MAC), box, sendKeyHint("save"),
     h("div", { class: "dm-actions" }, forget, error, button("Save", save, "btn primary self-dm-save")));
   const panel = sidePanel({ name: "self-dm", label: "Notes to yourself", kicker: "Only on this Mac", icon: NotebookPen, title: "Yourself", onClose: () => { closeSelf(); render(); } }, list, form);
   panel.classList.add("dm-panel", "self-dm-panel");
