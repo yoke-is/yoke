@@ -24,7 +24,8 @@ import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
+import { openNewChat } from "./newChat";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
@@ -40,7 +41,7 @@ import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
-import { groupMentions, isGroupMention, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
+import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
@@ -234,11 +235,14 @@ export function showAnswerInChat(item: InboxItem) {
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
   // Agents' names first, then people's, then the groups in whatever names are left, then the
   // Owners' own agents, whose names their people picked: none is Help's, which a guest writes to too,
-  // nor one an agent here is shown by, which its pill answers to.
+  // nor one an agent here is shown by, which its pill answers to. A group someone made takes only a
+  // name none of these has, so making one never changes who a message goes to.
   const withPeople = (cooks: Mentionable[]) => {
     const people = peopleMentions(p, cooks.map((k) => k.handle));
-    const known = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
-    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"]))];
+    const everyone = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
+    const taken = [...everyone.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"];
+    const owned = onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), taken);
+    return [...everyone, ...madeGroupMentions(p.id, groupsOf(p.id), [...taken, ...owned.map((k) => k.handle)]), ...owned];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
@@ -629,7 +633,9 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
+  // A Viewer can't write in a channel or start a direct message.
+  const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p));
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
