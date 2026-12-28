@@ -2,6 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
+import { sendsNow } from "../sendKey";
 import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
@@ -28,8 +29,9 @@ import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage, sourceWords } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent } from "../chat";
@@ -42,7 +44,8 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { sendsWith } from "../sketchSend";
+import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -55,6 +58,7 @@ import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
 import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
 type Choice = MentionItem;
@@ -176,7 +180,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
   // nothing into the draft.
-  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
+  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: spelled(m.name), detail: "Yoke support", data: m }));
   const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
   // Guests reach the room's own agents and tasks.
   if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
@@ -201,7 +205,7 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
   const known = knownMentions(p);
   const people = known.some((m) => isPersonMention(m) && !m.person.self);
   return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
-    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
+    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: spelled(m.label) }));
 }
 
 /** The project's people whose handle starts with `query`, each once, shown by full name and
@@ -213,7 +217,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: spelled(m.label), detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -358,6 +362,13 @@ function puttingBack(f: () => void) {
 onLeaving((id) => {
   noteBox();
   if (built && current?.id === id) built.vc.controller.holdSend();
+});
+
+onOpened((id) => {
+  // On a touch screen the caret would bring up the keyboard over the channel just opened.
+  if (!built || window.matchMedia?.("(pointer: coarse)")?.matches) return;
+  aim = { project: id, at: Infinity };
+  aimBox(built);
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
@@ -539,9 +550,10 @@ const TO_REFRESH_MS = 15_000;
 
 /** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
 function assemble(p: Project, text: string) {
-  const about = refs.get(p.id);
-  const mentions = taskMentions.get(p.id);
-  const pasted = pastes.get(p.id) ?? [];
+  const g = going.get(p.id);
+  const about = refs.get(p.id) === g?.about ? undefined : refs.get(p.id);
+  const mentions = taskMentions.get(p.id)?.filter((x) => !g?.mentions.includes(x));
+  const pasted = (pastes.get(p.id) ?? []).filter((x) => !g?.pasted.includes(x));
   // References are context, never leading @names that could route to an agent.
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
@@ -549,7 +561,7 @@ function assemble(p: Project, text: string) {
   const lead = references.length ? leadingMention(text) : null;
   const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)), g?.sent);
   return { about, mentions, pasted, references, outgoing };
 }
 
@@ -557,7 +569,9 @@ function assemble(p: Project, text: string) {
  *  redraw doesn't take the focus off its buttons. */
 function showWhere(b: Built) {
   const p = current;
-  const was = p && waitingWords(p.id);
+  // While a message goes, the box can still hold the words of a thread that was left: they stay with it.
+  const leavingThread = (id: string) => shown?.id === id && !!placeOf(id) && placeOf(id) !== shownPlace;
+  const was = p && (leavingThread(p.id) ? null : waitingWords(p.id));
   const words = !!b.text.value.trim() || carries(p?.id);
   const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
   if (b.where.dataset.key === key) return;
@@ -584,16 +598,30 @@ function nameRecipients(b: Built) {
   b.to.hidden = !said;
 }
 
-/** What the box's message answers: the one chosen, else the thread it is written in. */
-const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+/** What the next message answers: its chosen Reply, else the thread it is written in. */
+const answering = (p: Project): ReplyReference | null => {
+  const chosen = replyFor(p.id);
+  return (chosen !== going.get(p.id)?.reply ? chosen : null)
+    ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+};
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
+/** What `answering` gives, from whoever gets the reply: a helper's answer has the helper's name on it,
+ *  but a reply goes to whoever was asked first. */
+function answeringWhom(p: Project): ReplyReference | null {
+  const ref = answering(p);
+  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
+  return ref && asked ? { ...ref, from: asked } : ref;
+}
+
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
+  // Here, what the message answers goes by who gets it.
+  const answering = answeringWhom;
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
@@ -606,7 +634,8 @@ function label(b: Built, p: Project) {
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
   const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
+  const channel = channelHere(p.id);
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -732,16 +761,26 @@ export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
 }
 
-/** Quote `selected`, from message `id`, at the end of what is drafted for it, then an empty line with
- *  the caret on it. */
-export function replyQuoting(p: Project, selected: string, id = "") {
-  draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
+/** Quote `selected`, from the message shown as `key`, at the end of what is drafted for it, then an
+ *  empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string, key = "") {
+  draftFor(p, key, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
 }
 
-/** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
- *  go there. */
-function draftFor(p: Project, id: string, edit: (draft: string) => string) {
+/** Rewrite what is drafted in the thread of the message shown as `key`, or in the channel for one with
+ *  no thread, and go there. A draft about an agent's own words answers that agent. */
+function draftFor(p: Project, key: string, edit: (draft: string) => string) {
+  const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
+  if (!root) toChannel(p);
+  if (key) {
+    const about = sourceAt(chat.threads.get(p.id) ?? [], key);
+    const held = root ? heldAt(p.id, root) : p.id;
+    if (about && !about.source.startsWith("message|")) chooseReply(held, about);
+    // As a press of Reply does, this replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
+  }
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
     drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
@@ -750,7 +789,6 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
     if (built) aimBox(built);
     return;
   }
-  if (!root) toChannel(p);
   const live = built && current?.id === p.id ? built : null;
   const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
   applyDraft(p, text, text.length);
@@ -769,7 +807,7 @@ export function editAgain(p: Project, text: string): string | null {
 
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
-  draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
+  draftFor(p, key, (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
 function applyDraft(p: Project, text: string, at = 0) {
@@ -790,16 +828,18 @@ function applyDraft(p: Project, text: string, at = 0) {
 }
 
 /** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
- *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
- *  whose words already drafted stay. */
+ *  which, and so is a message picked in its open thread, and an agent's own words, which the message then
+ *  answers whoever else it names. A message with no thread is quoted in the channel, whose words already
+ *  drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined || from === root) {
-      chooseReply(heldAt(p.id, root), ref);
-      if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
-    }
+    const held = heldAt(p.id, root);
+    if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) chooseReply(held, ref);
+    // The press replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     aim = { project: p.id, at: Infinity };
     setView("chat");
     if (built) aimBox(built);
@@ -847,6 +887,15 @@ function setDraft(b: Built, text: string) {
   b.text.value = text;
   b.text.dispatchEvent(new Event("input"));
 }
+
+// A sketch sent from its canvas goes as one written here would: same recipients, thread and Stop.
+sendsWith((id, thread, words) => {
+  const b = built;
+  if (!b || current?.id !== id || placeOf(id) !== thread || switching || going.has(id) || b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length) return false;
+  setDraft(b, words);
+  b.vc.controller.sendNow();
+  return true;
+});
 
 /** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
  *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or
@@ -1036,11 +1085,11 @@ function build(): Built {
         return { kind: "send", message };
       };
       if (place && !reply) throw refuse("The message this thread is under is gone. Write in the channel instead.");
-      if (place && steer) throw refuse("Steer works from the channel. Press Enter to reply here.");
+      if (place && steer) throw refuse("Steer works from the channel. Press Send to reply here.");
       if (place && isBareHelp(outgoing.message)) throw refuse("Help works from the channel. Close the thread to open it.");
       if (reply && isBareHelp(outgoing.message)) throw refuse("Remove the quote to open Help, or write a message about the quoted text.");
       // A steer is typed into the agent as one line, so it carries the words alone.
-      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Enter to queue the message.");
+      if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw refuse("Steer sends words only. Remove what's attached, or press Send to queue the message.");
       // What makes this the same send: the words with what's attached, the quote it answers
       // and the channel. In another channel it is a new message, even if the first went out after all.
       const same = JSON.stringify([outgoing.message, chosen ? encodeReply(chosen) : place, channel]);
@@ -1325,16 +1374,22 @@ function build(): Built {
       if (e.target !== text || e.isComposing) return;
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
-      if (!browserGuest && e.key === "Enter" && !e.shiftKey) steerNext = e.altKey && !rows.length && !!text.value.trim();
+      const enter = e.key === "Enter" && !e.shiftKey;
+      if (!browserGuest && enter) steerNext = e.altKey && !rows.length && !!text.value.trim();
       if (rows.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();
         selected = stepRow(selected, e.key === "ArrowDown" ? 1 : -1, rows.length);
         markChoice();
-      } else if (rows.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+      } else if (rows.length && (e.key === "Tab" || enter)) {
         e.preventDefault();
         e.stopPropagation();
         pick(selected);
+      } else if (enter && steerNext && !sendsNow(e)) {
+        // ⌥↩ still steers where only ⌘↩ sends.
+        e.preventDefault();
+        e.stopPropagation();
+        vc.controller.sendNow();
       } else if (e.key === "Escape") {
         // Closing the menu is all Esc does while it is open.
         if (rows.length) {

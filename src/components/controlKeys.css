@@ -1,0 +1,2 @@
+/* A window that takes focus as it opens is plain to see: only its controls show a focus ring. */
+[aria-modal="true"][tabindex="-1"]:focus, .availability-popover:focus { outline: none; }
