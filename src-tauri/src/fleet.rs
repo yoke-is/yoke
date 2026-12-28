@@ -101,19 +101,20 @@ fn holds_a_place(a: &AgentState) -> bool {
     a.state != "exited"
 }
 
-/// How many of the agents on `host` are in each state; none when that couldn't be read. This Mac
-/// without the swarm engine runs no swarm, so it has none.
-pub fn agents(r: &dyn Reach, host: &str) -> Option<Counts> {
+/// How many of each swarm's agents on `host` are in each state, by the swarm's id; none when that
+/// couldn't be read. This Mac without the swarm engine runs no swarm, so it has none.
+pub fn agents(r: &dyn Reach, host: &str) -> Option<BTreeMap<String, Counts>> {
     let rosters = match r.rosters(host, Instant::now() + PER_MAC) {
         Ok(rosters) => rosters,
         Err(e) if host == LOCAL && e.starts_with(NO_TOOL) => Vec::new(),
         Err(_) => return None,
     };
-    let mut counts = Counts::default();
-    for a in rosters.iter().flat_map(|k| &k.agents) {
-        tally(&mut counts, a);
+    let mut swarms: BTreeMap<String, Counts> = BTreeMap::new();
+    for k in &rosters {
+        let counts = swarms.entry(k.kitchen_id.clone()).or_default();
+        k.agents.iter().for_each(|a| tally(counts, a));
     }
-    Some(counts)
+    Some(swarms)
 }
 
 fn read_mac(r: &dyn Reach, host: String) -> Mac {

@@ -73,12 +73,28 @@ it("reads the room again once a quiet person's counts stop holding", async () =>
 
 it("counts every project's agents on the Mac this one runs on, each once", async () => {
   guest();
-  const busy = { working: 3, idle: 2, blocked: 2, other: 0 };
   const ben = { ...agent, name: "ben", role: "eng", state: "busy", owner: { name: "Ben", this_mac: false } };
+  // Idle when the Macs were read, and waiting for its person since.
   const held = { ...agent, name: "held", role: "eng", state: "blocked", blocked: { reason: "permission prompt" } };
-  app.state.status = new Map([["p", { kitchen_id: "k", agents: [agent, held, ben], macs: [{ name: "Studio", here: true, agents: busy }] }]]);
+  const studio = { name: "Studio", here: true, agents: { working: 3, idle: 3, blocked: 1, other: 0 }, others: { working: 2, idle: 0, blocked: 1, other: 0 } };
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [agent, held, ben], macs: [studio] }]]);
   // Hana's own count leaves out Ben's agent, which is under Ben.
-  expect(await tree()).toEqual(["# You", "# Hana 2 working, 2 idle, 1 waiting, 1 needs you", "Studio 3 working, 2 idle, 1 waiting, 1 needs you", "# Ben 1 working, 0 idle"]);
+  expect(await tree()).toEqual(["# You", "# Hana 2 working, 1 idle, 1 waiting, 1 needs you", "Studio 3 working, 1 idle, 1 waiting, 1 needs you", "# Ben 1 working, 0 idle"]);
+});
+
+it("counts the agents of a Mac that has a row of its own there, not on the project's too", async () => {
+  const there = { ...project, kitchen: { host: "attic.local", name: "yoke" } };
+  const attic = { id: "attic", name: "Attic", folder: "/a", kitchen: { host: "attic.local", name: "a" }, remote_agent: true };
+  app.state.projects = [there, attic];
+  const busy = { ...agent, name: "ph-1", role: "eng", state: "busy" };
+  app.state.status = new Map<string, unknown>([
+    ["p", { kitchen_id: "k", agents: [{ ...agent, owner: { name: "Hana", this_mac: true } }], macs: [{ name: "Attic", here: true, agents: { ...none, working: 1, idle: 1 }, others: { ...none, working: 1 } }] }],
+    ["attic", { kitchen_id: "a", agents: [busy] }],
+  ]);
+  const { agentsPanel } = await import("./agentsPanel");
+  await tree();
+  const rows = [...agentsPanel(there as never).querySelectorAll(".owner-head, .mac-head")].slice(0, 3);
+  expect(rows.map((r) => r.querySelector(".agent-counts")?.getAttribute("aria-label"))).toEqual(["1 working, 1 idle", "0 working, 1 idle", "1 working, 0 idle"]);
 });
 
 it("shows an invited person no counts while the host's Yoke is away, but the Macs and their roles", async () => {

@@ -7732,7 +7732,9 @@ impl Sous for AppSous<'_> {
             o.insert("job_status".into(), serde_json::json!(status));
         }
         let dir = self.bridge.store().dir();
-        let (_, macs) = crate::member_macs::own(dir, Some(&p.kitchen.host), crate::chat::now_ms());
+        let swarm = v["kitchen_id"].as_str().unwrap_or_default().to_string();
+        let here = Some((p.kitchen.host.as_str(), swarm.as_str()));
+        let (_, macs) = crate::member_macs::own(dir, here, crate::chat::now_ms());
         if let (false, Some(o)) = (macs.is_empty(), v.as_object_mut()) {
             o.insert("macs".into(), serde_json::json!(macs));
         }

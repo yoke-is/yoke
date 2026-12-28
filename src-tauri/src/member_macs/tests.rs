@@ -5,7 +5,8 @@ use std::time::Instant;
 
 const NOW: u64 = 10_000_000_000;
 
-/// Macs that answer with agents in the states given, or with why they don't.
+/// Macs that answer with agents in the states given, or with why they don't. An agent is in swarm
+/// `k`, or in the one named before its state (`k2:busy`).
 struct Macs(Vec<(&'static str, Result<Vec<&'static str>, &'static str>)>);
 
 impl Reach for Macs {
@@ -21,10 +22,16 @@ impl Reach for Macs {
         let agent = |state: &&str| -> AgentState {
             serde_json::from_value(serde_json::json!({"name": "zqxv", "state": state})).unwrap()
         };
-        Ok(vec![KitchenStatus {
-            kitchen_id: "k".into(),
-            agents: agents.iter().map(agent).collect(),
-        }])
+        let mut swarms: BTreeMap<&str, Vec<AgentState>> = BTreeMap::new();
+        for a in &agents {
+            let (swarm, state) = a.split_once(':').unwrap_or(("k", *a));
+            swarms.entry(swarm).or_default().push(agent(&state));
+        }
+        let status = |(id, agents): (&str, _)| KitchenStatus {
+            kitchen_id: id.into(),
+            agents,
+        };
+        Ok(swarms.into_iter().map(status).collect())
     }
     fn in_progress(&self, _: &str, _: Instant) -> Result<Vec<crate::fleet::Task>, String> {
         unreachable!("only the agents are read")
@@ -62,6 +69,7 @@ fn mac(name: &str, agents: Option<Counts>) -> Mac {
         role: None,
         by_hand: false,
         here: false,
+        others: None,
     }
 }
 
@@ -83,10 +91,11 @@ fn each_mac_yoke_reaches_is_listed_once_with_its_counts_and_never_its_address() 
         project("Attic iMac", "attic", Some(true)),
     ];
     read(d.path(), &macs, &projects, "Sam's  MacBook\n", Some(3), NOW).unwrap();
-    let (yoke, own) = own(d.path(), Some("attic"), NOW);
+    let (yoke, own) = own(d.path(), Some(("attic", "k")), NOW);
     assert!(!yoke.is_empty());
     let attic = Mac {
         here: true,
+        others: Some(counts(0, 0)),
         ..mac("Attic iMac", Some(counts(1, 0)))
     };
     assert_eq!(
@@ -199,7 +208,7 @@ fn the_persons_own_window_keeps_only_what_they_listed_once_a_read_is_old() {
     list(d.path(), "attic", Some("ci".into())).unwrap();
     list(d.path(), "Bravo", None).unwrap();
     let names = |now| -> Vec<(String, bool)> {
-        let macs = for_window(d.path(), LOCAL, now);
+        let macs = for_window(d.path(), (LOCAL, "k"), now);
         macs.into_iter().map(|m| (m.name, m.here)).collect()
     };
     let row = |n: &str, here| (n.to_string(), here);
@@ -351,4 +360,30 @@ fn a_yoke_silent_for_a_month_is_forgotten() {
     assert!(forget_old(&mut told, NOW + KEPT_MS));
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].yoke, "y2");
+}
+
+#[test]
+fn the_projects_mac_says_apart_how_many_agents_arent_the_projects() {
+    let d = tempfile::tempdir().unwrap();
+    let r = Macs(vec![(
+        LOCAL,
+        Ok(vec!["busy", "idle", "k2:busy", "k3:idle"]),
+    )]);
+    read(d.path(), &r, &[], "Mini", Some(1), NOW).unwrap();
+    let here = |swarm: &str| own(d.path(), Some((LOCAL, swarm)), NOW).1.remove(0);
+    assert_eq!(here("k").agents, Some(counts(3, 2)));
+    assert_eq!(here("k").others, Some(counts(2, 1)));
+    // Not running when the Macs were read: none of what was counted is the project's.
+    assert_eq!(here("new").others, Some(counts(3, 2)));
+    assert_eq!(
+        here("").others,
+        None,
+        "which swarm is the project's isn't known"
+    );
+    assert_eq!(
+        own(d.path(), Some((LOCAL, "k")), NOW + FRESH_MS).1[0].others,
+        None
+    );
+    // Only the host's app says so of a Mac.
+    assert_eq!(clean(vec![here("k")])[0].others, None);
 }

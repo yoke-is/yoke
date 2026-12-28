@@ -35,7 +35,7 @@ import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { ownRoleChip, sharedMacRow, sharedMacs } from "./memberMacs";
-import { macsByMember, otherAgentsOn, otherHostMacs, sharedCounts, type SharedMac } from "../memberMacsLogic";
+import { macsByMember, otherHostMacs, sharedCounts, type SharedMac } from "../memberMacsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -136,9 +136,9 @@ function swarmAgents(p: Project): HTMLElement {
       if (!groups.some((g) => g.key === key)) groups.push({ key, owner: { name: m.name, user_id: m.member, this_mac: false }, you: false, agents: [] });
       macsOf.set(key, m.macs);
     }
-    // Its other projects' agents, whoever's group of this one's is drawn under it.
-    const inProject = agentCounts(p, ordered);
-    const elsewhere = otherAgentsOn(here, inProject);
+    // The agents of other projects on that Mac, unless a row of its own counts them, as one the person
+    // also keeps as a Mac has.
+    const elsewhere = here?.others && !macs.some((r) => r.kitchen.host === p.kitchen.host) ? sharedCounts({ agents: here.others }) : null;
     for (const g of groups) {
       const person = groups.length > 1 || ownRow || !!macsOf.get(g.key)?.length ? personHead(p, g) : null;
       if (person) ul.append(person);
@@ -176,8 +176,9 @@ function swarmAgents(p: Project): HTMLElement {
       if (!personShut) ul.append(...[...alone, ...theirMacs].map((m) => sharedMacRow(m)));
       // Each Mac's row counts its own agents, whatever project they are in; the person's row counts
       // theirs across their Macs, and not another person's in this project.
-      const counts = onMacs ? addCounts(agentCounts(p, g.agents), elsewhere) : agentCounts(p, g.agents);
-      const onIt = countsBadge(here?.agents ? addCounts(inProject, elsewhere) : counts);
+      const theirs = agentCounts(p, g.agents);
+      const counts = onMacs && elsewhere ? addCounts(theirs, elsewhere) : theirs;
+      const onIt = countsBadge(elsewhere ? addCounts(agentCounts(p, ordered), elsewhere) : counts);
       if (mac && onIt) mac.append(onIt);
       // With one person listed, the header's total is theirs, so their row doesn't repeat it.
       const all = groups.length > 1 ? countsBadge([...macCount.values(), ...theirMacs.map(sharedCounts)].reduce(addCounts, counts)) : null;

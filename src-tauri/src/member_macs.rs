@@ -58,6 +58,10 @@ pub struct Mac {
     /// The Mac the project's own agents run on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub here: bool,
+    /// Of `agents`, those that aren't the project's own, on the Mac those run on: a window counts
+    /// the project's live beside them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Counts>,
 }
 
 /// One Mac and whose it is, as the agents snapshot carries it.
@@ -106,7 +110,23 @@ struct Kept {
 struct ReadMac {
     host: String,
     name: String,
-    agents: Option<Counts>,
+    /// Its agents by swarm, those of its node under `NODE`.
+    swarms: Option<BTreeMap<String, Counts>>,
+}
+
+/// Where the project's own agents run: the Mac's address, and the id of their swarm there.
+pub type Here<'a> = (&'a str, &'a str);
+
+/// What a node's agents are counted under, which no swarm's id is.
+const NODE: &str = "node";
+
+fn total<'a>(counts: impl Iterator<Item = &'a Counts>) -> Counts {
+    counts.fold(Counts::default(), |a, b| Counts {
+        working: a.working + b.working,
+        idle: a.idle + b.idle,
+        blocked: a.blocked + b.blocked,
+        other: a.other + b.other,
+    })
 }
 
 /// `name` as others may be shown it: on one line, short, with nothing secret-looking in it.
@@ -156,6 +176,7 @@ fn clean(macs: Vec<Mac>) -> Vec<Mac> {
             by_hand: m.by_hand,
             // Only the host's own app says where the project's agents run.
             here: false,
+            others: None,
         })
         .filter(|m| !m.name.is_empty())
         .collect()
@@ -176,6 +197,7 @@ fn with_listed(mut read: Vec<Mac>, listed: Vec<Listed>) -> Vec<Mac> {
                 role: l.role,
                 by_hand: true,
                 here: false,
+                others: None,
             }),
         }
     }
@@ -198,18 +220,25 @@ pub fn listed(dir: &Path) -> io::Result<Vec<Listed>> {
     }
 }
 
-/// This person's Macs as the others are sent them, and which Yoke says so. `here`: the address of
-/// the Mac the project's own agents run on, in the host's app. Empty until the first read.
-pub fn own(dir: &Path, here: Option<&str>, now: u64) -> (String, Vec<Mac>) {
+/// This person's Macs as the others are sent them, and which Yoke says so. `here`: where
+/// the project's own agents run, in the host's app. Empty until the first read.
+pub fn own(dir: &Path, here: Option<Here>, now: u64) -> (String, Vec<Mac>) {
     let k = kept(dir);
     let fresh = now.abs_diff(k.at) < FRESH_MS;
     let read = (k.macs.into_iter())
-        .map(|m| Mac {
-            here: here == Some(m.host.as_str()),
-            name: m.name,
-            agents: m.agents.filter(|_| fresh),
-            role: None,
-            by_hand: false,
+        .map(|m| {
+            let swarms = m.swarms.filter(|_| fresh);
+            let swarm = here.filter(|(host, _)| *host == m.host).map(|(_, id)| id);
+            let others = swarm.filter(|id| !id.is_empty()).zip(swarms.as_ref());
+            Mac {
+                here: swarm.is_some(),
+                name: m.name,
+                others: others
+                    .map(|(id, all)| total(all.iter().filter(|(k, _)| *k != id).map(|(_, c)| c))),
+                agents: swarms.map(|all| total(all.values())),
+                role: None,
+                by_hand: false,
+            }
         })
         .collect();
     let by_hand = listed(dir).unwrap_or_else(|e| {
@@ -221,7 +250,7 @@ pub fn own(dir: &Path, here: Option<&str>, now: u64) -> (String, Vec<Mac>) {
 
 /// This person's Macs for their own window, which lists the Macs it reaches by itself: once a read
 /// is old, nothing is shared any more, so only what the person listed still holds.
-pub fn for_window(dir: &Path, here: &str, now: u64) -> Vec<Mac> {
+pub fn for_window(dir: &Path, here: Here, now: u64) -> Vec<Mac> {
     let mut macs = own(dir, Some(here), now).1;
     if now.abs_diff(kept(dir).at) >= FRESH_MS {
         macs.retain(|m| m.by_hand || m.role.is_some());
@@ -337,17 +366,17 @@ fn read(
             .into_iter()
             .map(|(host, name)| {
                 s.spawn(move || {
-                    let mut agents = crate::fleet::agents(r, host);
+                    let mut swarms = crate::fleet::agents(r, host);
                     if host == LOCAL {
-                        agents = agents.zip(node).map(|(mut c, node)| {
-                            c.working += node;
-                            c
+                        swarms = swarms.zip(node).map(|(mut all, node)| {
+                            all.entry(NODE.into()).or_default().working += node;
+                            all
                         });
                     }
                     ReadMac {
                         host: host.into(),
                         name,
-                        agents,
+                        swarms,
                     }
                 })
             })

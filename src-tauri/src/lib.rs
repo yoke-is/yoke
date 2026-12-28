@@ -3178,7 +3178,8 @@ async fn kitchen_status(
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         // The person's own Macs, as the room is sent them: the window lists those Yoke has no
         // connection to, and says what each is for.
-        let macs = member_macs::for_window(dir, &project.kitchen.host, chat::now_ms());
+        let swarm = st["kitchen_id"].as_str().unwrap_or_default();
+        let macs = member_macs::for_window(dir, (&project.kitchen.host, swarm), chat::now_ms());
         if let (false, Some(o)) = (macs.is_empty(), st.as_object_mut()) {
             o.insert("macs".into(), serde_json::json!(macs));
         }

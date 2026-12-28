@@ -35,7 +35,7 @@ it("never says a Mac has no agents when that isn't known", () => {
 });
 
 it("counts a held agent as waiting, not as needing whoever looks", () => {
-  expect(sharedCounts({ name: "a", agents: { working: 4, idle: 3, blocked: 2, other: 1 } })).toEqual({ green: 4, gray: 3, amber: 3, red: 0, stopped: 0 });
+  expect(sharedCounts({ agents: { working: 4, idle: 3, blocked: 2, other: 1 } })).toEqual({ green: 4, gray: 3, amber: 3, red: 0, stopped: 0 });
 });
 
 it("shows no role this version doesn't know", () => {

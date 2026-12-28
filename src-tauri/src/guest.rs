@@ -5572,10 +5572,10 @@ pub(crate) mod tests {
         let mut seq = 0;
         let now = now_ms();
         let read = |working: usize| {
-            let agents =
-                serde_json::json!({"working": working, "idle": 1, "blocked": 0, "other": 0});
+            let swarms =
+                serde_json::json!({"k": {"working": working, "idle": 1, "blocked": 0, "other": 0}});
             let kept = serde_json::json!({"yoke": "y1", "at": now, "macs": [
-                {"host": "sam@attic.local", "name": "Attic", "agents": agents}
+                {"host": "sam@attic.local", "name": "Attic", "swarms": swarms}
             ]});
             std::fs::write(
                 d.path().join("guest").join("macs-read.json"),
