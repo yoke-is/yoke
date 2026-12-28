@@ -113,6 +113,7 @@ async function run(name, browser) {
     const editor = await box(page, '.inline-sketch-editor');
     assert.ok(editor.height >= 140, `${label}: the canvas keeps its floor, got ${editor.height}px`);
     const slot = await box(page, '.sketch-slot');
+    assert.ok(slot.height >= 60, `${label}: the sketch's slot keeps room to draw, got ${slot.height}px`);
     assert.ok(slot.bottom <= (await box(page, '.reply-quote')).top + 0.5, `${label}: the sketch's slot ends above the reply quote`);
     assert.ok((await box(page, '.vc-box')).bottom <= 520, `${label}: the message box is in view`);
     assert.ok((await box(page, '.vc-box')).height >= 240, `${label}: the message box keeps its height`);

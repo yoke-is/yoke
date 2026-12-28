@@ -1,6 +1,7 @@
 // Headless check: the key that sends, in every box a message is written in. By default Return sends and
 // Shift+Return adds a line; with "⌘Return sends" picked in Settings, Return adds a line and ⌘Return
-// sends. The line under each box names the keys in use. An invited person picks it in the account menu.
+// sends. The line under each box names the keys in use, except that in a short window it makes room for
+// an open sketch or terminal. An invited person picks it in the account menu.
 //   python3 scripts/check-ui.py --timeout 400 -- node dev/sendKey.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -152,6 +153,42 @@ for (const engine of [chromium, webkit]) {
     await page.evaluate(async () => { localStorage.clear(); (await import('/src/sendKey.ts')).setCmdReturnSends(true); });
     await open('hooli=1&signedin=1&silent=1&update=none');
     assert.equal((await page.locator('.composer-wrap .send-key-hint').innerText()).trim(), CMD);
+
+    // In a window up to 640px high the line makes room for an open terminal or sketch, and comes back after.
+    await page.evaluate(() => localStorage.clear());
+    await open('asks&demochannels&update=none&silent=1');
+    await page.locator('.channels li', { hasText: 'Launch' }).first().click();
+    // WebKit draws a frame before the chat's narrow layout, with the line 0px wide: shown needs a width, hidden the rule.
+    const shows = (on, when) => page.waitForFunction((on) => {
+      const line = document.querySelector('.composer-wrap .send-key-hint');
+      return !!line && (on ? line.getBoundingClientRect().width > 0 : getComputedStyle(line).display === 'none');
+    }, on, { timeout: 3000 }).catch(() => assert.fail(`${engine.name()}: the line under the message box isn't ${on ? 'shown' : 'hidden'} ${when}`));
+    await page.setViewportSize({ width: 760, height: 520 });
+    await shows(true, 'in the smallest window');
+    const makesRoom = async (what) => {
+      await shows(false, `for ${what} in the smallest window`);
+      await page.screenshot({ path: `${out}/${engine.name()}-short-${what}.png` });
+      await page.setViewportSize({ width: 760, height: 640 });
+      await shows(false, `for ${what} at 640px`);
+      await page.setViewportSize({ width: 760, height: 641 });
+      await shows(true, `beside ${what} at 641px`);
+      await page.setViewportSize({ width: 760, height: 520 });
+    };
+    const terminal = page.locator('.composer-wrap button[aria-label="Terminal"]');
+    await terminal.click();
+    await page.locator('.term-drawer').waitFor();
+    await makesRoom('terminal');
+    await terminal.click();
+    await page.locator('.term-drawer').waitFor({ state: 'detached' });
+    await shows(true, 'once the terminal is closed');
+    await page.locator('[aria-label="Draw on a canvas"]').click();
+    await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
+    await makesRoom('sketch');
+    await page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' }).click();
+    await page.locator('.inline-sketch').waitFor({ state: 'detached' });
+    await shows(true, 'once the sketch is closed');
+    await page.setViewportSize({ width: 1280, height: 860 });
 
     // An invited person has no Settings: the account menu has the choice.
     await page.evaluate(() => localStorage.clear());

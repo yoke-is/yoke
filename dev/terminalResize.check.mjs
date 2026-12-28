@@ -1,5 +1,6 @@
 // Headless check that the terminal drawer resizes by dragging its bar or top edge and with the
-// arrow keys, at a normal window and at the smallest one the app allows, and that however far it
+// arrow keys, at a normal window, at the smallest one the app allows and at one just tall enough to keep
+// the line under the message box beside the terminal, 20px shorter too, and that however far it
 // is dragged the message box and 64px of the thread stay on screen.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/terminalResize.check.mjs OUT_DIR
 import { chromium, webkit } from 'playwright-core';
@@ -11,7 +12,7 @@ const failures = [];
 for (const engine of [chromium, webkit]) {
   const browser = await engine.launch();
   try {
-    for (const [width, height] of [[1280, 800], [760, 520]]) {
+    for (const [width, height] of [[1280, 800], [760, 661], [760, 520]]) {
       const at = `${engine.name()} ${width}x${height}`;
       const page = await browser.newPage({ viewport: { width, height } });
       const errors = [];
@@ -61,7 +62,7 @@ for (const engine of [chromium, webkit]) {
         assert.ok(high > 140, `it grows: ${high}`);
         await reachable('dragged all the way up');
         await page.waitForFunction((n) => window.mockTerminal.resized.length > n, before);
-        await page.screenshot({ path: `${out}/terminal-tall-${engine.name()}-${width}-${tag}.png` });
+        await page.screenshot({ path: `${out}/terminal-tall-${engine.name()}-${width}x${height}-${tag}.png` });
         // A drag down from the top answers at once, not after taking back the pull past the limit.
         assert.equal(await drag('.term-spacer', 10), high - 10, 'it comes down from its tallest straight away');
 
@@ -105,7 +106,7 @@ for (const engine of [chromium, webkit]) {
       } catch (e) {
         failures.push(at);
         console.log(`FAIL ${at}: ${e.message}`);
-        await page.screenshot({ path: `${out}/terminal-fail-${engine.name()}-${width}-${tag}.png` });
+        await page.screenshot({ path: `${out}/terminal-fail-${engine.name()}-${width}x${height}-${tag}.png` });
       }
       await page.close();
     }

@@ -3,3 +3,5 @@
 :root[data-cmd-return-sends] .return-sends, :root:not([data-cmd-return-sends]) .cmd-return-sends { display: none; }
 .vc > .send-key-hint { margin: 4px 4px 0; }
 .card-chat > .send-key-hint { margin-top: 4px; }
+/* Under a sketch, or over the terminal, in a window too short for it: the sketch and the terminal need its height. */
+@media (max-height: 640px) { .sketching .send-key-hint, .composer-wrap:has(~ .term-drawer) .send-key-hint { display: none; } }
