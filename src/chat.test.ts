@@ -437,6 +437,31 @@ describe("sendMessage", () => {
     }
   });
 
+  it("sends a fresh message to the Concierge, though an agent just asked something", async () => {
+    const { agents } = await import("./agents");
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    agents.frontDesks = {};
+    const cooks: (string | null)[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") cooks.push(args.cook ?? null);
+      return null;
+    });
+    const at = Date.now() - 60_000;
+    chat.threads.set(fanHome.id, [
+      { type: "sent", id: "q1", at, text: "@Dragon plan it", to: fanHome.id, label: "Dragon", cook: "dragon" },
+      { type: "reply", id: "q1", at: at + 1000, file: "q1.md", seq: null, is_final: true, text: "Shall I start?" },
+    ] as never);
+    try {
+      await sendMessage(fanHome as never, "Yes.", undefined, false);
+      await sendMessage(fanHome as never, "Lunch is at noon.", undefined, false, undefined, [], false, undefined, false, true);
+      expect(cooks).toEqual(["dragon", null]);
+    } finally {
+      chat.threads.delete(fanHome.id);
+      app.call.mockReset();
+    }
+  });
+
   it("lets a researcher be spoken to by plain name only in a channel the Concierge isn't in", async () => {
     const { agents } = await import("./agents");
     const { sendMessage } = await import("./chat");
@@ -580,6 +605,17 @@ describe("sendMessage", () => {
       await typed("Go on.", quote("message|q1"));
       await sendMessage(p, "Go on.", quote("message|q1"), true, "Go on.", [], true, undefined, true);
       expect(calls.map(({ cook }) => cook ?? null)).toEqual(["dragon", "otter"]);
+      // The second agent just asked them something: words typed answer it, and a fresh message doesn't.
+      const at = Date.now() - 60_000;
+      const author = { id: "user_sam", name: "Sam", role: "guest" as const };
+      chat.threads.set(fanHome.id, [
+        { type: "sent", id: "q1", at, text: "@Otter plan it", to: fanHome.id, label: "Otter", cook: "otter", author },
+        { type: "reply", id: "q1", at: at + 1000, file: "q1.md", seq: null, is_final: true, text: "Shall I start?" },
+      ]);
+      calls.length = 0;
+      await typed("Yes.");
+      await sendMessage(p, "Lunch is at noon.", undefined, false, undefined, [], "c1", undefined, false, true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual(["otter", "dragon"]);
     } finally {
       choose(fanHome.id, "general");
       chat.threads.delete(fanHome.id);
@@ -935,6 +971,24 @@ describe("a message to an Owner's own agent", () => {
     expect(draftRecipients(p as never, "@finch check the page")).toEqual(["finch (Dana Ruiz's agent)"]);
     expect(draftRecipients(p as never, "@finch")).toEqual([]);
     expect(draftRecipients(p as never, "@finch yes", "quoted")).toEqual([]);
+    await done();
+  });
+
+  it("is refused in a channel for chosen agents, naming whose Mac it runs on as they spell it", async () => {
+    const m = await setUp("host");
+    const { sendMessage, chat, sent } = m;
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) =>
+      cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["app"] }], placed: {}, names: {} } : answer(cmd, a));
+    const { channelsOf, limitedChannel } = await import("./components/channelsPanel");
+    channelsOf("op");
+    await vi.waitFor(() => expect(limitedChannel("op", "c1")).not.toBeNull());
+    for (const [owner, whose] of [["drodio", "DROdio"], ["Dana Ruiz", "Dana Ruiz"], [" ", "its person"]]) {
+      m.ownerAgentsFrom(() => [{ ...finch, owned: { ...finch.owned, owner } }]);
+      expect(await (sendMessage as (...a: unknown[]) => Promise<boolean>)(p, "@finch look", undefined, false, undefined, [], "c1")).toBe(false);
+      expect(chat.sendError.get("op")).toBe(`@finch runs on ${whose}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`);
+    }
+    expect(sent).toEqual([]);
     await done();
   });
 

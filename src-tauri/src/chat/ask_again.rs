@@ -24,6 +24,7 @@
 //! forgets it).
 
 use super::*;
+use crate::preamble::MAYBE_SENT;
 
 /// What a reminder quotes of the message, so an agent that lost track of the id still knows it.
 const QUOTED: usize = 200;
@@ -47,9 +48,6 @@ const LOOKS_A_POLL: usize = 2;
 
 /// After this many retries in a row failed to send, the person is told rather than left to wait.
 const FAILS_TO_TELL: u8 = 3;
-
-/// Ahead of a message's words when an earlier send of them may have arrived.
-const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
 
 /// What Yoke keeps of a message whose asking again didn't go as it should.
 #[derive(Default)]
@@ -1533,6 +1531,7 @@ mod tests {
                     resent: false,
                     first: false,
                     copy: crate::waiting::Copied::No,
+                    maybe_sent: false,
                 },
             )
             .unwrap();
@@ -1624,6 +1623,7 @@ mod tests {
                 resent: false,
                 first: false,
                 copy: crate::waiting::Copied::No,
+                maybe_sent: false,
             },
         )
         .unwrap();
@@ -1649,6 +1649,7 @@ mod tests {
                         resent: false,
                         first: true,
                         copy: crate::waiting::Copied::No,
+                        maybe_sent: false,
                     },
                 )
                 .unwrap();
@@ -1831,6 +1832,40 @@ mod tests {
     }
 
     #[test]
+    fn a_message_to_help_sent_again_keeps_its_help_brief_and_a_reminder_of_one_has_none() {
+        for (status, again, noted) in [
+            ("failed", true, false),
+            ("paused", true, true),
+            ("queued", false, false),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            let e = s
+                .threads
+                .ask_again(
+                    &s.rig.bridge,
+                    &s.project.id,
+                    "m1",
+                    "@help Yoke won't start",
+                    None,
+                )
+                .unwrap();
+            assert_eq!(resent(&e), again, "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            let note = "this message may have reached you before";
+            assert_eq!(sent[0].contains(note), noted, "{status}: {}", sent[0]);
+            assert_eq!(
+                sent[0].contains("answer as Help"),
+                again,
+                "{status}: {}",
+                sent[0]
+            );
+        }
+    }
+
+    #[test]
     fn a_person_can_ask_again_after_a_day_and_the_answer_is_looked_for_once_more() {
         let mut s = Swarm::on(LOCAL);
         s.sent = now_ms() - POLL_FOR_MS - 60_000;
@@ -1865,6 +1900,9 @@ mod tests {
         };
         assert_eq!(react("👍", r#","image":1"#), Vec::<u64>::new());
         assert_eq!(react("👎", r#","image":1"#), Vec::<u64>::new());
+        for back in ["Took back my 👍", "Took back my 👎"] {
+            assert_eq!(react(back, r#","image":1"#), Vec::<u64>::new());
+        }
         // Words about an image, or a thumbs up to a question, do want an answer.
         assert_eq!(react("Crop it", r#","image":1"#), vec![10]);
         assert_eq!(react("👍", ""), vec![10]);

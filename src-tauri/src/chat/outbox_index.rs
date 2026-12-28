@@ -50,7 +50,10 @@ impl OutboxIndex {
     fn add(&mut self, at: u64, mut event: Event) {
         let private = private_to_host(&event);
         match &mut event {
-            Event::Reaction { .. } | Event::Delivery { .. } | Event::Interrupted { .. } => return,
+            Event::Reaction { .. }
+            | Event::Delivery { .. }
+            | Event::Interrupted { .. }
+            | Event::Model { .. } => return,
             // What an agent was seen doing: no one sent it, so nothing answers or repeats it.
             Event::AgentChat {
                 activity: Some(_),
