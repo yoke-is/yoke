@@ -2032,8 +2032,6 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await settings(page, 'Macs');
-      // The part above it fills in late, which moves this one down.
-      await page.locator('.settings-macs .fleet-mac').first().waitFor();
       const paired = page.locator('.your-macs-section');
       await paired.locator('.your-macs li').nth(2).waitFor();
       await paired.evaluate((el) => el.scrollIntoView({ block: 'center' }));
