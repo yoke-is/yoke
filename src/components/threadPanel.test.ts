@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import { encodeReply, decodeReply } from "../replyLogic";
 
@@ -879,6 +879,10 @@ describe("the thread panel", () => {
     await flush();
     expect(document.querySelector(".inline-sketch")).toBeNull();
     await to("a");
+    // A reply half written there, which the sketch waits beside.
+    const box = document.querySelector<HTMLTextAreaElement>(".vc-text")!;
+    box.value = "Look at this";
+    box.dispatchEvent(new Event("input"));
     document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
     await flush();
     expect(messageFor("p", "").sent.map((f) => f.path)).toEqual([`/store/sketches/Sketch-${second}.png`, `/store/sketches/Sketch-${second}.excalidraw`]);
@@ -925,7 +929,7 @@ describe("the thread panel", () => {
     expect(document.querySelector(".attach-note")).toBeNull();
     await to("a");
     expect(document.querySelector(".inline-sketch")).toBeNull();
-    expect(document.querySelector(".attach-note")!.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+    expect(document.querySelector(".attach-note")!.textContent).toBe("Send the sketch you started first, or clear it and its note, then edit this one.");
   });
 
   it("keeps in its thread why an attached sketch can't be opened", async () => {
@@ -1087,6 +1091,216 @@ describe("the thread panel", () => {
     } finally {
       vi.stubGlobal("ResizeObserver", real);
     }
+  });
+
+  /** The open thread of "a" in a list 100 tall, whose rows are 60 tall each. */
+  async function laidOut() {
+    const { chat, draw, to } = await start();
+    await to("a");
+    const list = document.querySelector<HTMLElement>(".thread-list")!;
+    const rows = () => [...list.children].filter((el) => el.matches("[data-msg], .working, .chat-fold"));
+    Object.defineProperty(list, "clientHeight", { get: () => 100 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => rows().length * 60 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === list) return { top: 0, bottom: 100, height: 100 } as DOMRect;
+      const top = rows().indexOf(this) * 60 - list.scrollTop;
+      return { top, bottom: top + 60, height: 60 } as DOMRect;
+    });
+    list.scrollBy = ((o: ScrollToOptions) => { list.scrollTop += o.top!; }) as never;
+    const scrollTo = (top: number) => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event("scroll"));
+    };
+    const now = [...events] as object[];
+    const arrive = async (...more: object[]) => {
+      now.push(...more);
+      chat.threads.set("p", [...now] as never);
+      draw();
+      await flush();
+    };
+    const offer = () => { const b = document.querySelector<HTMLButtonElement>(".thread-new-replies")!; return b.hidden ? null : b.textContent; };
+    // The panel writes a position only in a frame, so with the frames held a slow machine can't run
+    // it before the test's own scroll. `frame` runs those held so far, `letGo` ends the hold.
+    const hold = () => {
+      const held = new Map<number, FrameRequestCallback>();
+      let id = 0;
+      const ask = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((then) => (held.set(--id, then), id));
+      const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => void held.delete(id));
+      const restore = () => { ask.mockRestore(); cancel.mockRestore(); };
+      onTestFinished(restore);
+      const frame = () => {
+        const due = [...held.values()];
+        held.clear();
+        for (const then of due) then(performance.now());
+        return due.length;
+      };
+      return { frame, letGo: () => { restore(); frame(); } };
+    };
+    return { list, scrollTo, arrive, offer, hold, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
+  }
+  const post = (id: string, at: number) => ({ type: "posted", id, at, file: `${id}.md`, text: `Post ${id}.`, answers: "b" });
+
+  it("says how many replies came in below a reader further up, and goes to the first", async () => {
+    const { list, scrollTo, arrive, offer, press } = await laidOut();
+    scrollTo(20);
+    await arrive(post("f", 6));
+    expect(offer()).toBe("1 new reply");
+    await arrive(post("g", 7), post("h", 8));
+    expect(offer()).toBe("3 new replies");
+    expect(list.scrollTop, "the reader stays put").toBe(20);
+    // f, the fifth row, goes near the top; g starts in view with it, h doesn't.
+    press();
+    expect(list.scrollTop).toBe(4 * 60 - 8);
+    expect(offer()).toBe("2 new replies");
+    scrollTo(7 * 60 - 100);
+    expect(offer()).toBeNull();
+    scrollTo(0);
+    expect(offer(), "seen once is enough").toBeNull();
+    // A progress note is no reply yet.
+    const at = Date.now();
+    await arrive(sent("c", at, "And the font?", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }), { ...answer("c", at, "Looking."), is_final: false });
+    expect(list.querySelector(':scope > .progress[data-msg="c#0"]')).not.toBeNull();
+    expect(offer()).toBeNull();
+  });
+
+  it("lets a scroll that has just left the end run on, and follows once it is over if it came back", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    for (const [back, id] of [[false, "f"], [true, "g"]] as const) {
+      const end = list.scrollHeight - 100;
+      scrollTo(end - 10);
+      // The wheel step stays a recent one until the clock goes on.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+      onTestFinished(() => clock.mockRestore());
+      list.dispatchEvent(new Event("wheel"));
+      const { frame, letGo } = hold();
+      await arrive(post(id, id === "f" ? 6 : 7));
+      expect(frame(), "a frame the panel waited for").toBeGreaterThan(0);
+      expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
+      clock.mockRestore();
+      scrollTo(back ? end : end - 100);
+      letGo();
+      if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
+      else {
+        await new Promise((done) => setTimeout(done, 500));
+        expect(list.scrollTop).toBe(end - 100);
+      }
+      expect(offer()).toBe(back ? null : "1 new reply");
+    }
+  });
+
+  it("follows a reader who went on to the new end before the next reply came", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    scrollTo(end + 60);
+    list.dispatchEvent(new Event("wheel"));
+    await arrive(post("g", 7));
+    letGo();
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(offer()).toBeNull();
+  });
+
+  it.each([0, 40])("goes by where a scroll under way as a reply came stops: %ipx short of the end", async (short) => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end - 60);
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    // No wheel step or key: the glide outlasts them.
+    scrollTo(end - short);
+    letGo();
+    if (short) await new Promise((done) => setTimeout(done, 300));
+    else await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight);
+    expect(offer()).toBe(short ? "1 new reply" : null);
+  });
+
+  it("follows two replies that come before it has gone to the first, and offers one further up at once", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    scrollTo(list.scrollHeight - 100);
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    await arrive(post("g", 7));
+    letGo();
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(offer()).toBeNull();
+    scrollTo(0);
+    const again = hold();
+    await arrive(post("h", 8));
+    expect(offer()).toBe("1 new reply");
+    again.letGo();
+  });
+
+  it("gives a scroll it hasn't heard of yet time to arrive before it follows", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    expect(list.scrollTop, "not written at once").toBe(end);
+    list.scrollTop = end - 60;
+    letGo();
+    await vi.waitFor(() => expect(offer()).toBe("1 new reply"), 2000);
+    expect(list.scrollTop).toBe(end - 60);
+  });
+
+  it("leaves a reader who went down into the new replies where they are", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    const { letGo } = hold();
+    await arrive(post("f", 6), post("g", 7), post("h", 8));
+    scrollTo(end + 60);
+    letGo();
+    await new Promise((done) => setTimeout(done, 500));
+    expect(list.scrollTop).toBe(end + 60);
+    expect(offer()).toBe("2 new replies");
+  });
+
+  it("goes to the first new reply on the page, whichever came first", async () => {
+    const { list, scrollTo, arrive, offer, press } = await laidOut();
+    scrollTo(0);
+    await arrive(post("later", 9));
+    await arrive(post("earlier", 8));
+    expect(inPanel().slice(-2)).toEqual(["earlier#0", "later#0"]);
+    expect(offer()).toBe("2 new replies");
+    press();
+    expect(list.scrollTop).toBe(4 * 60 - 8);
+  });
+
+  it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
+    const { scrollTo, arrive, offer } = await laidOut();
+    const { chat } = await import("../chat");
+    scrollTo(0);
+    await arrive(sent("mine", 6, "One more thing", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
+    expect(inPanel()).toContain("mine");
+    expect(offer()).toBeNull();
+    await arrive(post("f", 7));
+    expect(offer()).toBe("1 new reply");
+    chat.threads.set("p", events as never);
+    app.render();
+    await flush();
+    expect(offer()).toBeNull();
+  });
+
+  it("follows an answer that takes the place of the line that waited for it", async () => {
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    const height = vi.fn(() => 360);
+    Object.defineProperty(list, "scrollHeight", { get: height });
+    await arrive(sent("c", Date.now(), "And the font?", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
+    const rows = list.children.length;
+    expect(list.querySelector(".working")).not.toBeNull();
+    scrollTo(260);
+    // Taller than the line it replaces.
+    height.mockImplementation(() => (list.querySelector('[data-msg="c#0"]') ? 500 : 360));
+    await arrive(answer("c", Date.now(), "Inter."));
+    expect(list.children.length).toBe(rows);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(500), 2000);
+    expect(offer()).toBeNull();
   });
 
   it("counts as hiding the replies of a thread until it is open, and never the channel's own messages", async () => {
