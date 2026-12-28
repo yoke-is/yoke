@@ -108,6 +108,12 @@ class OwnMacWorker(unittest.TestCase):
         self.assertNotIn("parameters", outside)
         self.assertIn("parameters passed to a function were not valid", self.job(look)[1])
 
+    def test_the_macs_own_keychains_cant_be_read(self):
+        for folder in ("/Library/Keychains", "/System/Volumes/Data/Library/Keychains"):
+            keychain = f"{folder}/System.keychain"
+            self.assertTrue(os.access(keychain, os.R_OK), keychain)
+            self.assertEqual(self.job(f'head -c 4 "{keychain}" >/dev/null 2>&1 && echo read || echo refused')[1], "refused\n", keychain)
+
     def test_only_the_runners_worker_reaches_what_its_connection_to_github_needs(self):
         connect = f"{self.root}/connect"
         source = os.path.join(os.path.dirname(__file__), "own-mac-connect.c")

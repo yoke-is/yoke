@@ -40,13 +40,13 @@ MARK = "is.yoke.own-mac-job." + hashlib.sha256(ROOT.encode()).hexdigest()[:16]
 # keychain fails instead of asking on that Mac's screen and waiting for an answer. SecurityServer is
 # open to the runner's own worker, because macOS's TLS, which its connection to GitHub uses, fails without it. That stops
 # tools from asking by accident, not a job that sets out to: it could put a program of its own in the worker's place. The
-# keychain's files stay closed to that too.
+# keychains' files, the user's and the Mac's own (which holds its Wi-Fi passwords), stay closed to that too.
 SANDBOX = """(version 1)
 (allow default)
 (deny file-write*)
 (allow file-write* (subpath (param "JOB")) (subpath "/dev") (subpath (param "TMP0")) (subpath (param "TMP1")))
 (allow process-exec* (literal "/bin/ps") (with no-sandbox))
-(deny file-read* (subpath (param "SSH")) (subpath (param "KEYCHAINS")) (literal (param "SIGN_IN")) (literal (param "SIGN_IN_KEY")))
+(deny file-read* (subpath (param "SSH")) (subpath (param "KEYCHAINS")) (subpath "/Library/Keychains") (literal (param "SIGN_IN")) (literal (param "SIGN_IN_KEY")))
 (deny signal)
 (allow signal (target same-sandbox))
 (deny mach-priv-task-port)
