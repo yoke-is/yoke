@@ -2021,12 +2021,19 @@ async fn concierge_model(b: State<'_, Bridge>, id: String) -> R<concierge_model:
     .await
 }
 
-/// Save what a project's Concierge runs on: the id of one of [`concierge_model`]'s picks.
+/// Restart a project's Concierge on `pick`, the id of one of [`concierge_model`]'s picks, and save
+/// it. Answers once the Concierge has checked in, or after a minute; later if it had to be put back.
 #[tauri::command]
-async fn set_concierge_model(b: State<'_, Bridge>, id: String, pick: String) -> R<()> {
+async fn set_concierge_model(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pick: String,
+) -> R<concierge_model::Switch> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
-        Ok(concierge_model::choose(b.store(), &project, &pick)?)
+        Ok(concierge_model::switch(b, &stop, &project, &pick)?)
     })
     .await
 }
@@ -7418,7 +7425,7 @@ async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String,
     .await
 }
 
-/// Send `text` from this person directly to `to` in project `id`. It goes sealed through the
+/// Send `text`, with `picture` (a data URL) if given, from this person directly to `to` in project `id`. It goes sealed through the
 /// project's relay to that person's Mac alone; a sent one can't be recalled.
 #[tauri::command]
 async fn dm_send(
@@ -7427,12 +7434,13 @@ async fn dm_send(
     id: String,
     to: String,
     text: String,
+    picture: Option<String>,
 ) -> R<()> {
     on_dms(g, r, move |g, r| {
         if g.hosts(&id) {
-            r.dm_send(&id, &to, &text)
+            r.dm_send(&id, &to, &text, picture)
         } else {
-            g.dm_send(&id, &to, &text)
+            g.dm_send(&id, &to, &text, picture)
         }
     })
     .await
