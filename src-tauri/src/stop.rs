@@ -1499,6 +1499,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "app_version",
     "bot_poll",
     "choose_host",
+    "codex_limits",
     "env_list",
     "env_undo_backup",
     "get_settings",

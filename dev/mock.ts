@@ -3516,6 +3516,10 @@ mockIPC(async (cmd, args) => {
       // Vite answers a missing file with its HTML page.
       return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
     }
+    case "codex_limits": {
+      await new Promise((r) => setTimeout(r, 300));
+      return a.id === "01SEEDREMOTE" ? { "ph-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
+    }
     case "op_status": {
       if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
       const none = { choice: null, accounts: [], chosen_account_missing: false };
