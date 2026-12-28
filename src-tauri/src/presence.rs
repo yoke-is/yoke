@@ -1032,7 +1032,7 @@ pub(crate) fn asks_a_question(text: &str) -> bool {
     has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text)
 }
 /// Whether a message needs something from the person, as `itemsIn` in src/attention.ts decides.
-fn asks(text: &str) -> bool {
+pub(crate) fn asks(text: &str) -> bool {
     let (quiet, urgent, _) = feedback_markers(text);
     !quiet
         && (urgent

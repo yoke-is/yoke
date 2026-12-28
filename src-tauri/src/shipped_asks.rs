@@ -147,8 +147,18 @@ struct Done<'a> {
     refs: Vec<Ref>,
 }
 
+/// When `bead` was closed, if that is recent enough to tell anyone of. One closed before the
+/// project's first look is old work.
+fn closed_lately(bead: &Bead, seen: &Seen, now: u64) -> Option<u64> {
+    let closed = bead.closed_at.as_deref().and_then(epoch_ms)?;
+    // `closed_at` is to the second.
+    let lately = closed + 1000 > seen.since && now.saturating_sub(closed) <= WAIT_MS;
+    (bead.status == "closed" && lately).then_some(closed)
+}
+
 /// The tasks to look at now. An epic's pull requests are its tasks'; a message that one of its
-/// tasks cites too is that task's to answer, so it isn't told of the same work twice.
+/// tasks cites too is that task's to answer when it can, told already or not, so no one hears of
+/// the same work twice.
 fn done<'a>(beads: &'a [Bead], seen: &Seen, now: u64) -> Vec<Done<'a>> {
     let mut children: HashMap<&str, Vec<&Bead>> = HashMap::new();
     for b in beads {
@@ -158,19 +168,18 @@ fn done<'a>(beads: &'a [Bead], seen: &Seen, now: u64) -> Vec<Done<'a>> {
     }
     let refs_of = |b: &Bead| pull_refs(b.close_reason.as_deref().unwrap_or_default());
     let mut found: Vec<Done> = (beads.iter())
-        .filter(|b| b.status == "closed" && !seen.settled.contains_key(&b.id))
+        .filter(|b| !seen.settled.contains_key(&b.id))
         .filter_map(|bead| {
-            let closed = bead.closed_at.as_deref().and_then(epoch_ms)?;
-            // `closed_at` is to the second.
-            if closed + 1000 <= seen.since || now.saturating_sub(closed) > WAIT_MS {
-                return None;
-            }
+            let closed = closed_lately(bead, seen, now)?;
             let (mut cites, mut refs) = (cited(bead), refs_of(bead));
             if bead.issue_type == "epic" && !cites.is_empty() {
                 for task in under(&bead.id, &children) {
-                    let theirs = cited(task);
-                    cites.retain(|id| !theirs.contains(id));
-                    for r in refs_of(task) {
+                    let made = refs_of(task);
+                    if !made.is_empty() && closed_lately(task, seen, now).is_some() {
+                        let theirs = cited(task);
+                        cites.retain(|id| !theirs.contains(id));
+                    }
+                    for r in made {
                         if !refs.contains(&r) {
                             refs.push(r);
                         }
@@ -368,10 +377,11 @@ fn words(name: &str, tasks: &[&Out], title: &dyn Fn(&str, u64) -> Option<String>
         let links: Vec<String> = (t.pulls.iter().take(LINKED))
             .map(|(repo, n)| {
                 let words = title(repo, *n).map(|t| line(&t)).unwrap_or_default();
+                // Quoted, so a question in it isn't taken for Yoke's.
                 let words = if words.is_empty() {
                     "the pull request".into()
                 } else {
-                    words
+                    format!("“{words}”")
                 };
                 format!("[{words}](https://github.com/{repo}/pull/{n})")
             })

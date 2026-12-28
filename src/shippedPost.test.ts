@@ -14,7 +14,9 @@ describe("Yoke's post that what someone asked for shipped", () => {
     expect(mentionsAny(post.text, handles("DROdio"))).toBe(false);
   });
 
-  it("asks for nothing, even when the task's title is a question", () => {
+  it("asks for nothing, even when a title in it is a question", () => {
     expect(asksPerson(post)).toBe(false);
+    const text = "@Ana-López, what you asked for is live: “Export”.\n\nWhat changed: [“Why does export 'time out'?”](https://github.com/team/app/pull/98).";
+    expect(asksPerson({ ...post, text })).toBe(false);
   });
 });

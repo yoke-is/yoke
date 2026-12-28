@@ -65,6 +65,9 @@ impl Source for GitHub {
         })
     }
     fn title(&self, _: &str, number: u64) -> Option<String> {
+        if number == 98 {
+            return Some("Why does export “time out”?".into());
+        }
         (number != 99).then(|| format!("Export [CSV] for @everyone, part {number}"))
     }
 }
@@ -220,7 +223,7 @@ fn a_project_with_no_changelog_describes_what_changed() {
         "Merged in #12 and #99",
     )];
     let changed = "What changed: \
-        [Export (CSV) for ＠everyone, part 12](https://github.com/team/app/pull/12) and \
+        [“Export (CSV) for ＠everyone, part 12”](https://github.com/team/app/pull/12) and \
         [the pull request](https://github.com/team/app/pull/99).";
     for (latest, state) in [(deployed(), "live"), (never_ships(), "done and merged")] {
         let posts = Room::once(&tasks, &GitHub::new(latest, &[12, 99]));
@@ -369,6 +372,33 @@ fn an_epic_is_told_of_by_its_tasks_pull_requests_unless_a_task_answers_the_same_
 }
 
 #[test]
+fn an_epic_is_told_of_when_the_task_that_cites_its_message_cant_be() {
+    let cites = format!("msg-{ANA}");
+    let mut epic = task("p-1", "Exports", &cites, "All done");
+    epic["issue_type"] = json!("epic");
+    let mut built = task("p-2", "CSV", "no message", "#12");
+    let mut asked = task("p-3", "Pick a format", &cites, "#11");
+    built["parent"] = json!("p-1");
+    asked["parent"] = json!("p-1");
+    let github = GitHub::new(release("v1"), &[11, 12]);
+    let told = |asked: &Value| {
+        let posts = Room::once(&[epic.clone(), built.clone(), asked.clone()], &github);
+        assert_eq!(posts.len(), 1);
+        posts[0].1.lines().next().unwrap().to_string()
+    };
+    assert!(told(&asked).ends_with("“Pick a format”."));
+    for (field, value) in [
+        ("close_reason", json!("Done")),
+        ("closed_at", json!("2026-12-28T09:00:00Z")),
+        ("status", json!("open")),
+    ] {
+        let mut other = asked.clone();
+        other[field] = value;
+        assert!(told(&other).ends_with("“Exports”."), "{field}");
+    }
+}
+
+#[test]
 fn a_task_that_isnt_out_is_asked_about_again_only_once_something_ships() {
     let room = Room::new();
     let tasks = [task("p-1", "Export", &format!("msg-{ANA}"), "#12")];
@@ -452,6 +482,13 @@ fn the_post_about_the_hosts_imessage_stays_with_the_host() {
         .map(|e| crate::chat::host_only(e, &private))
         .collect();
     assert_eq!(kept, [true, false]);
+    let linked: Vec<bool> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Posted { id, .. } => Some(crate::chat::stays_with_host(&events, id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(linked, [true, false]);
 }
 
 #[test]
@@ -465,6 +502,16 @@ fn a_title_cant_mention_anyone_or_break_the_line_it_is_in() {
         "@Ana-López, what you asked for is out in v1: \
          “Ping ＠all 'now' (x)(http://evil) code !-- yoke:urgent --”."
     );
+}
+
+#[test]
+fn a_question_in_a_title_isnt_yokes() {
+    let tasks = [task("p-1", "Did it work?", &format!("msg-{ANA}"), "#98")];
+    for latest in [release("v1"), deployed()] {
+        let posts = Room::once(&tasks, &GitHub::new(latest, &[98]));
+        assert!(posts[0].1.contains("Did it work?"));
+        assert!(!crate::presence::asks(&posts[0].1), "{posts:?}");
+    }
 }
 
 #[test]
