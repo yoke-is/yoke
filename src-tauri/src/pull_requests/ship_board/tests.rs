@@ -44,8 +44,13 @@ fn pull(number: u64, minutes: u64, merged: bool) -> Value {
         "headRefName": "work", "headRefOid": sha(900_000 + number),
         "mergeCommit": merged.then(|| json!({ "oid": sha(number) })),
         "commits": { "pageInfo": { "hasNextPage": false, "endCursor": null },
-            "nodes": [{ "commit": { "message": "Do it" } }] },
+            "nodes": [commit(number, minutes, "Do it")] },
     })
+}
+
+/// A commit of a pull request, written `minutes` before noon.
+fn commit(n: u64, minutes: u64, message: &str) -> Value {
+    json!({ "commit": { "oid": sha(n), "authoredDate": before(minutes), "message": message } })
 }
 
 /// A repository as GitHub answers for it. The default branch's newest commit is 9999.
@@ -159,7 +164,7 @@ impl GitHub {
         let list = if asked.contains("states:OPEN") {
             &self.open
         } else if asked.contains("states:MERGED") {
-            assert_eq!(var("base"), Some("main"));
+            assert_eq!(var("base").is_some(), asked.contains("baseRefName"));
             &self.merged
         } else {
             return None;
@@ -637,8 +642,8 @@ fn every_open_pr_is_read_and_one_that_merges_meanwhile_shows_once() {
 fn a_pr_says_each_task_word_once_with_where_it_was_first_found() {
     let mut p = pull(5, 10, false);
     p["commits"]["nodes"] = json!([
-        { "commit": { "message": "Remember the tab\n\ntask-a1b2, (notes-a1b2.3)" } },
-        { "commit": { "message": "Again task-a1b2" } },
+        commit(50, 12, "Remember the tab\n\ntask-a1b2, (notes-a1b2.3)"),
+        commit(51, 11, "Again task-a1b2"),
     ]);
     p["headRefName"] = json!("sam/notes-c3d4");
     p["body"] = json!("For notes-c3d4 and notes-e5f6.");
@@ -693,7 +698,7 @@ fn a_long_prs_later_commits_are_read_once_for_each_head() {
         json!({ "data": { "repository": { "pullRequest": {
             "headRefOid": sha(head),
             "commits": { "pageInfo": { "hasNextPage": false, "endCursor": null },
-                "nodes": [{ "commit": { "message": "notes-late" } }] },
+                "nodes": [commit(59, 10, "notes-late")] },
         } } } })
         .to_string()
     };
@@ -859,4 +864,77 @@ fn a_stop_during_a_read_asks_github_nothing_more() {
     let said = read_with(&rig.bridge, &id, NOON, &|| asked() < 2, &run).unwrap_err();
     assert!(said.to_string().contains("Everything is stopped"), "{said}");
     assert_eq!(asked(), 2);
+}
+
+fn commits_of(gh: &GitHub, updated: Option<u64>) -> (Vec<PullCommits>, bool) {
+    let merged = NOON - 1000 * MINUTE;
+    commits_with(REPO, merged, updated, &|a| gh.answer(a), &Mutex::default()).unwrap()
+}
+
+#[test]
+fn a_commit_is_read_with_its_time_subject_and_each_session_it_links_to_once() {
+    let mut p = pull(5, 10, false);
+    p["commits"]["nodes"] = json!([
+        commit(
+            50,
+            12,
+            "Remember the tab\n\nSee https://claude.ai/code/session_01Quoted\n\nClaude-Session: https://claude.ai/code/session_01A\nClaude-Session: https://claude.ai/code/session_01B\nClaude-Session: https://claude.ai/code/session_01A\nClaude-Session: soon"
+        ),
+        { "commit": { "oid": sha(51), "authoredDate": null, "message": "" } },
+    ]);
+    let gh = GitHub {
+        open: vec![p],
+        ..GitHub::new()
+    };
+    let (pulls, all) = commits_of(&gh, None);
+    assert!(all);
+    assert_eq!(pulls.len(), 1);
+    assert_eq!(pulls[0].number, 5);
+    let first = &pulls[0].commits[0];
+    assert_eq!(first.sha, sha(50));
+    assert_eq!(first.at, Some(1_798_027_200 - 12 * 60));
+    assert_eq!(first.subject, "Remember the tab");
+    assert_eq!(first.links, ["session_01A", "session_01B"]);
+    assert_eq!(pulls[0].commits[1].at, None);
+    assert!(gh.asked.borrow()[0].contains("commit{oid authoredDate message}"));
+}
+
+#[test]
+fn commits_come_from_open_pull_requests_and_those_merged_or_updated_lately() {
+    let gh = GitHub {
+        open: (0..120).map(|n| pull(1000 + n, 10 + n, false)).collect(),
+        // The last was merged too long ago, though something was said on it since.
+        merged: (0..60)
+            .map(|n| {
+                let mut p = pull(1 + n, 20 + n, true);
+                if n == 59 {
+                    p["mergedAt"] = json!(before(5000));
+                }
+                p
+            })
+            .collect(),
+        ..GitHub::new()
+    };
+    let (pulls, all) = commits_of(&gh, None);
+    assert!(all);
+    assert_eq!(pulls.len(), 120 + 59);
+    assert_eq!((gh.pages("states:OPEN"), gh.pages("states:MERGED")), (3, 2));
+    // Later looks stop past the last one.
+    let (pulls, _) = commits_of(&gh, Some(NOON - 30 * MINUTE));
+    assert_eq!(pulls.len(), 21 + 11);
+    assert_eq!((gh.pages("states:OPEN"), gh.pages("states:MERGED")), (4, 3));
+}
+
+#[test]
+fn a_pull_request_whose_later_commits_werent_read_is_left_out_and_said() {
+    let mut long = pull(5, 10, false);
+    long["commits"]["pageInfo"] = json!({ "hasNextPage": true, "endCursor": "c100" });
+    let gh = GitHub {
+        open: vec![long, pull(4, 20, false)],
+        instead: vec![("pullRequest(number", "{}".into())],
+        ..GitHub::new()
+    };
+    let (pulls, all) = commits_of(&gh, None);
+    assert!(!all);
+    assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [4]);
 }

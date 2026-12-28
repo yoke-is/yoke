@@ -655,6 +655,61 @@ describe("Settings lead audit", () => {
   });
 });
 
+describe("Settings commit matching", () => {
+  it("is off until turned on, says when Kitchen is too old, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    let old = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, commit_sessions: saved, commit_sessions_old_kitchen: old, guidelines: "", instructions: "" };
+      if (cmd === "set_commit_sessions") {
+        if (args?.on === false) throw { kind: "io", message: "The disk is full" };
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    const open = async () => {
+      closeSettings();
+      const el = settingsView(call as never);
+      document.body.append(el);
+      await flush();
+      return el;
+    };
+    let el = await open();
+    const box = () => el.querySelector<HTMLInputElement>('input[name="commit_sessions"]')!;
+    const section = () => box().closest("section")!;
+    try {
+      expect(section().querySelector("h2")?.textContent).toBe("Pull requests");
+      expect(box().closest("label")?.textContent).toBe("Match commits to agent sessions on this Mac");
+      expect(section().textContent).toContain("Once an hour, Yoke reads your pull requests from GitHub and looks through your agents' conversations for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept.");
+      expect(box().checked).toBe(false);
+      old = true;
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Yoke couldn't save that.");
+      el.remove();
+      el = await open();
+      expect(section().querySelector('[role="status"]')?.textContent).toBe("The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.");
+      saved = false;
+      el.remove();
+      el = await open();
+      expect(section().querySelector('[role="status"]')).toBeNull();
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
 describe("Settings backlog sweep", () => {
   it("saves the opt-in and restores the saved choice if a change is refused", async () => {
     let saved = false;

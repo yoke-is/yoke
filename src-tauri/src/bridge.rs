@@ -809,6 +809,26 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Turning it off also deletes what was kept of the commits.
+    pub fn set_commit_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Matching commits to agent sessions wasn't changed."
+                    .into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.commit_sessions = on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::commit_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
     /// Turn the Builder Index report on or off (from Settings → Integrations); the choice changes
     /// only once its config write succeeds. Turning it on with the username and key already set
     /// is the person's consent; turning it off withdraws it.
@@ -8038,6 +8058,22 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn matching_commits_is_off_by_default_and_turning_it_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().commit_sessions);
+        assert!(bridge.set_commit_sessions(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().commit_sessions);
+        let kept = bridge.store().dir().join(crate::commit_sessions::DIR);
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("p1.jsonl"), "{}\n").unwrap();
+        assert!(!bridge.set_commit_sessions(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().commit_sessions);
+        assert!(!kept.exists());
+        assert!(!bridge.set_commit_sessions(false).unwrap());
     }
 
     #[test]

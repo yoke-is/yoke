@@ -29,6 +29,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
         ),
         ("agents' owners", crate::owners::forget_project(store, id)),
         (
+            "commits' sessions",
+            crate::commit_sessions::forget_project(dir, id).map_err(Into::into),
+        ),
+        (
             "agents' accounts",
             crate::hired_on::forget_project(store, id),
         ),
