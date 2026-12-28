@@ -48,7 +48,7 @@ async function run(engine, width) {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const panel = page.getByRole('navigation', { name: 'Channels' });
     await panel.locator('.channel-row').first().waitFor();
-    await panel.getByRole('button', { name: 'Add a channel' }).click();
+    await panel.getByRole('button', { name: 'New channel' }).click();
     await panel.getByRole('textbox', { name: 'Channel name' }).fill(PRIVATE);
     await panel.locator('.channel-every').uncheck();
     await panel.locator('.channel-agent').nth(0).check();
@@ -58,12 +58,34 @@ async function run(engine, width) {
     await panel.getByRole('button', { name: 'Add', exact: true }).click();
     await panel.locator('.channel-row.current', { hasText: PRIVATE }).waitFor();
     // A channel just added has everything there was to offer: its agents, its people and an Undo.
-    await panel.getByRole('button', { name: 'Add a channel' }).click();
+    await panel.getByRole('button', { name: 'New channel' }).click();
     await panel.getByRole('textbox', { name: 'Channel name' }).fill(LONG);
     await panel.getByRole('button', { name: 'Add', exact: true }).click();
     await panel.locator('.channel-row.current', { hasText: LONG }).waitFor();
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/channel-pills-${name}${tag}.png` });
+    // "design" is private: beside a mention count, who it is for gives way, not its name. `count` as
+    // channelMentions draws it.
+    const mentioned = (count) => page.evaluate((count) => {
+      const row = document.querySelector('.channel-row[data-channel="c-design"]');
+      row.querySelector('.channel-mentions')?.remove();
+      row.append(Object.assign(document.createElement('span'), { className: 'channel-mentions', textContent: count }));
+      const cut = (el) => el.scrollWidth - el.clientWidth;
+      return { name: cut(row.querySelector('.channel-name')), count: cut(row.lastElementChild) };
+    }, count);
+    if (out) {
+      await mentioned('@12');
+      await page.locator('.channels').screenshot({ path: `${out}/channel-pills-mention-${name}${tag}.png` });
+    }
     if (process.env.SHOT_TAG === 'before') return;
+    for (const open of ['general', 'c-design']) {
+      await panel.locator(`.channel-row[data-channel="${open}"]`).click();
+      await panel.locator(`.channel-row.current[data-channel="${open}"]`).waitFor();
+      for (const count of ['@', '@12']) {
+        const cut = await mentioned(count);
+        assert.ok(cut.name <= 0 && cut.count <= 0, `${name}: with ${open} open, "design" and its ${count} show whole (${JSON.stringify(cut)} px cut)`);
+      }
+    }
+    await page.evaluate(() => document.querySelector('.channel-row[data-channel="c-design"] .channel-mentions')?.remove());
 
     const boxes = () => page.evaluate(() => {
       const at = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 10) / 10); };
@@ -115,9 +137,10 @@ async function run(engine, width) {
         const note = Object.assign(document.createElement('p'), { className: 'channel-note channel-gone', textContent: "dev isn't in this project any more." });
         document.querySelector('.channel-row[data-channel="c-design"]').closest('li').append(note);
         const notes = [...document.querySelectorAll('.channels li > .channel-note')].map((n) => Math.round(n.getBoundingClientRect().left - n.parentElement.querySelector('.channel-row').getBoundingClientRect().right));
-        const rows = [...document.querySelectorAll('.channels li')].map((r) => r.getBoundingClientRect());
-        const overlaps = [...document.querySelectorAll('.channels li')].flatMap((li, i) => {
-          const over = Math.max(...[...li.querySelectorAll('*')].map((el) => el.getBoundingClientRect().right)) - (rows[i + 1]?.left ?? Infinity);
+        // Left to right: the groups come first in the page and last on the line.
+        const items = [...document.querySelectorAll('.channels li')].sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
+        const overlaps = items.flatMap((li, i) => {
+          const over = Math.max(...[...li.querySelectorAll('*')].map((el) => el.getBoundingClientRect().right)) - (items[i + 1]?.getBoundingClientRect().left ?? Infinity);
           return over > 0 ? [Math.round(over)] : [];
         });
         const gear = document.querySelector('.channels .channel-settings');
@@ -189,7 +212,7 @@ async function invited(engine) {
     await page.locator('.window.compact-guest .channels .channel-row[data-channel="c-design"]').waitFor();
     const line = await page.evaluate(() => {
       document.querySelector('main.chat > .composer-wrap').classList.add('sketching');
-      const row = document.querySelector('.channel-row[data-channel="c-design"]').closest('li');
+      const row = [...document.querySelectorAll('.channels li')].find((li) => li.querySelector('.channel-row') && li.nextElementSibling);
       const note = Object.assign(document.createElement('p'), { className: 'channel-note channel-gone', textContent: "dev isn't in this project any more." });
       row.append(note);
       const right = Math.max(...[...row.querySelectorAll('*')].map((el) => el.getBoundingClientRect().right));
@@ -202,19 +225,20 @@ async function invited(engine) {
     assert.ok(line.words < 2, `${name}: a note is one line (${line.words} times its letters' size)`);
     assert.ok(line.wide > 220 && line.over <= 0, `${name}: a wide row ends before the next (${JSON.stringify(line)})`);
     // Not sketching: the line scrolls in a narrower window.
-    const last = page.locator('.channels li').last().locator('.channel-row');
-    const pressLast = async (how, by) => {
+    const channels = '.channels > ul li:last-child .channel-row', groups = '.group-list li:last-child .channel-row';
+    const pressLast = async (how, by, row) => {
+      const last = page.locator(row);
+      await last.waitFor();
       const dead = await scrollAndPress(page, last, by, `${name}: ${how}, the last channel`);
       assert.equal(dead, 0, `${name}: ${how}, after a scroll the whole channel can be pressed (${dead}px can't)`);
-      await page.locator('.channels li:last-child .channel-row.current').waitFor({ timeout: 3000 });
+      await page.locator(`${row}.current`).waitFor({ timeout: 3000 });
     };
     await page.reload();
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-    await page.setViewportSize({ width: 320, height: 760 });
-    await last.waitFor();
-    await pressLast('not sketching', [0, 60]);
+    await page.setViewportSize({ width: 240, height: 760 });
+    await pressLast('not sketching', [0, 60], channels);
     await page.setViewportSize({ width: 420, height: 760 });
-    await page.locator('.channels .channel-row').first().click();
+    await page.locator('.channel-row[data-channel="general"]').click();
     await page.evaluate(() => { document.querySelector('.channels').scrollLeft = 0; });
     // Sketching for real keeps the class on; a redraw here takes it off again.
     await page.evaluate(() => {
@@ -222,7 +246,11 @@ async function invited(engine) {
       new MutationObserver(sketch).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
       sketch();
     });
-    await pressLast('sketching', [60, 0]);
+    // The groups come last on the one line.
+    await pressLast('sketching', [60, 0], groups);
+    await page.locator('.channel-row[data-channel="general"]').click();
+    await page.evaluate(() => { document.querySelector('.channels').scrollLeft = 0; });
+    await pressLast('sketching, by an up and down wheel', [0, 60], groups);
     console.log(`${name}: a wide row keeps clear of the next, and a channel can be pressed after a scroll`);
   } finally {
     await browser.close();

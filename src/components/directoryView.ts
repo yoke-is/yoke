@@ -18,7 +18,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -38,7 +38,7 @@ async function readPeople() {
   try {
     if (shown && isGuestIn(shown.id)) {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
-      hostName = state.joined?.host?.name.trim() ?? "";
+      hostName = joinedIn(shown.id)?.host?.name.trim() ?? "";
       try {
         const list = await askMembers(shown.id, "list");
         members.set(shown.id, Array.isArray(list) ? list : []);
@@ -70,7 +70,7 @@ function shownProject(): Project | null {
 /** Who the directory lists now for the selected project, from its status and the room last read. */
 export function currentDirectory(): Person[] {
   const shown = shownProject();
-  const v = shown && isGuestIn(shown.id) ? state.joined : null;
+  const v = (shown && isGuestIn(shown.id) && joinedIn(shown.id)) || null;
   return directory(
     hostName ?? "",
     signedInPerson(),
@@ -164,7 +164,7 @@ function personCard(p: Person, project: string): HTMLElement {
 function inboxPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   if (p.key === "you" && inboxShown()) return inboxView();
   const guest = isGuestIn(project.id);
-  const who = authorOf(p, p === people[0], guest && state.joined ? { member: state.joined.member } : null);
+  const who = authorOf(p, p === people[0], (guest && joinedIn(project.id)) || null);
   return h(
     "main",
     { class: "form-view directory person-inbox", "aria-label": `${p.you ? "Your" : `${p.name}'s`} inbox in ${project.name}` },
@@ -175,21 +175,21 @@ function inboxPage(project: Project, p: Person, people: readonly Person[]): HTML
   );
 }
 
-/** One person's page: what People shows of them, then what they shipped in this project. Shipped
+/** One person's page: what they shipped in this project, then what People shows of them. Shipped
  *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
 function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
-  const who = authorOf(p, p === people[0], isGuestIn(project.id) && state.joined ? { member: state.joined.member } : null);
+  const who = authorOf(p, p === people[0], (isGuestIn(project.id) && joinedIn(project.id)) || null);
+  // A Mac's account isn't a person anyone makes Accountable.
+  const graph = p.mac ? null : shared
+    ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
+    : shippingSection(project, p.name);
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), graph, ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
-    // A Mac's account isn't a person anyone makes Accountable.
-    p.mac ? null : shared
-      ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)
-      : shippingSection(project, p.name),
   );
 }
 
@@ -197,7 +197,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
 function unread(project: string): HTMLElement | null {
   const why = failed.get(project);
   if (why === undefined) return null;
-  return h("p", { class: "note dir-failed" }, `Couldn't ask the project owner's Yoke who's here: ${why} `, button("Try again", () => {
+  return h("p", { class: "note dir-failed" }, `${callOwner("Couldn't ask the project owner's Yoke who's here", project)}: ${why} `, button("Try again", () => {
     failed.delete(project);
     leaveDirectory();
     render();

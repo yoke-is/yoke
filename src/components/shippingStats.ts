@@ -6,6 +6,7 @@ import { accountableFor, accountablePeople, type Member } from "../accountableLo
 import type { ArciEntry } from "../arciPeople";
 import { readBeadsAnswer, type Bead, type BeadsAnswer } from "../boardLogic";
 import { refusedWhilePreparing, type Project } from "../logic";
+import { spelled } from "../spelledName";
 import { dayKey, level, sessionsByDay, shippedBy, weeksEnding, type AgentSession, type PersonShipped } from "./shippingStatsLogic";
 
 /** A year of weeks, as GitHub's contribution graph shows. */
@@ -109,18 +110,17 @@ function graph(person: PersonShipped, weeks: string[][], today: string, sessions
   });
   return h("div", { class: "ship-graph", style: `--weeks: ${weeks.length}` },
     h("div", { class: "ship-months", "aria-hidden": "true" }, ...months),
-    h("div", { class: "ship-days", role: "img", "aria-label": `${person.name}: ${tally(person, sessions?.total)}` }, ...cells));
+    h("div", { class: "ship-days", role: "img", "aria-label": `${spelled(person.name)}: ${tally(person, sessions?.total)}` }, ...cells));
 }
 
 /** Kept apart from loading so each state renders without a backend. With `only`, that person's
  *  row alone, listed even when they shipped nothing. */
 export function shippingView(projectId: string, value: ShippingData | undefined, error: boolean, now = new Date(), only?: string, sessions?: readonly AgentSession[] | null): HTMLElement {
-  const label = only === undefined ? "Shipped by person" : `Shipped by ${only}`;
+  // The person's page has no explanation, so its heading says whose work this counts.
+  const label = only === undefined ? "Shipped by person" : `Shipped tasks ${spelled(only)} was Accountable for`;
   const head = [
-    h("h3", {}, only === undefined ? "Shipped by person" : "Shipped"),
-    h("p", {}, only === undefined
-      ? "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just \"Closed\", isn't counted as shipped: an outlined square shows the day. Each person's darkest square is their busiest day."
-      : `Tasks ${only} was Accountable for in this project, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just "Closed", isn't counted as shipped: an outlined square shows the day. The darkest square is their busiest day.`),
+    h("h3", {}, label),
+    only === undefined ? h("p", {}, "Tasks each person was Accountable for, on the day they closed with a merge, release or live deploy named in the closing. A task closed without naming one, often just \"Closed\", isn't counted as shipped: an outlined square shows the day. Each person's darkest square is their busiest day.") : null,
   ];
   if (!value) {
     return h("section", { class: "ship-stats", "aria-label": label, "data-project": projectId }, ...head,
@@ -144,7 +144,7 @@ export function shippingView(projectId: string, value: ShippingData | undefined,
   return h("section", { class: "ship-stats", "aria-label": label, "data-project": projectId }, ...head, stale,
     rows.some((r) => r.total || r.closedTotal || ran(r)?.total) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },
-      h("div", { class: "ship-person" }, h("strong", {}, r.name), h("span", {}, tally(r, ran(r)?.total))),
+      h("div", { class: "ship-person" }, only === undefined ? h("strong", {}, spelled(r.name)) : null, h("span", {}, tally(r, ran(r)?.total))),
       graph(r, weeks, today, ran(r))))),
     legend);
 }
