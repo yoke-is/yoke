@@ -83,18 +83,27 @@ it("ignores hidden editor dialogs when deciding whose keys to handle", () => {
   release();
 });
 
-it("keeps keys on the window's controls when its editor has an inline modal picker", () => {
+it("handles header and body keys around an editor's inline modal picker", () => {
   const el = overlay();
-  const picker = document.createElement('div');
-  picker.setAttribute('aria-modal', 'true');
-  const choice = document.createElement('button');
+  const host = document.createElement("div");
+  host.className = "canvas-host";
+  const picker = document.createElement("div");
+  picker.setAttribute("aria-modal", "true");
+  const choice = document.createElement("button");
   picker.append(choice);
-  el.append(picker);
+  host.append(picker);
+  el.append(host);
   const escape = vi.fn();
-  const release = modal(el, { escape });
-  choice.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  const release = modal(el, { escape, keepKey: e => host.contains(e.target as Node) });
+  choice.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   expect(escape).not.toHaveBeenCalled();
-  el.querySelector('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  el.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   expect(escape).toHaveBeenCalledOnce();
+  const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(tab);
+  expect(tab.defaultPrevented).toBe(true);
+  expect(el.contains(document.activeElement)).toBe(true);
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(escape).toHaveBeenCalledTimes(2);
   release();
 });

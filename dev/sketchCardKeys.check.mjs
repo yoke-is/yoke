@@ -53,14 +53,17 @@ for (const engine of [chromium, webkit]) {
     await panel.locator('.task-canvas-toggle').focus();
     await page.keyboard.press('Tab');
     assert.ok(await panel.evaluate(el => el.contains(document.activeElement)), 'header Tab stays in Sketch with a drawing selected');
-    // Export owns Escape; a later Escape on the header closes the card through its save checks.
+    // Export owns Escape; once it closes, body-focus keys belong to the workspace.
     await panel.getByRole('button', { name: 'Export', exact: true }).click();
     await panel.locator('.export-menu button').first().focus();
     await page.keyboard.press('Escape');
     assert.equal(await panel.locator('.export-menu').isVisible(), false);
-    await panel.locator('.task-canvas-toggle').focus();
+    await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+    await page.keyboard.press('Tab');
+    assert.ok(await panel.evaluate(el => el.contains(document.activeElement)), 'body Tab enters Sketch with an editor picker present');
+    await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
     await page.keyboard.press('Escape');
-    try { await panel.waitFor({ state: 'detached', timeout: 15000 }); } catch { failures.push(`${engine.name()}: header Escape didn't close Sketch`); console.log('close state', await page.evaluate(() => ({focus:document.activeElement?.outerHTML.slice(0,200),modals:[...document.querySelectorAll('[aria-modal=true],dialog[open]')].map(el=>el.outerHTML.slice(0,220)),status:document.querySelector('.canvas-status')?.textContent}))); }
+    try { await panel.waitFor({ state: 'detached', timeout: 15000 }); } catch { failures.push(`${engine.name()}: body Escape didn't close Sketch`); console.log('close state', await page.evaluate(() => ({focus:document.activeElement?.outerHTML.slice(0,200),modals:[...document.querySelectorAll('[aria-modal=true],dialog[open]')].map(el=>el.outerHTML.slice(0,220)),status:document.querySelector('.canvas-status')?.textContent}))); }
   } finally { await browser.close(); }
 }
 console.log('Sketch card interaction failures:', failures);

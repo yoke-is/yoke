@@ -211,3 +211,14 @@ it("leaves a Sketch workspace's keyboard and focus with its own editor", async (
   await Promise.resolve();
   expect(at()).toBe('drawing');
 });
+
+
+it("leaves the message box alone beside a collapsed sketch's editor picker", async () => {
+  page('<textarea id="message"></textarea><section class="inline-sketch"><div class="canvas-host"><div role="dialog" aria-modal="true"><button>Format</button></div></div></section>');
+  focus("message");
+  expect(press("Tab").defaultPrevented).toBe(false);
+  expect(at()).toBe("message");
+  followModal(focusBefore());
+  await Promise.resolve();
+  expect(at()).toBe("message");
+});

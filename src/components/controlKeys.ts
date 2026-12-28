@@ -3,6 +3,7 @@
 // page now; a control only needs its ARIA role to have it. docs/accessible-controls.md has the rules.
 
 import { focusAgain } from "../dom";
+import { isAppModal } from "./modal";
 import "./controlKeys.css";
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, summary, iframe, audio[controls], video[controls], [tabindex], [contenteditable="true"]';
@@ -12,7 +13,7 @@ const usable = (el: HTMLElement) => !el.matches(":disabled") && !el.closest("[hi
 /** The modal window on top, or null when none is open or a native dialog, which the browser keeps
  *  focus in, is above it. */
 function topWindow(): HTMLElement | null {
-  const top = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].filter((el) => !el.closest("[hidden]")).at(-1);
+  const top = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].filter(isAppModal).at(-1);
   return top && !(top instanceof HTMLDialogElement) ? top : null;
 }
 
@@ -27,8 +28,8 @@ function over(top: HTMLElement, el: Element | null): boolean {
 function tab(e: KeyboardEvent) {
   const top = topWindow();
   const at = document.activeElement as HTMLElement | null;
-  // The expanded sketch keeps focus itself, and its drawing surface has its own use for Tab.
-  if (!top || (top.matches(".inline-sketch") || top.closest(".sketch-workspace")) || over(top, at)) return;
+  // Sketch workspaces manage their own keys and focus, including Tab in drawing text.
+  if (!top || top.closest(".sketch-workspace") || over(top, at)) return;
   const stops = [...top.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => {
     if (el.tabIndex < 0 || !usable(el)) return false;
     // A radio group is one stop: its checked radio, or any while none is.
@@ -117,7 +118,7 @@ function settle(back: HTMLElement | null, behind: HTMLElement | null, x: string 
     if (back && (!at || at === document.body)) focusAgain(back);
     return;
   }
-  if (top.contains(at) || (at !== behind && over(top, at)) || (top.matches(".inline-sketch") || top.closest(".sketch-workspace"))) return;
+  if (top.contains(at) || (at !== behind && over(top, at)) || top.closest(".sketch-workspace")) return;
   // A redraw built the window anew under a press of its X.
   const again = x === nameOf(top) ? top.querySelector<HTMLElement>(".dialog-x") : null;
   if (again) return again.focus({ preventScroll: true });
