@@ -772,13 +772,29 @@ impl Store {
     }
 
     /// Writes the copy kept at `kept` back as the conversation with `other`, with anything that
-    /// arrived since after it, each message once.
+    /// arrived since after it, each message once, with its picture if either copy has it.
     fn merge_back(&self, other: &str, kept: &Path) -> io::Result<()> {
         let mut lines: Vec<Line> = std::fs::read_to_string(kept)?
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect();
-        for l in self.lines(other)? {
+        for mut l in self.lines(other)? {
+            if let Line::Message(Message {
+                id,
+                picture: Some(picture),
+                ..
+            }) = &l
+            {
+                let bare = lines
+                    .iter()
+                    .any(|x| matches!(x, Line::Message(m) if m.id == *id && m.picture.is_none()));
+                if bare {
+                    l = Line::Picture {
+                        picture_of: id.clone(),
+                        picture: picture.clone(),
+                    };
+                }
+            }
             let dup = lines.iter().any(|x| match (x, &l) {
                 (Line::Message(a), Line::Message(b)) => a.id == b.id,
                 (a, b) => a == b,
@@ -1162,6 +1178,23 @@ mod tests {
             bo.conversations("bo").unwrap()[0].last.message.picture,
             None
         );
+    }
+
+    #[test]
+    fn undo_keeps_a_picture_that_was_sent_again_while_the_words_were_deleted() {
+        let d = tmp();
+        let (_, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        let mut bare = m.clone();
+        bare.picture = None;
+        bo.keep("bo", &bare, 2).unwrap();
+        assert!(bo.forget("ada", 3).unwrap());
+        bo.take("bo", &m, 4).unwrap();
+        assert!(bo.unforget("ada", 5).unwrap());
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].when, 2);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
     }
 
     const PICTURE: &str = "data:image/png;base64,AAAA";
