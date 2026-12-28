@@ -4115,7 +4115,7 @@ fn outbox_name(f: &str) -> bool {
 }
 
 /// (file name, trimmed text) of each whole file a poll script printed.
-fn parse_files(stdout: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_files(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in stdout.split("\x1eYOKE-FILE ").skip(1) {
         let Some((name, body)) = chunk.split_once('\n') else {
@@ -6116,6 +6116,14 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
         /// it runs, which can take over a second: too long for a test with a short deadline.
         pub(crate) fn start_scripts(&self) {
             self.bridge.list_kitchens("box").unwrap();
+        }
+
+        /// Another fake host, `box` by another name. Without this its tools are looked up through a
+        /// login shell, which can find the Kitchen installed on the Mac running the test.
+        pub(crate) fn add_host(&self, host: &str) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let tools = config.remote_tools["box"].clone();
+            config.remote_tools.insert(host.into(), tools);
         }
 
         /// Each logged kitchen call as its argv (without argv[0]).

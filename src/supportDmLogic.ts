@@ -1,6 +1,8 @@
 // Messages with Yoke's customer success group, as yoke.is lists them (src-tauri/src/support_dm.rs):
 // merging each page into what was read before, and what the Inbox shows as unread. No state here.
 
+import { spelled } from "./spelledName";
+
 export interface SupportMessage {
   id: number;
   from: "me" | "them";
@@ -66,11 +68,11 @@ export function unreadSupport(convs: SupportConversation[], read: Record<string,
     const fresh = c.messages.filter((m) => m.from === "them" && m.id > after);
     const last = fresh.at(-1);
     if (!last) return [];
-    return [{ conversation: c.id, who: c.with.name, text: last.body, at: Date.parse(last.created_at) || 0, unread: fresh.length }];
+    return [{ conversation: c.id, who: spelled(c.with.name), text: last.body, at: Date.parse(last.created_at) || 0, unread: fresh.length }];
   });
 }
 
 /** The member Help's "Send a DM to @DROdio" writes to: the one named DROdio, else no one, since the
  *  offer's words name DROdio. */
 export const founderOf = (members: SupportMember[]): SupportMember | null =>
-  members.find((m) => m.name.trim().toLowerCase() === "drodio") ?? null;
+  members.find((m) => spelled(m.name) === "DROdio") ?? null;
