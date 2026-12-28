@@ -1,10 +1,11 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
+import { onlyThroughRead } from "./messageReads";
 import { noteBlockStarts } from "./blockedFor";
 import { call, refreshProject, render, state, type GuestView } from "./app";
 import { noteTaskNews, tellArci } from "./arciTell";
 import { pruneAsks } from "./mergeAskStore";
-import { beadsRead } from "./beadsReads";
+import { beadsRead, beadsReadAt } from "./beadsReads";
 import { Arrival, SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
@@ -24,18 +25,20 @@ import { newMessageId } from "./messageIdLogic";
 import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
 import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
-import { cooksOf } from "./agentLogic";
+import { conciergeName, cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
-import { callOwner, isGuestIn, joinedIn, ownProjects, roleIn, viewerIn } from "./role";
+import { callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
 import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, waitingSince, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
+import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 import { sentAttachments } from "./attachLogic";
 import type { OwnerAgentMention } from "./ownerAgentsLogic";
+import { spelled } from "./spelledName";
 
 /** A message on its way, as the chat shows it until the thread has it. `id` is the id it is sent
  *  under, or its group's when it goes to several agents. */
@@ -44,7 +47,7 @@ export interface Sending { id: string; at: number; text: string; context?: strin
 export const chat = {
   /** Each project's thread. A change always sets a new array, never edits one in place:
    *  the chat keeps drawn turns while the array is the same (chatView.ts). */
-  threads: new Map<string, ChatEvent[]>(),
+  threads: onlyThroughRead<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a thread or message couldn't be checked on the last poll, by project or message id. */
   pollError: new Map<string, string>(),
@@ -135,11 +138,14 @@ export function savedThread(id: string): readonly ChatEvent[] | undefined {
 export const SLOW_DRAW_MS = 1000;
 let slowDrawLogged = -Infinity;
 /** Log a redraw of `ms` milliseconds when it was slow, with how many events the thread on screen
- *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log. */
-export function noteDraw(ms: number, events: number, now = Date.now()) {
+ *  holds and never their words; at most once a minute, so a busy Mac doesn't fill the log.
+ *  `building`: how much of it went by before the window's parts were put on the page. A view that
+ *  is already there, as the chat is, updates itself in that time.
+ *  `hidden`: nobody could see the window, which macOS then slows down. */
+export function noteDraw(ms: number, events: number, building: number, hidden: boolean, now = Date.now()) {
   if (ms < SLOW_DRAW_MS || now - slowDrawLogged < 60_000) return;
   slowDrawLogged = now;
-  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen` }).catch(() => {});
+  void call("log_ui", { line: `slow redraw: ${Math.round(ms)} ms, ${events} events in the thread on screen, ${Math.round(building)} ms building it, window ${hidden ? "hidden" : "showing"}` }).catch(() => {});
 }
 
 export function threadTurns(projectId: string): Turn[] {
@@ -210,6 +216,7 @@ export function resetTracker(p: Project) {
   noted.delete(p.id);
   noteBeads(p.id, []);
   noted.delete(p.id);
+  dropTaskAsks(p.id);
   // Which asks the new tracker's tasks cite isn't known until it is read.
   chat.filedFor.delete(p.id);
   void loadBeadIds(p.id);
@@ -279,8 +286,11 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   // A list whose read started before the newest one taken is older than it: it tells nothing.
   if (read < (newestRead.get(projectId) ?? 0)) return false;
   newestRead.set(projectId, read);
-  // The very list read last time (an unchanged poll hands it back): nothing to do.
-  if (noted.get(projectId) === beads) return false;
+  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
+  const began = beadsReadAt(read);
+  const asksChanged = began !== undefined && noteNeeds(projectId, needs, beads.map((b) => b.id), began);
+  // The very list read last time (an unchanged poll hands it back): nothing else to do.
+  if (noted.get(projectId) === beads) return asksChanged;
   const before = noted.get(projectId);
   noted.set(projectId, beads);
   noteTaskNews(projectId, beads);
@@ -299,7 +309,6 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   const oldOwners = chat.beadOwners.get(projectId);
   const work = workOf(beads, filed, columns);
   const oldWork = chat.workFor.get(projectId);
-  const needs = new Set(beads.filter(needsYou).map((b) => b.id));
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const held = new Set(beads.filter((b) => b.status !== "closed" && b.labels.includes(ONE_READING)).map((b) => b.id));
   const oldHeld = chat.beadHeld.get(projectId);
@@ -345,7 +354,7 @@ export function noteBeads(projectId: string, beads: Bead[], read = beadsRead()):
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
   chat.inProgress.set(projectId, counts.inProgress);
-  return !same;
+  return !same || asksChanged;
 }
 
 /** The list each project's facts were last taken from. */
@@ -429,7 +438,7 @@ const MAX_OWNER_ASK = 20_000;
 function ownerAgentRefusal(p: Project, to: OwnerAgentMention, text: string, recipientText: string, context: string | undefined, sketches: string[], inChannel: SaidIn): string | null {
   const at = `@${to.handle}`;
   if (!saysSomething(recipientText.replace(leadingMention(recipientText)?.[0] ?? "", ""))) return `Say something after ${at}.`;
-  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${to.owned.owner.trim() || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
+  if (limitedChannel(p.id, saidIn(p, inChannel))) return `${at} runs on ${spelled(to.owned.owner) || "its person"}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`;
   if (context) return `${at} takes a message of its own, not a reply or a quote. Write to it in the channel without the quote.`;
   if (sketches.length || sentAttachments(text) || /!\[[^\]]*\]\(data:/.test(text)) return `${at} runs on another Mac and takes words only. Remove what's attached.`;
   // Characters as the host's app counts them, which refuses it only after a guest's box has let it go.
@@ -524,9 +533,16 @@ function bodyFor(text: string, cook: string): string {
   return leading?.[1].toLowerCase() === cook.toLowerCase() ? text.slice(leading[0].length) : text;
 }
 
+/** Whether `context` quotes what one of `p`'s agents, not its Concierge, answered. */
+export function answersAgent(p: Project, context: string | undefined): boolean {
+  const reply = decodeReply(context);
+  return !!reply?.source.startsWith("reply|") && !!threadTurns(p.id).find((t) => t.id === reply.id)?.cook;
+}
+
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone: worked out as `sendMessage` does, from the same `text` (the
+ * that isn't `p`'s Concierge alone (named too to an invited person whose words answer an agent and
+ * go to the Concierge instead): worked out as `sendMessage` does, from the same `text` (the
  * message as it will go, references and attachments included), `recipientText` (the words typed)
  * and `context` (a chosen Reply, or what a message written `inThread` answers there). Empty for the Concierge, Help, or a Plow bot.
  */
@@ -538,7 +554,9 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if (isGuestIn(p.id)) {
     const { target: g } = guestTarget(p, text, recipientText, context, true, true, inThread);
     // A bare @name is refused on send, so it reaches no one.
-    return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
+    if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
+    // Nor does one to the Concierge from a channel that doesn't hold it.
+    return g.kind === "kitchen" && !onServer(p.id) && !limitedChannel(p.id) && answersAgent(p, context) ? [conciergeName(p)] : [];
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
@@ -1248,16 +1266,22 @@ function open(id: string): Turn[] {
   return threadTurns(id).filter((t) => !t.answered && !t.cancelled && inWindow(t) && state.projects.some((p) => p.id === t.to));
 }
 
+/** Whether a message in project `id`'s thread is still being sent, however old: only a poll sends
+ *  it, or says that it didn't go or may not have. */
+function unsent(id: string): boolean {
+  return threadTurns(id).some((t) => t.sending && !t.answered && !t.cancelled);
+}
+
 export function inWindow(t: Turn): boolean {
   return Date.now() - waitingSince(t) < POLL_FOR_MS;
 }
 
-/** Poll every thread with an open message, and every project's thread now and then for what
+/** Poll every thread with an open or unsent message, and every project's thread now and then for what
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
     for (const id of chat.threads.keys()) {
-      if (open(id).length || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
+      if (open(id).length || unsent(id) || chat.pollError.has(id) || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
     }
   }, POLL_MS);
   setInterval(() => {

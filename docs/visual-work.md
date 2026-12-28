@@ -22,9 +22,21 @@ On a host-only page card in a project on this Mac, **Deploy preview** opens the 
 
 The published address replaces matching cards in chat and task Media, including after reload; the original dev-server reference remains in the stored conversation. New previews stay Permissioned; existing previews keep their current access. Invited people can Load live page or Open externally, where Permissioned previews can require browser sign-in. A published build is not hot reload: newer source changes need another build and deploy. No dev-server traffic is tunneled. Stop or closing the publishing dialog prevents late sharing after an upload finishes.
 
+## Latest pictures
+
+The pictures button at the top of the Agents panel opens **Latest pictures**: the newest picture each agent saved of what it is building, newest first, on this Mac and your other Macs. It looks for newer ones every 15 seconds while it is open. Glance at it now and then to catch work going the wrong way before it is finished.
+
+- Press a picture to see it large.
+- Press the agent's name for its details, or its task to open the task.
+- **Write to** an agent opens its live view, where a line you type goes straight to it.
+
+Agents save a picture when there is first something to see, after each visible change, and at least every few minutes while the work moves on. Each agent has one picture, which the next replaces. Under the list, Yoke names the agents at work that have none: work with nothing to see, such as a fix behind the scenes, has no picture. In a project shared with you, an Admin the owner let in has the same button and sees the pictures of the project's own agents, without **Write to**. They come from the owner's Yoke, so it has to be open and online. Team leads, Collaborators, Viewers and anyone not let in yet don't see them, and the agents on the owner's other Macs aren't shown.
+
+A picture shows whatever its agent chose to save. Agents are told never to save secrets, anyone's private data or work asked for in a private channel, but Yoke doesn't check, and what they save reaches every Admin the owner let in.
+
 ## Sketches
 
-Draw on a canvas opens the existing editor inline in the conversation. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. In a project you host, attaching also puts the picture in the project’s Library at once, named by its note, even if you never send the message; sending it adds no second copy, and removing it there doesn’t take it off your message. If the project’s chat has a message from your iMessage, the picture goes to the Library when you send it instead, and stays out of it when your message quotes that one. Once sent, the picture appears in the conversation and the related task’s Media.
+Draw on a canvas opens the editor over the whole window, so the chat, channels and agents are out of the way. Its header names the channel the sketch is for: the one it was started in, even if the chat shows another by the time you attach. A sketch started in a thread stays with that thread. Attaching closes the sketch and shows that channel. The button beside Keep draft, or Escape outside the drawing, puts the sketch back above the message box. Its normal drawing, text, undo and clear tools remain available. Add a note, then **Attach sketch** to stage one matching PNG and editable `.excalidraw` revision for the next message. Nothing is sent until the normal Send action. In a project you host, attaching also puts the picture in the project’s Library at once, named by its note, even if you never send the message; sending it adds no second copy, and removing it there doesn’t take it off your message. If the project’s chat has a message from your iMessage, the picture goes to the Library when you send it instead, and stays out of it when your message quotes that one. Once sent, the picture appears in the conversation and the related task’s Media.
 
 **Add snapshot to library**, the Library icon beside Attach sketch, puts a picture of the drawing as it is now in the project’s Library, named by its note (“Sketch feedback” without one). The sketch stays open. Each press adds another picture, except a press while the last one is still being saved, which adds nothing; if a picture can’t be saved, a notice says why. The editable drawing isn’t added. Remove it in the Library as you would any item.
 
