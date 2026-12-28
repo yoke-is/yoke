@@ -6,6 +6,7 @@
 //   container.append(composer.el);
 //
 // In a build without the `voice` feature the voice modes are disabled and it is a plain composer.
+import { cmdReturn, cmdReturnSends, sendKeyHint, sendsNow } from "../sendKey";
 import "./voice.css";
 import { DRAFT_REPLACED } from "./draftReplaced";
 import { replyAudioNotice } from "../components/replyAudioNotice";
@@ -157,8 +158,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     k.textContent = key;
     return [k, rest];
   };
-  const returnKey = el("kbd", "kbd-pill", { "aria-label": "Return" });
-  returnKey.textContent = "↩";
+  const returnKey = el("kbd", "kbd-pill");
   void stateDot;
   const muteBtn = el("button", "vc-mute", { type: "button" });
   muteBtn.addEventListener("click", () => setRepliesMuted(!(output.active ? output.muted : repliesMuted())));
@@ -241,7 +241,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   if (opts.format) box.append(formatRow);
   box.append(...(opts.above ? [opts.above] : []), field, row);
   const replyNotice = replyAudioNotice();
-  root.append(listen, bannerEl, heldEl, replyNotice.el, box);
+  root.append(listen, bannerEl, heldEl, replyNotice.el, box, sendKeyHint());
 
   let disabled = false;
 
@@ -427,7 +427,12 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     text.classList.toggle("vc-hush", !!v.interim);
     const sendNow = !!bar.sendNow && !disabled;
     root.dataset.sendNow = String(sendNow);
-    const hint = sendNow ? "↩ to send now" : bar.hint ?? "";
+    const sendKey = !cmdReturnSends() ? "↩" : cmdReturn() === "⌘Return" ? "⌘↩" : "Ctrl+↩";
+    if (returnKey.textContent !== sendKey) {
+      returnKey.textContent = sendKey;
+      returnKey.setAttribute("aria-label", cmdReturnSends() ? cmdReturn() : "Return");
+    }
+    const hint = sendNow ? `${sendKey} to send now` : bar.hint ?? "";
     if (hintEl.textContent !== hint) hintEl.replaceChildren(...(sendNow ? [returnKey, " to send now"] : [hint]));
     listen.style.setProperty("--vc-progress", `${Math.round((bar.progress ?? 0) * 100)}%`);
     const response = bar.tone === "responding";
@@ -537,7 +542,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       }
     }
     if (CARET_KEYS.has(e.key) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) controller.gesture();
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (!sendsNow(e)) return;
     e.preventDefault();
     if (!disabled) controller.sendNow();
   });
@@ -568,7 +573,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const keyTarget = opts.keyTarget ?? window;
   const onReturn = (event: Event) => {
     const e = event as KeyboardEvent;
-    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || disabled || !root.isConnected || !onScreen() || !barState(controller.view()).sendNow) return;
+    if (!sendsNow(e) || e.altKey || (!cmdReturnSends() && (e.ctrlKey || e.metaKey)) || e.defaultPrevented || disabled || !root.isConnected || !onScreen() || !barState(controller.view()).sendNow) return;
     const target = e.target instanceof Element ? e.target : null;
     const modeButton = modeBtns.includes(target as HTMLButtonElement);
     const page = !target || target === document.body || target === document.documentElement || target === root;
