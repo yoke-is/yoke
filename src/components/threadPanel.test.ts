@@ -1202,6 +1202,17 @@ describe("the thread panel", () => {
     expect(offer()).toBe("2 new replies");
   });
 
+  it("goes to the first new reply on the page, whichever came first", async () => {
+    const { list, scrollTo, arrive, offer, press } = await laidOut();
+    scrollTo(0);
+    await arrive(post("later", 9));
+    await arrive(post("earlier", 8));
+    expect(inPanel().slice(-2)).toEqual(["earlier#0", "later#0"]);
+    expect(offer()).toBe("2 new replies");
+    press();
+    expect(list.scrollTop).toBe(4 * 60 - 8);
+  });
+
   it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
     const { scrollTo, arrive, offer } = await laidOut();
     const { chat } = await import("../chat");

@@ -16,7 +16,7 @@ import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
- *  person has scrolled to, in order, which `more` offers to go to. `callOff` drops a
+ *  person has scrolled to, which `more` offers to go to. `callOff` drops a
  *  move to the end that waits for the person's scroll to be over. */
 interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
@@ -49,7 +49,7 @@ function offerNew(d: Drawn) {
 
 function goToNew(d: Drawn) {
   stay(d);
-  const first = rows(d.list).find((m) => idOf(m) === d.unseen[0]);
+  const first = rows(d.list).find((m) => d.unseen.includes(idOf(m)));
   if (first) d.list.scrollBy({ top: first.getBoundingClientRect().top - d.list.getBoundingClientRect().top - ABOVE_PX, behavior: "instant" });
   offerNew(d);
 }
