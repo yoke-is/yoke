@@ -1103,7 +1103,14 @@ impl Hands for Reach<'_> {
         }
         let (ticket, moved) = self.ticket().unzip();
         let agent = moved.flatten().unwrap_or_else(|| to.into());
-        let turn = pickup::turn_of(self.bridge, self.project, &agent, ticket.as_deref());
+        let mut turn = pickup::turn_of(self.bridge, self.project, &agent, ticket.as_deref());
+        // A steered lead can have the message while its ticket still waits, so that ticket doesn't
+        // say how the turn goes. The lead's own state does.
+        let steered =
+            (self.last.as_ref()).is_some_and(|r| r.handoff.as_ref().is_some_and(|a| a.steered));
+        if steered && turn == Turn::Unknown {
+            turn = pickup::turn_of(self.bridge, self.project, &agent, None);
+        }
         if turn != Turn::Over {
             return turn;
         }
@@ -2333,6 +2340,47 @@ mod tests {
             .unwrap();
         w.later(2 * MINUTE);
         assert!(w.typed().is_empty(), "cancelled");
+    }
+
+    #[test]
+    fn a_steered_lead_that_stops_with_its_ticket_still_queued_is_asked_again() {
+        for paused in [false, true] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("sous");
+            w.lead_is_busy();
+            w.later(MINUTE + 1_000);
+            assert!(w.runs_typed(0));
+            w.later(LOOK_MS);
+            assert_eq!(w.progress(), Some(Progress::PickedUp));
+            // Still at work, its ticket behind it.
+            w.later(10 * MINUTE);
+            assert_eq!(w.tickets().len(), 1, "paused: {paused}");
+            // Interrupted, or at its usage limit, before the ticket could run.
+            w.says(&["sous", "researcher-1"], &[("t1", "sous", "queued")]);
+            if paused {
+                for file in ["plain.json", "full.json"] {
+                    let path = w.rig.dir.path().join(file);
+                    let text = fs::read_to_string(&path).unwrap();
+                    let text = text.replace(
+                        "\"name\":\"sous\"",
+                        "\"name\":\"sous\",\"paused\":\"usage limit\"",
+                    );
+                    fs::write(path, text).unwrap();
+                }
+            }
+            w.later(MINUTE);
+            assert_eq!(w.tickets().len(), 2, "paused: {paused}");
+            assert!(!w.run(0), "the first ticket gives no words");
+            assert!(!w.runs_typed(0), "nor does the line typed before");
+            assert!(w.run(1), "the second does");
+            w.at_work();
+            w.later(MINUTE);
+            w.writes(&w.id.clone(), "It was the badge.");
+            w.later(MINUTE);
+            assert_eq!(w.progress(), Some(Progress::Answered), "paused: {paused}");
+            assert_eq!(w.replies().iter().filter(|r| r.2).count(), 1);
+            w.no_files_left();
+        }
     }
 
     #[test]
