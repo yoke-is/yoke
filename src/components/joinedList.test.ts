@@ -79,9 +79,23 @@ it("checks again for someone still waiting to be let in, and offers that to nobo
   vi.resetModules();
   ({ joinedList } = await import("./joinedList"));
   const { el } = await rows([project({ admitted: false })]);
-  app.call.mockResolvedValue({ projects: [project()], incomplete: false });
-  [...el!.querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
+  expect(el!.textContent).toContain("If a link no longer works");
+  const press = (label: string) => [...joinedList(person("u"))!.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
+  let fail!: (e: unknown) => void;
+  app.call.mockImplementation(() => new Promise((_, no) => (fail = no)));
+  app.call.mockClear();
+  press("Check again");
+  press("Checking…");
+  expect(app.call).toHaveBeenCalledTimes(1);
+  expect(joinedList(person("u"))!.querySelectorAll("li")).toHaveLength(1);
+  fail({ kind: "account", message: "Too many tries." });
   await settled();
+  expect(joinedList(person("u"))!.querySelectorAll("li")).toHaveLength(1);
+  expect(joinedList(person("u"))!.querySelector(".error")!.textContent).toContain("Too many tries.");
+  app.call.mockResolvedValue({ projects: [project()], incomplete: false });
+  press("Try again");
+  await settled();
+  expect(joinedList(person("u"))!.querySelector(".error")).toBeNull();
   expect(joinedList(person("u"))!.querySelector("li .note")!.textContent).toBe("Noor Aziz's project. Paste its invite link to open it here.");
 });
 
@@ -93,7 +107,7 @@ it("says a failed read failed, and Try again reads again", async () => {
   expect(el.querySelector(".error")!.textContent).toContain("Yoke couldn't load your projects. Check your connection and try again.");
   app.call.mockResolvedValue({ projects: [project()], incomplete: false });
   el.querySelector("button")!.click();
-  expect(joinedList(person("u"))!.textContent).toContain("Looking for projects");
+  expect(joinedList(person("u"))!.querySelector("button")!.textContent).toBe("Checking…");
   await settled();
   expect(joinedList(person("u"))!.querySelectorAll("li")).toHaveLength(1);
 });
