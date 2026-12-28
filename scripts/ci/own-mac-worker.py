@@ -37,8 +37,10 @@ MARK = "is.yoke.own-mac-job." + hashlib.sha256(ROOT.encode()).hexdigest()[:16]
 # Everything is allowed but what follows. `signal` and `mach-priv-task-port` keep a job off the runner itself, which
 # holds the sign-in that later jobs come through. `ps` runs as root, which a sandbox refuses, and only reads. The rest
 # would have another program, outside the sandbox, act for the job. Without SecurityServer and authd, a use of the
-# keychain fails instead of asking on that Mac's screen and waiting for an answer. Only the runner's own worker reaches
-# SecurityServer: macOS's TLS, which its connection to GitHub uses, fails without it.
+# keychain fails instead of asking on that Mac's screen and waiting for an answer. SecurityServer is
+# open to the runner's own worker, because macOS's TLS, which its connection to GitHub uses, fails without it. That stops
+# tools from asking by accident, not a job that sets out to: it could put a program of its own in the worker's place. The
+# keychain's files stay closed to that too.
 SANDBOX = """(version 1)
 (allow default)
 (deny file-write*)
