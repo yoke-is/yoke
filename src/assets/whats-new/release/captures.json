@@ -1,6 +1,6 @@
 {
   "version": "0.1.49",
-  "source": "90dd76d2a207c89968dbc4230c50a307df4921f6",
+  "source": "643a7d93755b223206f16de2410b9c297cffb989",
   "images": [
     {
       "id": "send-key",
@@ -39,7 +39,7 @@
     {
       "id": "inbox-recheck",
       "file": "inbox-recheck.png",
-      "alt": "The Inbox’s Only you can do list, where Yoke marked two items handled and says why",
+      "alt": "The Inbox’s Only you can do list, where Yoke marked an item handled and says why",
       "steps": [
         {
           "text": "What still needs you says what to do.",
