@@ -15,7 +15,7 @@ import { sharedItemPage, sharedItemSignIn, sharedVideoPage } from "./sharedItemP
 import { messageLinkPage } from "./messageLinkPage";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { deploys, type DeployEnv } from "./deploy";
-import { previewAccess, previewLogin } from "./deployAccess";
+import { previewAccess, previewData, previewLogin } from "./deployAccess";
 import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
@@ -209,6 +209,8 @@ const handler = {
       if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
+    const appData = pathname.match(/^\/api\/preview-data\/(ydp-[0-9a-f]{20})(?:\/([^/]+))?$/);
+    if (appData) return previewData(request, env, appData[1], appData[2]);
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin), webHome: SIGN_IN_HOME.has(origin) }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in/iphone") return request.method === "GET" ? iphoneCallbackPage() : json({ error: "method_not_allowed" }, 405);

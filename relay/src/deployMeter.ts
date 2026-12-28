@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { answerAppData, APP_DATA_KEEP_MS, eraseAppData, hasAppData, type AppDataAnswer, type AppDataAsk } from "./appData";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
 import { pause, rollBack, takeDown, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
@@ -300,6 +301,30 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     return !!grant && (grant.kind === "session" || grant.kind === undefined) && await this.member(grant.user);
   }
 
+  /** One request for what this app keeps for the person signed in, checked under the same gate as it is
+   * answered, so nothing is stored for someone who has just lost access. A Public app keeps nothing for
+   * anyone, and a screenshot's session can't read: its picture may be shown to other people. */
+  async appData(token: string, ask: AppDataAsk): Promise<AppDataAnswer> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.open();
+      if (!meter) return { ok: false as const, error: (await this.status()).state === "paused" ? "paused" as const : "not_found" as const };
+      if (await this.access() === "public") return { ok: false as const, error: "private_only" as const };
+      const grant = await this.readGrant(token);
+      if (!grant || grant.kind !== "session" || grant.brief || !await this.member(grant.user)) return { ok: false as const, error: "sign_in_required" as const };
+      return answerAppData(this.ctx.storage, grant.user, ask, () => this.env.CREDITS.get(this.env.CREDITS.idFromName(grant.user)).noteAppData(meter.name));
+    });
+  }
+  async eraseAppData(user: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(() => eraseAppData(this.ctx.storage, user));
+  }
+  /** Once the app is down there is nothing to renew: the alarm, if any, is for deleting its data. */
+  private async wakeForData(): Promise<void> {
+    if (!await hasAppData(this.ctx.storage)) { await this.ctx.storage.deleteAlarm(); return; }
+    const until = await this.ctx.storage.get<number>("app_data_until") ?? Date.now() + APP_DATA_KEEP_MS;
+    await this.ctx.storage.put("app_data_until", until);
+    await this.ctx.storage.setAlarm(until);
+  }
+
   async access(): Promise<DeployAccess> {
     return await this.ctx.storage.get<DeployAccess>("access") ?? "permissioned";
   }
@@ -338,6 +363,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (was === "none" || was === "down") { await this.ctx.storage.delete("access"); await this.clearAccess(); }
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
+      await this.ctx.storage.delete("app_data_until");
       await this.wakeFor(meter.paid_until);
       return { ok: true as const, was };
     });
@@ -364,7 +390,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       await this.ctx.storage.put("meter", { ...meter, state: was });
       if (was !== "paused") await this.clearAccess();
       await this.ctx.storage.delete("visitor_day");
-      await this.ctx.storage.deleteAlarm();
+      if (was === "down") await this.wakeForData(); else await this.ctx.storage.deleteAlarm();
     });
   }
 
@@ -375,7 +401,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
       await this.clearAccess();
       await this.ctx.storage.delete("visitor_day");
-      await this.ctx.storage.deleteAlarm();
+      await this.wakeForData();
     });
   }
 
@@ -412,6 +438,11 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       const visitors = await this.ctx.storage.get<VisitorDay>("visitor_day");
       if (visitors && (visitors.day !== pacificDay(now) || meter?.state !== "live")) await this.ctx.storage.delete("visitor_day");
+      if (meter?.state === "down") {
+        if ((await this.ctx.storage.get<number>("app_data_until") ?? Infinity) > now) return this.wakeForData();
+        await eraseAppData(this.ctx.storage);
+        await this.ctx.storage.delete("app_data_until");
+      }
       if (!meter || meter.state !== "live") return;
       if (meter.paid_until > now) { await this.wakeFor(meter.paid_until); return; }
       try {
@@ -420,6 +451,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
           await this.ctx.storage.put("meter", { ...meter, state: "down" });
           await this.clearAccess();
           await this.ctx.storage.delete("visitor_day");
+          await this.wakeForData();
           return;
         }
         if (await this.charge(meter, now)) {

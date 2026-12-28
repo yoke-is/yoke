@@ -1135,6 +1135,12 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   of the account that used it: 200 `{ ok: true }`, or 404 `no_link`. Someone who is also a project
   member can still sign in and open the preview. It needs only the caller's sign-in, so access can
   be taken back while deploys are off.
+- `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
+  for each person, in the preview's `DeployMeter` ([what the app sees](../hosting/README.md#an-apps-own-data)).
+  Only the hosting dispatcher can call them, with the signed check it uses for access; a `PUT` is signed
+  with its body's hash too. The session grant says who the person is. `?match=<version>`, or `?match=none`,
+  makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
+  previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and
   expires, and, once used, when and by which account id. Links outlast a redeploy of a live preview, a
   rollback, a pause and a switch to Public and back. A takedown of any kind deletes them, and so does
@@ -1326,6 +1332,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
+   Then what hosted apps keep for the person goes, in every app that lists them. If an app can't
+   answer, the answer is 502 `app_data_failed` and Clerk is not touched; a retry goes on from there.
 3. <a id="account-deletion-rooms"></a>Next, the person leaves each project others made that they joined. Each room adds itself to
    the joiner's directory when they redeem an invite and whenever they connect; for each room
    listed there, the room takes them out as a removal does (their membership, their name, email,

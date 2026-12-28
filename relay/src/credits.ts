@@ -559,6 +559,21 @@ export class CreditAccount extends DurableObject {
     await this.ctx.storage.delete(["deploys_today", "deploys_live"]);
   }
 
+  /** Lists a hosted app that is about to keep data for this person, so deleting their account finds it.
+   * False once they are blocked, as deleting the account does first: nothing new is kept for them then. */
+  async noteAppData(name: string): Promise<boolean> {
+    if (await this.deployBlocked()) return false;
+    const names = await this.appDataNames();
+    if (!names.includes(name)) await this.ctx.storage.put("app_data", [...names, name]);
+    return true;
+  }
+  async appDataNames(): Promise<string[]> {
+    return (await this.ctx.storage.get<string[]>("app_data")) ?? [];
+  }
+  async forgetAppData(name: string): Promise<void> {
+    await this.ctx.storage.put("app_data", (await this.appDataNames()).filter((n) => n !== name));
+  }
+
   async deployBlocked(): Promise<boolean> {
     return (await this.ctx.storage.get<boolean>("deploys_blocked")) === true;
   }

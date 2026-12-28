@@ -34,7 +34,7 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
 
 /** Delete the signed-in person's account: their Memory first (nothing to purge when it was never
  * funded and there is no partner key), then their live previews and what
- * the relay kept for their deploys, then their place in projects others made, then the item links
+ * the relay kept for their deploys, then what hosted apps keep for them, then their place in projects others made, then the item links
  * shared from their rooms, then their Macs'
  * node keys, then, when their ledger had a sign-up grant, a claim on each of their verified
  * mailboxes, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
@@ -99,6 +99,16 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   } catch (e) {
     console.error("account takedown failed", e instanceof CloudflareError ? e.message : e);
     return answer("previews_takedown_failed", 502);
+  }
+  try {
+    // What hosted apps keep for them, in anyone's app. The block above stops an app starting to keep more.
+    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    for (const name of await account.appDataNames()) {
+      await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).eraseAppData(person.user);
+      await account.forgetAppData(name);
+    }
+  } catch {
+    return answer("app_data_failed", 502);
   }
   try {
     // Out of the projects they joined, read from the list each room adds them to (rooms from before

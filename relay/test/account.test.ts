@@ -166,6 +166,24 @@ describe("DELETE /api/account", () => {
     expect((await call()).status).toBe(204);
   });
 
+  it("erases what hosted apps keep for the person, and stops before Clerk when an app can't", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+    const app = `ydp-${"e".repeat(20)}`, meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(app));
+    await account.noteAppData(app);
+    await runInDurableObject(meter, (_, state) => state.storage.put({ "app_index:user_me": {}, "app_value:user_me:words": "1", "app_value:user_other:words": "2" }));
+    const meters = env.DEPLOY_METERS;
+    settings.DEPLOY_METERS = { idFromName: (name: string) => meters.idFromName(name), get: () => ({ eraseAppData: async () => { throw new Error("down"); } }) } as unknown as Env["DEPLOY_METERS"];
+    const refused = await call();
+    expect([refused.status, await refused.json()]).toEqual([502, { error: "app_data_failed" }]);
+    expect(seen.some((r) => r.url.startsWith("https://api.clerk.test"))).toBe(false);
+    expect(await account.appDataNames()).toEqual([app]);
+    settings.DEPLOY_METERS = meters;
+    expect((await call()).status).toBe(204);
+    expect(await runInDurableObject(meter, async (_, state) => [...(await state.storage.list({ prefix: "app_" })).keys()])).toEqual(["app_value:user_other:words"]);
+    expect(await account.appDataNames()).toEqual([]);
+    expect(await account.noteAppData(app)).toBe(false);
+  });
+
   it("purges the verified person's Memory before deleting their Clerk user", async () => {
     const response = await call();
     expect(response.status).toBe(204);

@@ -1,5 +1,7 @@
-import { jsonWithin } from "./body";
+import { APP_KEY, matchable, MAX_APP_VALUE_BYTES, type AppDataAsk } from "./appData";
+import { jsonWithin, textWithin } from "./body";
 import { verifyToken, verifyPreviewSession } from "./clerk";
+import { verifyHostingCheck } from "./hostingCheck";
 import type { Env } from "./index";
 import { signInPage } from "./sign-in";
 import previewScript from "./preview-open-client.js";
@@ -51,6 +53,38 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
     return reply({ error: status === 402 ? "paused" : status === 404 ? "nothing_live" : "not_member" }, status);
   } catch {
     return reply({ error: "access_unavailable" }, 503);
+  }
+}
+
+const DATA_STATUS = { sign_in_required: 403, private_only: 403, paused: 402, not_found: 404, no_value: 404, changed: 412, full: 409 } as const;
+
+/** `/api/preview-data/<name>[/<key>]`, for the hosting dispatcher alone: what the hosted app `name` keeps for
+ * the person whose session the request carries. The app never says who that is. */
+export async function previewData(request: Request, env: Env, name: string, key?: string): Promise<Response> {
+  const reply = (body: unknown, status: number, version?: string) => Response.json(body, { status, headers: { "cache-control": "no-store", ...(version ? { "x-yoke-version": version } : {}) } });
+  const read = request.method === "PUT" ? await textWithin(request, MAX_APP_VALUE_BYTES) : null;
+  if (read instanceof Response) return read;
+  if (!await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY, Date.now(), read ? read.text ?? "" : undefined)) return reply({ error: "not_found" }, 404);
+  const match = new URL(request.url).searchParams.get("match") ?? undefined;
+  if ((key !== undefined && !APP_KEY.test(key)) || (match !== undefined && !matchable(match))) return reply({ error: "invalid_request" }, 400);
+  let ask: AppDataAsk;
+  if (key === undefined && (request.method === "GET" || request.method === "DELETE")) ask = request.method === "GET" ? { op: "list" } : { op: "clear" };
+  else if (key !== undefined && request.method === "GET") ask = { op: "get", key };
+  else if (key !== undefined && request.method === "DELETE") ask = { op: "delete", key, match };
+  else if (key !== undefined && read) {
+    try { JSON.parse(read.text ?? ""); } catch { return reply({ error: "invalid_json" }, 400); }
+    ask = { op: "put", key, text: read.text!, match };
+  } else return reply({ error: "method_not_allowed" }, 405);
+  const token = request.headers.get("x-yoke-preview-grant") ?? "";
+  try {
+    if (env.LINK_RL && !(await env.LINK_RL.limit({ key: `app-data:${await accessHash(token)}` })).success) return reply({ error: "rate_limited" }, 429);
+    const answer = await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).appData(token, ask);
+    if (!answer.ok) return reply({ error: answer.error }, DATA_STATUS[answer.error], answer.version);
+    if (answer.text !== undefined) return new Response(answer.text, { headers: { "content-type": "application/json", "cache-control": "no-store", "x-yoke-version": answer.version! } });
+    return reply(answer.entries ? { entries: answer.entries } : { ok: true }, 200, answer.version);
+  } catch (e) {
+    console.error("app data failed:", e instanceof Error ? e.name : "error");
+    return reply({ error: "unavailable" }, 503);
   }
 }
 

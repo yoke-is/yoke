@@ -1,4 +1,5 @@
 import { createHostingCheck } from "../../relay/src/hostingCheck";
+import { asksForData, handleData } from "./data";
 import { asksForPage, countView, countsViews, type ViewsEnv } from "./views";
 
 export interface HostingEnv extends ViewsEnv {
@@ -29,6 +30,15 @@ function destination(value: string | null): string {
   } catch { return "/"; }
 }
 
+/** The relay this environment belongs to, or throws when the two are paired wrongly. */
+function relayOrigin(env: HostingEnv): string {
+  const relay = new URL(env.LOGIN_ORIGIN);
+  if (relay.protocol !== "https:" || relay.username || relay.password || relay.pathname !== "/" || relay.search || relay.hash) throw Error("invalid relay origin");
+  if ((relay.origin === "https://yoke.is" && env.HOST_SUFFIX) || (relay.origin === "https://relay-staging.yoke.is" && env.HOST_SUFFIX !== "--staging")) throw Error("invalid environment selector");
+  if (env.CONTENT_DOMAIN === "yoke-site.com" && ![["https://yoke.is", ""], ["https://relay-staging.yoke.is", "--staging"]].some(([origin, suffix]) => relay.origin === origin && (env.HOST_SUFFIX ?? "") === suffix)) throw Error("invalid hosting authority");
+  return relay.origin;
+}
+
 /** `later` keeps work going after the answer (a Worker's waitUntil); without it, views aren't counted. */
 export async function handle(request: Request, env: HostingEnv, transport: typeof fetch = fetch, later?: (work: Promise<void>) => void): Promise<Response> {
     const url = new URL(request.url);
@@ -38,14 +48,16 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     const cookieName = "__Host-yoke-preview";
     const token = bootstrap ? url.searchParams.get("grant") ?? "" : (request.headers.get("cookie") ?? "").split(";").map(s => s.trim()).find(s => s.startsWith(cookieName + "="))?.slice(cookieName.length + 1) ?? "";
     if (bootstrap && !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return denied(403, "Sign up or log in to open this preview.");
+    if (asksForData(url.pathname)) {
+      let relay: string | null = null;
+      try { relay = relayOrigin(env); } catch { /* Refused as unavailable. */ }
+      return handleData(request, relay, name, token, env.ACCESS_CHECK_KEY, transport);
+    }
     const counting = !bootstrap && !!later && countsViews(env) && asksForPage(request);
     let access: Response;
     try {
-      const relay = new URL(env.LOGIN_ORIGIN);
-      if (relay.protocol !== "https:" || relay.username || relay.password || relay.pathname !== "/" || relay.search || relay.hash) throw Error("invalid relay origin");
-      if ((relay.origin === "https://yoke.is" && env.HOST_SUFFIX) || (relay.origin === "https://relay-staging.yoke.is" && env.HOST_SUFFIX !== "--staging")) throw Error("invalid environment selector");
-      if (env.CONTENT_DOMAIN === "yoke-site.com" && ![["https://yoke.is", ""], ["https://relay-staging.yoke.is", "--staging"]].some(([origin, suffix]) => relay.origin === origin && (env.HOST_SUFFIX ?? "") === suffix)) throw Error("invalid hosting authority");
-      access = await transport(await createHostingCheck(`${relay.origin}/api/preview-access/${name}${bootstrap ? "?exchange=1" : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
+      const relay = relayOrigin(env);
+      access = await transport(await createHostingCheck(`${relay}/api/preview-access/${name}${bootstrap ? "?exchange=1" : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
     }
     catch { return denied(503, "Preview access is unavailable. Try again shortly."); }
     if (access.status === 402) return denied(503, "This preview is paused.");
