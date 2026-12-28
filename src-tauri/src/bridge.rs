@@ -141,6 +141,9 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// Whether its session has checked in and takes tickets; false from a kitchen too old to say.
+    #[serde(default, skip_serializing)]
+    pub(crate) ready: bool,
     /// Why the agent's CLI stopped taking turns, as kitchen reports it, e.g. a plan or spend
     /// limit; null when it isn't paused. A reason that isn't text is kept as its JSON, so an
     /// odd value still shows the pause instead of dropping the whole status.
@@ -2153,12 +2156,19 @@ impl KitchenBridge {
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
+        // An agent's words to another start with that one's name, which isn't a call for Help.
+        let text = if author.role == Role::Agent {
+            preamble::with_context(context, &text)
+        } else {
+            scope.context = context.map(String::from);
+            text
+        };
         let body = preamble::render_with_risks(
             id,
             &scope,
             author,
             &guidelines,
-            &preamble::with_context(context, &text),
+            &text,
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
@@ -3383,6 +3393,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         plow: None,
         improving: me.improving,
         helper_reply: None,
+        context: None,
         library: None,
         jobs: None,
         storage: Default::default(),
@@ -6118,6 +6129,14 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             self.bridge.list_kitchens("box").unwrap();
         }
 
+        /// Another fake host, `box` by another name. Without this its tools are looked up through a
+        /// login shell, which can find the Kitchen installed on the Mac running the test.
+        pub(crate) fn add_host(&self, host: &str) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let tools = config.remote_tools["box"].clone();
+            config.remote_tools.insert(host.into(), tools);
+        }
+
         /// Each logged kitchen call as its argv (without argv[0]).
         pub(crate) fn calls(&self) -> Vec<Vec<String>> {
             fs::read_to_string(self.dir.path().join("kitchen.log"))
@@ -7799,6 +7818,40 @@ esac
             .unwrap();
         let body = &rig.calls()[0][5];
         assert!(body.ends_with("[End of Yoke preamble. Message follows.]\n\n[Selected in Yoke]\n{\"id\":\"x-1\"}\n\nwhat is this?\n"), "{body:?}");
+    }
+
+    #[test]
+    fn a_persons_message_to_help_carries_the_help_brief_whatever_is_quoted_ahead_of_it() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let guest = Author {
+            role: Role::Guest,
+            name: "Sam".into(),
+            ..Author::default()
+        };
+        let agent = Author {
+            role: Role::Agent,
+            name: "otter".into(),
+            ..Author::default()
+        };
+        for author in [rig.bridge.host_author(), guest, agent] {
+            let person = author.role != Role::Agent;
+            for (context, text, help) in [
+                ("[Selected in Yoke]\nx", "@help what is this?", person),
+                ("[Selected in Yoke]\n@help x", "what is this?", false),
+            ] {
+                rig.bridge
+                    .send_to_sous_with(&p, text, Some(context), &author)
+                    .unwrap();
+                let calls = rig.calls();
+                let body = &calls.iter().rev().find(|c| c[0] == "ticket").unwrap()[5];
+                assert!(
+                    body.ends_with(&format!("\n\n{context}\n\n{text}\n")),
+                    "{body}"
+                );
+                assert_eq!(body.contains(preamble::HELP), help, "{text}: {body}");
+            }
+        }
     }
 
     #[test]

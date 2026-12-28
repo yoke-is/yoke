@@ -1,7 +1,8 @@
 //! Whether the agent a message went to has taken it up, by its swarm's own record. A message with
-//! nothing ahead of it and nobody on it after `PICKUP_MS` gets one note that needs the person. If
-//! its agent takes it up after all, another line takes the note back. A connected session is in no
-//! swarm: a request to one waits for as long as it is in the session's inbox.
+//! nothing ahead of it and nobody on it after `PICKUP_MS` gets one note, which needs the person only
+//! when a person sent the message. If its agent takes it up after all, another line takes the note
+//! back. A connected session is in no swarm: a request to one waits for as long as it is in the
+//! session's inbox.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -20,6 +21,11 @@ const LOOK_MS: u64 = 30 * 1000;
 const NOT_PICKED_UP: &str = "not-picked-up-";
 const CUT_SHORT: &str = "cut-short-";
 const PICKED_UP: &str = "picked-up-";
+
+/// Whether `line`, the id of one of Yoke's lines, says that its message isn't known to be picked up.
+pub(crate) fn is_pickup_note(line: &str) -> bool {
+    line.starts_with(NOT_PICKED_UP) || line.starts_with(CUT_SHORT)
+}
 
 pub(super) fn can_be_taken_back(line: &str) -> bool {
     line.starts_with(NOT_PICKED_UP)
@@ -479,7 +485,7 @@ impl Threads {
                     Pickup::Taken => {
                         wait.taken = true;
                         if m.noted {
-                            self.pickup_line(thread, &m, now, PICKED_UP, |agent, message| {
+                            self.pickup_line(thread, &m, now, PICKED_UP, |agent, message, _| {
                                 format!("{agent} has now picked up {message}.")
                             })?;
                         }
@@ -793,7 +799,8 @@ impl Threads {
         (kept.iter()).any(|e| waits(e) && in_swarm_of(bridge, project, &e.project))
     }
 
-    /// Adds the note that message `m` isn't known to be picked up, for the person to act on.
+    /// Adds the note that message `m` isn't known to be picked up: for the person to act on when a
+    /// person sent it, and only a line in the agent-to-agent log when an agent did.
     fn not_picked_up(
         &self,
         thread: &str,
@@ -808,7 +815,7 @@ impl Threads {
         } else {
             (NOT_PICKED_UP, "Not picked up: ")
         };
-        self.pickup_line(thread, m, now, id, |agent, message| {
+        self.pickup_line(thread, m, now, id, |agent, message, from_agent| {
             // Yoke has no screen of a session.
             let screen = match m.session {
                 Some(_) => format!("Check {agent}'s session."),
@@ -825,11 +832,16 @@ impl Threads {
                 Why::Disconnected => format!("{label}{agent} was disconnected with {message} still in its inbox. Send it to another agent."),
                 Why::Unclear => format!("Can't tell whether {agent} picked up {message}. {screen}"),
             };
-            format!("{NEEDS_ANSWER}\n{text}")
+            if from_agent {
+                text
+            } else {
+                format!("{NEEDS_ANSWER}\n{text}")
+            }
         })
     }
 
-    /// Adds Yoke's line about message `m`, in the words `say` gives for its agent and the message.
+    /// Adds Yoke's line about message `m`, in the words `say` gives for its agent, the message
+    /// and whether an agent sent it.
     /// It is addressed to the agent that sent the message, or else to the person reading.
     fn pickup_line(
         &self,
@@ -837,7 +849,7 @@ impl Threads {
         m: &Waiting,
         now: u64,
         id: &str,
-        say: impl FnOnce(&str, &str) -> String,
+        say: impl FnOnce(&str, &str, bool) -> String,
     ) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         // Cancelled, or noted by another process, since the swarm was asked.
@@ -867,17 +879,17 @@ impl Threads {
                     (_, "") => "an invited person's message".into(),
                     (_, name) => format!("{name}'s message"),
                 };
-                Some((label, whose, text, peer))
+                Some((label, whose, text, peer, false))
             }
             Event::AgentChat {
                 id, from, to, text, ..
             } if *id == m.id => {
                 let whose = format!("{}'s request", from.name);
-                Some((&to.name, whose, text.as_str(), from.clone()))
+                Some((&to.name, whose, text.as_str(), from.clone(), !from.person))
             }
             _ => None,
         });
-        let Some((agent, whose, text, to)) = about else {
+        let Some((agent, whose, text, to, from_agent)) = about else {
             return Ok(());
         };
         let cut = if text.chars().nth(NAME_MAX).is_some() {
@@ -899,7 +911,11 @@ impl Threads {
                     person: false,
                 },
                 to,
-                text: say(m.replacement.as_deref().unwrap_or(agent), &message),
+                text: say(
+                    m.replacement.as_deref().unwrap_or(agent),
+                    &message,
+                    from_agent,
+                ),
                 file: None,
                 reply_to: Some(m.id.clone()),
                 // The message still waits for its answer.
@@ -1911,7 +1927,7 @@ pub(crate) mod tests {
             (to.name.as_str(), reply_to.as_deref()),
             ("basil", Some("r1"))
         );
-        assert!(text.contains("Not picked up: AP is paused"), "{text}");
+        assert!(text.starts_with("Not picked up: AP is paused"), "{text}");
         assert!(
             text.contains("basil's request “@AP Review the relay”"),
             "{text}"
@@ -1921,13 +1937,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_request_nobody_took_up_needs_the_person_only_when_the_person_sent_it() {
+        for (person, status, says) in [
+            (
+                false,
+                "queued",
+                "Not picked up: AP is busy and hasn't started on ",
+            ),
+            (
+                true,
+                "queued",
+                "Not picked up: AP is busy and hasn't started on ",
+            ),
+            (false, "interrupted", "Can't tell whether AP picked up "),
+            (true, "interrupted", "Can't tell whether AP picked up "),
+        ] {
+            let s = Swarm::on(LOCAL);
+            let request = serde_json::json!({
+                "type": "agent_chat", "id": "r1", "at": s.sent, "file": "ask.md",
+                "from": {"name": "Sam", "project": s.project.id, "person": person},
+                "to": {"name": "AP", "project": s.project.id},
+                "text": "@AP Review the relay", "is_final": false, "request_hash": "h",
+            });
+            s.add(serde_json::from_value(request).unwrap());
+            let path = s.threads.dispatch_path("r1");
+            crate::store::write_json(&path, &serde_json::json!({"ticket": "t1"})).unwrap();
+            let busy = serde_json::json!({"busy": true});
+            s.says(&[("sous", busy)], &[("t1", "sous", status)]);
+            s.looks(270, 600);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            let text = notes[0].strip_prefix("<!-- yoke:needs-answer -->\n");
+            assert_eq!(text.is_some(), person, "{notes:?}");
+            assert!(text.unwrap_or(&notes[0]).starts_with(says), "{notes:?}");
+        }
+    }
+
+    #[test]
     fn a_request_left_in_a_sessions_inbox_is_called_out_once_and_taken_back() {
         let s = Swarm::on("box");
         s.ask_session("r1");
         s.looks(60, 270);
         assert_eq!(s.notes(), Vec::<String>::new());
         s.looks(300, 900);
-        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nNot picked up: AP's request “@Dragon Review the relay” is still in Dragon's inbox. Check Dragon's session."]);
+        assert_eq!(s.notes(), ["Not picked up: AP's request “@Dragon Review the relay” is still in Dragon's inbox. Check Dragon's session."]);
         s.session_takes("r1");
         s.looks(930, 1200);
         assert_eq!(
@@ -1975,7 +2028,7 @@ pub(crate) mod tests {
         s.ask_session("r1");
         s.connect_dragon(false);
         s.looks(270, 600);
-        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nNot picked up: Dragon was disconnected with AP's request “@Dragon Review the relay” still in its inbox. Send it to another agent."]);
+        assert_eq!(s.notes(), ["Not picked up: Dragon was disconnected with AP's request “@Dragon Review the relay” still in its inbox. Send it to another agent."]);
     }
 
     #[test]
@@ -1985,7 +2038,7 @@ pub(crate) mod tests {
         s.looks(270, 540);
         assert_eq!(s.notes(), Vec::<String>::new(), "a short outage isn't news");
         s.looks(570, 900);
-        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nCan't tell whether Dragon picked up AP's request “@Dragon Review the relay”. Check Dragon's session."]);
+        assert_eq!(s.notes(), ["Can't tell whether Dragon picked up AP's request “@Dragon Review the relay”. Check Dragon's session."]);
     }
 
     #[test]
@@ -1995,7 +2048,7 @@ pub(crate) mod tests {
         let list = s.rig.bridge.store().dir().join("session-members.json");
         fs::write(list, "{").unwrap();
         s.looks(270, 900);
-        assert_eq!(s.notes(), ["<!-- yoke:needs-answer -->\nCan't tell whether Dragon picked up AP's request “@Dragon Review the relay”. Check Dragon's session."]);
+        assert_eq!(s.notes(), ["Can't tell whether Dragon picked up AP's request “@Dragon Review the relay”. Check Dragon's session."]);
     }
 
     #[test]
