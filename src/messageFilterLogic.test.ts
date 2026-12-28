@@ -39,6 +39,11 @@ it("keeps what each toggle names", () => {
   expect(find(talk(), { on: ["thread"] })).toEqual(["ask", "ask#0", "kims", "under"]);
   expect(find(talk(), { on: ["me"] })).toEqual(["ask", "ask#0", "ping"]);
 });
+it("counts a message the host wrote to people as theirs, though Yoke saves it unwatched as it does its own setup message", () => {
+  const events = [sent("lunch", dan, "@Kim lunch?", { unwatched: true }), sent("yes", kim, "@Dan yes", { unwatched: true, context: quote("lunch") }), sent("setup", dan, "Yoke's own setup", { unwatched: true })];
+  expect(find(events, { on: ["mine"] })).toEqual(["lunch"]);
+  expect(find(events, { with: ["me"] })).toEqual(["lunch", "yes"]);
+});
 it("counts a thread the viewer was only @-mentioned in as including them, and their own @all as not", () => {
   const events = [sent("a", kim, "Plan"), sent("b", kima, "@Dan thoughts?", { context: quote("a") }), sent("c", dan, "@all hello")];
   expect(find(events, { on: ["me"] })).toEqual(["a", "b"]);
