@@ -115,7 +115,9 @@ for (const engine of [chromium, webkit]) {
     await page.evaluate(() => { window.__shipHold = new Promise((go) => { window.__shipGo = go; }); });
     await page.getByRole('button', { name: 'Refresh', exact: true }).click();
     await page.evaluate(async () => { await (await import('/src/stop.ts')).stopAll('button'); window.__shipGo(); });
-    await page.waitForFunction(async () => (await import('/src/stop.ts')).stop.state?.stopped);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__stop = (await import('/src/stop.ts')).stop; });
+    await page.waitForFunction(() => window.__stop.state?.stopped);
     await page.waitForFunction(() => document.querySelector('.ship-refresh')?.textContent === 'Refresh' && document.querySelector('.ship-refresh').disabled);
     assert.equal(await page.locator('.ship-notice').count(), 0, at('Stop is not a failed read'));
     assert.equal(await page.locator('.ship-pr').count(), 5);
