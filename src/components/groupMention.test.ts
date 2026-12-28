@@ -29,7 +29,7 @@ const app = {
   state: {
     role: "host",
     relayUp: true,
-    joined: null as unknown,
+    joined: [] as unknown[],
     projects: [p],
     selected: "p" as string | null,
     status: new Map<string, unknown>(),
@@ -69,7 +69,7 @@ describe("@all, @all-people and @all-agents", () => {
     store.clear();
     document.body.replaceChildren();
     app.state.role = "host";
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "quill", role: "eng" }] });
   });
 
@@ -116,9 +116,54 @@ describe("@all, @all-people and @all-agents", () => {
     }
   });
 
+  it("tells the people in a group, and no one else, when the group is mentioned", async () => {
+    const { ownHandles, knownMentions } = await import("./chatView");
+    const { isGroupMention } = await import("../groupMentionLogic");
+    app.state.role = "guest";
+    const joined = (channels: unknown[]) => [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true, outbox: [], channels: { channels: [{ id: "general", name: "General", at: 0 }, ...channels], placed: {}, names: {} } }];
+    app.state.joined = joined([{ id: "c1", name: "Engineering", at: 1, people: ["m9", "m1"] }]);
+    expect(ownHandles(p as never)).toContain("engineering");
+    expect(knownMentions(p as never).filter(isGroupMention).find((m) => m.handle === "engineering")?.label).toBe("Everyone in Engineering");
+    // The host's app shares a group only with the people in it.
+    app.state.joined = joined([]);
+    expect(ownHandles(p as never)).not.toContain("engineering");
+  });
+
+  it("leaves the name of an Owner's agent, or one an agent here is shown by, to that agent, and still offers groups with other names", async () => {
+    const { knownMentions } = await import("./chatView");
+    const { isGroupMention } = await import("../groupMentionLogic");
+    const { isOwnerAgentMention } = await import("../ownerAgentsLogic");
+    app.state.role = "guest";
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Fern" };
+    app.state.status.set("p", { agents: [{ name: "marble", role: "eng" }], owner_agents: [{ member: "m-dana", owner: "Dana Ruiz", name: "finch", runtime: "codex" }] });
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true, outbox: [], channels: { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Finch", at: 1, people: ["m9", "m1"] }, { id: "c2", name: "Fern", at: 2, people: ["m9", "m1"] }, { id: "c3", name: "Engineering", at: 3, people: ["m9", "m1"] }], placed: {}, names: {} } }];
+    const known = knownMentions(p as never);
+    expect(known.filter(isOwnerAgentMention).map((m) => m.handle)).toEqual(["finch"]);
+    expect(known.filter(isGroupMention).filter((m) => m.group === "people" && m.label.startsWith("Everyone in")).map((m) => m.handle)).toEqual(["engineering"]);
+  });
+
+  it("tells the host of a group's mention in a project they haven't opened", async () => {
+    const people = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["m1"] }], placed: {} };
+    call.mockImplementation(async (cmd: string) => (cmd === "channels_list" ? people : cmd === "chat_history" ? [] : null));
+    try {
+      app.state.role = "host";
+      app.state.joined = [];
+      const { ownHandles } = await import("./chatView");
+      const { loadThreads } = await import("../chat");
+      const other = { ...p, id: "unopened" };
+      expect(ownHandles(other as never)).not.toContain("engineering");
+      await loadThreads([other as never]);
+      await settle();
+      expect(ownHandles(other as never)).toContain("engineering");
+    } finally {
+      call.mockReset();
+    }
+  });
+
   it("offers a guest only @all-people: a guest's message reaches one agent", async () => {
     app.state.role = "guest";
-    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true }];
     const { type, rows } = await composerOn();
     await type("hi @al");
     expect(rows()).toEqual(["@all-people Every person here"]);
@@ -168,4 +213,41 @@ describe("@all, @all-people and @all-agents", () => {
     }
     app.state.mode = { kind: "view" };
   });
+});
+
+it("gives no banner to a question for an agent by any name it answers to here, and one to a question for the host", async () => {
+  vi.resetModules();
+  app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+  const before = call.getMockImplementation()!;
+  call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) => (cmd === "session_members" ? [{ name: "laptop", by: "Ana", at: 1 }] : before(cmd, a)));
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  app.state.mode = { kind: "settings" };
+  try {
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Fern" };
+    const { chat } = await import("../chat");
+    chat.bots.aliases.grok = "cht_grok";
+    const view = await import("./chatView");
+    const { sessionGroup } = await import("./sessionMembers");
+    const { noteThread } = await import("../attention");
+    for (let i = 0; i < 3; i++) {
+      document.body.replaceChildren(view.chatView(p as never), ...[sessionGroup(p as never, () => {})].flat().filter((n) => !!n) as Node[]);
+      await settle();
+    }
+    const host = { name: "", role: "host" } as const;
+    const post = (id: string, text: string) => ({ type: "posted", id, at: Date.now(), file: `${id}.md`, text });
+    const told = () => call.mock.calls.some(([cmd]) => cmd === "notify");
+    noteThread("p", [], host);
+    call.mockClear();
+    const events = ["For AD: is #12 yours?", ...["marble", "Fern", "laptop", "grok", "yoke"].map((n) => `@${n} can you rebase #12?`)].map((text, i) => post(`q${i}`, text));
+    for (let i = 1; i <= events.length; i++) {
+      noteThread("p", events.slice(0, i) as never, host);
+      expect(told(), events[i - 1].text).toBe(false);
+    }
+    noteThread("p", [...events, post("mine", "For Ana Lee: should I ship it?")] as never, host);
+    expect(told()).toBe(true);
+  } finally {
+    call.mockImplementation(before);
+    app.state.mode = { kind: "view" };
+  }
 });

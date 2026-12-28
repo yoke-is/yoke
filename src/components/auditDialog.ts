@@ -5,10 +5,11 @@ import { MessagesSquare } from "lucide";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { call, showNotice, state } from "../app";
-import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow } from "../auditLogic";
+import { auditMarkdown, auditRows, brokenText, type AuditLog, type AuditRow, type Run } from "../auditLogic";
 import { channelOf, channelTag, readChannels, type ChannelsView } from "../channelsLogic";
 import { button, h } from "../dom";
 import { withoutTicket } from "../help";
+import { HOST_ONLY, withoutImessageMark } from "../imessageLogic";
 import type { AgentState, Project, UiError } from "../logic";
 import { stripMarkers } from "../thread";
 import { openAgentChatLog } from "./agentChatLogPanel";
@@ -106,11 +107,12 @@ function channel(r: AuditRow, view: ChannelsView | null): { id: string; tag: str
 }
 
 function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Named[], close: () => void): HTMLElement {
-  const named = (text: string) => {
+  const named = (runs: Run[]) => runs.map(({ text, agents }) => {
+    if (!agents || r.elsewhere) return text;
     const el = h("span", {}, text);
-    if (!r.elsewhere) names.push({ el, text, unsure: r.unsure, roster: "" });
+    names.push({ el, text, unsure: r.unsure, roster: "" });
     return el;
-  };
+  });
   const at = channel(r, channels);
   const about = r.message;
   const links = [
@@ -123,8 +125,8 @@ function row(p: Project, r: AuditRow, channels: ChannelsView | null, names: Name
   return h(
     "li",
     { class: "audit-row" },
-    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, named(r.action), r.place)),
-    r.who ? h("div", { class: "audit-who" }, named(r.who)) : null,
+    h("div", { class: "audit-head" }, h("time", { datetime: new Date(r.at).toISOString() }, new Date(r.at).toLocaleString()), h("span", { class: "audit-action" }, ...named(r.actionRuns), r.place)),
+    r.who ? h("div", { class: "audit-who" }, ...named(r.whoRuns)) : null,
     r.terms ? h("div", { class: "audit-terms" }, r.terms) : null,
     links.length ? h("div", { class: "audit-links" }, ...links) : null,
   );
@@ -179,16 +181,18 @@ function show(p: Project, r: AuditRow): HTMLElement {
     }
     press.disabled = true;
     let body: (Node | string)[];
+    let hostOnly = false;
     try {
-      const words = await call<{ text: string } | "deleted" | "missing">("audit_message", { id: p.id, entry: r.id });
+      const words = await call<{ text: { words: string; host_only: boolean } } | "deleted" | "missing">("audit_message", { id: p.id, entry: r.id });
+      if (typeof words === "object") hostOnly = words.text.host_only;
       body = words === "deleted" ? ["This message was deleted."]
         : words === "missing" ? ["This message isn't in the project's chat."]
-        : markdown(r.byAgent ? withoutTicket(stripMarkers(words.text)) : words.text, undefined, undefined, `audit:${r.id}`, undefined, p.id, undefined, r.byAgent);
+        : markdown(r.byAgent ? withoutTicket(stripMarkers(words.text.words)) : withoutImessageMark(words.text.words), undefined, undefined, `audit:${r.id}`, undefined, p.id, undefined, r.byAgent);
     } catch (e) {
       body = [`Couldn't read this message: ${message(e)}`];
     }
     press.disabled = false;
-    row?.append(h("div", { class: "audit-message", role: "region", "aria-label": "Message" }, ...body));
+    row?.append(h("div", { class: "audit-message", role: "region", "aria-label": "Message", ...(hostOnly ? { [HOST_ONLY]: "" } : {}) }, ...body));
     set(true);
     press.focus();
   }, "link audit-show");

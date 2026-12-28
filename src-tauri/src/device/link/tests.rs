@@ -323,15 +323,28 @@ fn the_host_writes_no_row_while_the_keychain_hasnt_taken_the_change() {
     w.kc.no_write.set(true);
     let n = RoomNumbers::new(&w.kc);
     let linked =
-        w.h.link(&w.host, &n, |_| Ok(()), NOW, opened.statement, &w.epochs)
-            .unwrap();
+        w.h.link(
+            &w.host,
+            &n,
+            |_| Ok(()),
+            NOW,
+            opened.statement.clone(),
+            &w.epochs,
+        )
+        .unwrap();
     assert!(linked.changed.keychain_error.is_some());
     assert!(linked.changed.released.is_empty());
     assert!(linked.rows.unwrap().rows.is_empty());
+    // Delivered again while it waits, there is still nothing to send.
+    let again =
+        w.h.link(&w.host, &n, |_| Ok(()), NOW, opened.statement, &w.epochs)
+            .unwrap();
+    assert!(again.changed.released.is_empty());
+    assert!(again.rows.unwrap().rows.is_empty());
 }
 
 #[test]
-fn a_statement_the_chain_refuses_raises_no_room_number() {
+fn a_statement_delivered_again_or_refused_raises_no_room_number() {
     let mut w = world();
     let new = DeviceKey::random();
     let (mine, theirs) = paired(&new, &w.old);
@@ -352,9 +365,11 @@ fn a_statement_the_chain_refuses_raises_no_room_number() {
         opened.statement.clone(),
         &w.epochs,
     );
-    assert!(first.is_ok());
+    let first = first.unwrap();
+    assert_eq!(first.changed.released.len(), 1);
     let after = writes;
-    // The same statement again: the new Mac is already in the chain.
+    let body = opened.statement.body.clone();
+    // The same statement again: what the host sent the first time, and a row once more.
     let again = w.h.link(
         &w.host,
         &n,
@@ -366,7 +381,33 @@ fn a_statement_the_chain_refuses_raises_no_room_number() {
         opened.statement,
         &w.epochs,
     );
-    assert_eq!(again.err(), Some(Err(Refusal::AlreadyInChain)));
+    let again = again.unwrap();
+    assert_eq!(again.changed.released, first.changed.released);
+    assert_eq!(again.rows.unwrap().rows[0].body.device, new.id());
+    // Another statement for that Mac is refused: it is in the chain already.
+    let other = Statement::sign(
+        &w.old,
+        Body {
+            claim: Claim::Add {
+                device: new.public(),
+                name: "Ann's iMac".into(),
+                added_at: NOW + 1,
+            },
+            ..body
+        },
+    );
+    let refused = w.h.link(
+        &w.host,
+        &n,
+        |_| {
+            writes += 1;
+            Ok(())
+        },
+        NOW,
+        other,
+        &w.epochs,
+    );
+    assert_eq!(refused.err(), Some(Err(Refusal::AlreadyInChain)));
     assert_eq!(writes, after);
 }
 

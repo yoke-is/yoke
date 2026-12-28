@@ -1,5 +1,5 @@
-// Headless look at an invited person's window: the person who runs the project is named the
-// project owner, and an Owner, invited or not, is who may steer. For each invited role it reads the
+// Headless look at an invited person's window: the person who runs the project is called by
+// name, and an Owner, invited or not, is who may steer. For each invited role it reads the
 // app bar, the Library note and the steer refusal; then the task drawer and an Owner's people list.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/ownerWording.check.mjs OUT_DIR
 // check-ui sets SHOT_TAG (after, then before); the before run only takes pictures.
@@ -16,13 +16,21 @@ const open = async (query) => {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&relay=up&update=none&silent=1&${query}`);
   await page.locator('html[data-mock-ready]').waitFor();
+  // Redraws while the window starts replace the app bar, and a picture of the old one never comes:
+  // wait until the same one has stayed for longer than they are apart.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.app-bar');
+    const seen = (window.__bar ??= {});
+    if (seen.el !== el) Object.assign(seen, { el, since: performance.now() });
+    return !!el && performance.now() - seen.since >= 500;
+  }, null, { polling: 50 });
   return { page, errors };
 };
 const role = { owner: 'Admin', collaborator: 'Collaborator', viewer: 'Viewer' };
 const kept = {
-  owner: "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items.",
-  collaborator: "Kept on the project owner's Mac. What you add is saved there under your name.",
-  viewer: "Kept on the project owner's Mac.",
+  owner: "Kept on Marlow's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items.",
+  collaborator: "Kept on Marlow's Mac. What you add is saved there under your name.",
+  viewer: "Kept on Marlow's Mac.",
 };
 try {
   for (const access of ['owner', 'collaborator', 'viewer']) {
@@ -62,9 +70,9 @@ try {
     await page.locator('.drawer').screenshot({ path: `${out}/drawer-${tag}.png` });
     if (check) {
       const text = await page.locator('.drawer').textContent();
-      assert.match(text, /Only the project owner can start this task\./);
-      assert.match(text, /Comments stay on the project owner's Mac\./);
-      assert.doesNotMatch(text, /\bthe host\b/);
+      assert.match(text, /Only Marlow can start this task\./);
+      assert.match(text, /Comments stay on Marlow's Mac\./);
+      assert.doesNotMatch(text, /\bthe (?:host|(?:project )?owner)\b/);
       assert.deepEqual(errors, []);
     }
     await page.close();
@@ -75,7 +83,7 @@ try {
     await page.getByRole('button', { name: 'Admit Kim Lee' }).waitFor();
     const facts = page.locator('.facts');
     await facts.screenshot({ path: `${out}/people-owner-${tag}.png` });
-    if (check) assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /DROdio · Owner · runs this project$/);
+    if (check) assert.match(await facts.locator('.room > div:has(.member-avatar)').first().textContent(), /Marlow · Owner · runs this project$/);
     await page.close();
   }
   console.log(check ? 'owner wording: OK' : 'owner wording: pictures taken');
