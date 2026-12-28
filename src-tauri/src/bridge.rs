@@ -209,12 +209,13 @@ pub struct Reply {
     pub text: String,
 }
 
-/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, or that it
-/// was not sent.
+/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, that it was
+/// not sent, or the secret link it asked for, for its sender alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxNote {
     Held,
     Refused,
+    Link,
 }
 
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
@@ -271,12 +272,34 @@ pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
 }
 
+/// No swarm on that Mac has the name or id a call went to.
+pub(crate) fn unknown_kitchen(error: &BridgeError) -> bool {
+    matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown kitchen"))
+}
+
 /// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
 /// that doesn't exist. The message certainly wasn't delivered.
 fn refused_before_queueing(detail: &str) -> bool {
     detail.contains("ERR_USAGE ")
         || detail.contains("ERR_KITCHEN unknown kitchen")
         || detail.contains("ERR_KITCHEN unknown cook ")
+}
+
+/// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
+/// such as a connection that closed, can come after the command ran.
+fn never_connected(said: &str) -> bool {
+    [
+        "connect to host",
+        "Could not resolve hostname",
+        "Permission denied",
+        "Too many authentication failures",
+        "Host key",
+        HOST_KEY_UNCONFIRMED,
+        "kex_exchange_identification",
+        "banner exchange",
+    ]
+    .iter()
+    .any(|words| said.contains(words))
 }
 
 /// What the chief of staff is told when the human cancels message `id`: the
@@ -499,6 +522,15 @@ impl KitchenBridge {
         } else {
             failures.remove(id);
         }
+    }
+
+    /// This Mac's home folder, or the stand-in a test's bridge has.
+    pub(crate) fn home(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(home) = &self.local_home {
+            return home.clone();
+        }
+        store::home()
     }
 
     pub(crate) fn swarm_pending(&self, id: &str, pending: bool) {
@@ -1905,6 +1937,7 @@ impl KitchenBridge {
     ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         self.send_review_to(project, agent, id, text, threads)
+            .map(|_| ())
     }
 
     pub(crate) fn send_review_to(
@@ -1914,7 +1947,7 @@ impl KitchenBridge {
         id: &str,
         text: &str,
         threads: &crate::chat::Threads,
-    ) -> Result<()> {
+    ) -> Result<Sent> {
         crate::agents::check_cook(agent)?;
         let author = Author {
             role: Role::Automatic,
@@ -1932,7 +1965,6 @@ impl KitchenBridge {
             threads,
             false,
         )
-        .map(|_| ())
     }
 
     /// Withdraw a scheduled review without attributing the request to a person.
@@ -2158,7 +2190,24 @@ impl KitchenBridge {
         let sent = match joined {
             Some(sent) => sent,
             None => {
-                let sent = self.queue_message(&k, agent, id, &body)?;
+                let sent = self.queue_message(&k, agent, id, &body);
+                let unknown = match &sent {
+                    Ok(sent) => sent.ticket_id().is_none(),
+                    Err(e) => matches!(
+                        e,
+                        BridgeError::Unconfirmed(_)
+                            | BridgeError::Unreachable(_)
+                            | BridgeError::Timeout(_)
+                    ),
+                };
+                if person && unknown {
+                    if let Err(e) = crate::waiting::may_have_gone(self.store.dir(), id) {
+                        crate::report::record(&format!(
+                            "waiting messages: {id} may have gone, and that wasn't kept: {e}"
+                        ));
+                    }
+                }
+                let sent = sent?;
                 if let Some(ticket) = sent.ticket_id().filter(|_| person) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
@@ -2270,10 +2319,6 @@ impl KitchenBridge {
         crate::remote_recovery::running(self)
             .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         self.queue_message(&kitchen, cook, id, body)
-            .map_err(|error| match error {
-                BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
-                other => other,
-            })
     }
 
     fn queue_message(
@@ -2289,6 +2334,7 @@ impl KitchenBridge {
             .map_err(|e| match e {
                 BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                BridgeError::Unreachable(d) if !never_connected(&d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
         Ok(Sent {
@@ -2314,17 +2360,19 @@ impl KitchenBridge {
         if self.ticket_status(k, &ahead).ok()?.as_deref() != Some(crate::waiting::QUEUED) {
             return None;
         }
+        let before = crate::waiting::kept(dir, id);
         let entry = crate::waiting::Entry {
             id: id.into(),
             thread: thread.into(),
             project: project.id.clone(),
             agent: agent.into(),
             ticket: ahead.clone(),
-            at: crate::waiting::sent_at(dir, id).unwrap_or_else(crate::chat::now_ms),
+            at: (before.as_ref()).map_or_else(crate::chat::now_ms, |e| e.at),
             body: body.into(),
             resent: false,
             first: false,
             copy: crate::waiting::Copied::No,
+            maybe_sent: false,
         };
         let at = entry.at;
         crate::waiting::keep(dir, entry).ok()?;
@@ -2332,7 +2380,18 @@ impl KitchenBridge {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            let _ = crate::waiting::take(dir, id);
+            // Sent before, it may have a file there, which only what was kept can name. The write
+            // may have landed too, though it failed.
+            let _ = match before {
+                Some(e) => crate::waiting::keep(
+                    dir,
+                    crate::waiting::Entry {
+                        copy: crate::waiting::Copied::Maybe,
+                        ..e
+                    },
+                ),
+                None => crate::waiting::take(dir, id).map(drop),
+            };
             return None;
         }
         Some(Sent {
@@ -2367,6 +2426,7 @@ impl KitchenBridge {
                 resent: false,
                 first: true,
                 copy: crate::waiting::Copied::No,
+                maybe_sent: false,
             },
         );
         if let Err(e) = kept {
@@ -2428,6 +2488,19 @@ impl KitchenBridge {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The swarm's id for the ticket whose text names message `id`, or `None` when it has none.
+    /// Reads the swarm's whole ticket history, so it is for a send that couldn't be confirmed.
+    pub(crate) fn ticket_naming(&self, k: &KitchenRef, id: &str) -> Result<Option<String>> {
+        check_id(id)?;
+        let text = self.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
+        let listed: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| BridgeError::Parse(format!("kitchen status --full: {e}")))?;
+        Ok((listed["tickets"].as_array().into_iter().flatten())
+            .find(|t| t["text"].as_str().is_some_and(|text| text.contains(id)))
+            .and_then(|t| t["id"].as_str())
+            .map(str::to_string))
     }
 
     /// Writes message `id` into `agent`'s waiting folder on the Mac it runs on.
@@ -2809,6 +2882,7 @@ impl KitchenBridge {
         let kind = match note {
             OutboxNote::Held => "held",
             OutboxNote::Refused => "why",
+            OutboxNote::Link => "link",
         };
         let script = format!(
             "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
@@ -3519,10 +3593,12 @@ done
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
 /// that time): agents name them with `mktemp`, so their names say nothing of their order, and an
 /// answer must not go out before the post it answers. `outbox_name` allows no space or newline
-/// in a name, so `ls` lists one per line.
+/// in a name, so `ls` lists one per line. Each look, at an empty outbox too, deletes the secret
+/// links left for agents more than a day ago.
 const OUTBOX_POLL_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; c="$d/claimed"
 [ -d "$d" ] || exit 0
 mkdir -p "$c" || exit 1
+find "$c" "$d/sent" -maxdepth 1 -name '*.md.link' -mmin +1440 -exec rm -f {} + 2>/dev/null
 for f in "$d"/*.md; do
   [ -f "$f" ] || continue
   [ -e "$c/${f##*/}" ] || mv "$f" "$c/" || exit 1
@@ -3547,8 +3623,9 @@ printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit
 "#;
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
-/// there, replaced whole so its sender never reads half of it. The ack removes a `held` note and
-/// moves a `why` note into `sent/` with its file.
+/// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
+/// `mktemp` makes it. The ack removes a `held` note and moves a `why` or `link` note into `sent/`
+/// with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
 t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
@@ -3565,11 +3642,12 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/claimed/$n.held"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/claimed/$n.held"
   # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
-  if [ -e "$d/claimed/$n.why" ]; then
-    mv -f "$d/claimed/$n.why" "$d/sent/$n.why" 2>/dev/null || rm -f "$d/claimed/$n.why"
-  fi
+  for k in why link; do
+    [ -e "$d/claimed/$n.$k" ] || continue
+    mv -f "$d/claimed/$n.$k" "$d/sent/$n.$k" 2>/dev/null || rm -f "$d/claimed/$n.$k"
+  done
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
@@ -4037,7 +4115,7 @@ fn outbox_name(f: &str) -> bool {
 }
 
 /// (file name, trimmed text) of each whole file a poll script printed.
-fn parse_files(stdout: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_files(stdout: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for chunk in stdout.split("\x1eYOKE-FILE ").skip(1) {
         let Some((name, body)) = chunk.split_once('\n') else {
@@ -6007,6 +6085,17 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
+        /// `kitchen` when given.
+        pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let mut tools = config.remote_tools["box"].clone();
+            if let Some(kitchen) = kitchen {
+                tools.kitchen = Some(kitchen.into());
+            }
+            config.remote_tools.insert(host.into(), tools);
+        }
+
         pub(crate) fn review_replies(&self) {
             self.bridge.config.lock().unwrap().no_reply_review = false;
         }
@@ -6027,6 +6116,14 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
         /// it runs, which can take over a second: too long for a test with a short deadline.
         pub(crate) fn start_scripts(&self) {
             self.bridge.list_kitchens("box").unwrap();
+        }
+
+        /// Another fake host, `box` by another name. Without this its tools are looked up through a
+        /// login shell, which can find the Kitchen installed on the Mac running the test.
+        pub(crate) fn add_host(&self, host: &str) {
+            let mut config = self.bridge.config.lock().unwrap();
+            let tools = config.remote_tools["box"].clone();
+            config.remote_tools.insert(host.into(), tools);
         }
 
         /// Each logged kitchen call as its argv (without argv[0]).

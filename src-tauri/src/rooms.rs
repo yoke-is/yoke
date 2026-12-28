@@ -276,6 +276,9 @@ pub struct RoomView {
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
+    /// New agents added on the host's Approve within the last minute.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<room::AddedHire>,
     /// Owners' own agents, each under its person: those the host approved, and those waiting
     /// for Approve.
     pub owner_agents: Vec<room::SharedOwnerAgent>,
@@ -765,6 +768,15 @@ impl Rooms {
         }
     }
 
+    /// Rooms on the relay at `relay`, asked with a stand-in sign-in.
+    #[cfg(test)]
+    pub(crate) fn at(dir: &Path, bridge: Arc<KitchenBridge>, relay: &str) -> Rooms {
+        let mut r = Rooms::new(dir.to_path_buf(), bridge, Arc::new(Threads::new(dir)));
+        r.relay = relay.into();
+        r.token = Arc::new(|_| Ok("host-token".into()));
+        r
+    }
+
     /// The project's own room when it is on another relay, so its new links go elsewhere.
     /// Links made there earlier still work: they are refreshed and revoked there too.
     pub(crate) fn earlier_item_share_room(&self, project: &str) -> Option<(room::Room, Api)> {
@@ -1137,6 +1149,7 @@ impl Rooms {
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
+            added: h.added_hires(),
             owner_agents: h.shared_owner_agents(true),
             left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
@@ -1149,8 +1162,14 @@ impl Rooms {
     }
 
     /// Send `text` from the host to `to`, an invited person let in to `project`.
-    pub fn dm_send(&self, project: &str, to: &str, text: &str) -> Result<(), String> {
-        self.with(project, |h, _, _| match h.dm(to, text) {
+    pub fn dm_send(
+        &self,
+        project: &str,
+        to: &str,
+        text: &str,
+        picture: Option<String>,
+    ) -> Result<(), String> {
+        self.with(project, |h, _, _| match h.dm(to, text, picture) {
             Ok(f) => (Ok(()), vec![f]),
             Err(e) => (Err(e), Vec::new()),
         })
