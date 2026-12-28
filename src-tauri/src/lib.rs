@@ -44,6 +44,7 @@ pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
+pub mod commit_sessions;
 mod concierge_brief;
 pub mod concierge_model;
 pub mod control;
@@ -282,6 +283,7 @@ const HOST_ONLY: &[&str] = &[
     "set_agent_sessions",
     "set_autonomy_instructions",
     "set_backlog_sweep",
+    "set_commit_sessions",
     "set_knightwatch_mode",
     "set_lead_audit",
     "set_risk_levels",
@@ -5484,6 +5486,10 @@ struct SettingsView {
     lead_audit: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
+    /// Whether Yoke looks for the session of each pull request's commits, and whether a swarm's
+    /// Kitchen is too old for that.
+    commit_sessions: bool,
+    commit_sessions_old_kitchen: bool,
     /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
     builder_index: bool,
     /// The Builder Index username; the key itself never comes to the page.
@@ -5635,6 +5641,8 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             backlog_sweep: c.backlog_sweep,
             lead_audit: c.lead_audit,
             agent_sessions: !c.no_agent_sessions,
+            commit_sessions: c.commit_sessions,
+            commit_sessions_old_kitchen: commit_sessions::old_kitchen(),
             builder_index: c.builder_index,
             builder_index_username,
             builder_index_has_key,
@@ -5821,15 +5829,28 @@ async fn agent_sessions(
 }
 
 /// Where this Mac's Claude Code and Codex keep their sessions: their own folders, and each
-/// account folder Yoke knows.
+/// account folder Yoke knows. Leaves the account folders out when the accounts can't be read.
 fn agent_sessions_homes(store: &store::Store) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
+    session_homes(accounts::saved(store).unwrap_or_default())
+}
+
+/// The same folders, or why the accounts can't be read.
+pub fn every_agent_sessions_home(
+    store: &store::Store,
+) -> std::io::Result<Vec<(agent_sessions::Kind, std::path::PathBuf)>> {
+    accounts::saved(store).map(session_homes)
+}
+
+fn session_homes(
+    accounts: Vec<accounts::Account>,
+) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
     use agent_sessions::Kind;
     let own = store::home();
     let mut homes = vec![
         (Kind::Claude, own.join(".claude")),
         (Kind::Codex, own.join(".codex")),
     ];
-    for acc in accounts::saved(store).unwrap_or_default() {
+    for acc in accounts {
         let kind = match acc.provider.as_str() {
             "claude" => Kind::Claude,
             "codex" => Kind::Codex,
@@ -5852,6 +5873,20 @@ async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
             "Counting agent sessions on the Shipped chart turned on in Settings"
         } else {
             "Counting agent sessions on the Shipped chart turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_commit_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_commit_sessions(on)?;
+        applog::write(if on {
+            "Matching commits to agent sessions turned on in Settings"
+        } else {
+            "Matching commits to agent sessions turned off in Settings"
         });
         Ok(on)
     })
@@ -10934,6 +10969,12 @@ pub fn run() {
     usage::start(Arc::clone(&usage), Arc::clone(&stop));
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
+    // Looks only while the host has it on in Settings; each look checks.
+    commit_sessions::start(
+        Arc::clone(&bridge),
+        Arc::clone(&stop),
+        every_agent_sessions_home,
+    );
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
@@ -11865,6 +11906,7 @@ pub fn run() {
             set_lead_audit,
             agent_sessions,
             set_agent_sessions,
+            set_commit_sessions,
             updater::app_version,
             report::help_tickets,
             report::report_preview,
