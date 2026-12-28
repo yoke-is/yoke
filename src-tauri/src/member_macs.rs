@@ -230,15 +230,21 @@ pub fn listed(dir: &Path) -> io::Result<Vec<Listed>> {
 /// the project's own agents run, in the host's app. Empty until the first read.
 pub fn own(dir: &Path, here: Option<Here>, now: u64) -> (String, Vec<Mac>) {
     let k = kept(dir);
+    let macs = shared(dir, &k, here, now);
+    (k.yoke, macs)
+}
+
+/// The Macs `k` read, and those listed by hand, as others are sent them.
+fn shared(dir: &Path, k: &Kept, here: Option<Here>, now: u64) -> Vec<Mac> {
     let fresh = now.abs_diff(k.at) < FRESH_MS;
-    let read = (k.macs.into_iter())
+    let read = (k.macs.iter())
         .map(|m| {
-            let swarms = m.swarms.filter(|_| fresh);
+            let swarms = m.swarms.as_ref().filter(|_| fresh);
             let swarm = here.filter(|(host, _)| *host == m.host).map(|(_, id)| id);
-            let others = swarm.filter(|id| !id.is_empty()).zip(swarms.as_ref());
+            let others = swarm.filter(|id| !id.is_empty()).zip(swarms);
             Mac {
                 here: swarm.is_some(),
-                name: m.name,
+                name: m.name.clone(),
                 others: others
                     .map(|(id, all)| total(all.iter().filter(|(k, _)| *k != id).map(|(_, c)| c))),
                 agents: swarms.map(|all| total(all.values())),
@@ -252,14 +258,15 @@ pub fn own(dir: &Path, here: Option<Here>, now: u64) -> (String, Vec<Mac>) {
         eprintln!("yoke: reading the Macs listed by hand: {e}");
         Vec::new()
     });
-    (k.yoke, with_listed(read, by_hand))
+    with_listed(read, by_hand)
 }
 
 /// This person's Macs for their own window, which lists the Macs it reaches by itself: once a read
 /// is old, nothing is shared any more, so only what the person listed still holds.
 pub fn for_window(dir: &Path, here: Here, now: u64) -> Vec<Mac> {
-    let mut macs = own(dir, Some(here), now).1;
+    // One read for all of it: a new one can replace the file at any moment.
     let k = kept(dir);
+    let mut macs = shared(dir, &k, Some(here), now);
     if now.abs_diff(k.at) >= FRESH_MS {
         macs.retain(|m| m.by_hand || m.role.is_some());
     } else if let Some(m) = macs.iter_mut().find(|m| m.here) {
