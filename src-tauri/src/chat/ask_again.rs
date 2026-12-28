@@ -142,6 +142,9 @@ impl Threads {
     ) -> Result<Event> {
         let _turn = (self.take_turn(thread, message)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
+        if self.handoff_records().has(message) {
+            return self.ask_handoff_again(bridge, thread, message);
+        }
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         let asked = self

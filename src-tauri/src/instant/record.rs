@@ -154,6 +154,13 @@ pub struct Handoff {
     pub n: u32,
     pub to: Target,
     pub state: State,
+    /// When it was saved, in epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// The reply file its researcher writes findings in, apart from the lead's answer, which goes
+    /// under the message's own id. Saved with the attempt, so a restart looks in the same place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
     /// Saved before the take command is typed into the lead's session, and never typed again for
@@ -249,9 +256,52 @@ pub struct Record {
     pub leftovers: Vec<Leftover>,
 }
 
+/// How far a handoff has got, as a person is told it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    /// Yoke has it, and no agent does.
+    Saved,
+    /// It waits for the host.
+    Held,
+    Sent,
+    /// It may have been sent. Yoke doesn't send it again by itself.
+    Unconfirmed,
+    PickedUp,
+    FindingsIn,
+    Answered,
+    Ended,
+}
+
 impl Record {
     pub fn state(&self) -> Option<State> {
         self.handoff.as_ref().map(|h| h.state)
+    }
+
+    /// How far its handoff has got; none while it has none.
+    pub fn progress(&self) -> Option<Progress> {
+        Some(match self.state()? {
+            // A new attempt follows a refused or withdrawn one, and `Sending` lasts one call.
+            State::Saved | State::Sending | State::Refused | State::Withdrawn => Progress::Saved,
+            State::Held => Progress::Held,
+            State::Queued => Progress::Sent,
+            State::Unconfirmed => Progress::Unconfirmed,
+            State::Taken => Progress::PickedUp,
+            State::FindingsIn => Progress::FindingsIn,
+            State::Answered => Progress::Answered,
+            State::Ended => Progress::Ended,
+        })
+    }
+
+    /// Nothing is left to do for it, now or after a restart.
+    pub fn is_settled(&self) -> bool {
+        matches!(
+            self.decision.state,
+            DecisionState::Made | DecisionState::Refused
+        ) && self.state().is_none_or(State::is_final)
+            && (self.reply.shown || self.reply.closed)
+            && self.leftovers.is_empty()
+            && self.returning.is_empty()
     }
 }
 
@@ -275,6 +325,39 @@ impl Records {
         Records {
             dir: dir.join("front-line"),
         }
+    }
+
+    /// Whether message `id` has a record: it goes by that, not by the older ways to send one.
+    pub fn has(&self, id: &str) -> bool {
+        id.parse::<ulid::Ulid>()
+            .is_ok_and(|id| self.dir.join(format!("{id}.json")).exists())
+    }
+
+    /// The ids of the messages with a record.
+    pub fn ids(&self) -> io::Result<Vec<String>> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name();
+            let id = name.to_str().and_then(|n| n.strip_suffix(".json"));
+            ids.extend(
+                id.filter(|id| id.parse::<ulid::Ulid>().is_ok())
+                    .map(String::from),
+            );
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Message `id`'s record as last saved, for a reader that changes nothing.
+    pub fn peek(&self, id: &str) -> io::Result<Option<Record>> {
+        let id = (id.parse::<ulid::Ulid>())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "bad message id"))?;
+        read_json(&self.dir.join(format!("{id}.json")))
     }
 
     /// Lock message `id`, waiting for whoever holds it.

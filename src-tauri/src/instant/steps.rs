@@ -202,9 +202,22 @@ impl Record {
         if changed {
             h.save(self)?;
         }
+        self.go_on_without_session(h)
+    }
+
+    /// Whether a front-line session still has to decide, or to finish the reply.
+    pub fn waits_on_session(&self) -> bool {
+        match self.decision.state {
+            DecisionState::Open => true,
+            DecisionState::Made => self.unanswered_reply(),
+            DecisionState::Held | DecisionState::Refused => false,
+        }
+    }
+
+    /// The session on the message is gone, or said nothing for too long: Yoke does its part.
+    pub fn go_on_without_session(&mut self, h: &mut dyn Hands) -> io::Result<()> {
         match self.decision.state {
             DecisionState::Open => self.decide(h),
-            // The session that was writing it is gone.
             DecisionState::Made if self.unanswered_reply() => self.winner_failed(h),
             _ => Ok(()),
         }
@@ -249,7 +262,7 @@ impl Record {
             }),
         };
         if let Some(to) = to {
-            self.attempt(to);
+            self.attempt(to, h.now());
         }
         h.save(self)?;
         // Its words are about another target than the real one, so none of them are shown.
@@ -305,7 +318,7 @@ impl Record {
         };
         self.waiting = None;
         self.reply.text = Some(passing_line(&to.name));
-        self.attempt(to);
+        self.attempt(to, h.now());
         h.save(self)
     }
 
@@ -383,7 +396,7 @@ impl Record {
         }
         if self.handoff.is_none() {
             self.decision.choice = Some(Choice::Handoff);
-            self.attempt(self.target.clone());
+            self.attempt(self.target.clone(), h.now());
         }
         self.reply.text = Some(passing_line(&self.current_target()));
         h.save(self)
@@ -418,7 +431,7 @@ impl Record {
                 match self.state() {
                     None => {
                         self.decision.choice = Some(Choice::Handoff);
-                        self.attempt(lead);
+                        self.attempt(lead, h.now());
                         h.save(self)?;
                     }
                     Some(State::Saved | State::Queued | State::Unconfirmed | State::Refused) => {
@@ -605,12 +618,14 @@ impl Record {
     // ---- Moving on
 
     /// A new attempt, unsent. What `authorize` says of its target is asked before it goes.
-    fn attempt(&mut self, to: Target) {
+    fn attempt(&mut self, to: Target, now: u64) {
         let n = self.handoff.as_ref().map_or(1, |a| a.n + 1);
         self.handoff = Some(Handoff {
             n,
-            to,
             state: State::Saved,
+            at: Some(now),
+            slot: to.researcher.then(crate::store::new_id),
+            to,
             ticket: None,
             steered: false,
             taken_at: None,
@@ -956,7 +971,7 @@ impl Record {
             tell: Tell::No,
         });
         let next = a.next.clone().unwrap_or_else(|| h.lead());
-        self.attempt(next);
+        self.attempt(next, h.now());
         h.save(self)
     }
 
