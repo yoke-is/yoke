@@ -6419,7 +6419,7 @@ exit 5
     }
 
     #[test]
-    fn an_agents_question_in_a_channel_is_listed_as_its_own_until_that_agent_resolves_it() {
+    fn an_agents_question_in_a_channel_is_its_own_until_it_or_the_concierge_resolves_it() {
         let (rig, mut p, outbox, t) = channel_rig();
         rig.kitchen_cases(r#"  status) echo '{"agents":[{"name":"sous"},{"name":"birch"}]}' ;;"#);
         p.chief = "AD".into();
@@ -6436,12 +6436,18 @@ exit 5
         let open = post("birch", "<!-- yoke:needs-answer -->\nWhich key?");
         let from = [0, 1, 2].map(|n| open[n]["from"].as_str());
         assert_eq!(from, [None, None, Some("birch")], "{open}");
-        let id = open[2]["id"].as_str().unwrap();
-        let left = post(
-            "birch",
-            &format!("<!-- yoke:resolved msg-{id} -->\nSorted."),
-        );
+        let mark = |q: &serde_json::Value| {
+            format!(
+                "<!-- yoke:resolved msg-{} -->\nSorted.",
+                q["id"].as_str().unwrap()
+            )
+        };
+        // Its mark settles its own question and not the Concierge's, whose mark settles any.
+        assert_eq!(post("birch", &mark(&open[0])), open);
+        let left = post("birch", &mark(&open[2]));
         assert_eq!(left, serde_json::json!([open[0], open[1]]));
+        let again = post("birch", "<!-- yoke:needs-answer -->\nWhich port?");
+        assert_eq!(post("AD", &mark(&again[2])), left);
         // Only posts are signed: a reply is the Concierge's, however it starts.
         let reply = serde_json::json!({"type": "reply", "id": "H", "at": 2, "file": "r.md", "seq": null, "is_final": true, "text": "<!-- yoke:needs-answer -->\n**Now:**\n\nShip it?"});
         let replied = [sent("H", 1), serde_json::from_value(reply).unwrap()];
