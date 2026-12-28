@@ -21,7 +21,7 @@ try {
   assert.ok(seeded.length > 0, 'the default mock has its sample projects');
   await page.goto(process.env.YOKE_MOCK_URL + '?mode=fresh&update=none');
   await page.locator('html[data-mock-ready]').waitFor({state: 'attached'});
-  await page.getByRole('button', {name: 'Host on this Mac', exact: true}).click();
+  await page.getByRole('button', {name: 'Set up this Mac', exact: true}).click();
   const setup = page.locator('.setup');
   await setup.locator('.setup-steps li').first().waitFor();
   assert.equal(await setup.locator('.error').count(), 0, await setup.innerText());
@@ -42,7 +42,7 @@ try {
     return {name: p.name, projects: state.projects.length, agents: status.agents.map((a) => a.role), beads: await invoke('beads_list', {id: p.id})};
   });
   assert.deepEqual(opened, {name: 'new-thing', projects: 1, agents: ['sous'], beads: []}, 'a new project starts empty');
-  await page.getByRole('button', {name: 'Board', exact: true}).click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.screenshot({path: `${out}/3-new-project-board.png`});
   assert.deepEqual(await names('?update=none'), seeded, 'a first run leaves the default mock as it was');
   assert.deepEqual(errors, []);

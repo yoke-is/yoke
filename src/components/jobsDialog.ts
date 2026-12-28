@@ -183,8 +183,8 @@ export function jobsForm(p: Project): HTMLElement {
 
   const draw = () => {
     const lead = edits
-      ? "Pick an agent to lead each job, the agents who work in it, and the rules they work by. Only you and the project's Owners can change them."
-      : "Only the project's host and Owners can change these.";
+      ? "Pick an agent to lead each job, the agents who work in it, and the rules they work by. Only you and the project's Admins can change them."
+      : "Only the project's owner and Admins can change these.";
     root.replaceChildren(h("p", { class: "help" }, lead), ...JOB_KEYS.map((k) => (edits ? editor(k) : reader(k))));
   };
 

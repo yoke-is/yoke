@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.34"
+version = "0.1.49"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -40,6 +40,11 @@ path = "src/bin/yoke-adapter-check.rs"
 required-features = ["dev-tools"]
 
 [[bin]]
+name = "yoke-front-quality"
+path = "src/bin/yoke-front-quality.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "yoke-live"
 path = "src/bin/yoke-live.rs"
 required-features = ["dev-tools"]
@@ -76,6 +81,7 @@ required-features = ["voice", "dev-tools"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+log-formats = { path = "log-formats" }
 tauri = { version = "2", features = [] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
@@ -91,8 +97,6 @@ wait-timeout = "0.2"
 # On-device voice (feature `voice`): mic capture, Silero VAD and Parakeet via sherpa-onnx.
 cpal = { version = "0.15", optional = true }
 sherpa-onnx = { version = "1.13.3", optional = true }
-bzip2 = { version = "0.4", optional = true }
-tar = { version = "0.4", optional = true }
 hound = { version = "3", optional = true }
 tauri-plugin-updater = "2"
 # The global stop's system-wide key, ⌃⌥⌘. (stop.rs).
@@ -180,6 +184,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDistributedNotificationCenter",
     "NSNotification",
     "NSOperation",
+    "NSProcessInfo",
     "NSString",
     "NSDate",
     "NSRunLoop",
@@ -204,7 +209,7 @@ dev-tools = []
 # Test builds only: check every 15 s and restart from the update prompt by itself, standing
 # in for the click on "Restart to update" in an end-to-end test of the installed app.
 update-e2e = []
-voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2"]
+voice = ["dep:reqwest", "dep:rustls", "dep:cpal", "dep:sherpa-onnx", "dep:hound", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2"]
 
 [dev-dependencies]
 # The menu's accelerator parser (the one Tauri uses), to check the stop key's string.
@@ -219,8 +224,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSRunningApplication",
 ] }
 
-# Hashing and unpacking the ~650 MB speech model is unusably slow unoptimized.
+# Hashing the ~650 MB speech model is unusably slow unoptimized.
 [profile.dev.package.sha2]
-opt-level = 3
-[profile.dev.package.bzip2-sys]
 opt-level = 3

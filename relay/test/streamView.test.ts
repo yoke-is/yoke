@@ -93,7 +93,16 @@ it("hides every corpus positive at full, nor sends any six characters of a secre
   withLog((log) => {
     seed(log);
     const view = new StreamView(log, "s1");
-    const sent = everything(view, ctx("full")) + positives.map((c) => view.project(ctx("full", { project: c.input })).name).join("\u0001");
+    // A message's alias is 16 random hex digits, which can hold a short corpus value by chance.
+    const aliases: string[] = [];
+    for (let since = 0; ;) {
+      const page = view.since(ctx("full"), since);
+      for (const e of page.events) if (e.kind === "message" || e.kind === "request") aliases.push(...[e.data?.id, e.data?.re].filter((v): v is string => typeof v === "string"));
+      if (!page.more) break;
+      since = page.seq;
+    }
+    expect(aliases.length).toBeGreaterThan(0);
+    const sent = aliases.reduce((s, a) => s.replaceAll(a, ""), everything(view, ctx("full"))) + positives.map((c) => view.project(ctx("full", { project: c.input })).name).join("\u0001");
     expect(leaked(sent, allHidden, "full")).toEqual([]);
     const secrets = positives.flatMap((c) => c.hidden.filter(([kind]) => kind === "s").map(([, h]) => h));
     expect(leaked(sent, secrets.flatMap(pieces), "full")).toEqual([]);
@@ -329,7 +338,7 @@ it("hides the name of someone who has left, as the log recorded it", () =>
     expect(said?.data.text).toBe("\uE000n12\uE001 handed this over.");
   }));
 
-it("sends that a message was deleted, by its id alone, and nothing of one in a private channel", () =>
+it("sends that a message was deleted, by the id it was sent with, and nothing of one in a private channel", () =>
   withLog((log) => {
     people(log);
     const { body } = log.setChannel({ user: HOST }, null, { name: "Hush hush", people: ["user_dana"] }, roster.map((m) => m.id));
@@ -338,12 +347,16 @@ it("sends that a message was deleted, by its id alone, and nothing of one in a p
     const whispered = rid();
     log.post({ user: "user_dana" }, said, { text: "a slip of the tongue" }, () => true);
     log.post({ user: "user_dana" }, whispered, { channel: hush, text: "whispered words" }, () => true);
+    const sentAs = (level: "none" | "full") => new StreamView(log, "s1").since(ctx(level), 0).events.filter((e) => e.kind === "message").at(-1)?.data?.id;
+    const before = { none: sentAs("none"), full: sentAs("full") };
     log.deleteMessage({ user: "user_dana" }, said, {});
     log.deleteMessage({ user: "user_dana" }, whispered, {});
     const view = new StreamView(log, "s1");
     for (const level of ["none", "full"] as const) {
       const deleted = view.since(ctx(level), 0).events.filter((e) => e.kind === "message_deleted");
-      expect(deleted).toEqual([expect.objectContaining({ kind: "message_deleted", ref: "general", data: { id: said } })]);
+      const id = level === "none" ? said : before[level];
+      expect(deleted).toEqual([expect.objectContaining({ kind: "message_deleted", ref: "general", data: { id } })]);
+      if (level === "full") expect(id).not.toBe(said);
       const sent = everything(view, ctx(level));
       for (const never of ["a slip", "whispered", whispered]) expect(sent, `${level}: ${never}`).not.toContain(never);
     }
@@ -588,7 +601,7 @@ it("sends every change the creator's controls make to the stream, none of them w
     log.streamChange(by, () => createStream(sql, id, { visibility: "anyone", hide: true, token_hash: hash }, 1));
     log.streamChange(by, () => createStream(sql, other, { visibility: "members", hide: false, token_hash: "cd".repeat(32) }, 1));
     change({ state: "paused" });
-    change({ state: "live", change: 2 });
+    change({ state: "live", undoes: 1 });
     change({ visibility: "members" });
     log.streamChange(by, () => endStream(sql, id, 1));
     const event = { seq: expect.any(Number), at: expect.any(Number), kind: "stream", by: HOST };

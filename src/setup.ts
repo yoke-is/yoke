@@ -147,7 +147,7 @@ export function setupView(): HTMLElement {
   return h(
     "div",
     { class: "add-form setup" },
-    h("h2", {}, "Host setup"),
+    h("h2", {}, "Set up this Mac"),
     h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin; no Homebrew or admin rights needed."),
     steps.length === 0 && !checkError ? h("p", { class: "note" }, "Checking this Mac…") : h("ul", { class: "setup-steps" }, ...steps.map(row)),
     signingIn && !steps.find((s) => s.id === "sign_in")?.done

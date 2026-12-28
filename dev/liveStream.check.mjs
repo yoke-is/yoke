@@ -106,6 +106,41 @@ try {
   assert.equal(await visibility.inputValue(), 'anyone');
   assert.equal(await unsure.count(), 0);
 
+  // Something else paused the stream since: Set live in its dialog sets it live again.
+  await open({ streamheld: '' });
+  await dialogOpen();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await dialog.getByText(/^Paused: viewers get nothing new\. Press Set live to set it live again\./).waitFor();
+  const setLive = dialog.getByRole('button', { name: 'Set live', exact: true });
+  await setLive.waitFor();
+  await shot('live-stream-held-set-live.png');
+  await setLive.click();
+  await dialog.getByText('Live stream is live again.').waitFor();
+  await dialog.getByText(/^Opens a read-only view of the whole project, live\./).waitFor();
+  assert.equal(await setLive.isVisible(), false);
+  await shot('live-stream-set-live-done.png');
+
+  // A stream on a server this Yoke doesn't use: nothing says it was stopped, only forgotten.
+  const forgotten = "Live stream forgotten on this Mac. Its server wasn't asked, so its link may work until the stream ends by itself.";
+  await open({ streamelsewhere: '' });
+  await dialogOpen();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await bar.getByText("Live stream on a server Yoke doesn't use", { exact: true }).waitFor();
+  await dialog.getByText("so Yoke can't change or stop it there.", { exact: false }).waitFor();
+  assert.equal(await visibility.isDisabled(), true);
+  await shot('live-stream-elsewhere.png');
+  await dialog.getByRole('button', { name: 'Forget live stream', exact: true }).click();
+  const forget = page.getByRole('dialog', { name: 'Forget this live stream?' });
+  await forget.getByText("Yoke can't stop it on its server.", { exact: false }).waitFor();
+  await shot('live-stream-elsewhere-confirm.png');
+  await forget.getByRole('button', { name: 'Forget', exact: true }).click();
+  await dialog.getByText(forgotten).waitFor();
+  await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await bar.getByRole('button', { name: 'Forget', exact: true }).click();
+  await page.getByText(forgotten).first().waitFor();
+  await shot('live-stream-elsewhere-forgotten.png');
+
   // The server ends the stream by itself after its 7 days: the bar says so, never Live, until dismissed.
   await open({});
   await dialogOpen();

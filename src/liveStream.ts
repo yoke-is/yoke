@@ -1,8 +1,8 @@
 import { call, showNotice } from "./app";
 import { onResume } from "./stopSignal";
 import { button, h } from "./dom";
-import { openSecretShare } from "./components/secretShare";
-import { endedText, liveStatus, openingStream, streamLink, type StreamEnded, type StreamView } from "./liveStreamLogic";
+import { KnownLink, openSecretShare } from "./components/secretShare";
+import { endedText, FORGOTTEN, liveStatus, openingStream, streamLink, type StreamEnded, type StreamView } from "./liveStreamLogic";
 import "./liveStream.css";
 
 /** Told whenever this window changes a project's streams, so its status shows the change at once. */
@@ -35,6 +35,17 @@ export async function openLiveStream(project: string, title: string): Promise<HT
     if (!current) throw new Error("No live stream.");
     return current.id;
   };
+  /** After a change that failed, the stream as this Mac knows it now: a refused change leaves who
+   *  can watch known, where only a lost answer leaves it unconfirmed. One the Mac no longer has, as
+   *  when the server ended it, has no link. */
+  const known = async (error: unknown): Promise<never> => {
+    const id = current?.id;
+    const now = await call<StreamView[]>("stream_state", { id: project }).catch(() => null);
+    const found = now?.find((s) => s.id === id);
+    if (!now) throw error;
+    current = found;
+    throw new KnownLink(error, found && streamLink(found));
+  };
   const dialog = openSecretShare({ title, stream: true, membersApart, link: current && streamLink(current) }, {
     async createLink(visibility, hide, signal) {
       signal.throwIfAborted();
@@ -44,7 +55,13 @@ export async function openLiveStream(project: string, title: string): Promise<HT
     async setVisibility(_link, visibility, _hide, signal) {
       signal.throwIfAborted();
       current = await call<StreamView>("stream_set_visibility", { id: project, stream: mine(), visibility })
-        .finally(() => changed(project));
+        .catch(known).finally(() => changed(project));
+      return streamLink(current);
+    },
+    async setLive(_link, signal) {
+      signal.throwIfAborted();
+      current = await call<StreamView>("stream_set_live", { id: project, stream: mine() })
+        .catch(known).finally(() => changed(project));
       return streamLink(current);
     },
     async revokeLink() {
@@ -64,9 +81,9 @@ export async function openLiveStream(project: string, title: string): Promise<HT
 }
 
 /** The project's streaming state for its top bar: "Live" with how many watch and Stop, "Live
- *  stream paused" while everything is stopped, "Stopping…" until the server confirms, or "The live
- *  stream ended" with Dismiss once the server ended one by itself. Empty otherwise. Reads only what the Mac keeps. Whoever
- *  shows it calls `dispose` when it goes. */
+ *  stream paused" while its server holds it paused, "Stopping…" until the server confirms, or "The
+ *  live stream ended" with Dismiss once the server ended one by itself. Empty otherwise. Reads only
+ *  what the Mac keeps. Whoever shows it calls `dispose` when it goes. */
 export function liveStreamStatus(project: string): { element: HTMLElement; dispose: () => void } {
   const element = h("div", { class: "live-stream-status", role: "status", "aria-live": "polite" });
   let streams: StreamView[] = [];
@@ -123,12 +140,15 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
   const stop = async () => {
     stopping = true;
     render();
+    let forgot = false;
     try {
       for (const s of streams.filter((s) => s.state !== "stopping")) {
         await call<StreamView | null>("stream_stop", { id: project, stream: s.id });
+        forgot ||= !!s.other_server;
       }
+      if (forgot) showNotice(FORGOTTEN);
     } catch {
-      showNotice("Couldn't stop the live stream. Try again.");
+      showNotice(`${forgot ? `${FORGOTTEN} ` : ""}Couldn't stop the live stream. Try again.`);
     } finally {
       stopping = false;
       changed(project);

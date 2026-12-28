@@ -1,10 +1,11 @@
-// Headless check of Project details' limit on requests from others per agent per day in the
-// mock: no limit to start, unticking No limit waits for a number, a number saves at once and says
-// what applies, No limit takes it away again, Undo puts the last one back, a bad number is
-// refused, and a guest is offered no control.
+// Headless check of Settings > Autonomy's limits on requests from others per agent per day in the
+// mock: none to start, one for each role saved as it's typed and kept across a reload, a bad number
+// refused, Undo, one saved for everyone together before roles shown until it's turned off, a read
+// that fails and recovers, narrow windows, none of it in Project details, and nothing for a guest.
 //   python3 scripts/check-ui.py -- node dev/requestCap.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -18,101 +19,69 @@ try {
     return { page, errors };
   };
   const { page, errors } = await open('');
-  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('yoke-mock-request-cap')) localStorage.removeItem(k); });
-  await page.reload();
-  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const prompt = page.locator('.update-prompt');
-  if (await prompt.count()) await prompt.locator('button').first().click();
-  const facts = page.locator('details.project-facts');
-  await facts.waitFor({ timeout: 15000 });
-  if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
-  const field = facts.locator('.request-cap');
-  const limit = field.locator('input.request-cap-limit');
-  const none = field.locator('input.request-cap-off');
-  const help = field.locator('p.help').first();
-  // The panel redraws on each poll; the field is kept across redraws, so the shot takes the
-  // row it sits in, read again at the moment of the shot.
-  const shot = async ({ path }) => {
-    for (let i = 0; ; i++) {
-      try {
-        const box = await field.evaluate((el) => { const r = el.closest('dd').previousElementSibling.getBoundingClientRect(); const f = el.getBoundingClientRect(); return { x: Math.min(r.x, f.x) - 8, y: Math.min(r.y, f.y) - 8, width: Math.max(r.right, f.right) - Math.min(r.x, f.x) + 16, height: Math.max(r.bottom, f.bottom) - Math.min(r.y, f.y) + 16 }; });
-        return await page.screenshot({ path, clip: box });
-      } catch (e) {
-        if (i >= 4) throw e;
-      }
-    }
+  const again = async () => {
+    await page.reload();
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await openSettings(page);
   };
-  await help.getByText("No limit: this project's agents take any number").waitFor();
-  assert.equal(await none.isChecked(), true);
-  assert.equal(await limit.isDisabled(), true);
-  assert.equal(await limit.inputValue(), '');
-  assert.equal(await field.locator('button.request-cap-undo').isHidden(), true);
-  await field.scrollIntoViewIfNeeded();
-  await shot({ path: `${out}/1-no-limit.png` });
-  // Unticking No limit saves nothing yet: it asks for the number.
-  await none.uncheck();
-  await field.getByText('Type how many a day, then press Return.').waitFor();
-  assert.equal(await limit.isDisabled(), false);
-  assert.equal(await field.locator('button.request-cap-undo').isHidden(), true, 'nothing saved');
-  await limit.fill('2');
-  await limit.dispatchEvent('change');
-  await help.getByText('takes 2 requests a day from other people').waitFor();
-  await shot({ path: `${out}/2-two.png` });
-  await none.check();
-  await help.getByText('No limit: this project').waitFor();
-  assert.equal(await limit.isDisabled(), true);
-  await field.locator('button.request-cap-undo').click();
-  await help.getByText('takes 2 requests a day').waitFor();
-  assert.equal(await limit.isDisabled(), false);
-  await limit.fill('0');
-  await limit.dispatchEvent('change');
-  await field.getByText('Pick a number from 1 to 10000, or No limit.').waitFor();
-  await shot({ path: `${out}/3-refused.png` });
-  // Saved per project: a reload reads it back.
-  await page.reload();
-  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await facts.waitFor({ timeout: 15000 });
-  if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
-  await help.getByText('takes 2 requests a day').waitFor();
-  assert.equal(await limit.inputValue(), '2');
-  // An emptied box saves nothing and says the saved limit stays.
-  await limit.fill('');
-  await limit.dispatchEvent('change');
-  await field.getByText('The limit stays at 2 a day until you type another number or tick No limit.').waitFor();
-  assert.equal(await limit.inputValue(), '2');
-  // A limit changed elsewhere shows once the panel opens again.
-  const project = await page.evaluate(() => Object.keys(localStorage).find((k) => k.startsWith('yoke-mock-request-cap-')).slice('yoke-mock-request-cap-'.length));
-  await page.evaluate((p) => {
-    const k = `yoke-mock-request-cap-${p}`;
-    const log = JSON.parse(localStorage.getItem(k));
-    log.push({ before: 2, after: 9 });
-    localStorage.setItem(k, JSON.stringify(log));
-  }, project);
-  await facts.locator('summary').click();
-  await facts.locator('summary').click();
-  await help.getByText('takes 9 requests a day').waitFor();
-  // A read that fails says so, and the field recovers on a later redraw once it can read.
+  const part = page.locator('.settings .autonomy .request-cap');
+  const box = (key) => part.locator(`input[name="request-cap-${key}"]`);
+  const says = (text) => part.locator('[role="status"]').getByText(text).waitFor();
+  const type = async (key, text) => { await box(key).fill(text); await box(key).press('Tab'); };
+  // Chat's Project details has it no more.
+  await page.locator('details.project-facts').waitFor({ timeout: 15000 });
+  assert.equal(await page.locator('.project-facts .request-cap').count(), 0);
+  await openSettings(page);
+  await part.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => document.querySelector('.request-cap input')?.disabled === false);
+  assert.deepEqual(await part.locator('input:visible').evaluateAll((all) => all.map((i) => i.name)), ['request-cap-admins', 'request-cap-leads', 'request-cap-collaborators']);
+  assert.equal(await part.locator('button.request-cap-undo').isHidden(), true);
+  await part.screenshot({ path: `${out}/1-none.png` });
+  await type('leads', '20');
+  await says('Saved: 20 a day for Team leads.');
+  await type('collaborators', '5');
+  await says('Saved: 5 a day for Collaborators.');
+  await type('collaborators', '0');
+  await says('Pick a number from 1 to 10000, or leave it empty for no limit.');
+  await page.locator('.settings .autonomy').screenshot({ path: `${out}/2-by-role.png` });
+  await again();
+  await page.waitForFunction(() => document.querySelector('input[name="request-cap-leads"]')?.value === '20');
+  assert.equal(await box('collaborators').inputValue(), '5');
+  await type('collaborators', '');
+  await says('Saved: no limit for Collaborators.');
+  await part.locator('button.request-cap-undo').click();
+  await says('Undone.');
+  assert.equal(await box('collaborators').inputValue(), '5');
+  // One saved before each role had its own.
+  await page.evaluate(() => {
+    const k = Object.keys(localStorage).find((x) => x.startsWith('yoke-mock-request-cap-'));
+    localStorage.setItem(k, JSON.stringify([{ before: {}, after: { per_day: 50 } }]));
+  });
+  await again();
+  await page.waitForFunction(() => document.querySelector('input[name="request-cap-per_day"]')?.value === '50');
+  await part.scrollIntoViewIfNeeded();
+  await part.screenshot({ path: `${out}/3-together.png` });
+  await page.setViewportSize({ width: 700, height: 800 });
+  await part.scrollIntoViewIfNeeded();
+  assert.ok(await part.evaluate((el) => el.scrollWidth <= el.clientWidth), 'nothing runs past its edge');
+  await part.screenshot({ path: `${out}/4-narrow.png` });
+  await type('per_day', '');
+  await says('Saved: no limit for everyone together.');
+  assert.equal(await box('per_day').isHidden(), true);
+  // A read that fails says so and offers nothing to change; the next one that works recovers.
   await page.evaluate(() => localStorage.setItem('yoke-mock-request-cap-broken', '1'));
-  await page.reload();
-  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await facts.waitFor({ timeout: 15000 });
-  if (!(await facts.evaluate((d) => d.open))) await facts.locator('summary').click();
-  await field.getByText("Couldn't read this limit").waitFor();
-  assert.equal(await none.isDisabled(), true);
-  // Left open, untouched: only a redraw can read it again.
+  await again();
+  await says("Couldn't read these limits");
+  assert.equal(await box('admins').isDisabled(), true);
   await page.evaluate(() => localStorage.removeItem('yoke-mock-request-cap-broken'));
-  await help.getByText('takes 9 requests a day').waitFor({ timeout: 20000 });
-  assert.equal(await none.isDisabled(), false);
-  assert.equal(await field.getByText("Couldn't read this limit").count(), 0);
+  await again();
+  await page.waitForFunction(() => document.querySelector('.request-cap input')?.disabled === false);
   assert.deepEqual(errors, []);
-  // Settings → Autonomy no longer has it.
-  assert.equal(await page.locator('.settings .request-cap').count(), 0);
   await page.close();
-  // A guest has no Project details, so no control.
   const guest = await open('?mode=guest&relay=up');
   await guest.page.locator('main').first().waitFor({ timeout: 15000 });
   await guest.page.waitForTimeout(1000);
-  assert.equal(await guest.page.locator('.request-cap').count(), 0, 'a guest can change no limit');
+  assert.equal(await guest.page.locator('.request-cap:visible').count(), 0, 'a guest can change no limit');
   assert.deepEqual(guest.errors, []);
   await guest.page.close();
   console.log('request cap: OK');

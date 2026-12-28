@@ -13,14 +13,17 @@ try {
   await rows.first().waitFor();
   assert.deepEqual(await rows.allTextContents(), ["General"]);
 
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   const name = panel.getByRole("textbox", { name: "Channel name" });
   await name.fill("launch");
   await name.press("Enter");
   await page.waitForFunction(() => document.querySelectorAll(".channels .channel-row").length === 2);
   assert.deepEqual(await rows.allTextContents(), ["General", "launch"]);
   assert.equal(await panel.locator(".channel-row.current .channel-name").textContent(), "launch");
-  await panel.getByRole("button", { name: "Undo" }).waitFor();
+  // Undoing it is in the channel's settings.
+  await panel.getByRole("button", { name: "launch settings" }).click();
+  const undo = page.getByRole("button", { name: "Undo adding it" });
+  await undo.waitFor();
 
   const words = "Draft the launch post for Friday.";
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
@@ -29,7 +32,8 @@ try {
   const sent = page.locator(".thread .msg", { hasText: words });
   await sent.first().waitFor();
   // Something was sent in it, so it stays.
-  await panel.getByRole("button", { name: "Undo" }).waitFor({ state: "detached" });
+  await undo.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channels-${process.env.SHOT_TAG ?? "after"}.png` });
 
   await panel.locator(".channel-row", { hasText: "General" }).click();
@@ -38,7 +42,7 @@ try {
   await sent.first().waitFor();
 
   // A taken name is refused, with the reason.
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await name.fill("General");
   await name.press("Enter");
   await panel.getByRole("alert").filter({ hasText: "There's already a channel named General." }).waitFor();
@@ -49,7 +53,7 @@ try {
   // Each listed agent's name: a closed row on a task shows its pill instead, and its caret names it.
   const agents = { allTextContents: () => page.locator("aside.panel .agent .caret").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label").replace(/^Details for /, ""))) };
   const all = await agents.allTextContents();
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await name.fill("Mark's room");
   await panel.locator(".channel-every").uncheck();
   const pick = panel.locator(".channel-pick", { has: page.locator(".channel-agent") }).first();
@@ -77,7 +81,7 @@ try {
 
   // A second channel with another agent has that one in the list, and General has them all again.
   await composer.fill("");
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await name.fill("Reviews");
   await panel.locator(".channel-every").uncheck();
   const second = panel.locator(".channel-pick", { has: page.locator(".channel-agent") }).nth(1);

@@ -1,10 +1,15 @@
+import { readableEvents } from './channels';
 import fixture from '../../test-fixtures/guest-channels.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
+import { channelOf } from '../channelsLogic';
 import { SEALED_KEPT } from './channels';
 import { encode, open, parseKey, seal } from './seal';
 import { BrowserStore } from './store';
 import { createGuestBridge } from './tauri';
+
+/** No test here reaches the real server: opening a project asks it for the project list. */
+const fetch = (async () => { throw new Error('offline'); }) as typeof globalThis.fetch;
 
 const room = 'a'.repeat(32), relay = 'https://yoke.is', person = 'sam', { host, member } = fixture;
 const key = new Uint8Array(32).fill(7);
@@ -54,6 +59,24 @@ it('shows the channels and the thread the Mac app shows for the same frames', as
   const shown = JSON.stringify([await g.view(), await g.thread()]);
   for (const secret of ['channel_keys', 'sealed', 'AQEBAQEB', 'AgICAgIC']) expect(shown).not.toContain(secret);
   expect((await g.thread())[1]).not.toHaveProperty('channel');
+});
+
+it("shows an agent's post in the channel it names, in General when it names none, and not at all once they can't read that channel", async () => {
+  const g = await joined();
+  await play(g, 1);
+  const post = (id: string, more = {}) => ({ type: 'posted', id, at: 1, file: `${id}.md`, text: id, ...more });
+  g.frame('event', 'e6', post('p-launch', { channel: 'c-launch' }));
+  g.frame('channel', 'e7', post('p-plans'), parseKey(step(1).frames[1].key!)!);
+  g.frame('event', 'e8', post('p-general'));
+  await g.settled();
+  const posts = async () => {
+    const { channels } = await g.view(), thread = await g.thread();
+    return Object.fromEntries(thread.filter(e => e.type === 'posted').map(e => [e.id, channelOf(e as { id: string }, channels)]));
+  };
+  expect(await posts()).toEqual({ 'p-launch': 'c-launch', 'p-plans': 'c-plans', 'p-general': 'general' });
+  // Out of Plans: a post there is left out as a message there is, rather than shown in General.
+  await play(g, 2);
+  expect(await posts()).toEqual({ 'p-launch': 'c-launch', 'p-general': 'general' });
 });
 
 it('sends a message in the channel it names, and refuses one they were not told of', async () => {
@@ -133,4 +156,9 @@ it.each([{ admitted: false }, { dm: false }])('says nothing to a host who has no
   const g = await joined(over);
   g.frame('event', 'e1', { type: 'sent', id: 's1' }); await g.settled();
   expect(g.said()).toEqual([]);
+});
+it("shows no Help ticket's link, in General or a channel", () => {
+  const line = { type: 'bot', id: 'm1', alias: 'help', role: 'bot', text: 'Filed. Your ticket is at https://yoke.is/support/t/#0123456789abcdef.' };
+  const shown = readableEvents({ events: { e1: line, e2: { ...line, channel: 'c1' } } } as never);
+  expect(shown.map(e => e.text)).toEqual(Array(2).fill('Filed. Your ticket is at a private link.'));
 });

@@ -209,7 +209,7 @@ Each one stops if the one before doesn't earn it.
    the instance's alarm cleans up after a crash.
 2. **Our repository.** After yes 3: on request on yoke-is/yoke, posted by the App. Yoke pays.
 3. **Credits.** After yes 4: the hold, count, settle and give-back above, charged to our own accounts first.
-4. **Other people.** After yes 5: the public App, turning it on from the Deploy tab, automatic review.
+4. **Other people.** After yes 5: the public App, turning it on from the Ship tab, automatic review.
 
 ## Needs the host's yes
 | | What | Cost | Before step |

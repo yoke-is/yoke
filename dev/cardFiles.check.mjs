@@ -16,7 +16,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
 
   const addOn = async (open, name, shot) => {
     await open();

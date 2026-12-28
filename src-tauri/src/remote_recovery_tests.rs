@@ -208,7 +208,7 @@ fn stop_does_not_create_attention_rows() {
     fs::write(rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
     let t = Threads::new(rig.bridge.store().dir());
     assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
-    assert!(t.load(&p.id).unwrap().is_empty());
+    assert!(crate::chat::shown(&t.load(&p.id).unwrap()).is_empty());
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn repeated_recovery_failure_does_not_duplicate_attention() {
     for _ in 0..2 {
         assert!(t.send(&rig.bridge, &p.id, &p, "continue").is_err());
     }
-    assert_eq!(t.load(&p.id).unwrap().len(), 1);
+    assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
 }
 
 #[test]
@@ -328,10 +328,15 @@ fn agent_recovery_failure_is_definite_terminal_and_not_resent() {
     .unwrap();
     fs::write(outbox.join("request.md"), payload).unwrap();
     assert_eq!(t.outbox(&rig.bridge, &source.id).unwrap().events, first);
-    assert!(rig
-        .calls()
+    let calls = rig.calls();
+    assert!(calls.iter().all(|c| c[0] != "press"));
+    // Nothing goes to AP again; only the sender's swarm is told, once.
+    let tickets: Vec<_> = calls
         .iter()
-        .all(|c| c[0] != "press" && c[0] != "ticket"));
+        .filter(|c| c[0] == "ticket")
+        .map(|c| (c[2].as_str(), c[4].as_str()))
+        .collect();
+    assert_eq!(tickets, [("ad", "sous")]);
 }
 
 #[test]
