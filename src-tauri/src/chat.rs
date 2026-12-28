@@ -491,7 +491,8 @@ pub enum Event {
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
     /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
     /// is its retry number, from 1; without one, the person pressed Ask again. At `FROM_LIST` its
-    /// words went again from the waiting list, which is no retry and isn't shown.
+    /// words went again from the waiting list, which is no retry and isn't shown; without a
+    /// `ticket` nothing confirmed that they did.
     AskedAgain {
         id: String,
         at: u64,
@@ -557,7 +558,7 @@ pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
 }
 
 /// The `retry` of an `AskedAgain` the waiting list made (`FROM_LIST` in src/thread.ts).
-const FROM_LIST: u8 = 0;
+pub(crate) const FROM_LIST: u8 = 0;
 
 impl Event {
     /// When it was recorded, epoch ms.
@@ -3268,18 +3269,20 @@ impl OpenIndex {
             } => {
                 self.settled.insert(id.clone());
             }
-            // Sent again from the waiting list: only its ticket changed. An interrupt before that
-            // still leaves Yoke's own retries to the person.
+            // Sent again from the waiting list: only its ticket changed, if it got one. An interrupt
+            // before that still leaves Yoke's own retries to the person.
             Event::AskedAgain {
                 id,
                 at,
-                ticket: Some(ticket),
+                ticket,
                 retry: Some(FROM_LIST),
                 ..
             } => {
                 if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
                     m.asked = m.asked.max(*at);
-                    m.ticket = Some(ticket.clone());
+                    if ticket.is_some() {
+                        m.ticket.clone_from(ticket);
+                    }
                 }
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for

@@ -20,8 +20,8 @@
 //! can't be looked for, and one to another Mac while its agent's screen reports a blocked state,
 //! shows a prompt, or can't be read. A retry whose own send fails is tried again after the gap that
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
-//! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
-//! forgets it).
+//! say from then on that they may be a second copy (known limit: after Yoke restarts, only when it
+//! was the waiting list that sent that copy).
 
 use super::*;
 use crate::preamble::MAYBE_SENT;
