@@ -61,7 +61,7 @@ try {
         for (let n = 0; n < 20; n++) { await page.keyboard.press('Tab'); reached.push(await page.evaluate(() => document.activeElement.closest('.image-dialog') && document.activeElement.textContent)); }
         assert.ok(reached.includes('Got it') && reached.includes('Turn off') && !reached.includes(null), JSON.stringify(reached));
         // It makes way for the drawing tools, and comes back after them.
-        await viewer.getByRole('button', { name: 'Annotate' }).click();
+        await viewer.getByRole('button', { name: 'Sketch', exact: true }).click();
         await page.locator('.viewer-annotation').waitFor();
         assert.equal(await note.count(), 0);
         await viewer.getByRole('button', { name: 'Cancel' }).click();

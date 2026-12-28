@@ -8,13 +8,22 @@ afterEach(() => stopBoard());
 /** The Board of a project on the server, with its first task open. */
 async function board(write: boolean) {
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? beads : cmd === "bead_show" ? { bead: beads[0], comments: [{ author: "Hana", text: "Soon", created_at: null }] } : "Vera");
-  const links = { mentions: () => [], show: () => {}, server: () => ({ write, people: ["Hana", "Vera"] }), discuss: async () => null, mayDiscuss: () => write };
+  const links = { mentions: () => [], show: () => {}, server: () => ({ write, people: ["Hana", "Vera", "drodio"] }), discuss: async () => null, mayDiscuss: () => write };
   const el = boardView(room, call as never, true, async () => true, undefined, links as never);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead(beads[0].id);
   await vi.waitFor(() => expect(el.querySelector(".drawer .card-comment .text")?.textContent).toBe("Soon"));
   return { el, call };
 }
+
+it("says who has a task now as they spell their name, and hands it to the name the project has", async () => {
+  const { el, call } = await board(true);
+  const holder = el.querySelector<HTMLSelectElement>(".drawer .server-task-holder")!;
+  holder.value = "drodio";
+  holder.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(el.textContent).toMatch(/DROdio has task-/));
+  expect(call).toHaveBeenCalledWith("bead_write", { id: room.id, bead: beads[0].id, write: { kind: "assignee", assignee: "drodio" } });
+});
 
 it("lets someone who may work add a task, hand it over and write about it", async () => {
   const { el, call } = await board(true);
