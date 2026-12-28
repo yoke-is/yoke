@@ -103,3 +103,100 @@ describe("hosting egress", () => {
     expect(sent).toHaveBeenCalledOnce();
   });
 });
+
+describe("a hosted page installed as an app", () => {
+  const html = (body: string, type = "text/html; charset=utf-8") => new Response(body, { headers: { "content-type": type } });
+  const at = (path: string, headers: Record<string, string> = {}) => new Request(`https://${host}${path}`, { headers: { cookie: `__Host-yoke-preview=${grant}`, ...headers } });
+  const page = async (body: string) => {
+    const f = fixture();
+    f.fetch.mockImplementation(async () => html(body));
+    return (await dispatcher.fetch(at("/"), f.env)).text();
+  };
+  const manifest = async (body: string) => {
+    const f = fixture();
+    f.fetch.mockImplementation(async () => html(body));
+    const r = await dispatcher.fetch(at("/__yoke/app.webmanifest"), f.env);
+    expect(r.headers.get("content-type")).toBe("application/manifest+json");
+    expect(new URL((f.fetch.mock.calls[0]![0] as Request).url).pathname).toBe("/");
+    return r.json<Record<string, unknown>>();
+  };
+  const LINK = '<link rel="manifest" href="/__yoke/app.webmanifest" crossorigin="use-credentials">';
+
+  it("links a manifest that is asked for with the page's cookie, once, in the head", async () => {
+    expect(await page("<html><head><title>Words</title></head><body><p>hi</p></body></html>")).toContain(`<title>Words</title>${LINK}</head>`);
+    // Browsers read one only from the head, which a page may leave out.
+    expect(await page("<!doctype html><title>Words</title><p>hi</p>")).toContain(`<title>Words</title>${LINK}<p>hi</p>`);
+    expect((await page('<head><title>A</title></head><body><svg><title>Close</title></svg></body>')).split(LINK)).toHaveLength(2);
+  });
+
+  it("leaves a page's own manifest in place, asked for with the cookie too, unless it is on another site", async () => {
+    const own = await page('<head><link rel="manifest" href="/site.webmanifest"></head>');
+    expect(own).toContain('<link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials">');
+    expect(own).not.toContain("/__yoke/app.webmanifest");
+    const elsewhere = await page('<head><link rel="manifest" href="https://cdn.example/site.webmanifest"></head>');
+    expect(elsewhere).toContain('<link rel="manifest" href="https://cdn.example/site.webmanifest">');
+    expect(elsewhere).not.toContain("/__yoke/app.webmanifest");
+  });
+
+  it("installs under the page's title and its own icons, opening through Yoke", async () => {
+    expect(await manifest('<head><title>\n Words &amp; Verbs &#8212; daily </title><link rel="apple-touch-icon" href="touch.png"><link rel="icon" sizes="16x16" href="/small.png"><link rel="icon" type="image/png" sizes="192x192" href="/big.png?v=2"><link rel="shortcut icon" href="/logo.svg"></head><body><svg><title>Close</title></svg></body>')).toEqual({
+      id: "/", name: "Words & Verbs — daily", start_url: "/__yoke/open", scope: "/", display: "standalone",
+      icons: [
+        { src: "/touch.png", sizes: "180x180" },
+        { src: "/big.png?v=2", sizes: "192x192", type: "image/png" },
+        { src: "/logo.svg", sizes: "any", type: "image/svg+xml" },
+      ],
+    });
+  });
+
+  it("names a page with no title by its project, with its first letter for an icon", async () => {
+    expect(await manifest("<head></head><body><svg><title>Close</title></svg></body>")).toMatchObject({
+      name: "Project", icons: [{ src: "/__yoke/icon.svg?letter=P", sizes: "any", type: "image/svg+xml" }],
+    });
+    const f = fixture();
+    const icon = async (letter: string) => (await dispatcher.fetch(at(`/__yoke/icon.svg?letter=${encodeURIComponent(letter)}`), f.env)).text();
+    expect(await icon("é")).toContain(">É</text>");
+    for (const bad of ["<", "ab", ""]) expect(await icon(bad)).toContain(">Y</text>");
+    expect(f.get).not.toHaveBeenCalled();
+  });
+
+  it("opens a page's own manifest through Yoke, at the address it starts at", async () => {
+    const f = fixture();
+    const read = async (body: string) => {
+      f.fetch.mockImplementation(async () => html(body, "application/manifest+json"));
+      return (await dispatcher.fetch(at("/site.webmanifest"), f.env)).text();
+    };
+    expect(JSON.parse(await read('{"name":"Words","start_url":"/?from=home","display":"minimal-ui"}'))).toEqual({ name: "Words", display: "minimal-ui", id: "/?from=home", start_url: "/__yoke/open?to=%2F%3Ffrom%3Dhome" });
+    expect(JSON.parse(await read('{"id":"words"}'))).toEqual({ id: "words", start_url: "/__yoke/open" });
+    for (const as of ["not json", "[]", '{"start_url":"https://elsewhere.example/"}']) expect(await read(as)).toBe(as);
+  });
+
+  it("stays signed in from each time it is opened, and goes on to the page", async () => {
+    const f = fixture();
+    f.access.mockImplementation(async () => Response.json({ script, tenant, kept: 2592000 }));
+    const r = await dispatcher.fetch(at("/__yoke/open?to=%2Fdeck%3Fn%3D2"), f.env);
+    expect([r.status, r.headers.get("location")]).toEqual([303, "/deck?n=2"]);
+    expect(r.headers.get("set-cookie")).toBe(`__Host-yoke-preview=${grant}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=2592000`);
+    expect(new URL((f.access.mock.calls[0] as unknown as [Request])[0].url).search).toBe("?keep=1");
+    expect(f.get).not.toHaveBeenCalled();
+    // Public, or a relay that doesn't keep sessions yet: it only opens.
+    f.access.mockImplementation(async () => Response.json({ script, tenant }));
+    expect((await dispatcher.fetch(at("/__yoke/open"), f.env)).headers.get("set-cookie")).toBeNull();
+    for (const bad of ["https://evil.example/", "//evil.example", "/__yoke/open", "/__yoke/access?grant=x"]) {
+      expect((await dispatcher.fetch(at(`/__yoke/open?to=${encodeURIComponent(bad)}`), f.env)).headers.get("location")).toBe("/");
+    }
+  });
+
+  it("goes straight to signing in when it isn't, and stops there the second time", async () => {
+    const f = fixture(403);
+    const first = await dispatcher.fetch(at("/__yoke/open?to=%2Fdeck"), f.env);
+    const back = "%2F__yoke%2Fopen%3Fsigned%3D1%26to%3D%252Fdeck";
+    expect([first.status, first.headers.get("location")]).toEqual([303, `https://relay.example.test/preview/${name}#return=${back}`]);
+    const again = await dispatcher.fetch(at("/__yoke/open?signed=1&to=%2Fdeck"), f.env);
+    expect(again.status).toBe(403);
+    expect(await again.text()).toContain(`href="https://relay.example.test/preview/${name}#return=${back}"`);
+    // Its manifest and icon are as private as it is.
+    for (const path of ["/__yoke/app.webmanifest", "/__yoke/icon.svg"]) expect((await dispatcher.fetch(at(path), f.env)).status).toBe(403);
+    expect(f.get).not.toHaveBeenCalled();
+  });
+});

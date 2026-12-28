@@ -62,6 +62,38 @@ describe("preview access", () => {
     await meter().setAccess(owner, "public"); await meter().setAccess(owner, "permissioned");
     expect(await meter().checkAccess(shot!)).toBe(false);
   });
+  it("keeps an installed page signed in for 30 days from each time it is opened, whatever a browser does", async () => {
+    const keep = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?keep=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);
+    const session = async (brief = false) => (await meter().exchangeGrant((await meter().issueGrant(owner, brief))!))!;
+    const phone = await session();
+    expect(await (await keep(phone)).json()).toMatchObject({ ok: true, kept: 2592000 });
+    for (let n = 0; n < 6; n++) await session();
+    expect(await meter().checkAccess(phone)).toBe(true);
+    const rows = () => runInDurableObject(meter(), (_, state) => state.storage.get<{ expires: number; kept?: boolean }[]>("access_grants"));
+    const left = (await rows())!.filter(g => g.kept).map(g => g.expires - Date.now());
+    expect(left).toHaveLength(1);
+    expect(Math.abs(left[0] - 30 * 24 * 60 * 60 * 1000)).toBeLessThan(5000);
+    // A sixth one drops the one opened longest ago: the phone was opened again since.
+    const others: string[] = [];
+    for (let n = 0; n < 4; n++) { others.push(await session()); await keep(others[n]!); }
+    await keep(phone); await keep(await session());
+    expect(await Promise.all([phone, ...others].map(t => meter().checkAccess(t)))).toEqual([true, false, true, true, true]);
+    // Neither a screenshot's session nor a link not yet used is kept.
+    expect(await (await keep(await session(true))).json()).not.toHaveProperty("kept");
+    expect((await keep((await meter().issueGrant(owner))!)).status).toBe(403);
+    expect((await keep("a".repeat(64) + "." + "b".repeat(64))).status).toBe(403);
+    await meter().setAccess(owner, "public"); await meter().setAccess(owner, "permissioned");
+    expect((await keep(phone)).status).toBe(403);
+  });
+  it("refuses an installed page to someone taken off it, at once", async () => {
+    const link = await meter().makeLink(owner) as { id: string; secret: string };
+    const guest = `${owner}_guest`;
+    const token = await meter().exchangeGrant((await meter().issueGrant(guest, false, link.secret))!);
+    expect(await meter().keepSession(token!)).toBe(true);
+    await meter().removeLink(link.id);
+    expect(await meter().checkAccess(token!)).toBe(false);
+    expect(await meter().keepSession(token!)).toBe(false);
+  });
   it("rejects forged exchanges even on public previews and expires browser sessions on the server", async () => {
     await meter().setAccess(owner, "public");
     const exchange = (token: string) => worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}?exchange=1`, { headers: { "x-yoke-preview-grant": token } }), env as Env);

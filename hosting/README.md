@@ -54,6 +54,12 @@ The event leaves out the page's address, path and project name, the referrer, th
 
 In a minute and Cloudflare location, about 60 views from one address count, 300 of one page, and 1,000 in all; the rest go uncounted. An office behind one address shares its 60. The shared limits hold down PostHog's bill, but a few addresses can use one up, and real views there then go uncounted: treat the counts as approximate. The limits are per location, so set a spending limit in PostHog as well.
 
+## Installed pages
+
+Every HTML page gets a link to a manifest in its head, so a phone or a browser can install it (`src/install.ts`). The link asks for the manifest with cookies: without that a private page's manifest is refused, and the page can't be installed. A page's own manifest is kept, with its start address sent through `/__yoke/open`, where the relay keeps the session for 30 days from then. A person not signed in goes from there to the relay's sign-in and back, once. The dispatcher answers `/__yoke/open`, `/__yoke/app.webmanifest` and `/__yoke/icon.svg` itself, after the access check, so a page can't use those paths.
+
+From `relay/`, `npm run test:install` has Chromium check that a private page can be installed, on the real dispatcher in local Wrangler. It doesn't cover Safari on an iPhone. Deploy the relay before the dispatcher: with an older relay an installed page opens but stays signed in for eight hours only.
+
 ## Isolation, versions and cleanup
 
 Each invocation sets a CPU budget of 50 ms and 50 subrequests; operator variables can select positive values up to 1,000. The dispatcher supplies the verified tenant to the outbound Worker. The policy refuses Yoke, Clerk and Sparkle hosts, numeric destinations and local/metadata names, and does not follow redirects around the check. Bindings bypass outbound interception, so the upload API supplies no privileged user bindings: a Worker project's own code (`relay/README.md`, `POST /api/deploys/<project>`) gets only its assets binding and plain-text variables, and goes only into the namespace. [Cloudflare custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/), [outbound controls](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/).
