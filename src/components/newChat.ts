@@ -5,7 +5,7 @@ import { dmLists, dmName, openDm, refreshDms, sendDmTo } from "../dm";
 import { focusAgain, h } from "../dom";
 import type { Project } from "../logic";
 import { newMessageId } from "../messageIdLogic";
-import { composing } from "../sendKey";
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { channelsOf, showChannel } from "./channelsPanel";
 import { closeX } from "./closeX";
 import { modal } from "./modal";
@@ -130,7 +130,7 @@ export async function openNewChat(p: Project): Promise<void> {
     return null;
   }
 
-  const form = h("form", {}, find, h("div", { class: "new-chat-list" }, ...sections.map((s) => s.el), none), goes, text, problem, h("div", { class: "new-chat-actions" }, sendButton));
+  const form = h("form", {}, find, h("div", { class: "new-chat-list" }, ...sections.map((s) => s.el), none), goes, text, sendKeyHint(), problem, h("div", { class: "new-chat-actions" }, sendButton));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     if (sendButton.disabled) return;
@@ -147,13 +147,13 @@ export async function openNewChat(p: Project): Promise<void> {
       sync();
     });
   });
-  // As the message box: Enter sends, Shift+Enter starts a line.
   text.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
+    if (!sendsNow(e)) return;
     e.preventDefault();
     if (!e.repeat) form.requestSubmit();
   });
-  find.addEventListener("keydown", (e) => e.key === "Enter" && e.preventDefault());
+  // Return in the search or on a choice would press Send.
+  form.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault(); });
 
   const el = h("dialog", { class: "blocked-dialog new-chat-dialog", "aria-labelledby": "new-chat-title" },
     h("section", { class: "blocked-dialog-card" }, closeX(close), h("h2", { id: "new-chat-title" }, "New chat"), form));

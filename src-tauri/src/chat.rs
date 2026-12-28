@@ -15,8 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -1091,6 +1093,8 @@ pub struct Threads {
     retrying: std::sync::atomic::AtomicBool,
     /// Told a thread's name each time lines are saved to it (see `on_change`).
     changed: std::sync::OnceLock<Changed>,
+    /// The messages with a saved handoff that isn't settled (`saved_handoff`), once looked for.
+    handoffs: Mutex<Option<HashMap<String, saved_handoff::Open>>>,
     /// The people's messages being timed.
     timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
@@ -1127,6 +1131,7 @@ impl Threads {
             links: Default::default(),
             retrying: Default::default(),
             changed: Default::default(),
+            handoffs: Default::default(),
             timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
@@ -1239,6 +1244,15 @@ impl Threads {
             (self.dir.parent()).is_some_and(|app| crate::project_chat::synced(app, thread));
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
+        let records = self.handoff_records();
+        let OpenIndex {
+            asked, answered, ..
+        } = &mut *index;
+        // Each look is a file's, so none is taken for a message that is over.
+        let open = |m: &&mut Asked| m.session.is_none() && !m.recorded && !answered.contains(&m.id);
+        for m in asked.iter_mut().filter(open) {
+            m.recorded = records.has(&m.id);
+        }
         Ok(get(index))
     }
 
@@ -2083,7 +2097,8 @@ impl Threads {
     ) -> Result<()> {
         let _turn = (self.take_turn(thread, message)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
-        let _route = front_desk::lock_route(bridge, message)?;
+        let route_lock = front_desk::lock_route(bridge, message)?;
+        let recorded = self.handoff_records().has(message);
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
@@ -2129,12 +2144,27 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            let why = if aged {
-                "that message is more than a day old"
-            } else {
-                "that message is already answered or cancelled"
+            // One with a saved handoff can still be on its way.
+            if !(aged && recorded) {
+                let why = if aged {
+                    "that message is more than a day old"
+                } else {
+                    "that message is already answered or cancelled"
+                };
+                return Err(BridgeError::Invalid(why.into()));
+            }
+        }
+        if recorded {
+            let e = Event::Cancelled {
+                id: message.to_string(),
+                at: now_ms(),
+                deleted: deleting.is_some(),
             };
-            return Err(BridgeError::Invalid(why.into()));
+            self.note(thread, &[e])?;
+            // Taken after the record's lock everywhere else.
+            drop(route_lock);
+            self.cancel_handoff(bridge, thread, message);
+            return Ok(());
         }
         let route = ticket_of(&events, message)
             .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
@@ -2318,6 +2348,7 @@ impl Threads {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.settle_waiting(bridge, thread, &unanswered, now_ms());
+        self.follow_handoffs(bridge, thread, &unanswered, now_ms());
         self.resume_deliveries(bridge, thread, &unanswered, now_ms());
         self.retry_unanswered(bridge, thread, &unanswered, now_ms());
         if self.desk_sweep_due(thread) {
@@ -2933,6 +2964,10 @@ impl Threads {
             let route = front_desk::lock_route(bridge, id)?;
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            // It may have been cancelled since its replies were read.
+            if front_desk::cancelled(&events, id) {
+                return Ok(());
+            }
             if route.is_some() {
                 if front_desk::ended(&events, id) {
                     return Ok(());
@@ -3207,6 +3242,8 @@ struct Asked {
     interrupted_at: u64,
     /// How far sending it has got; none for one sent before that was recorded.
     state: Option<Delivered>,
+    /// It goes by a saved handoff (`saved_handoff`), which sends it and asks again for it.
+    recorded: bool,
 }
 
 /// Whether a message is a thumbs up or down quoting an image, or takes one back: feedback nobody
@@ -3283,6 +3320,7 @@ impl OpenIndex {
                     interrupted: false,
                     interrupted_at: 0,
                     state: None,
+                    recorded: false,
                 })
             }
             Event::AgentChat {
@@ -3306,6 +3344,7 @@ impl OpenIndex {
                 interrupted: false,
                 interrupted_at: 0,
                 state: None,
+                recorded: false,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -3405,6 +3444,7 @@ impl OpenIndex {
     fn undelivered(&self) -> Vec<(String, String)> {
         self.asked
             .iter()
+            .filter(|m| !m.recorded)
             .filter(|m| matches!(m.state, Some(Delivered::Saved | Delivered::Sending)))
             .filter(|m| !self.answered.contains(&m.id))
             .map(|m| (m.id.clone(), m.to.clone()))
@@ -3417,6 +3457,7 @@ impl OpenIndex {
     fn retries_left(&self, now: u64) -> impl Iterator<Item = &Asked> {
         self.asked.iter().filter(move |m| {
             m.host
+                && !m.recorded
                 && !m.unwatched
                 && m.session.is_none()
                 && !matches!(m.state, Some(Delivered::Saved | Delivered::Sending))
