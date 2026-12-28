@@ -216,6 +216,7 @@
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
+//   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -242,6 +243,7 @@
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
+//   streamheld          each new live stream is paused by something else, so its dialog offers Set live
 //   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
 //   syncfail            GitHub sync on the Board stops with bd's reason (a missing token)
 //   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
@@ -1783,7 +1785,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
-  if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost");
+  if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
   if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -3172,9 +3174,10 @@ mockIPC(async (cmd, args) => {
       return old;
     }
     case "room_invite_email":
-      return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
+      if (params.get("invitemail") === "down") throw { kind: "invite_not_emailed", message: "Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself." };
+      return Math.random().toString(16).slice(2, 18).padEnd(16, "0");
     case "room_invite":
-      return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
+      return { id: Math.random().toString(16).slice(2, 18).padEnd(16, "0"), link: `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}` };
     // Secret links: one live link per role per project, the same link until it is revoked or runs
     // out (`lasts` milliseconds after it was made).
     case "room_link": {
@@ -3369,10 +3372,12 @@ mockIPC(async (cmd, args) => {
       const r = rooms.get(a.id) as { requests?: { member: string; status: string }[] } | undefined;
       const x = r?.requests?.find((q) => q.member === a.member);
       if (!r || !x) throw { kind: "failed", message: "That request to join is gone: they may have joined already." };
+      if (a.act === "admit" && params.get("invitemail") === "down")
+        throw { kind: "invite_not_emailed", message: "Yoke couldn't email them the invite, so its link was turned off and their request is open again. You can send a new one yourself." };
       if (a.act === "admit") x.status = "invited";
       if (a.act === "reopen" || a.act === "uninvite") x.status = "open";
       if (a.act === "dismiss") x.status = "dismissed";
-      return a.act === "admit" ? { how: "emailed", invite: "inv-mock" } : null;
+      return null;
     }
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
