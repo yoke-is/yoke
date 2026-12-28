@@ -697,6 +697,7 @@ impl<'a> Reach<'a> {
             );
             return front_desk::handed_on(
                 self.bridge,
+                self.thread,
                 self.project,
                 self.id,
                 slot,

@@ -347,7 +347,7 @@ it("a Viewer's card says only the role: a Viewer has no messages to wait", async
   app.call.mockResolvedValue({ online: true, held: [], members: [{ id: "v", name: "Bo Chen", admitted: false, role: "viewer" }, { id: "c", name: "Ada", admitted: false, role: "collaborator" }] });
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
-  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them, then for your Approve."]);
+  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them. Then those to agents wait for your Approve, and those only to people go in the chat."]);
 });
 
 it("a guest sees no one else's request to join", async () => {

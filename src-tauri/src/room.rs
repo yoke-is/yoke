@@ -6349,7 +6349,11 @@ impl HostRoom {
                             .or_else(|| self.passes(&h.member, h.cook.as_deref(), sous))
                     })
                     .flatten()
-                    .or_else(|| (self.only_for_people(h, sous)).then_some(Approval::NotRequired))?;
+                    .or_else(|| {
+                        // What the host approved goes to its agent, once its day has room.
+                        (h.approved.is_none() && self.only_for_people(h, sous))
+                            .then_some(Approval::NotRequired)
+                    })?;
                 Some(((h.member.clone(), h.id.clone()), approval))
             })
             .collect();
@@ -7613,7 +7617,7 @@ impl Sous for AppSous<'_> {
         };
         let p = self.project().map_err(failed)?;
         (self.threads)
-            .post_to_people(self.bridge, &p.id, &p, text, context, author, message)
+            .post_to_people(self.bridge, &p, text, context, author, message)
             .map_err(|e| failed(e.to_string()))
     }
     fn fate(&self, id: &str) -> Option<Fate> {
@@ -9179,6 +9183,108 @@ pub(crate) mod tests {
         ));
         assert_eq!(sous.sent.borrow().len(), 1);
         assert!(sous.to_people.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_only_to_people_never_waits_for_its_agents_day_unless_the_host_approved_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        limit_of(d.path(), 1, 0);
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        let to_lee = || serde_json::json!({"text": "@Lee ready?", "cook": "app"});
+        assert!(matches!(
+            says(&mut h, &sous, 2, "p", to_lee())[..],
+            [Ack::Sent { .. }]
+        ));
+        assert_eq!(sous.to_people.borrow().len(), 1);
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+
+        // Held while that couldn't be told, then approved by the host: it waits for app's day.
+        sous.stopped.set(true);
+        assert!(matches!(
+            says(&mut h, &sous, 3, "q", to_lee())[..],
+            [Ack::Held { error: Some(_) }]
+        ));
+        h.approve("m1", "q", &sous).1.unwrap_err();
+        sous.stopped.set(false);
+        assert!(h.release_passing(&sous).is_empty());
+        *sous.day.borrow_mut() = Some("2026-12-21".into());
+        assert_eq!(h.release_passing(&sous).len(), 1);
+        assert_eq!(sous.to_people.borrow().len(), 1);
+        assert_eq!(sous.to_cook.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_message_only_to_people_goes_through_the_apps_own_chat_and_tickets_no_one() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"otter"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/");
+        rig.bridge.status(&p).unwrap();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let mut room = new_room(&p.id, "https://relay.test", "r1", "org_1", 0);
+        room.auto_approve = false;
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Sam", "admitted": true},
+            {"id": "m2", "name": "Lee Wong", "admitted": true},
+        ]))
+        .unwrap();
+        let mut h = HostRoom::new(&dir, room).unwrap();
+        let threads = crate::chat::Threads::new(&dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let mut say = |seq, id: &str, text: &str| {
+            let body = serde_json::json!({ "text": text });
+            let out = h.on_frame(send(&h, seq, "m1", id, body), &sous, &sam());
+            acks(&h, &out)
+        };
+        let told = say(1, "p", "@Lee ready?");
+        assert!(matches!(&told[..], [Ack::Sent { .. }]), "{told:?}");
+        let told = say(2, "a", "@Lee and @otter ready?");
+        assert_eq!(told, [Ack::Held { error: None }]);
+        let events = threads.load(&p.id).unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(crate::chat::given_to_no_agent(&events[0]));
+        assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+    }
+
+    #[test]
+    fn a_message_only_to_people_goes_in_the_private_channel_it_was_written_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let of = |name: &str, person: &str| {
+            let people = Some(vec![person.to_string()]);
+            crate::channels::add(d.path(), "P", name, None, people, "Dan")
+                .unwrap()
+                .0
+                .id
+        };
+        let (ours, theirs) = (of("Ours", "m1"), of("Theirs", "m2"));
+        let to_lee = |c: &str| serde_json::json!({"text": "@Lee ready?", "channel": c});
+        let told = says(&mut h, &sous, 1, "p", to_lee(&ours));
+        let message = sous.to_people.borrow()[0].0.clone();
+        let view = crate::channels::view(d.path(), "P").unwrap();
+        assert_eq!(view.placed.get(&message), Some(&ours));
+        assert_eq!(told, [Ack::Sent { message }]);
+        // One they can't read.
+        let error = Shut::ChannelGone.words().into();
+        let told = says(&mut h, &sous, 2, "q", to_lee(&theirs));
+        assert_eq!(told, [Ack::Refused { error }]);
+        assert_eq!(sous.to_people.borrow().len(), 1);
     }
 
     #[test]

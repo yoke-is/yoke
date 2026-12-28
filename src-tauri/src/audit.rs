@@ -281,8 +281,8 @@ fn owner_of(o: Option<&owners::Owners>, project: &str, agent: &str) -> Option<ow
     o?.projects.get(project)?.get(agent).map(|o| o.who.clone())
 }
 
-/// Whether the host's agent `owner` is the host's own. Only the host's own messages are marked
-/// `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
+/// Whether the host's agent `owner` is the host's own. Only the host's own messages, and ones no
+/// agent was given (so with no owner), are marked `NotRequired`, so the question is whether the host is its owner: no owner recorded, or this
 /// Mac's account (no user id: Yoke records an owner only as `owners::current`, the person on
 /// this Mac), or the user id signed in here, `me`. A sign-in Yoke can't name counts as someone
 /// else, so the entry claims nothing.

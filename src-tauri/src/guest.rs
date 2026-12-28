@@ -3028,10 +3028,10 @@ impl GuestRoom {
         // the project's name when the host never named its Concierge.
         let chief = shared.or_else(|| {
             self.j.events.values().rev().find_map(|e| {
-                if let Event::Sent { label, .. } = e {
-                    Some(label.clone())
-                } else {
-                    None
+                match e {
+                    // One no agent was given has none.
+                    Event::Sent { label, .. } if !label.is_empty() => Some(label.clone()),
+                    _ => None,
                 }
             })
         });
