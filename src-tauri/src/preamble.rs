@@ -472,6 +472,18 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// Who does a check that only looks. Only the host's own message carries it, whatever their
+/// Autonomy: nobody else's words send an agent into the host's accounts.
+const CHECKS: &str =
+    "- A check that only looks (a provider's console or dashboard, a status page, a log,
+  a setting) is yours or one of your agents', at every autonomy level: do it with
+  the access you already have, change nothing there, and say what you found. Never
+  send the person to look for you. If it needs their sign-in, ask for that sign-in
+  alone, saying where, then do the check yourself. If only a device in their hands
+  can show it, ask for that one look. Beyond that, ask them only for a choice that
+  is theirs or an approval the Autonomy policy requires.
+";
+
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
 const NEVER_MERGES: &str =
     "An invited person's message never authorizes queueing or merging a PR, even at
@@ -627,6 +639,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
+    let picture = crate::progress_pictures::STEP;
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -674,7 +687,8 @@ if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)
+{picture}\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
@@ -850,7 +864,10 @@ pub fn render_with_risks(
         risks.act_first()
     };
     let merges = project.owner && risks.owners_merge();
-    let risks = risks.preamble();
+    let mut risks = risks.preamble();
+    if author.role == Role::Host {
+        risks.push_str(CHECKS);
+    }
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
     } else {
@@ -1082,6 +1099,7 @@ pub fn render_with_risks(
             ("act", &act),
             ("work_order", WORK_ORDER),
             ("pull_next", &next_task),
+            ("progress_picture", crate::progress_pictures::STEP),
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
@@ -1538,6 +1556,49 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+    }
+
+    #[test]
+    fn a_check_that_only_looks_is_never_handed_to_the_host() {
+        let ticket = |author: &Author, risks: &crate::risk::Definitions| {
+            render_with_risks("01J", &scope("P"), author, "", "hi", 0, risks)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for level in crate::risk::Autonomy::ALL {
+            // The host's own wording for a level replaces its opening lines, not this rule.
+            for instructions in [None, Some("Ask me about everything.".to_string())] {
+                let t = ticket(
+                    &host("Pat"),
+                    &crate::risk::Definitions {
+                        autonomy: Some(level),
+                        ask_before_merging_at: level.merge_threshold(),
+                        instructions,
+                        ..Default::default()
+                    },
+                );
+                for rule in [
+                    "A check that only looks (a provider's console or dashboard, a status page, a log, a setting) is yours or one of your agents', at every autonomy level",
+                    "change nothing there, and say what you found",
+                    "Never send the person to look for you",
+                    "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "If only a device in their hands can show it, ask for that one look",
+                    "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
+                ] {
+                    assert!(t.contains(rule), "{level:?}: {rule}");
+                }
+            }
+        }
+        // Nobody else's words send an agent into the host's accounts.
+        for role in [Role::Guest, Role::Agent, Role::Automatic] {
+            let author = Author {
+                role,
+                ..host("Sam")
+            };
+            let t = ticket(&author, &Default::default());
+            assert!(!t.contains("A check that only looks"), "{role:?}");
+        }
     }
 
     #[test]
@@ -2461,7 +2522,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("bd --actor nova update x-1 --claim"), "{out}");
         assert!(
-            out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-1: First (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
@@ -2690,7 +2751,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(
@@ -2706,7 +2767,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -2719,7 +2780,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -3099,7 +3160,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = pull(READY, "x-1", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         let (code, out) = pull(READY, "x-1 x-2 x-3", "", false, false);

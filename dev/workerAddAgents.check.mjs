@@ -22,7 +22,7 @@ for (const engine of [chromium, webkit]) {
     await macs.getByRole('button', { name: 'Add a Mac' }).click();
     const setup = macs.locator('#mac-setup');
     await setup.locator('.worker-mac input').first().check();
-    await setup.getByLabel('Project folder on that Mac').fill('/Users/drodio/Projects/shop-app');
+    await setup.getByLabel('Project folder on that Mac').fill('/Users/marlow/Projects/shop-app');
     await setup.getByRole('button', { name: 'Check this Mac' }).click();
     await setup.getByRole('button', { name: 'Set up this Mac' }).click();
     await setup.getByRole('button', { name: /^Sign in to Claude/ }).click();
@@ -61,7 +61,7 @@ for (const engine of [chromium, webkit]) {
       const code = form.locator('code');
       await code.waitFor();
       assert.match(await code.innerText(), /^claude mcp add .* -- \S*yoke-session --project 01WORKERMAC --name Dragon$/);
-      assert.match(await form.innerText(), /working folder on Pool-House-iMac\.local/);
+      assert.match(await form.innerText(), /working folder on Sunroom-iMac\.local/);
       const said = await form.locator('.hire-status').innerText();
       const macName = said.match(/Agents on (.+) can address it/)[1];
       assert.ok(said.includes(`choose Open its chat in the ⋯ menu beside ${macName} in the Agents panel. That chat’s Agents panel lists it under Sessions.`), said);
@@ -75,7 +75,7 @@ for (const engine of [chromium, webkit]) {
       await page.keyboard.press('Escape');
       await page.locator('nav.settings-nav').waitFor({ state: 'detached' });
       // The mock has another Mac of the same name, so its row is found by its host.
-      const mac = page.locator('.remote-mac').filter({ has: page.locator('[title^="Pool-House-iMac.local"]') });
+      const mac = page.locator('.remote-mac').filter({ has: page.locator('[title^="Sunroom-iMac.local"]') });
       await mac.hover();
       await mac.getByRole('button', { name: `More for ${macName}` }).click();
       await mac.getByRole('menuitem', { name: 'Open its chat' }).click();
