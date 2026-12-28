@@ -31,6 +31,7 @@
 .first-run-join label { display: block; margin-bottom: 6px; color: var(--muted); }
 .first-run-join .row { display: flex; gap: 8px; }
 .first-run-join textarea { flex: 1; min-width: 0; height: 40px; padding: 8px 10px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; resize: none; white-space: pre; overflow: hidden; }
+.first-run-join button[aria-disabled="true"] { opacity: 0.55; cursor: default; }
 .first-run-join .note { margin: 10px 0 0; font-size: 13px; }
 
 /* Set up this Mac: each part, what it is for, and its button. */

@@ -378,7 +378,8 @@ function joinForm(joined: (room: string) => void, first = false): HTMLElement {
   const link = linkField();
   link.placeholder = first ? "Paste your invite link" : "https://…/join/…#…";
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
-  join.disabled = busy;
+  // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
+  if (busy) join.setAttribute("aria-disabled", "true");
   const waiting = state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now.");
   const failed = joinError ? h("p", { class: "error" }, joinError) : null;
   const form = first ? h(
