@@ -209,8 +209,21 @@ try {
     await page.waitForTimeout(100);
     assert.ok(await focusOn(page, '.term-new'), 'a redraw keeps focus on New tab');
     await page.locator('.term-tab-x').first().focus();
+    await redraw(page);
+    await page.waitForTimeout(100);
+    assert.ok(await focusOn(page, '.term-tab-x'), 'a redraw keeps focus on Close');
     await page.keyboard.press('Enter');
     await reaches(page, () => focusIn(page, '.term-host'), 'closing a tab goes on to the shell shown next');
+    const icon = '.composer-wrap button[aria-label="Terminal"]';
+    for (const last of ['.term-hide', '.term-tab-x']) {
+      await page.locator(last).focus();
+      await page.keyboard.press('Enter');
+      await page.locator('.term-drawer').waitFor({ state: 'detached' });
+      await reaches(page, () => focusOn(page, icon), `${last}: focus did not go back to the Terminal button`);
+      await page.keyboard.press('Enter');
+      await page.locator('.term-drawer').waitFor();
+      await page.waitForTimeout(300);
+    }
   });
 } finally {
   await browser.close();

@@ -307,6 +307,9 @@ export function runButton(p: Project, block: string): HTMLButtonElement {
   return b;
 }
 
+/** The focus key of the composer's terminal icon, which opens the drawer and gets focus back as it goes. */
+const ICON = "terminal-icon";
+
 /** The composer's terminal icon; `project` is whichever the composer writes to. */
 export function terminalIcon(project: () => Project | null): HTMLButtonElement {
   const b = iconButton(SquareTerminal, "Terminal", () => {
@@ -314,7 +317,7 @@ export function terminalIcon(project: () => Project | null): HTMLButtonElement {
     if (p) toggleTerminal(p);
   }, "vc-tool");
   b.setAttribute("aria-pressed", "false");
-  return b;
+  return focusKeyed(b, ICON);
 }
 
 /** Keep the icon's pressed state true to the drawer, for project `p`. */
@@ -368,7 +371,7 @@ export function terminalDrawer(p: Project): HTMLElement | null {
         // On to the shell shown next, as its button goes.
         drawer.focus = true;
         closeTab(i);
-      }, "term-tab-x"), `term-close:${i}`));
+      }, "term-tab-x"), `term-close:${i}`, ICON));
     }),
     focusKeyed(iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"), "term-new"),
   );
@@ -395,10 +398,10 @@ export function terminalDrawer(p: Project): HTMLElement | null {
 function build() {
   const tabs = h("div", { class: "term-tabs", role: "tablist", "aria-label": "Terminal tabs" });
   const note = h("span", { class: "term-note", role: "status" });
-  const hide = iconButton(ChevronDown, "Hide the terminal", () => {
+  const hide = focusKeyed(iconButton(ChevronDown, "Hide the terminal", () => {
     drawer.open = false;
     render();
-  }, "term-hide");
+  }, "term-hide"), "term-hide", ICON);
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
   const head = h("header", { class: "term-head", "data-resize-handle": "" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide);
