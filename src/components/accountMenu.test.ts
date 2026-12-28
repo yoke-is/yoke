@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installControlKeys } from "./controlKeys";
+
+// The arrow keys are the app's shared handling of every menu.
+installControlKeys();
 
 const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host" } }));
 vi.mock("../app", () => app);

@@ -7,7 +7,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render } from "../app";
-import { h } from "../dom";
+import { focusKeyed, h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
 import { plainWords, type Project } from "../logic";
 import { isGuestIn } from "../role";
@@ -355,21 +355,27 @@ export function terminalDrawer(p: Project): HTMLElement | null {
   built ??= build();
   // Each draw moves the drawer into the new chat view, which takes the keyboard away from the
   // shell before the window could note where it was: give it back after.
-  const typing = built.el.contains(document.activeElement);
+  const typing = built.body.contains(document.activeElement);
   size(built.el, drawer.height);
   built.note.textContent = drawer.note;
   built.tabs.replaceChildren(
     ...drawer.tabs.map((t, i) => {
       const current = i === drawer.active;
-      const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", "aria-selected": String(current), title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
+      const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", id: `term-tab-${i}`, "aria-controls": `term-panel-${i}`, "aria-selected": String(current), tabindex: current ? "0" : "-1", title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
+      focusKeyed(pick, `term-tab:${i}`);
       pick.addEventListener("click", () => show(i));
-      return h("div", { class: `term-tab${current ? " on" : ""}` }, pick, iconButton(X, `Close ${t.title}`, () => closeTab(i), "term-tab-x"));
+      return h("div", { class: `term-tab${current ? " on" : ""}`, role: "none" }, pick, iconButton(X, `Close ${t.title}`, () => closeTab(i), "term-tab-x"));
     }),
     iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"),
   );
   const hosts = drawer.tabs.map((t) => t.host);
   if (hosts.length !== built.body.children.length || hosts.some((x, i) => built!.body.children[i] !== x)) built.body.replaceChildren(...hosts);
-  drawer.tabs.forEach((t, i) => (t.host.hidden = i !== drawer.active));
+  drawer.tabs.forEach((t, i) => {
+    t.host.hidden = i !== drawer.active;
+    t.host.id = `term-panel-${i}`;
+    t.host.setAttribute("role", "tabpanel");
+    t.host.setAttribute("aria-labelledby", `term-tab-${i}`);
+  });
   const tab = drawer.tabs[drawer.active];
   queueMicrotask(() => {
     if (!tab.host.isConnected) return;
