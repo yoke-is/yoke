@@ -2434,11 +2434,11 @@ export const SCENES = {
     },
   },
   'selection-help': {
-    alt: 'A selected part of Yoke, with a Help button beside the image’s buttons',
+    alt: 'A selected part of Yoke, with an Ask Help button among the image’s buttons',
     query: 'silent&signedin=1&update=none',
     steps: [
       { text: 'Drag over any part of Yoke to select it.', at: '[role="dialog"][aria-label="Selection"] img' },
-      { text: 'Press Help to ask about it.', at: '.viewer-support button[aria-label="Help"]' },
+      { text: 'Press Ask Help to ask about it.', at: '[role="dialog"][aria-label="Selection"] button[aria-label="Ask Help"]' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2456,7 +2456,7 @@ export const SCENES = {
       await page.mouse.down();
       await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
       await page.mouse.up();
-      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Help', exact: true }).waitFor();
+      await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Ask Help', exact: true }).waitFor();
       return { selector: '.window', pad: 0 };
     },
   },
