@@ -93,6 +93,28 @@ fn more_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// The accounts that joined the rooms kept in `dir`. A room joined before Yoke had sign-in names a
+/// member of no account, which isn't one.
+pub fn joined_as(dir: &Path) -> io::Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Member {
+        member: String,
+    }
+    let mut found = Vec::new();
+    for path in std::iter::once(dir.join(FILE)).chain(more_files(dir)) {
+        let words = match std::fs::read_to_string(path) {
+            Ok(words) => words,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let Member { member } = serde_json::from_str(&words)?;
+        if member.starts_with("user_") {
+            found.push(member);
+        }
+    }
+    Ok(found)
+}
+
 /// What a saved room says of which project it is. Read by itself, so a file from a newer Yoke that
 /// this one can't open still tells.
 #[derive(Deserialize)]

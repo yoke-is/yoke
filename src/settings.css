@@ -99,6 +99,10 @@
 .settings .instruction-updates .muted { color: var(--ink-2); }
 .settings .instruction-updates button.link { text-align: left; overflow-wrap: anywhere; }
 .settings .autonomy p.help button.link { font: inherit; }
+.settings .assumed-owners h3 { font-size: 13.5px; margin: 14px 0 4px; }
+.settings .assumed-owners .row { justify-content: space-between; margin-bottom: 8px; }
+.settings .assumed-owners .row span { min-width: 0; overflow-wrap: anywhere; }
+.settings .assumed-owners .row button { flex: none; }
 .settings .moment-noise { overflow-x: auto; }
 .settings .moment-noise h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings .moment-noise table { border-collapse: collapse; width: 100%; min-width: 500px; font-size: 12.5px; }

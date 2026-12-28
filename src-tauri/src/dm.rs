@@ -421,6 +421,22 @@ impl Store {
         Store::new(app_dir, SELF)
     }
 
+    /// Who has written to themselves on this Mac, for the notes in [`Store::to_self`].
+    pub fn people(&self) -> io::Result<Vec<String>> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name();
+            let id = name.to_str().and_then(|n| n.strip_suffix(".jsonl"));
+            found.extend(id.map(String::from));
+        }
+        Ok(found)
+    }
+
     /// Keeps `text` as a note from `me` to themselves on this Mac. Nothing is sent.
     pub fn keep_note(&self, me: &str, text: &str, now: u64) -> Result<(), String> {
         let m = message(me, me, text, now)?;
