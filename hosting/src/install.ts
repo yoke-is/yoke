@@ -39,7 +39,7 @@ export function installable(page: Response): Response {
       } catch { /* An address no browser can follow either. */ }
     } })
     // Only once the whole head has been read, so the page's own link is never missed.
-    .on("head", { element(e) { e.onEndTag(end => { if (!linked) { linked = true; end.before(link, { html: true }); } }); } })
+    .on("head, html", { element(e) { e.onEndTag(end => { if (!linked) { linked = true; end.before(link, { html: true }); } }); } })
     .on("*", { element(e) { if (!linked && !inert && !IN_HEAD.includes(e.tagName)) { linked = true; e.before(link, { html: true }); } } })
     // A page of nothing but a title and scripts never leaves its head.
     .onDocument({ end(end) { if (!linked) end.append(link, { html: true }); } })

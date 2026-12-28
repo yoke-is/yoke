@@ -128,6 +128,7 @@ describe("a hosted page installed as an app", () => {
     expect(await page("<!doctype html><title>Words</title><p>hi</p>")).toContain(`<title>Words</title>${LINK}<p>hi</p>`);
     expect(await page("<head><title>Words</title><body><p>hi</p>")).toContain(`<title>Words</title>${LINK}<body>`);
     expect(await page("<title>Words</title><script src=/app.js></script>")).toContain(`</script>${LINK}`);
+    expect(await page("<html><title>Words</title><script src=/app.js></script></html>")).toContain(`</script>${LINK}</html>`);
     expect(await page("<title>Words</title><noscript><img src=/x.gif></noscript><template><b>x</b></template><p>hi</p>")).toContain(`<b>x</b></template>${LINK}<p>hi</p>`);
     expect((await page('<head><title>A</title></head><body><svg><title>Close</title></svg></body>')).split(LINK)).toHaveLength(2);
   });
