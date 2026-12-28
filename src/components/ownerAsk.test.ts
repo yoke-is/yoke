@@ -53,18 +53,30 @@ it("a yes is sent for that account and the question goes, with Undo asking again
   expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
 });
 
-it("promises no autonomy for a Concierge, which follows Settings", async () => {
+it("promises a move only for agents on Claude, and neither a move nor autonomy for a Concierge", async () => {
   const concierge = { ...agent("sous", "old"), role: "sous" };
-  show(concierge, agent("birch", "old"));
-  expect(text()).toContain("Yoke can then move them off a full Claude account, and you can change the autonomy of all but the Concierge. If not");
-  show(concierge);
-  expect(text()).toContain("Yoke can then move it off a full Claude account. If not");
-  press("Yes, it's mine");
-  await settle();
-  expect(text()).toContain("counts as yours now. Yoke can move it off a full Claude account.Undo");
-  press("Undo");
-  await settle();
-  expect(text()).not.toContain("autonomy");
+  const claude = { ...agent("birch", "old"), backend: "claude" };
+  const codex = (name: string) => ({ ...agent(name, "old"), backend: "codex" });
+  for (const [agents, says, then] of [
+    [[claude], "Yoke can move it off a full Claude account, and you can change its autonomy.", true],
+    [[codex("elm")], "You can change its autonomy.", true],
+    [[codex("elm"), codex("fir")], "You can change their autonomy.", true],
+    [[claude, codex("elm")], "Yoke can move those on Claude off a full account, and you can change their autonomy.", true],
+    [[concierge, claude], "Yoke can move them off a full Claude account, and you can change their autonomy; the Concierge stays as it is.", true],
+    [[concierge, codex("elm")], "You can change their autonomy; the Concierge stays as it is.", true],
+    [[concierge, { ...concierge, name: "lead" }, claude], "Yoke can move them off a full Claude account, and you can change their autonomy; the Concierges stay as they are.", true],
+    [[concierge], "", false],
+  ] as const) {
+    forgetOwnerAsk();
+    show(...agents);
+    expect(text()).toContain(then ? `say yes. ${says.replace(" can ", " can then ")} If not` : "say yes and it counts as yours. If not");
+    buttons()[0].click();
+    await settle();
+    expect(text()).toContain(`as yours now.${then ? ` ${says}` : ""}Undo`);
+    press("Undo");
+    await settle();
+    expect(text()!.includes("Any autonomy level you set meanwhile stays.")).toBe(then);
+  }
 });
 
 it("asks about agents added while nobody was signed in, apart from another account's", async () => {

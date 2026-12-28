@@ -14,8 +14,9 @@ interface Question {
   was: string;
   account: string;
   names: string[];
-  /** How many of them are Concierges, which have no autonomy of their own: they follow Settings. */
+  /** How many of them are Concierges, and how many others run on Claude. */
   concierges: number;
+  claude: number;
 }
 
 const NAMED = 3;
@@ -44,9 +45,10 @@ function questions(): Question[] {
       const one = `${st.kitchen_id}/${a.name}`;
       if (seen.has(one)) continue;
       seen.add(one);
-      const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [], concierges: 0 };
+      const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [], concierges: 0, claude: 0 };
       q.names.push(agentName(p, a, agents.aliases[p.id]));
       if (a.role === "sous") q.concierges++;
+      else if ((a.backend ?? "claude") === "claude") q.claude++;
       found.set(keyOf(q), q);
     }
   }
@@ -60,12 +62,17 @@ function listed(names: string[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
 }
 
-/** What a yes lets happen, after "Yoke can". */
-function gains(q: Question): string {
+/** What a yes lets happen, a sentence without its full stop; null when it is only Concierges, which
+ *  never move and have no autonomy of their own. The mover leaves out agents not on Claude
+ *  (`classify` in src-tauri/src/limit_move.rs). */
+function gains(q: Question, then = ""): string | null {
+  const rest = q.names.length - q.concierges;
+  if (!rest) return null;
   const it = q.names.length === 1;
-  const move = `move ${it ? "it" : "them"} off a full Claude account`;
-  if (q.concierges === q.names.length) return move;
-  return `${move}, and you can change ${q.concierges ? `the autonomy of all but the Concierge${q.concierges > 1 ? "s" : ""}` : `${it ? "its" : "their"} autonomy`}`;
+  const autonomy = `ou can${q.claude ? "" : then} change ${it ? "its" : "their"} autonomy`;
+  const who = q.claude < rest ? "those on Claude off a full account" : `${it ? "it" : "them"} off a full Claude account`;
+  const both = q.claude ? `Yoke can${then} move ${who}, and y${autonomy}` : `Y${autonomy}`;
+  return both + (q.concierges ? `; the Concierge${q.concierges > 1 ? "s stay as they are" : " stays as it is"}` : "");
 }
 
 async function answer(q: Question, yours: boolean | null): Promise<void> {
@@ -112,7 +119,7 @@ export function ownerAskBar(): HTMLElement | null {
     { class: "limit-bar limit-info owner-ask", role: "region", "aria-label": "Whose agents these are" },
     done ? h("div", { class: "limit-moved" },
       h("span", { role: "status" }, done.yours
-        ? `${listed(done.q.names)} ${one(done.q.names) ? "counts" : "count"} as yours now. Yoke can ${gains(done.q)}.`
+        ? `${listed(done.q.names)} ${one(done.q.names) ? "counts" : "count"} as yours now.${gains(done.q) ? ` ${gains(done.q)}.` : ""}`
         : `${listed(done.q.names)} ${one(done.q.names) ? "stays" : "stay"} as ${one(done.q.names) ? "it is" : "they are"}. Yoke won't ask about ${one(done.q.names) ? "it" : "them"} again.`),
       h("div", { class: "limit-moved-actions" },
         press("Undo", "owner-ask-undo", () => void answer(done.q, null)),
@@ -122,7 +129,7 @@ export function ownerAskBar(): HTMLElement | null {
     q ? h("div", { class: "limit-moved" },
       h("span", {},
         h("strong", {}, one(q.names) ? "Is this agent yours?" : `Are these ${q.names.length} agents yours?`),
-        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? `here while nobody was signed in to Yoke. Yoke can't tell who added ${one(q.names) ? "it" : "them"}, because more than one person may use this Mac` : `under another Yoke account named “${q.account}”`}. If that was you, say yes. Yoke can then ${gains(q)}. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`,
+        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? `here while nobody was signed in to Yoke. Yoke can't tell who added ${one(q.names) ? "it" : "them"}, because more than one person may use this Mac` : `under another Yoke account named “${q.account}”`}. If that was you, say yes${gains(q) ? `. ${gains(q, " then")}` : ` and ${one(q.names) ? "it counts" : "they count"} as yours`}. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`,
         // The level is the agent's, whoever it counts as (`agent_autonomy.rs`), so Undo leaves it.
         undone === keyOf(q) && q.concierges < q.names.length ? " Any autonomy level you set meanwhile stays." : ""),
       h("div", { class: "limit-moved-actions" },
