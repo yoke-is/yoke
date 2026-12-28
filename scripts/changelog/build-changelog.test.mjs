@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM, withDescriptions } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -103,6 +103,29 @@ describe("partition", () => {
     const r = partition('[{"commit":"aaaaaaaaaa","title":"Fix","summary":"Thanks to dana@example.com"},{"commit":"bbbbbbbbbb","title":"Ok","summary":"Cards drag."}]', batch);
     expect(r.held).toEqual([{ sha: "a".repeat(40), why: "an email address" }]);
     expect(r.entries.map((e) => e.sha)).toEqual(["b".repeat(40)]);
+  });
+});
+
+describe("withDescriptions", () => {
+  const read = (answer) => {
+    const asked = [], warned = [];
+    const fetcher = async (url, o) => { asked.push([url, o.headers.authorization]); return answer(url); };
+    return { asked, warned, o: { token: "t", fetcher, warn: (m) => warned.push(m) } };
+  };
+  it("gives the model the pull request's own words", async () => {
+    const r = read(() => ({ ok: true, json: async () => ({ body: "Groundwork.\n\nNothing in the app calls it yet." }) }));
+    const batch = await withDescriptions([c(), c({ sha: "b".repeat(40), pr: null })], r.o);
+    expect(r.asked).toEqual([["https://api.github.com/repos/yoke-is/yoke/pulls/42", "Bearer t"]]);
+    expect(prompt(batch)).toContain("description: Groundwork. Nothing in the app calls it yet.");
+    expect(prompt(batch).match(/description:/g)).toHaveLength(1);
+    expect(r.warned).toEqual([]);
+  });
+  it("writes from the commit alone, with a warning, when the description can't be read", async () => {
+    for (const answer of [() => ({ ok: false, status: 403 }), () => { throw new Error("offline"); }]) {
+      const r = read(answer);
+      expect(await withDescriptions([c()], r.o)).toEqual([c()]);
+      expect(r.warned).toHaveLength(1);
+    }
   });
 });
 
@@ -211,7 +234,7 @@ describe("callCli", { timeout: 30_000 }, () => {
 const fs = require("node:fs");
 const mode = process.env.FAKE_MODE;
 const env = {};
-for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) env[k] = process.env[k] ?? null;
+for (const k of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN", "GH_TOKEN"]) env[k] = process.env[k] ?? null;
 const count = ${JSON.stringify(join(dir, "count"))};
 const n = fs.existsSync(count) ? Number(fs.readFileSync(count, "utf8")) : 0;
 fs.writeFileSync(count, String(n + 1));
@@ -237,9 +260,9 @@ process.stdout.write(JSON.stringify({ is_error: false, result: JSON.stringify({ 
   const noWait = async () => {};
 
   it("runs on the subscription token: passes CLAUDE_CODE_OAUTH_TOKEN, never an API key or the yoke.is token", async () => {
-    const vars = { FAKE_MODE: "ok", CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site" };
+    const vars = { FAKE_MODE: "ok", CLAUDE_BIN: fake(), CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: "key", ANTHROPIC_API: "key", ANTHROPIC_AUTH_TOKEN: "key", CHANGELOG_TOKEN: "site", GH_TOKEN: "gh" };
     const out = JSON.parse(await withEnv(vars, () => callCli([c()], { wait: noWait })));
-    expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null });
+    expect(out.env).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_API_KEY: null, ANTHROPIC_API: null, ANTHROPIC_AUTH_TOKEN: null, CHANGELOG_TOKEN: null, GH_TOKEN: null });
     expect(out.args.slice(0, 3)).toEqual(["-p", "--model", MODEL]);
   });
   it("runs with no tools, settings or MCP servers", async () => {
@@ -306,6 +329,7 @@ describe("prompt and chunks", () => {
     for (const slug of CATEGORIES) expect(SYSTEM).toContain(`"${slug}"`);
     expect(SYSTEM).toMatch(/NO PII/);
     expect(SYSTEM).toMatch(/say "swarm", never "kitchen"/);
+    expect(SYSTEM).toMatch(/nothing changes for people yet .* skip the commit/);
   });
   it("splits entries and skips into posts of at most 100 items", () => {
     const parts = chunks(Array.from({ length: 150 }, (_, i) => ({ sha: String(i) })), [{ sha: "s" }]);

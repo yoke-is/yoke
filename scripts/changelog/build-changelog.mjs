@@ -10,8 +10,9 @@
 // The model runs through headless Claude Code (`claude -p`) on a Claude subscription, not an API key:
 // in CI from CLAUDE_CODE_OAUTH_TOKEN (minted with `claude setup-token`), locally from the CLI's own login.
 // Env: CHANGELOG_TOKEN (yoke.is's /api/changelog), CHANGELOG_URL (default https://yoke.is), CLAUDE_BIN
-// (default `claude`). Entries for commits more than 3 days old are stored as already emailed, so history
-// never reaches subscribers as news; --backfill stores every entry that way.
+// (default `claude`), GH_TOKEN (reads pull requests' descriptions; without it GitHub allows few reads an hour).
+// Entries for commits more than 3 days old are stored as already emailed, so history never reaches
+// subscribers as news; --backfill stores every entry that way.
 // --check makes no model call: it fails if a commit older than 2 hours is neither an entry nor a skip.
 // --only curates just the named commits (full shas), however far back, instead of the newest 600: for
 // rewriting entries deleted from yoke.is. Commits yoke.is still has are left alone, as on any run.
@@ -56,7 +57,8 @@ HARD RULES (never violate):
 2. NO secrets, credentials, keys, environment variable names, file paths, or infrastructure detail.
 3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.
 4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.
-5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.`;
+5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.
+6. ONLY what people have now. When the body or the description says nothing changes for people yet (nothing in the app calls or uses the code, it is groundwork, or it waits for later work), skip the commit, however useful the feature will be. If only part of it is unused, write about the rest and leave that part out.`;
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
@@ -93,7 +95,26 @@ export function onlyShas(argv) {
 
 export function prompt(batch) {
   return "Write one entry per commit:\n\n" + batch.map((c, i) =>
-    `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${c.body.slice(0, 1500).replace(/\n+/g, " ")}\nfiles: ${c.files.slice(0, 25).join(", ")}`).join("\n\n");
+    `${i + 1}. commit ${c.sha.slice(0, 10)}\nsubject: ${c.subject}\nbody: ${c.body.slice(0, 1500).replace(/\n+/g, " ")}\nfiles: ${c.files.slice(0, 25).join(", ")}${c.description ? `\ndescription: ${c.description.slice(0, 1500).replace(/\s+/g, " ")}` : ""}`).join("\n\n");
+}
+
+// The commits with their pull requests' descriptions, which often say what a squash merge's body doesn't: that
+// nothing uses the code yet. One that can't be read leaves its commit as it was, with a warning.
+export async function withDescriptions(batch, { token = process.env.GH_TOKEN, fetcher = fetch, warn = (m) => console.log(`::warning::${m}`) } = {}) {
+  return Promise.all(batch.map(async (c) => {
+    if (!c.pr) return c;
+    try {
+      const res = await fetcher(`https://api.github.com/repos/yoke-is/yoke/pulls/${c.pr}`, {
+        headers: { accept: "application/vnd.github+json", "user-agent": "yoke-changelog-sync", ...(token && { authorization: `Bearer ${token}` }) },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return { ...c, description: String((await res.json()).body ?? "").trim() };
+    } catch (err) {
+      warn(`${c.sha.slice(0, 10)}: its pull request's description wasn't read (${err.message}); written from the commit alone.`);
+      return c;
+    }
+  }));
 }
 
 // What the model wrote is published and emailed, so anything that looks like personal or internal
@@ -157,12 +178,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Headless Claude Code with no tools, settings or MCP, in an empty folder so no CLAUDE.md shapes the copy.
 // API-key variables are removed so the subscription (CLAUDE_CODE_OAUTH_TOKEN, or the CLI's own login) is
-// what's billed, and yoke.is's token never reaches the model's process.
+// what's billed, and yoke.is's and GitHub's tokens never reach the model's process.
 let cliDir;
 function runCli(batch) {
   cliDir ??= mkdtempSync(join(tmpdir(), "changelog-curator-"));
   const env = { ...process.env };
-  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN"]) delete env[k];
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_API", "ANTHROPIC_AUTH_TOKEN", "CHANGELOG_TOKEN", "GH_TOKEN"]) delete env[k];
   const res = spawnSync(process.env.CLAUDE_BIN || "claude", ["-p", "--model", MODEL, "--output-format", "json", "--system-prompt", SYSTEM,
     "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config", "--tools", ""],
   { input: prompt(batch), cwd: cliDir, env, encoding: "utf8", timeout: 300_000, maxBuffer: 16 << 20 });
@@ -290,7 +311,7 @@ async function main() {
     return;
   }
   if (!fresh.length) { console.log("Changelog up to date: nothing new to curate."); return; }
-  const llm = (batch) => callCli(batch);
+  const llm = async (batch) => callCli(await withDescriptions(batch));
   const r = await sync({ fresh, llm, post, limit, backfill: process.argv.includes("--backfill") });
   if (r.allFailed) { console.error("::error::every batch failed"); process.exit(1); }
 }
