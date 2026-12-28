@@ -1349,7 +1349,13 @@ function build(): Built {
   vc.el.addEventListener(
     "keydown",
     (e) => {
-      if (e.target !== text || composing(e)) return;
+      if (e.target !== text) return;
+      if (composing(e)) {
+        // The handlers above and in the box know such a key by `isComposing`; the one that ends a word,
+        // which WebKit sends without it, would close the thread or take the pill away.
+        if (!e.isComposing) e.stopPropagation();
+        return;
+      }
       if (emoji.key(e)) return;
       // ⌥↩ steers: the composer's own Enter sends, and its send reads this.
       const enter = e.key === "Enter" && !e.shiftKey;

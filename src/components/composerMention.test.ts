@@ -51,6 +51,14 @@ describe("@-mentions in the composer", () => {
     // The Return that takes an input method's word, as WebKit sends it, picks nothing.
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true }));
     expect(text.value).toBe("@impro");
+    // Nor does an Escape or Backspace of its own reach the thread or window around the box.
+    const reached = vi.fn();
+    document.body.addEventListener("keydown", reached);
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 229, bubbles: true }));
+    expect(reached).not.toHaveBeenCalled();
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true, isComposing: true }));
+    expect(reached).toHaveBeenCalledOnce();
+    document.body.removeEventListener("keydown", reached);
     text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(text.value).toBe("@improver ");
     const marks = () => [...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent);
