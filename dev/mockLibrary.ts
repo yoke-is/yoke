@@ -22,7 +22,8 @@ const demoId = (n: number) => `01JFDEMQ${String(n).padStart(18, "0")}`;
 const b64 = (text: string) => btoa(unescape(encodeURIComponent(text)));
 
 function checkVersion(item: LibraryItem, version: EditVersion) {
-  if ((version.title !== undefined && item.title !== version.title) || (version.file !== undefined && item.file !== version.file)) {
+  if ((version.title !== undefined && item.title !== version.title) || (version.file !== undefined && item.file !== version.file)
+    || (version.labels !== undefined && version.labels.join() !== (item.labels ?? []).join())) {
     throw { kind: "invalid", message: "This item has changed. Open it again to see the latest version." };
   }
 }
@@ -114,8 +115,8 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const g = opts.guest;
   // The host's own refusals (OWNERS_EDIT and LEAD_EDIT in src-tauri/src/library_room.rs).
   if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) {
-    if (g.access !== "lead") throw { kind: "invalid", message: "Only Owners and Team leads can change or remove Library items" };
-    if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Owner or the host added" };
+    if (g.access !== "lead") throw { kind: "invalid", message: "Only Admins and Team leads can change or remove Library items" };
+    if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Admin or the owner added" };
   }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   // The room's add carries no card: an invited person's that names one is refused, as add_ask does.
@@ -138,7 +139,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
       } else {
         const size = Math.floor(((n.data ?? "").length * 3) / 4);
         const extension = /\.[a-z0-9]{1,8}$/i.exec(n.title ?? "")?.[0].toLowerCase() ?? "";
-        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}` }, data: n.data };
+        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}`, ...(/;\s*yoke=sketch$/.test(n.mime ?? "") ? { sketch: true } : {}) }, data: n.data };
       }
       shelf.push(s);
       if (g) adders.set(itemId, g.access === "owner" ? "owner" : "member");
@@ -149,7 +150,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_add_sketch": {
       const name = cmd === "library_add_sketch" ? String(a.title) : String(a.path).split("/").pop() || "file";
       const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
-      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, added_by: "AD", added_at: Date.now(), host_added: true }, data };
+      const s: Stored = { item: { id: demoId(100 + ++seq), kind: "file", title: name, mime: cmd === "library_add_sketch" || /\.png$/i.test(name) ? "image/png" : "application/octet-stream", size: 68, excerpt: "", file: name, ...(cmd === "library_add_sketch" ? { sketch: true } : {}), added_by: "AD", added_at: Date.now(), host_added: true }, data };
       shelf.push(s);
       return s.item;
     }
@@ -160,8 +161,9 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     }
     case "library_preview": {
       const s = shelf.find((x) => x.item.id === a.item);
-      if (g || !s?.data || s.item.size > MAX_BYTES || !(s.item.host_added || a.requested === true)) return null;
+      if (g || !s?.data || s.item.size > MAX_BYTES) return null;
       const kind = localThumbnailKind(s.item);
+      if (kind === "pdf" && !s.item.host_added && a.requested !== true) return null;
       if (kind === "pdf") return atob(s.data.slice(0, 8)).startsWith("%PDF-") ? opts.pdfPage() : null;
       return kind === "image" ? imagePreview(s.item.mime, s.data) : null;
     }
@@ -179,8 +181,9 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
     case "library_edit": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s) throw { kind: "invalid", message: "no Library item" };
-      const change = a.change as { title?: string; text?: string; expected: EditVersion };
+      const change = a.change as { title?: string; text?: string; labels?: string[]; expected: EditVersion };
       checkVersion(s.item, change.expected);
+      if (change.labels) s.item = { ...s.item, labels: change.labels };
       if (change.title !== undefined) {
         if (!change.title.trim()) throw { kind: "invalid", message: "Give it a title." };
         s.item = { ...s.item, title: change.title.trim().slice(0, 200) };
@@ -215,6 +218,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
           s.item = { ...s.item, file: before.file, excerpt: old.item.excerpt, size: old.item.size };
           s.data = old.data;
         }
+        if (before.labels) s.item = { ...s.item, labels: before.labels };
         if (before.title !== undefined) s.item = { ...s.item, title: before.title };
         return s.item;
       }

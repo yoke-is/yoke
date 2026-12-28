@@ -28,7 +28,11 @@ try {
   assert.equal(await page.locator('main.person-page section.dir-person').count(), 1);
   assert.match(await crumb.textContent(), new RegExp(`› People › ${who}$`));
   assert.equal(await crumb.locator('[aria-current="page"]').textContent(), who);
-  await page.locator('main.person-page .ship-stats').waitFor();
+  // What they shipped is right under their name, above their roles and agents.
+  await page.locator('main.person-page .ship-graph').waitFor();
+  const top = (sel) => page.locator(`main.person-page ${sel}`).first().evaluate((el) => el.getBoundingClientRect().top);
+  const [name, graph, roles] = [await top('h2'), await top('.ship-graph'), await top('.dir-roles')];
+  assert.ok(name < graph && graph < roles, `name ${name}, graph ${graph}, roles ${roles}`);
   await page.screenshot({ path: `${out}/2-person-page.png` });
 
   await crumb.getByRole('button', { name: 'People', exact: true }).click();

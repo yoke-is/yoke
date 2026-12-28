@@ -16,13 +16,13 @@ try {
   const owner = await open("?mode=guest&access=owner");
   const sideRows = await rows(owner);
   console.log("owner rows:", sideRows.join(", "));
-  if (!sideRows.some((r) => r.includes("Memory"))) throw new Error("an Owner guest has no Memory row");
+  if (!sideRows.some((r) => r.includes("Memory"))) throw new Error("an Admin guest has no Memory row");
   await owner.locator("nav.side .project-sections > button", { hasText: "Memory" }).click();
   await owner.locator("main.memory .mem-timeline .mem-row").first().waitFor({ timeout: 10000 });
   const finds = await owner.locator("main.memory .mem-timeline .mem-row .mem-text").allInnerTexts();
   console.log(`owner Memory finds (${finds.length}):`, finds.slice(0, 3).join(" | "));
-  if (!finds.length) throw new Error("an Owner guest sees none of the host's Memory finds");
-  if (await owner.locator("main.memory .mem-dismiss").count()) throw new Error("an Owner guest can dismiss the host's finds");
+  if (!finds.length) throw new Error("an Admin guest sees none of the owner's Memory finds");
+  if (await owner.locator("main.memory .mem-dismiss").count()) throw new Error("an Admin guest can dismiss the owner's finds");
   console.log("note:", await owner.locator("main.memory .mem-host-note").innerText());
   const crumb = await owner.locator("nav.page-breadcrumb").innerText();
   console.log("crumb:", crumb.replace(/\s+/g, " "));

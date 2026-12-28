@@ -13,7 +13,7 @@ export async function openPreview(clerk, config, options = {}) {
     const link = status.ownerDocument.createElement('a');
     link.href = login; link.textContent = 'Sign up or log in'; status.append(link);
   };
-  const refused = "Couldn't open this preview. Try again or ask the project's host for access.";
+  const refused = "Couldn't open this preview. Try again or ask the project's owner for access.";
   let returnTo = '/';
   const ask = async (link) => {
     const token = await clerk.session.getToken();
