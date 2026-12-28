@@ -1523,12 +1523,18 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* Over the box and out of the flow, so the message is as tall as before and the chat doesn't move. On a narrow box it runs on past the edge. */
 .message-media:has(> .media-missing) { position: relative; }
 .media-missing { position: absolute; top: 4px; left: 8px; width: max-content; color: var(--ink); font-size: 12px; line-height: 1; pointer-events: none; }
-/* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
-.message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
-.image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
+/* Feedback on an image: its toolbar sits below the image, with the caption beside and
+   under it, so a click on the picture only opens it. Shown on hover or keyboard focus, and always where nothing can hover. */
+.message-media:has(> .image-feedback) { display: flow-root; position: relative; width: fit-content; max-width: 100%; }
+.message-media:has(> .image-feedback) > .media-caption { display: block; padding-top: 10px; }
+.image-feedback { float: right; display: flex; align-items: center; gap: 6px; margin: 6px 0 0 12px; }
+.image-feedback > .image-reactions { margin-top: 0; }
+.taken-back { color: var(--muted); font-size: 12px; }
+.image-tools { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
 .message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .image-tools { opacity: 1; pointer-events: auto; } }
 /* Reacting to, annotating or choosing a picture that can't be shown means nothing; its earlier reactions stay. */
-.message-media:has(> .message-image.missing) .image-tools { display: none; }
+.message-media:has(> .message-image.missing) .image-tools { visibility: hidden; }
 .image-tool, .image-choose { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
 .image-tool:hover, .image-choose:hover { background: var(--side-hover); }
 .image-tool[aria-pressed="true"], .image-choose[aria-pressed="true"] { background: var(--amber); color: var(--on-light); }
