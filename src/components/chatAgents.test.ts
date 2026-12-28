@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
@@ -112,7 +112,7 @@ describe("an agent's @name", () => {
 
  it("is the pill of an Owner's own agent that has the name of one that left", async () => {
   const joined = app.state.joined;
-  app.state.joined = { ...joined, room: "p" } as never;
+  app.state.joined = [{ room: "p", member: "m1", name: "Sam", outbox: [] }];
   const left = [record("ticket", "AD", "finch"), ask("Did @finch finish?")];
   const icons = (el: Element) => el.querySelectorAll('[data-msg="m"] .agent-pill .kind').length;
   try {

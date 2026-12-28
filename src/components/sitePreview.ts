@@ -35,9 +35,22 @@ const projectOf = (id: string) => id.split(".", 1)[0];
  * or the request's own time limit has passed. */
 const changes = new Map<string, Promise<unknown>>();
 
+/** Told each time this window changes preview `id` (its access, a deploy, a rollback, a takedown,
+ *  a new product) or tried to and can't be sure it didn't: a copy read before (the epic panel's)
+ *  reads it again. */
+const listeners = new Set<(id: string) => void>();
+export function onPreviewChange(fn: (id: string) => void): () => void {
+  listeners.add(fn);
+  return () => { listeners.delete(fn); };
+}
+function noteChanged(id: string) {
+  for (const fn of listeners) fn(id);
+}
+
 /** Change who can open preview `id`. */
 export function setAccess(id: string, access: "public" | "permissioned"): Promise<void> {
   const project = projectOf(id);
+  noteChanged(id);
   const change = call<void>("site_access_set", { id, access });
   changes.set(project, Promise.allSettled([changes.get(project), change]).then(() => {}));
   return change;
@@ -92,7 +105,7 @@ async function act(id: string, s: Preview, busy: Action) {
   s.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>(COMMAND[busy], { id });
+    const entry = await call<DeployEntry>(COMMAND[busy], { id }).finally(() => noteChanged(id));
     if (!entry.ok) s.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       if (s.value) s.value = { ...s.value, live: entry.action === "take_down" ? null : entry.url ?? null };
@@ -126,6 +139,7 @@ export function reloadPreview(p: Project) {
 /** Shipped just changed who can open preview `id`: this tab's copy says the same, or, when
  * the change couldn't be confirmed (null), that it has to be read again. */
 export function noteAccess(id: string, access: "public" | "permissioned" | null) {
+  noteChanged(id);
   const value = previews.get(id)?.value;
   if (value) value.access = access;
 }
@@ -182,7 +196,7 @@ async function deployProduct(p: Project, state: Preview, draft: Draft) {
   draft.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } });
+    const entry = await call<DeployEntry>("site_deploy", { id: p.id, product: { name: draft.name, folder: draft.folder } }).finally(() => noteChanged(p.id));
     if (!entry.ok) draft.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       drafts.delete(p.id);
@@ -247,7 +261,7 @@ async function takeDownUnlisted(state: Preview, id: string) {
   removals.set(id, removal);
   render();
   try {
-    const entry = await call<DeployEntry>("site_take_down", { id, unlisted: true });
+    const entry = await call<DeployEntry>("site_take_down", { id, unlisted: true }).finally(() => noteChanged(id));
     if (!entry.ok) removal.error = entry.reason ?? "That didn't go through. Try again.";
     else {
       removals.delete(id);
@@ -264,9 +278,10 @@ export function unlistedSection(projectId: string, preview: Unlisted, removal: R
   const own = preview.id === projectId;
   const title = own ? "Preview missing from this Mac" : "Product missing from this Mac";
   const address = preview.url?.replace(/^https:\/\//, "");
-  const link = preview.url && address ? h("a", { href: preview.url, class: "deploy-live" }, address) : null;
+  const linkKey = `deploy-unlisted-live:${preview.id}`;
+  const link = preview.url && address ? focusKeyed(h("a", { href: preview.url, class: "deploy-live" }, address), linkKey) : null;
   link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: preview.url }).catch(() => {}); });
-  const down = button(removal?.busy ? "Taking down…" : "Take down", takeDown, "deploy-take-down");
+  const down = focusKeyed(button(removal?.busy ? "Taking down…" : "Take down", takeDown, "deploy-take-down"), `deploy-unlisted-take-down:${preview.id}`, linkKey);
   // While the project deploys, it may be deploying this very preview.
   down.disabled = !!removal?.busy || waiting;
   const line = packLine(preview, true);
@@ -310,6 +325,32 @@ function againSends(v: SiteState): string | null {
   return null;
 }
 
+/** What a deploy to this preview publishes, and who can open it: the Preview section's first
+ *  line, and the line beside an epic's Deploy button. */
+export function siteLine(v: SiteState, readAgain = "Refresh to check it."): string {
+  if (v.site === null) return sendsLine(v);
+  const paused = v.pack?.state === "paused";
+  if (paused || v.live) {
+    const now = paused ? "Preview paused."
+      : v.pack?.state === "down" ? "This preview is down. Deploy again to bring it back as Permissioned."
+      : v.access === "public" ? "Public: anyone with the address can open it."
+      : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Use, can open it."
+      : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned."
+      : `Preview access couldn't be read. ${readAgain}`;
+    return [now, v.live ? againSends(v) : null].filter(Boolean).join(" ");
+  }
+  return sendsLine(v);
+}
+
+/** Preview `id` was deployed from outside this tab (an epic's panel, a page card): read it again
+ *  where this tab has it, so the tab shows the new upload, its address and its history. A read on
+ *  its way may have started before the deploy; `load` supersedes it. */
+export function noteDeployed(id: string) {
+  noteChanged(id);
+  const state = previews.get(id);
+  if (state && !state.busy && !state.accessBusy) void load(id, state);
+}
+
 /** Kept apart from loading so each state renders without a backend. */
 
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null, rollBack: () => void = () => {}, changeAccess: (access: "public" | "permissioned") => void = () => {}, openPreview?: () => void, title = "Preview", id = ""): HTMLElement | null {
@@ -338,15 +379,16 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   const ask = s.asking && v.access === "permissioned" && !select.disabled
     ? askPublic(accessKey, accessKey, linkKey, yes => { s.asking = false; if (yes) changeAccess("public"); else render(); })
     : null;
-  const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
+  // Disabled while the preview changes, each hands focus to the preview's address.
+  const deployBtn = focusKeyed(button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site"), `deploy-site:${id}`, linkKey);
   deployBtn.disabled = !!s.busy || !!s.accessBusy || s.loading || v.site === null;
-  const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
+  const downBtn = live ? focusKeyed(button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down"), `deploy-take-down:${id}`, linkKey) : null;
   if (downBtn) downBtn.disabled = !!s.busy || !!s.accessBusy || s.loading;
   // Rolling back again returns to the newer upload, so after a rollback the button says so.
   const undoing = undoesRollBack(v.history ?? []);
   // A paused preview is never offered Roll back: the upload before its paused page is the site
   // that went unpaid, and the relay refuses it, as it does for one that is down.
-  const backBtn = live && v.can_roll_back && !paused && !down ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
+  const backBtn = live && v.can_roll_back && !paused && !down ? focusKeyed(button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back"), `deploy-roll-back:${id}`, linkKey) : null;
   if (backBtn) backBtn.disabled = !!s.busy || !!s.accessBusy || s.loading;
   const now = Date.now();
   const history = v.history?.length
@@ -358,9 +400,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   link?.addEventListener("click", e => { e.preventDefault(); if (openPreview) openPreview(); else void call("open_url", { url: live }).catch(() => {}); });
   return h("section", attrs,
     h("h3", {}, title),
-    v.site === null
-      ? h("p", {}, sendsLine(v))
-      : h("p", {}, paused || live ? [paused ? "Preview paused." : down ? "This preview is down. Deploy again to bring it back as Permissioned." : v.access === "public" ? "Public: anyone with the address can open it." : v.access === "permissioned" ? "Permissioned: only signed-in project members, and anyone who used a link from Use, can open it." : v.access === "ungated" ? "Public: anyone with the address can open it. Deploy again to make it Permissioned." : "Preview access couldn't be read. Refresh to check it.", live ? againSends(v) : null].filter(Boolean).join(" ") : sendsLine(v)),
+    h("p", {}, siteLine(v)),
     ask ?? h("label", {}, "Access ", select),
     link ? h("p", {}, link) : null,
     v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,

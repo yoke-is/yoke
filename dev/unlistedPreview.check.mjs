@@ -1,5 +1,5 @@
 // python3 scripts/check-ui.py -- node dev/unlistedPreview.check.mjs
-// The Deploy tab shows a product the relay has up that this Mac never logged, and Take down removes it.
+// The Ship tab shows a product the relay has up that this Mac never logged, and Take down removes it.
 import { chromium } from "playwright-core";
 import { mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
@@ -18,7 +18,9 @@ try {
     const section = page.locator(".deploy-unlisted");
     await section.waitFor();
     assert.match(await section.innerText(), /Product missing from this Mac[\s\S]*To keep it, add a product with its old name\.[\s\S]*Paid through/);
-    await section.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? "after"}-unlisted-${width}.png` });
+    // The tab's reads end one after another as it opens, and each redraws the section, which can replace it mid-shot.
+    const shoot = () => section.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? "after"}-unlisted-${width}.png` });
+    await shoot().catch(shoot).catch(shoot);
     await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? "after"}-deploy-${width}.png`, fullPage: true });
     await section.getByRole("button", { name: "Take down" }).click();
     await section.waitFor({ state: "detached" });

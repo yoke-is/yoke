@@ -98,6 +98,8 @@ pub struct Server {
     log: Log,
     done: Done,
     stopped: bool,
+    /// How many Stops this node took: a start that sees another since it was asked for is off.
+    pub(super) stops: u64,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
     /// Whether the last scan left a file for later because it was still being written.
@@ -214,6 +216,7 @@ impl Server {
             log,
             done,
             stopped,
+            stops: 0,
             seen: HashSet::new(),
             unsettled: false,
             acked: 0,
@@ -395,6 +398,7 @@ impl Server {
         EFFECTS
             .iter()
             .chain(OTHERS)
+            .chain(super::front::METHODS)
             .map(|m| m.to_string())
             .collect()
     }
@@ -607,6 +611,8 @@ impl Server {
                     .collect();
                 match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
+                        let followed = &self.follow.projects;
+                        self.work.unfollowed(&|p| followed.contains_key(p));
                         self.refollow = true;
                         self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
@@ -632,7 +638,11 @@ impl Server {
                         params.clone(),
                     ))
                     .map_err(|_| "agent.start sends name, project, folder and prompt".to_string())
-                    .and_then(|s| s.check());
+                    .and_then(|s| {
+                        s.check()?;
+                        // Not in `check`, which an agent already running under it wakes through.
+                        crate::preamble::refuse_help(&s.name).map_err(|e| e.to_string())
+                    });
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
                     }
@@ -664,6 +674,7 @@ impl Server {
                 // First, so what a Stop names counts as stopped even when nothing can be saved, and
                 // under the lock that takes it, so no Resume comes between.
                 if method == "stop" {
+                    self.stops += 1;
                     self.starting
                         .values_mut()
                         .for_each(|halt| *halt = Some(Halt::All));
@@ -864,7 +875,7 @@ pub fn read_status(kitchen: &dyn Kitchen) -> Value {
     Value::Object(out)
 }
 
-fn mac_name() -> String {
+pub(super) fn mac_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;

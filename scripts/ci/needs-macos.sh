@@ -7,8 +7,8 @@
 set -euo pipefail
 
 full='^(src-tauri/|\.cargo/)'
-# Cargo manifests anywhere, and the toolchain pin.
-full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
+# Cargo manifests anywhere, a rustup toolchain file, and the Rust version CI is pinned to.
+full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$|^\.github/actions/rust/'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
 full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # A Rust test holds its check for a development node to the words that node says.
@@ -17,6 +17,7 @@ full+='|^scripts/verify-bundle\.sh$'
 full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
 # CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
 full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
+full+='|^scripts/private-image-tracker-probe\.py$'
 # Also read through include_str!: the moments Memory asks Sparkle for.
 full+='|^src/memory/momentCatalog\.json$'
 # The script tests, and the Tauri CLI the release-script tests run.
