@@ -607,6 +607,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_dm_list",
     "support_dm_send",
     "support_dm_team",
+    "support_ticket_updates",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
     "jobs_list",
@@ -1343,6 +1344,19 @@ async fn support_dm_list(expected_user: String, after: u64) -> R<serde_json::Val
             support_dm::SITE,
             auth::token_of(&expected_user, support_dm::SITE),
             after,
+        )
+    })
+    .await
+}
+
+/// `expected_user`'s support tickets with news, as [`support_dm_list`] reads messages: null once
+/// someone else is signed in.
+#[tauri::command]
+async fn support_ticket_updates(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        support_dm::tickets_as(
+            support_dm::SITE,
+            auth::token_of(&expected_user, support_dm::SITE),
         )
     })
     .await
@@ -11557,6 +11571,7 @@ pub fn run() {
             support_dm_list,
             support_dm_send,
             support_dm_team,
+            support_ticket_updates,
             dm_resend,
             dm_forget,
             dm_unforget,

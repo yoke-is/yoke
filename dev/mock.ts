@@ -265,6 +265,7 @@
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   supportdm           one unread message from the Yoke team (DROdio) in the Inbox: Yoke team messages
+//   supporttickets      the Inbox has a new support ticket, a ticket the person wrote on again, and an answer to yours
 //   streamwho=lost      the answer to a live stream's first change of who can watch never arrives
 //   streamheld          each new live stream is paused by something else, so its dialog offers Set live
 //   streamelsewhere     a live stream is on a server this Yoke doesn't use: Stop only forgets it
@@ -3234,6 +3235,15 @@ mockIPC(async (cmd, args) => {
         .filter((c) => c.messages.length);
       const last = Math.max(after, ...conversations.flatMap((c) => c.messages.map((m) => m.id)));
       return { ok: true, member: null, conversations, last, next: null };
+    }
+    case "support_ticket_updates": {
+      supportAsked(a);
+      const at = (min: number) => new Date(Date.now() - min * 60e3).toISOString();
+      return { ok: true, member: params.has("supporttickets"), more: false, tickets: !params.has("supporttickets") ? [] : [
+        { number: 143, kind: "new", subject: "The Board stays empty after a restart", message: 31, body: "It worked yesterday. Now every column says there are no tasks, and reloading the window or signing out and in again changes nothing at all.", created_at: at(4), url: "https://yoke.is/admin#t143" },
+        { number: 139, kind: "message", subject: "Can't hear Speak", message: 29, body: "Still quiet after I picked another output.", created_at: at(50), url: "https://yoke.is/admin#t139" },
+        { number: 131, kind: "reply", subject: "Invite link expired", message: 24, body: "Invite links last a week. Make a new one in People.", created_at: at(300), url: "https://yoke.is/support/t/#mock" },
+      ] };
     }
     case "support_dm_send": {
       supportAsked(a);
