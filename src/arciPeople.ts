@@ -1,4 +1,5 @@
 import type { MemberNames } from "./accountableLogic";
+import { spelled } from "./spelledName";
 
 /** A person chosen by ID, or the name of an agent or an older selection. */
 export type ArciEntry = string | { id: string; name: string };
@@ -33,7 +34,7 @@ export function resolveArci(entry: ArciEntry, choices: readonly ArciEntry[], pri
 export function arciLabeller(choices: readonly ArciEntry[], hint: (entry: ArciEntry) => string | undefined): (entry: ArciEntry) => string {
   const key = (entry: ArciEntry) => arciName(entry).trim().toLowerCase();
   return (entry) => {
-    const name = arciName(entry);
+    const name = spelled(arciName(entry));
     const same = choices.filter((c) => key(c) === key(entry));
     if (same.length < 2) return name;
     const said = hint(entry);

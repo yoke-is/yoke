@@ -8,6 +8,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import "./webBuild.mjs"; // Tries a refused screenshot again.
 
 const [relay, fixture, out] = process.argv.slice(2);
 const base = new URL(relay);

@@ -6,6 +6,7 @@ import { withoutImessageMark } from "./imessageLogic";
 import { MESSAGE_ID } from "./messageIdLogic";
 import type { Column } from "./boardLogic";
 import { readOnce } from "./readOnce";
+import { spelled } from "./spelledName";
 import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
 
 /** The label that holds a bead until one reading of two people's asks is agreed. */
@@ -113,8 +114,8 @@ export function answerLine(answer: ReadingAnswer, stopped: boolean): string {
     if (answer.waits === "notice") return stopped ? "Agents are told after Resume." : "The Concierge hasn't been told yet.";
     return done;
   };
-  if (!answer.undone) return `${answer.by} chose ${choice}. ${told("The Concierge was told.")}`;
-  return [`${answer.undone[0]} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
+  if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`;
+  return [`${spelled(answer.undone[0])} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
 }
 
 /** Why `choice` can't be given on this card, if it can't. */
