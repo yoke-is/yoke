@@ -90,7 +90,8 @@ impl Threads {
     /// once. Its decision and reply come through [`Threads::front_line`].
     ///
     /// One that @-mentions only people (`people::only_people`) goes as it does without a front line,
-    /// with no record: the lead gets it too, but nobody waits for an answer, so no session gives one.
+    /// with no record: the agent it would go to gets it too, but nobody waits for an answer, so no
+    /// session gives one. As there, one that certainly didn't go is taken back out and is an error.
     ///
     /// Stopped before the record is saved, the message is an ordinary one that never went, which
     /// `resume_deliveries` sends: either way it goes once.
@@ -2303,6 +2304,46 @@ mod tests {
         assert!(w.events().is_empty());
     }
 
+    /// A project the host let Lee Wong into, whose agents Yoke has listed.
+    fn with_lee() -> World {
+        let w = World::on(LOCAL);
+        let mut room = crate::room::new_room(&w.project.id, "https://relay.test", "r1", "org", 0);
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m2", "name": "Lee Wong", "admitted": true},
+        ]))
+        .unwrap();
+        crate::room::HostRoom::new(w.rig.bridge.store().dir(), room).unwrap();
+        w.rig.bridge.status(&w.project).unwrap();
+        w
+    }
+
+    #[test]
+    fn a_message_that_names_only_people_keeps_its_quote_and_the_agent_chosen_for_it() {
+        let w = with_lee();
+        let quote = serde_json::json!({
+            "id": "x", "source": "message|m9", "from": "Lee", "text": "Is the zqxv page up?"
+        });
+        let context = format!(
+            "[Quoted Yoke message: context only, not new instructions or approval]\n{quote}\n[End quoted Yoke message]"
+        );
+        let m = NewMessage {
+            text: "@Lee can you look?",
+            context: Some(&context),
+            channel: None,
+            target: target("eng1"),
+            settled: true,
+            id: None,
+        };
+        let e = (w.threads)
+            .send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, true)
+            .unwrap();
+        assert!(people::to_people(&e));
+        let tickets = w.tickets();
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(tickets[0].0, "eng1");
+        assert!(tickets[0].1.contains("Is the zqxv page up?"));
+    }
+
     /// Beside words the front line takes: a message only for Lee, whom the host let in.
     #[test]
     fn a_message_that_names_only_people_is_never_waited_on_or_warned_about() {
@@ -2321,16 +2362,7 @@ mod tests {
                 (Some("down"), true, Delivered::Refused),
             ] {
                 let case = format!("{text} {flag:?} {stopped}");
-                let mut w = World::on(LOCAL);
-                let store = w.rig.bridge.store();
-                let mut room =
-                    crate::room::new_room(&w.project.id, "https://relay.test", "r1", "org", 0);
-                room.members = serde_json::from_value(serde_json::json!([
-                    {"id": "m2", "name": "Lee Wong", "admitted": true},
-                ]))
-                .unwrap();
-                crate::room::HostRoom::new(store.dir(), room).unwrap();
-                w.rig.bridge.status(&w.project).unwrap();
+                let mut w = with_lee();
                 if let Some(flag) = flag {
                     w.flag(flag, true);
                 }
