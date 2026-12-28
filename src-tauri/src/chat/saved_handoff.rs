@@ -89,6 +89,9 @@ impl Threads {
     /// is made. `session`: a front-line session is ready for it; without one Yoke hands it on at
     /// once. Its decision and reply come through [`Threads::front_line`].
     ///
+    /// One that @-mentions only people (`people::only_people`) goes as it does without a front line,
+    /// with no record: the lead gets it too, but nobody waits for an answer, so no session gives one.
+    ///
     /// Stopped before the record is saved, the message is an ordinary one that never went, which
     /// `resume_deliveries` sends: either way it goes once.
     pub fn send_to_front_line(
@@ -103,17 +106,37 @@ impl Threads {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         // The front line knows one project's chat, and the host's iMessages go only to the lead.
+        let events = self.load(thread)?;
         if thread != to.id
             || m.text.starts_with(IMESSAGE_MARK)
-            || quotes_private(&self.load(thread)?, m.text, m.context)
+            || quotes_private(&events, m.text, m.context)
         {
             return Err(BridgeError::Invalid(
                 "that message doesn't go to the front line".into(),
             ));
         }
-        let id = m.id.unwrap_or_else(crate::store::new_id);
         let author = bridge.host_author();
         let named = (m.settled && m.target.name != LEAD).then(|| m.target.name.clone());
+        if people::only_people(bridge, to, m.text, m.context, &author) {
+            let again = m.id.as_deref();
+            if again.is_some_and(|id| sent_with_id(&events, id).is_some()) {
+                return Err(BridgeError::Invalid("that message was already sent".into()));
+            }
+            let cook = named.as_deref();
+            return self.send_from_host(
+                bridge,
+                thread,
+                to,
+                cook,
+                m.text,
+                m.context,
+                None,
+                &[],
+                true,
+                m.id,
+            );
+        }
+        let id = m.id.unwrap_or_else(crate::store::new_id);
         let label = match &named {
             Some(cook) => crate::agents::cook_label(bridge, to, cook)?,
             None => lead_label(to),
@@ -2278,5 +2301,93 @@ mod tests {
             (w.threads).send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, true);
         assert!(sent.is_err());
         assert!(w.events().is_empty());
+    }
+
+    /// Beside words the front line takes: a message only for Lee, whom the host let in.
+    #[test]
+    fn a_message_that_names_only_people_is_never_waited_on_or_warned_about() {
+        let stop = |on: bool| {
+            crash::SAVES.set(0);
+            crash::AT.set(on.then_some((0, false)));
+            deliver::crash::AT.set(on.then_some("saved"));
+        };
+        for (text, people) in [("@Lee can you look?", true), (WORDS, false)] {
+            // What the swarm does, whether Yoke stops before a record is saved, how sending ends.
+            for (flag, stopped, ends) in [
+                (None, false, Delivered::Queued),
+                (None, true, Delivered::Queued),
+                (Some("unsure"), false, Delivered::Unconfirmed),
+                (Some("unsure"), true, Delivered::Unconfirmed),
+                (Some("down"), true, Delivered::Refused),
+            ] {
+                let case = format!("{text} {flag:?} {stopped}");
+                let mut w = World::on(LOCAL);
+                let store = w.rig.bridge.store();
+                let mut room =
+                    crate::room::new_room(&w.project.id, "https://relay.test", "r1", "org", 0);
+                room.members = serde_json::from_value(serde_json::json!([
+                    {"id": "m2", "name": "Lee Wong", "admitted": true},
+                ]))
+                .unwrap();
+                crate::room::HostRoom::new(store.dir(), room).unwrap();
+                w.rig.bridge.status(&w.project).unwrap();
+                if let Some(flag) = flag {
+                    w.flag(flag, true);
+                }
+                stop(stopped);
+                let send = |w: &World| {
+                    let m = NewMessage {
+                        text,
+                        context: None,
+                        channel: None,
+                        target: target("sous"),
+                        settled: false,
+                        id: Some(w.id.clone()),
+                    };
+                    let (b, p) = (&w.rig.bridge, &w.project);
+                    w.threads.send_to_front_line(b, &p.id, p, m, false)
+                };
+                let sent = catch_unwind(AssertUnwindSafe(|| send(&w).unwrap()));
+                stop(false);
+                assert_eq!(sent.is_err(), stopped, "{case}");
+                assert!(send(&w).is_err(), "{case}: the same press goes once");
+                if stopped {
+                    w.restart();
+                }
+                w.later(if flag == Some("down") {
+                    2 * SEND_WITHIN
+                } else {
+                    0
+                });
+                w.later(MINUTE);
+                assert_eq!(w.delivered(), Some(ends), "{case}");
+                let events = w.events();
+                let e = sent_with_id(&events, &w.id).unwrap();
+                assert_eq!(people::to_people(e), people, "{case}");
+                let warned = (events.iter())
+                    .filter(|e| matches!(e, Event::Posted { .. }))
+                    .count();
+                let warns = !people && ends != Delivered::Queued;
+                assert_eq!(warned, usize::from(warns), "{case}: {events:?}");
+                // The lead still hears of it, once.
+                let tickets = w.tickets();
+                assert_eq!(tickets.len(), usize::from(flag != Some("down")), "{case}");
+                if people {
+                    assert!(w.record().is_none(), "{case}");
+                    assert!(w.replies().is_empty(), "{case}: nobody promises an answer");
+                    assert!(tickets
+                        .iter()
+                        .all(|(to, t)| to == "sous" && t.contains(text)));
+                    // Its ticket is gone from the swarm, which a waited-on message gets a note for.
+                    for s in (270..=1200).step_by(30) {
+                        let (b, id, at) = (&w.rig.bridge, &w.project.id, e.at() + s * 1000);
+                        let none = HashSet::new();
+                        w.threads.check_picked_up(b, id, &none, at).unwrap();
+                    }
+                    let noted = (w.events().iter()).any(|e| matches!(e, Event::AgentChat { .. }));
+                    assert!(!noted, "{case}: {:?}", w.events());
+                }
+            }
+        }
     }
 }
