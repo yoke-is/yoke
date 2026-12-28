@@ -581,7 +581,9 @@ pub fn start(
                 continue;
             }
             last = Some(now);
-            let go = || !stop.is_stopped() && bridge.config().commit_sessions && off == forgotten();
+            let go = going(&stop, || {
+                bridge.config().commit_sessions && off == forgotten()
+            });
             let did = look_now(&bridge, homes(bridge.store()), &go, now, &mut before);
             OLD_KITCHEN.store(did.old_kitchen, Ordering::Relaxed);
             for why in &did.problems {
@@ -589,6 +591,16 @@ pub fn start(
             }
         }
     });
+}
+
+/// Whether a look that begins now goes on: not once anything was stopped, even if it was resumed
+/// before this was asked, nor once it isn't `on`.
+fn going(
+    stop: &std::sync::Arc<crate::stop::Stop>,
+    on: impl Fn() -> bool + Sync,
+) -> impl Fn() -> bool + Sync {
+    let unstopped = stop.unstopped_since();
+    move || unstopped() && on()
 }
 
 pub fn now() -> u64 {

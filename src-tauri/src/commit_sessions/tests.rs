@@ -788,6 +788,37 @@ fn a_look_told_to_stop_once_stays_stopped() {
 }
 
 #[test]
+fn a_stop_resumed_while_github_answers_still_ends_the_look() {
+    let mac = unlinked(&ran("git commit -m 'Keep the tab'"));
+    let state = tempfile::tempdir().unwrap();
+    let stop = std::sync::Arc::new(crate::stop::Stop::load(state.path()));
+    let look = |stopped: bool| {
+        let go = going(&stop, || true);
+        let w = World {
+            data: &mac.data(),
+            homes: vec![(Kind::Claude, mac.dir.path().join("claude"))],
+            pulls: &|_, _, _| {
+                if stopped {
+                    stop.stop("test");
+                    stop.resume(&[]).unwrap();
+                }
+                Ok((mac.pulls.borrow().clone(), true))
+            },
+            agents: &|_| Ok(Agents::new()),
+            go: &go,
+            has: &|_| true,
+            now: NOON,
+        };
+        let project = std::slice::from_ref(&mac.project);
+        look(project, &w, &mut Before::default()).lines
+    };
+    assert_eq!(look(true), 0);
+    assert!(!mac.data().join(DIR).exists());
+    assert!(!stop.is_stopped());
+    assert_eq!(look(false), 1, "the next look goes");
+}
+
+#[test]
 fn turning_it_off_and_on_again_is_told_apart_from_leaving_it_on() {
     let data = tempfile::tempdir().unwrap();
     let before = forgotten();
