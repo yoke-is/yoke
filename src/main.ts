@@ -74,6 +74,7 @@ import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
 import { shortClipModal } from "./components/shortClip";
 import { announceRestarts } from "./components/kitchenRestart";
 import { dialogOverlay } from "./components/dialogs";
+import { focusBefore, followModal, installControlKeys } from "./components/controlKeys";
 import { agentsPanelCollapsed, loadPanes, paneHandle, showPanel, sideCollapsed } from "./components/panes";
 import { profileOverlay } from "./profile";
 import { loadPerson, signInOverlay, signedIn, signedInPerson } from "./signin";
@@ -159,6 +160,7 @@ let builtAt = 0;
 
 function render(came?: ReadonlySet<string>) {
   const began = performance.now();
+  const focused = focusBefore();
   let building = 0;
   keepingScroll(root, () => {
     const start = performance.now();
@@ -178,6 +180,7 @@ function render(came?: ReadonlySet<string>) {
       dialog.dataset.scrollScope = `dialog:${project}:${dialog.getAttribute("aria-label") ?? dialog.className}`;
     }
   });
+  followModal(focused);
   announceRestarts(root);
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0, building, document.hidden);
 }
@@ -388,6 +391,7 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+installControlKeys();
 installPersonCard();
 // A "Settings → …" link in one of Yoke's own messages opens that section.
 window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
