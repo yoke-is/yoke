@@ -535,6 +535,13 @@ fn agent_of(cook: &Option<String>) -> String {
     cook.clone().unwrap_or_else(|| "Concierge".into())
 }
 
+/// The hash of a message's words. The context's length first, so no other split of the same
+/// characters hashes alike.
+fn input_of(context: Option<&str>, text: &str) -> String {
+    let context = context.unwrap_or("");
+    hash(&format!("{}:{context}{text}", context.len()))
+}
+
 /// What a thread event adds to its project's log.
 pub fn from_event(e: &Event) -> Fact {
     match e {
@@ -548,6 +555,14 @@ pub fn from_event(e: &Event) -> Fact {
             context,
             ..
         } => {
+            if crate::chat::given_to_no_agent(e) {
+                let action = format!("{} wrote to people in {to}", author.name);
+                let mut f = Fact::new(*at, "message", action, Actor::person(author));
+                f.approval = Some(Approval::NotRequired);
+                f.link = Some(format!("message:{id}"));
+                f.input = Some(input_of(context.as_deref(), text));
+                return f;
+            }
             let agent = agent_of(cook);
             let notice = author.role == Role::Notice;
             let (kind, did) = if notice {
@@ -568,9 +583,7 @@ pub fn from_event(e: &Event) -> Fact {
             // which enters its own approval.
             f.approval = (author.role == Role::Host).then_some(Approval::NotRequired);
             f.link = Some(format!("message:{id}"));
-            // The context's length first, so no other split of the same characters hashes alike.
-            let context = context.as_deref().unwrap_or("");
-            f.input = Some(hash(&format!("{}:{context}{text}", context.len())));
+            f.input = Some(input_of(context.as_deref(), text));
             f
         }
         Event::Reply {

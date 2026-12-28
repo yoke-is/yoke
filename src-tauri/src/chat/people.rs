@@ -1,7 +1,8 @@
 //! Messages people write to each other. One that @-mentions only people still goes to the project's
 //! lead, which keeps up with what is said, but nobody waits on the lead for it: Yoke shows no wait,
 //! asks for no answer again, and doesn't warn when it can't tell whether the lead got it. The
-//! people it names read it in the chat.
+//! people it names read it in the chat. An invited person's that would wait for the owner's approval
+//! goes in the chat at once instead, and no agent is given it ([`given_to_no_agent`]).
 //!
 //! Such a message is saved as `unwatched`. So is Yoke's own setup message, which is always the
 //! host's and mentions no one; [`to_people`] tells the two apart, as `toPeople` in src/thread.ts
@@ -103,6 +104,12 @@ pub(crate) fn to_people(e: &Event) -> bool {
         },
         _ => false,
     }
+}
+
+/// Whether `e` was put in the chat for the people it names and given to no agent
+/// ([`Threads::post_to_people`]). Its `Sent` line names no recipient: `noAgent` in src/thread.ts.
+pub(crate) fn given_to_no_agent(e: &Event) -> bool {
+    matches!(e, Event::Sent { label, cook: None, .. } if label.is_empty()) && to_people(e)
 }
 
 /// Whether `context` leaves a message free to be for people: there is none, it quotes what a person
@@ -246,6 +253,66 @@ fn only_people_by(
     spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
     agents.extend(spoken_to.iter().map(|n| mention_key(n)));
     !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
+}
+
+impl Threads {
+    /// Whether an invited person's message to `cook` (the lead for none) can go in the chat now
+    /// for the people it names, with no agent given it. `sous` is the lead asked by name, and a
+    /// `cook` the words don't name was put there by the window. Not while everything is stopped.
+    pub(crate) fn only_for_people(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> bool {
+        let named = |cook: &str| {
+            cook == "sous"
+                || says_name(text, cook)
+                || crate::agents::cook_label(bridge, project, cook)
+                    .map_or(true, |label| says_name(text, &label))
+        };
+        author.role == Role::Guest
+            && only_people(bridge, project, text, context, author)
+            && !cook.is_some_and(named)
+            && crate::remote_recovery::running(bridge).is_ok()
+    }
+
+    /// Put an invited person's message in `thread` for the people it names, under `id` when it has
+    /// one. No agent is given it, now or later: nothing is ticketed, and it has no recipient to
+    /// send it to again.
+    pub(crate) fn post_to_people(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: Option<String>,
+    ) -> Result<Event> {
+        crate::remote_recovery::running(bridge)?;
+        let e = Event::Sent {
+            id: id.unwrap_or_else(crate::store::new_id),
+            at: now_ms(),
+            text: text.to_string(),
+            to: to.id.clone(),
+            label: String::new(),
+            cook: None,
+            context: (context.map(str::trim).filter(|c| !c.is_empty())).map(str::to_string),
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
+            ticket: None,
+            group_id: None,
+            unwatched: true,
+        };
+        self.note(thread, std::slice::from_ref(&e))?;
+        Ok(e)
+    }
 }
 
 #[cfg(test)]
@@ -438,6 +505,67 @@ mod tests {
             "Lee, ask @Dana again",
             None
         )));
+    }
+
+    #[test]
+    fn a_message_put_in_the_chat_for_people_reaches_no_agent_then_or_later() {
+        let s = shared();
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let ours = "@Lee can you look at this?";
+        assert!((s.threads).only_for_people(b, &s.project, None, ours, None, &guest()));
+        let e = (s.threads)
+            .post_to_people(b, id, &s.project, ours, None, &guest(), Some("w1".into()))
+            .unwrap();
+        assert!(given_to_no_agent(&e) && to_people(&e));
+        assert_eq!(seen(&s), vec![e]);
+        assert_eq!(s.threads.fate(id, "w1"), Some(deliver::Fate::Sent));
+        assert!(s.threads.open_messages(id).unwrap().is_empty());
+        s.threads.poll(b, id).unwrap();
+        // Nobody is told to drop what nobody was given.
+        let refused = s.threads.cancel_by(b, id, "w1", "m1").unwrap_err();
+        assert!(refused.to_string().contains(NO_AGENT_HAS_IT), "{refused}");
+        assert_eq!(seen(&s).len(), 1);
+        assert!(s.rig.calls().iter().all(|c| c[0] != "ticket"));
+        let log = crate::audit::read(b.store().dir(), id).unwrap();
+        let wrote = log.entries.last().unwrap();
+        assert!(wrote.action.contains("wrote to people"), "{}", wrote.action);
+        assert_eq!(wrote.agent, None);
+    }
+
+    #[test]
+    fn a_message_goes_to_people_alone_only_when_it_asks_no_agent_and_nothing_is_stopped() {
+        let s = shared();
+        let b = &s.rig.bridge;
+        let only = |cook: Option<&str>, text: &str, author: &Author| {
+            (s.threads).only_for_people(b, &s.project, cook, text, None, author)
+        };
+        assert!(only(None, "@Lee ready?", &guest()));
+        // The window put `otter` there; the words don't ask it.
+        assert!(only(Some("otter"), "@Lee ready?", &guest()));
+        assert!(!only(Some("otter"), "@Lee ask otter", &guest()));
+        assert!(!only(Some("sous"), "@Lee ready?", &guest()));
+        assert!(!only(None, "@Lee and @otter ready?", &guest()));
+        assert!(!only(None, "@Lee and @AP ready?", &guest()));
+        assert!(!only(None, "ready?", &guest()));
+        // Not let in, so nobody here has that name.
+        assert!(!only(None, "@Sam ready?", &guest()));
+        assert!(
+            !only(None, "@Lee ready?", &Author::default()),
+            "the owner's"
+        );
+        fs::write(b.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        assert!(!only(None, "@Lee ready?", &guest()));
+        let post = (s.threads).post_to_people(
+            b,
+            &s.project.id,
+            &s.project,
+            "@Lee ready?",
+            None,
+            &guest(),
+            None,
+        );
+        assert!(post.is_err());
+        assert!(seen(&s).is_empty());
     }
 
     #[test]

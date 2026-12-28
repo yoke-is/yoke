@@ -41,6 +41,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
+pub(crate) use people::given_to_no_agent;
 mod reaction;
 mod reply_model;
 mod secret_link;
@@ -387,6 +388,7 @@ pub enum Event {
         at: u64,
         text: String,
         to: String,
+        /// Empty when no agent was given it ([`people::given_to_no_agent`]).
         label: String,
         /// Set when the message went to this cook in `to`'s kitchen, not to its chief of staff.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2141,6 +2143,9 @@ impl Threads {
             }
             _ => {}
         }
+        if sent_with_id(&events, message).is_some_and(given_to_no_agent) {
+            return Err(BridgeError::Invalid(NO_AGENT_HAS_IT.into()));
+        }
         if !open_messages(&events, now_ms())
             .iter()
             .any(|(id, _)| id == message)
@@ -3046,6 +3051,9 @@ fn reply_file(e: &Event) -> Option<(&str, &str)> {
 
 const BEING_UPDATED: &str = "that message is being updated right now; try again in a moment";
 
+const NO_AGENT_HAS_IT: &str =
+    "no agent was given that message, so there is nothing to cancel; people can read it in the chat";
+
 const ALREADY_REPLIED: &str = "an agent has already replied to that message";
 
 /// Whether an agent has replied to any of `sends`: a progress note counts, the front desk's
@@ -3309,6 +3317,7 @@ impl OpenIndex {
                 context,
                 ..
             } if author.role != Role::Notice
+                && !given_to_no_agent(event)
                 && !(self.on_server && crate::project_chat::from_server(id)) =>
             {
                 self.asked.push(Asked {

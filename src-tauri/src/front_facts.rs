@@ -395,6 +395,9 @@ impl Chat {
         if crate::chat::about_message(e).is_some_and(|id| self.private.contains(id)) {
             return;
         }
+        if crate::chat::given_to_no_agent(e) {
+            return;
+        }
         let Some(key) = key_of(e) else { return };
         // As the room sends it: a note's diagnostics for the host are taken out there.
         let Some(e) = crate::room::fit_event(e.clone()) else {
@@ -1488,6 +1491,35 @@ mod tests {
             facts.snapshot(&asked(&plans, &sam, "hi")),
             Err("They can't read that channel")
         );
+    }
+
+    #[test]
+    fn a_message_no_agent_was_given_is_not_among_the_facts() {
+        let d = tempfile::tempdir().unwrap();
+        let view = channels::view(d.path(), "P").unwrap();
+        let to_people = |id: &str, to: &str| {
+            let mut e = recent(id, "@Bo ready?");
+            if let Event::Sent {
+                label,
+                author,
+                unwatched,
+                ..
+            } = &mut e
+            {
+                *label = to.into();
+                *author = Author::guest("m1", "Sam");
+                *unwatched = true;
+            }
+            e
+        };
+        let mut chat = Chat::default();
+        chat.add(&view, &to_people("s1", "Dragon"), "Dragon");
+        chat.add(&view, &to_people("s2", ""), "Dragon");
+        let kept: Vec<_> = chat.by_channel[GENERAL]
+            .iter()
+            .map(|s| &s.message)
+            .collect();
+        assert_eq!(kept, ["s1"]);
     }
 
     #[test]

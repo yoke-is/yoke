@@ -86,6 +86,12 @@ describe("a message to people waits on no agent", () => {
     expect(await menu({}, { ...mine, unwatched: undefined })).toBeNull();
   });
 
+  it("offers no Cancel on one no agent was given, and shows nothing under it", async () => {
+    const mine = toDana(0, { author: { id: "g", name: "Lee", role: "guest" }, label: "" });
+    expect(await menu({}, mine)).toBeNull();
+    expect(await under(mine)).toBe("");
+  });
+
   it("still waits on the Concierge for one that is to it", async () => {
     expect(await under(toDana(0, { unwatched: undefined }))).toContain("Waiting for");
     expect(await under(toDana(11 * MINUTES, { unwatched: undefined }))).toContain("No answer");
