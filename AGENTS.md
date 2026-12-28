@@ -82,6 +82,7 @@ A task is not done until you have run the checks for what you touched and pasted
 
 The macOS Rust legs also run when `scripts/private-image-tracker-probe.py` changes:
 the real-image tracker test executes that script.
+They run when `scripts/verify-bundle.sh` changes too: a Rust test reads it.
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
