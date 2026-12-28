@@ -480,6 +480,7 @@ pub(super) fn desk_prompt(
     };
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
     let text = b.guest_images_for(project, author, &text)?;
+    let text = super::people::words_for_agent(message, &text);
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
     let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
     Ok(format!(

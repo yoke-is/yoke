@@ -409,7 +409,9 @@ impl Threads {
                 ))));
             }
         }
-        let hand_off = may_hand_off && front_desk::has_researcher(bridge, to);
+        let to_people = people::to_people(e);
+        let words = people::words_for_agent(e, &text);
+        let hand_off = may_hand_off && !to_people && front_desk::has_researcher(bridge, to);
         self.note(thread, &[delivery(&id, attempt, Delivered::Sending, None)])
             .map_err(|e| before(e.into()))?;
         step("sending");
@@ -417,7 +419,7 @@ impl Threads {
             bridge.send_ticket_in_thread(
                 to,
                 agent,
-                &text,
+                &words,
                 context.as_deref(),
                 &author,
                 &id,
@@ -466,7 +468,6 @@ impl Threads {
             lead: lead.clone(),
         }];
         // The people it names read it in the chat, whether or not the lead got it too.
-        let to_people = people::to_people(e);
         if state == Delivered::Unconfirmed && !to_people {
             came.push(maybe_sent_note(&id, &label));
         }

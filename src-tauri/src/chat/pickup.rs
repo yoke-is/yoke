@@ -629,7 +629,11 @@ impl Threads {
             } else {
                 now.saturating_sub(*looks.over.entry(e.id.clone()).or_insert(now))
             };
-            let next = waiting::next(e, answered, live, over_for);
+            let next = match waiting::next(e, answered, live, over_for) {
+                // Its agent was told not to answer it, so no answer doesn't mean it was missed.
+                Next::Resend if e.body.contains(people::NOT_FOR_YOU) => Next::Done,
+                next => next,
+            };
             let copies = e.own_ticket() && queued && shown && e.copy != Copied::Yes;
             let clears = e.resent && e.copy != Copied::No && !queued;
             if next == Next::Wait && !copies && !clears {

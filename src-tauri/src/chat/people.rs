@@ -1,7 +1,7 @@
 //! Messages people write to each other. One that @-mentions only people still goes to the project's
 //! lead, which keeps up with what is said, but nobody waits on the lead for it: Yoke shows no wait,
 //! asks for no answer again, and doesn't warn when it can't tell whether the lead got it. The
-//! people it names read it in the chat.
+//! people it names read it in the chat, and the lead is told not to answer it ([`NOT_FOR_YOU`]).
 //!
 //! Such a message is saved as `unwatched`. So is Yoke's own setup message, which is always the
 //! host's and mentions no one; [`to_people`] tells the two apart, as `toPeople` in src/thread.ts
@@ -102,6 +102,19 @@ pub(crate) fn to_people(e: &Event) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// What goes ahead of a message to people in the ticket of the agent that gets it, whose preamble
+/// says how to answer.
+pub(super) const NOT_FOR_YOU: &str = "(Note from Yoke: this message is for the people it names, not for you. You get it only to follow the conversation. Don't answer it, whatever the lines above say about replying: write no reply file and no progress note for it. Other messages waiting for you still get their answers.)";
+
+/// The words of `e` as an agent is sent them.
+pub(super) fn words_for_agent(e: &Event, text: &str) -> String {
+    if to_people(e) {
+        format!("{NOT_FOR_YOU}\n\n{text}")
+    } else {
+        text.to_string()
     }
 }
 
@@ -276,7 +289,7 @@ mod tests {
 
     fn agents(s: &Swarm, names: &[&str]) {
         let agents: Vec<_> = (names.iter())
-            .map(|n| serde_json::json!({ "name": n }))
+            .map(|n| serde_json::json!({ "name": n, "role": n.trim_end_matches("-1") }))
             .collect();
         let status = serde_json::json!({"kitchen_id": "i1", "agents": agents});
         fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
@@ -595,6 +608,74 @@ mod tests {
         // The lead may still answer, so its reply is looked for.
         let open = s.threads.open_index(&s.project.id, |i| i.open(hour));
         assert_eq!(open.unwrap().len(), 1);
+    }
+
+    /// What each agent was sent: its name and the ticket's text.
+    fn tickets(s: &Swarm) -> Vec<(String, String)> {
+        (s.rig.calls().iter().filter(|c| c[0] == "ticket"))
+            .map(|c| (c[c.len() - 2].clone(), c[c.len() - 1].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_agent_that_gets_a_message_to_people_is_told_not_to_answer_it() {
+        const NOTE: &str = "this message is for the people it names, not for you.";
+        for desk in [None, Some("otter")] {
+            for author in [guest(), Author::default()] {
+                for (text, told) in [("@Lee ready?", true), ("@Lee and @AP, ready?", false)] {
+                    let s = shared();
+                    agents(&s, &["otter", "researcher-1"]);
+                    s.rig.bridge.set_front_desk(&s.project, desk).unwrap();
+                    send(&s, &author, text, None);
+                    let sent = tickets(&s);
+                    assert_eq!(sent.len(), 1, "{sent:?}");
+                    let (to, ticket) = &sent[0];
+                    assert_eq!(to, desk.unwrap_or("sous"));
+                    assert!(ticket.contains(text));
+                    let before = ticket.split(text).next().unwrap();
+                    assert_eq!(before.contains(NOTE), told, "{desk:?} {text}: {ticket}");
+                    // Nor is the lead told how to have a researcher answer the host.
+                    if desk.is_none() && author.role == Role::Host {
+                        assert_eq!(ticket.contains(HANDOFF), !told, "{text}: {ticket}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One that joined a message still queued is read in that one's turn. Ended with no answer to
+    /// it, that turn did as it was told.
+    #[test]
+    fn a_message_to_people_that_joined_another_is_not_sent_again_for_want_of_an_answer() {
+        for (text, sent) in [("@Lee ready?", 1), ("ready?", 2)] {
+            let s = shared();
+            let lead_with = |status| {
+                s.says(
+                    &[("sous", serde_json::json!({}))],
+                    &[("t1", "sous", status)],
+                );
+            };
+            lead_with("queued");
+            send(&s, &Author::default(), "Fix the login page", None);
+            send(&s, &Author::default(), text, None);
+            assert_eq!(tickets(&s).len(), 1);
+            let dir = s.rig.bridge.store().dir();
+            let kept = || crate::waiting::in_thread(dir, &s.project.id);
+            assert!(kept().iter().any(|e| !e.first), "{text}");
+            lead_with("completed");
+            for minutes in [0, 2, 4] {
+                (s.threads).settle_waiting(
+                    &s.rig.bridge,
+                    &s.project.id,
+                    &HashSet::new(),
+                    now_ms() + minutes * 60_000,
+                );
+            }
+            assert_eq!(tickets(&s).len(), sent, "{text}");
+            if sent == 1 {
+                assert_eq!(kept(), Vec::new());
+            }
+        }
     }
 
     #[test]
