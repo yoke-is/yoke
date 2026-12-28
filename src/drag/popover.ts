@@ -103,7 +103,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   let shown = "";
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
-  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, t.label);
+  const unsure = (t: Turn) => deliveryDetail(chat.threads.get(p.id) ?? [], t, answerer(t));
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
   function refresh() {
     const turns = mine();
@@ -243,8 +243,11 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
   return { el, close };
 }
 
+/** Who answers `t`: the Concierge answers as Help when Help was asked. */
+const answerer = (t: Turn) => (isHelpTurn(t) ? HELP : t.label);
+
 function turnEl(p: Project, t: Turn, unsure: string | null): HTMLElement {
-  const label = isHelpTurn(t) ? HELP : t.label;
+  const label = answerer(t);
   const parts: HTMLElement[] = [];
   if (!t.posted) {
     const attached = sentAttachments(t.text);

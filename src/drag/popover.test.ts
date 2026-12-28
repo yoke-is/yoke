@@ -67,6 +67,8 @@ describe("selection popover", () => {
     expect(wait()).toBe("");
     chat.threads.set("p", [asked, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
     await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Concierge got this message\./), { timeout: 2000 });
+    chat.threads.set("p", [{ ...asked, text: "@help What is this?" }, { type: "posted", id: "un", at: asked.at, file: "send-unconfirmed-u1.md", text: "x" }]);
+    await vi.waitFor(() => expect(wait()).toMatch(/^Yoke couldn't confirm that Help got this message\./), { timeout: 2000 });
     await pop.close();
   });
 
