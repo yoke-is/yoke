@@ -82,6 +82,9 @@ const read = (page) => page.evaluate(() => {
   };
 });
 
+/** Give the page up to 1 s, less than the app's own 4 s redraw, to reach a state. The assert after it says what is wrong. */
+const settle = (page, state, arg) => page.waitForFunction(state, arg, { timeout: 1000 }).catch(() => {});
+
 async function layout(browser, engine, size, kind) {
   const name = `${engine} ${size[0]} ${kind}`;
   const { page, context, errors } = await open(browser, size, CARDS[kind]);
@@ -196,11 +199,24 @@ async function states(browser, engine, size) {
   return name;
 }
 
-/** A new message arrives while someone reads further up, with words half typed. */
+/** The message box grows with what is typed. Then a new message arrives while someone reads further
+ *  up, with words half typed. */
 async function redraw(browser, engine) {
   const { page, context, errors } = await open(browser, SIZES[0], CARDS.task);
   const text = page.locator('.drawer .task-compose .vc-text');
   await text.click();
+  // Before any message arrives, whose redraw would also put the chat back at its end.
+  await page.waitForFunction(() => !document.querySelector('.drawer :is(.task-updating, .task-from-list)'));
+  const small = await read(page);
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Enter');
+  await settle(page, (height) => {
+    const chat = document.querySelector('.drawer .task-scroll');
+    return chat.clientHeight < height && chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 2;
+  }, small.chat.height - 20);
+  const grown = await read(page);
+  assert.ok(grown.chat.height < small.chat.height - 20, `${engine}: the box grows`);
+  assert.ok(grown.fromEnd <= 2 && grown.send.bottom <= grown.window.height, `${engine}: the newest message and Send stay in view as the box grows`);
+  await text.fill('');
   await page.keyboard.type('half a thought');
   await page.evaluate(() => { document.querySelector('.drawer .task-scroll').scrollTop = 900; window.__box = document.querySelector('.drawer .task-compose .vc-text'); });
   const arrive = (n) => page.evaluate(([project, card, n]) => {
@@ -218,11 +234,6 @@ async function redraw(browser, engine) {
   await arrive(2);
   await lines.nth(81).waitFor({ timeout: 20_000 });
   assert.ok((await read(page)).fromEnd <= 2, `${engine}: the chat follows a new message from its end`);
-  await text.click();
-  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+Enter');
-  await page.waitForTimeout(100);
-  const grown = await read(page);
-  assert.ok(grown.fromEnd <= 2 && grown.send.bottom <= grown.window.height, `${engine}: the newest message and Send stay in view as the box grows`);
   assert.deepEqual(errors, []);
   await context.close();
   return `${engine} redraw`;
@@ -305,7 +316,9 @@ async function needsYou(browser, engine, size) {
   });
   const opened = await answers();
   assert.equal(await page.locator('.drawer .task-scroll').evaluate((s) => s.scrollTop), 0, `${name}: opens at what it needs`);
-  assert.equal(await page.locator('.drawer').evaluate((d) => d.hasAttribute('data-wide')), ['wide', 'wide-low'].includes(size[0]), `${name}: the properties are beside the description only with room for them`);
+  const wide = ['wide', 'wide-low'].includes(size[0]);
+  await settle(page, (wide) => document.querySelector('.drawer').hasAttribute('data-wide') === wide, wide);
+  assert.equal(await page.locator('.drawer').evaluate((d) => d.hasAttribute('data-wide')), wide, `${name}: the properties are beside the description only with room for them`);
   // The shortest panels show only the start of this area as the card opens.
   if (['wide', 'narrow'].includes(size[0])) for (const part of ['Approve', 'ARCI']) assert.ok(opened.includes(part), `${name}: ${part} is in view: ${opened}`);
   // Focus scrolls the heading into view where it wasn't.
