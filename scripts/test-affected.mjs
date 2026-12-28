@@ -99,7 +99,7 @@ function controlsIn(text) {
   for (const [, a, b, c] of code.matchAll(STRINGS)) {
     const said = (a ?? b ?? c).replace(/\\(["'`])/g, "$1");
     for (const [name] of said.matchAll(/(?<!\/)\.[a-z][\w-]*/g)) found.add(name);
-    for (const m of said.matchAll(/(?:(?:aria-label|title|placeholder|alt)[*^]?=|:(?:has-)?text(?:-is)?\(|(?:^|>>\s*)text=)(?:(["'])(.*?)\1|([^"'\])>]+))/g)) if ((m[2] ?? m[3]).trim()) found.add((m[2] ?? m[3]).trim());
+    for (const m of said.matchAll(/(?:(?:aria-label|title|placeholder|alt)[*^$]?=|:(?:has-)?text(?:-is)?\(|(?:^|>>\s*)text=)(?:(["'])(.*?)\1|([^"'\])>]+))/g)) if ((m[2] ?? m[3]).trim()) found.add((m[2] ?? m[3]).trim());
     if (/^(?!aria-|data-)[a-z]+(-[a-z]+)+$/.test(said)) found.add(`.${said}`);
     if (/^[A-Z][^.<>]{2,}$/.test(said)) found.add(said);
   }

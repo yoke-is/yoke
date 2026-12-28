@@ -229,9 +229,9 @@ describe("the browser checks a change may break", () => {
   });
   const left = (texts: Record<string, string>, diff: string, changed: string[] = [], sinceFork = diff) => pick(Object.keys(texts), (f: string) => texts[f] ?? "", changed, diff, sinceFork).leftBehind;
   it("are found by a label inside a selector", () => {
-    const by = ['.box button:has-text("Send it")', 'button:text-is("Send it")', "text=Send it", ".box >> text=Send it", '[title="Send it"]', '[placeholder^="Send"]'];
+    const by = ['.box button:has-text("Send it")', 'button:text-is("Send it")', "text=Send it", ".box >> text=Send it", '[title="Send it"]', '[placeholder^="Send"]', '[aria-label$="end it"]'];
     const texts = { "src/side.ts": 'button("Post"); button("Keep it");', "dev/kept.check.mjs": `page.locator('button:has-text("Keep it")');`, ...Object.fromEntries(by.map((selector, n) => [`dev/by${n}.check.mjs`, `page.locator('${selector}');`])) };
-    const why = ["Send it", "Send it", "Send it", "Send it", "Send it", "Send"].map((label, n) => ({ check: `dev/by${n}.check.mjs`, why: [label] }));
+    const why = ["Send it", "Send it", "Send it", "Send it", "Send it", "Send", "end it"].map((label, n) => ({ check: `dev/by${n}.check.mjs`, why: [label] }));
     expect(left(texts, diffOf("src/side.ts", '-button("Send it"); button("Keep it");', '+button("Post"); button("Keep it");'))).toEqual(why);
   });
   it("aren't those of a class whose style alone was edited, or that the code builds from a value", () => {
