@@ -118,6 +118,22 @@ try {
     await page.close();
   }
 
+  // All of the person's tickets open over it in the same panel, and one picked there stays beside Settings too.
+  const away = await open();
+  await away.evaluate(async () => (await import("/src/app.ts")).setMode({ kind: "settings" }));
+  await (await select(away)).getByRole("button", { name: "Get support" }).click();
+  const filed = away.locator("aside.ticket-panel");
+  await filed.locator(".ticket-thanks").waitFor();
+  assert.equal(await filed.getByRole("button", { name: "View all your tickets" }).count(), 1);
+  await filed.getByRole("button", { name: "View all your tickets" }).click();
+  const list = away.locator("aside.ticket-list-panel");
+  await list.locator(".ticket-row").nth(1).waitFor();
+  await shot(away, "support-5-list");
+  await list.locator(".ticket-row").nth(1).click();
+  await filed.locator(".ticket-line:not(.mine)").first().waitFor({ timeout: 5000 });
+  assert.equal(await away.evaluate(async () => (await import("/src/app.ts")).state.mode.kind), "settings");
+  await away.close();
+
   const down = await open("&support=fail");
   await (await select(down)).getByRole("button", { name: "Get support" }).click();
   const failed = down.locator("aside.ticket-panel");

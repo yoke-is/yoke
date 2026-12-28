@@ -2,15 +2,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
-const stop = vi.hoisted(() => ({ running: true }));
+const stop = vi.hoisted(() => ({ running: true, resume: () => {} }));
 const onStop = vi.hoisted(() => [] as (() => void)[]);
-vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onStop: (fn: () => void) => void onStop.push(fn) }));
+vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f), onStop: (f: () => void) => void onStop.push(f) }));
 const stopThenResume = () => {
   stop.running = false;
   for (const fn of onStop) fn();
   stop.running = true;
 };
-const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
+const who = vi.hoisted(() => ({ id: "user_a" as string | null }));
+const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), signedInPerson: () => (who.id ? { user_id: who.id } : null),
+  // As the real one: the person is forgotten, and `then` waits for the next sign-in.
+  signInAgain: vi.fn((e: unknown, _what: string, then: () => void) => {
+    if ((e as { kind?: string }).kind !== "auth") return false;
+    who.id = null;
+    app.render();
+    signin.back = then;
+    return true;
+  }), back: () => {} }));
 vi.mock("./signin", () => signin);
 vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 
@@ -35,6 +44,7 @@ describe("support ticket", () => {
     signin.signedIn.mockClear();
     signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
     stop.running = true;
+    who.id = "user_a";
   });
 
   it("makes nothing until the first Send, which makes the ticket after a sign-in, and later Sends answer in it", async () => {
@@ -397,6 +407,29 @@ describe("support ticket", () => {
     t.resetTicket();
   });
 
+  it("keeps the panel on the screen Get support was pressed on when another ticket is picked from the list there", async () => {
+    const t = await import("./supportTicket");
+    app.state.mode.kind = "settings";
+    try {
+      app.call.mockResolvedValue(ticket([["user", MESSAGE]]));
+      t.reportSelection(P, SELECTION);
+      await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(42));
+      expect(t.ticketAskedHere()).toBe(true);
+      t.openTicketList();
+      t.showTicket({ number: 7, subject: "Older", status: "resolved", updated_at: "", url: URL_, signed_in: true });
+      expect([t.openTicket()?.ticket?.number, t.ticketAskedHere()]).toEqual([7, true]);
+      app.state.mode.kind = "inbox";
+      expect(t.ticketAskedHere()).toBe(false);
+      // One asked for in Help shows only in its project.
+      t.closeTicket();
+      t.startTicket(P, "");
+      expect(t.ticketAskedHere()).toBe(false);
+    } finally {
+      app.state.mode.kind = "view";
+      t.resetTicket();
+    }
+  });
+
   it("says when the picture was left out: yoke.is had no room, or it couldn't be made small enough", async () => {
     const t = await import("./supportTicket");
     app.call.mockResolvedValueOnce({ ...ticket([["user", MESSAGE]]), picture_dropped: true });
@@ -441,5 +474,248 @@ describe("support ticket in the web app", () => {
     } finally {
       vi.doUnmock("./platform");
     }
+  });
+});
+
+describe("all of a person's tickets", () => {
+  const link = (n: number) => `https://yoke.is/support/t/#${String(n).repeat(8)}`;
+  const row = (number: number) => ({ number, subject: `About ${number}`, status: "resolved", updated_at: "", url: link(number), signed_in: true });
+  const read = (number: number, body: string) => ({ number, subject: `About ${number}`, url: link(number), status: "resolved", messages: [{ role: "user", body, created_at: "" }] });
+  /** Ticket 42 made here, and the list open over it, its read still out. */
+  async function opened() {
+    vi.resetModules();
+    app.call.mockReset();
+    stop.running = true;
+    who.id = "user_a";
+    const t = await import("./supportTicket");
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
+    t.startTicket(P, "");
+    app.call.mockResolvedValueOnce(ticket([["user", "help"]]));
+    await t.sendTicket("help");
+    const list = deferred<unknown>();
+    app.call.mockReturnValueOnce(list.promise);
+    t.openTicketList();
+    return { t, list };
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it("a list read for one account never shows once another is signed in, whose own is read instead", async () => {
+    const { t, list } = await opened();
+    who.id = "user_b";
+    app.call.mockResolvedValueOnce({ tickets: [row(7)], more: false });
+    expect(t.ticketList()?.tickets).toBeNull();
+    list.resolve({ tickets: [row(9)], more: false });
+    await settle();
+    expect(app.call).toHaveBeenLastCalledWith("support_tickets_mine", { expectedUser: "user_b" });
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual([7]);
+    t.resetTicket();
+  });
+
+  it("a list still being read when its account signs out never shows, and nothing more is asked", async () => {
+    const { t, list } = await opened();
+    who.id = null;
+    app.call.mockClear();
+    expect(t.listOwner()).toBe(false);
+    list.resolve({ tickets: [row(9)], more: false });
+    await settle();
+    expect(t.ticketList()).toMatchObject({ tickets: null, loading: false });
+    expect(app.call).not.toHaveBeenCalled();
+    t.resetTicket();
+  });
+
+  it("a ticket picked from the list closes when its account signs out; one made here stays", async () => {
+    const { t } = await opened();
+    who.id = null;
+    expect(t.openTicket()?.ticket?.number).toBe(42);
+    who.id = "user_a";
+    app.call.mockResolvedValue({ tickets: [], more: false });
+    t.openTicketList();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    expect(t.openTicket()?.ticket?.number).toBe(9);
+    who.id = null;
+    expect(t.openTicket()).toBeNull();
+    t.resetTicket();
+  });
+
+  it("asks nothing while everything is stopped, and reads the list and the picked ticket on Resume", async () => {
+    const { t, list } = await opened();
+    list.resolve({ tickets: [row(9)], more: false });
+    await settle();
+    stop.running = false;
+    app.call.mockReset();
+    t.openTicketList();
+    expect(t.listError(t.ticketList()!)).toBe("Everything is stopped. Resume to see your tickets.");
+    t.showTicket(row(9));
+    expect(app.call).not.toHaveBeenCalled();
+    stop.running = true;
+    app.call.mockResolvedValue(read(9, "hi"));
+    stop.resume();
+    await settle();
+    expect(app.call.mock.calls).toEqual([["support_ticket_read", { number: 9, link: link(9) }]]);
+    expect(t.openTicket()).toMatchObject({ unread: false, ticket: { messages: [{ body: "hi" }] } });
+    t.resetTicket();
+  });
+
+  it("reads a picked ticket though the last one's read is still out, whose answer changes nothing", async () => {
+    const { t } = await opened();
+    const slow = deferred<unknown>();
+    app.call.mockReturnValueOnce(slow.promise);
+    void t.refreshTicket();
+    app.call.mockResolvedValueOnce(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    slow.resolve(ticket([["user", "help"], ["admin", "old"]]));
+    await settle();
+    expect(t.openTicket()?.ticket).toMatchObject({ number: 9, messages: [{ body: "hi" }] });
+    t.resetTicket();
+  });
+
+  it("an answer still on its way keeps its words until it went, and is sent with the ticket's own link", async () => {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    const nine = t.openTicket()!;
+    const out = deferred<unknown>();
+    nine.draft = "Thanks";
+    app.call.mockReset();
+    app.call.mockReturnValueOnce(out.promise);
+    const sent = t.sendTicket("Thanks");
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_send", { number: 9, link: link(9), message: "Thanks" });
+    app.call.mockResolvedValue(read(7, "seven"));
+    t.openTicketList();
+    t.showTicket(row(7));
+    out.reject({ kind: "support", message: "Too many messages. Wait a minute, then try again." });
+    expect(await sent).toBe(false);
+    expect(t.openTicket()?.error).toBeNull();
+    t.openTicketList();
+    t.showTicket(row(9));
+    expect(t.openTicket()).toMatchObject({ draft: "Thanks", error: "Too many messages. Wait a minute, then try again." });
+    t.resetTicket();
+  });
+
+  it.each([
+    ["user_a", "there", 9, "Half an ans"], ["user_a", "later, elsewhere", 9, "Half an ans"],
+    ["user_b", "there", undefined, undefined], ["user_b", "later, elsewhere", undefined, undefined],
+  ])("when the saved sign-in ended, asks for it again, and %s signing in %s gets ticket %s back", async (next, where, number, draft) => {
+    const { t } = await opened();
+    app.render.mockImplementation(() => void t.openTicket());
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    t.openTicket()!.draft = "Half an ans";
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
+    t.openTicketList();
+    await settle();
+    expect(signin.signInAgain).toHaveBeenLastCalledWith(expect.anything(), "See your tickets", expect.any(Function));
+    expect(t.openTicket()).toBeNull();
+    who.id = next;
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "support_tickets_mine" ? { tickets: [row(9)], more: false } : read(9, "newer")));
+    // Cancelled, the prompt's own callback never runs.
+    if (where === "there") signin.back();
+    else t.openTicket();
+    await settle();
+    expect(t.openTicket()?.ticket?.number).toBe(number);
+    expect(t.openTicket()?.draft).toBe(draft);
+    expect(t.openTicket()?.ticket?.messages[0].body).toBe(number && "newer");
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual(where === "there" ? number && [number] : undefined);
+    app.render.mockReset();
+    t.resetTicket();
+  });
+
+  /** Ticket `n` picked with a half-written answer, then the saved sign-in found ended as the list is read. */
+  async function endedOn(n: number) {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(n, "hi"));
+    t.showTicket(row(n));
+    await settle();
+    t.openTicket()!.draft = "Half an ans";
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
+    t.openTicketList();
+    await settle();
+    app.call.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "support_tickets_mine" ? { tickets: [row(n)], more: false } : read(n, "newer")));
+    return t;
+  }
+
+  it.each([["still open", false], ["closed again", true]])("a new ticket started after the sign-in ended, %s, loses no half-written answer", async (_name, closed) => {
+    const t = await endedOn(9);
+    // The redraw the sign-in prompt causes.
+    expect(t.openTicket()).toBeNull();
+    t.startTicket(P, "");
+    if (closed) t.closeTicket();
+    who.id = "user_a";
+    t.openTicket();
+    if (!closed) t.showTicket(row(9));
+    expect(t.openTicket()).toMatchObject({ draft: "Half an ans", ticket: { number: 9 } });
+    t.resetTicket();
+  });
+
+  it.each([["user_a", "Half an ans"], ["user_b", ""]])("an answer half written in a ticket left for another is there after the sign-in ended for %s: '%s'", async (next, draft) => {
+    const { t } = await opened();
+    app.call.mockResolvedValue(read(9, "hi"));
+    t.showTicket(row(9));
+    await settle();
+    t.openTicket()!.draft = "Half an ans";
+    app.call.mockResolvedValue(read(7, "seven"));
+    t.showTicket(row(7));
+    await settle();
+    expect(t.openTicket()?.ticket?.number).toBe(7);
+    app.call.mockReset();
+    app.call.mockRejectedValueOnce({ kind: "auth", message: "Sign in to Yoke to see your tickets." });
+    t.openTicketList();
+    await settle();
+    expect(t.openTicket()).toBeNull();
+    app.call.mockResolvedValue(read(9, "hi"));
+    who.id = next;
+    t.startTicket(P, "");
+    t.showTicket(row(9));
+    expect(t.openTicket()?.draft).toBe(draft);
+    t.resetTicket();
+  });
+
+  it("the sign-in's end counts though no redraw reaches the panel before the next sign-in", async () => {
+    const t = await endedOn(9);
+    who.id = "user_a";
+    signin.back();
+    await settle();
+    expect(t.openTicket()?.draft).toBe("Half an ans");
+    expect(t.ticketList()?.tickets?.map((x) => x.number)).toEqual([9]);
+    // Signing out for real afterwards leaves nothing to bring back.
+    who.id = null;
+    expect(t.openTicket()).toBeNull();
+    who.id = "user_a";
+    expect(t.openTicket()).toBeNull();
+    t.resetTicket();
+  });
+
+  it("an answer that brought the whole chat back ends the loading a slow first read left", async () => {
+    const { t } = await opened();
+    app.call.mockReturnValueOnce(deferred<unknown>().promise);
+    t.showTicket(row(9));
+    expect(t.openTicket()?.unread).toBe(true);
+    app.call.mockResolvedValueOnce(null);
+    await t.sendTicket("Thanks");
+    expect(t.openTicket()?.unread).toBe(true);
+    app.call.mockResolvedValueOnce(read(9, "hi"));
+    await t.sendTicket("Thanks");
+    expect(t.openTicket()?.unread).toBe(false);
+    t.resetTicket();
+  });
+
+  it("a ticket whose link was replaced works again once picked from the list", async () => {
+    const { t } = await opened();
+    app.call.mockRejectedValueOnce({ kind: "support-link", message: "This ticket's link no longer works." });
+    await t.refreshTicket();
+    expect(t.openTicket()?.linkDead).not.toBeNull();
+    app.call.mockResolvedValue({ ...read(42, "help"), url: link(5) });
+    t.openTicketList();
+    t.showTicket({ ...row(42), url: link(5) });
+    await settle();
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_read", { number: 42, link: link(5) });
+    expect(t.openTicket()).toMatchObject({ linkDead: null, ticket: { url: link(5) } });
+    t.resetTicket();
   });
 });
