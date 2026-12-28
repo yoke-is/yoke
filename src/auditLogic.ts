@@ -1,6 +1,7 @@
 // A project's audit log as the window shows it: one row per entry, newest first, in words.
 // The entries come from src-tauri/src/audit.rs.
 import type { ArciLetter } from "./arciLogic";
+import { spelled } from "./spelledName";
 
 export type Approval =
   | { mode: "not_required" }
@@ -116,8 +117,9 @@ function actionRuns(e: AuditEntry, action: string): Run[] {
   const names = [...new Set([...people, ...(e.agent ? [e.agent] : [])])].sort((a, b) => b.length - a.length);
   const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(${names.map((n) => n.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("|")})(?![\\p{L}\\p{N}])`, "u");
   const runs: Run[] = [];
-  for (const text of action.split(pattern)) {
-    const agents = !people.has(text);
+  for (const part of action.split(pattern)) {
+    const agents = !people.has(part);
+    const text = agents ? part : spelled(part);
     const last = runs.at(-1);
     if (last?.agents === agents) last.text += text;
     else if (text) runs.push({ text, agents });
@@ -144,15 +146,15 @@ function roleOf(e: AuditEntry, joining: boolean): ArciLetter | undefined {
 /** Who acted, whose agent, who asked and who is Accountable. */
 function whoRuns(e: AuditEntry, joining: boolean): Run[] {
   const words = (text: string, letter?: ArciLetter): Run => ({ text, agents: false, ...(letter ? { letter } : {}) });
-  const owner = e.agent_owner?.name;
+  const owner = spelled(e.agent_owner?.name ?? "");
   const parts: Run[][] = [];
   // An agent's prompt that left its screen is entered as its own, though someone else answered it.
   const acted = e.actor.kind === "agent" && !(e.kind === "prompt" && e.actor.name === e.agent);
-  if (e.actor.name) parts.push([words("By "), ...(acted ? [words("", "R")] : []), { text: e.actor.name, agents: e.actor.kind === "agent" }]);
+  if (e.actor.name) parts.push([words("By "), ...(acted ? [words("", "R")] : []), { text: spelled(e.actor.name), agents: e.actor.kind === "agent" }]);
   if (e.agent && (e.agent !== e.actor.name || e.actor.kind !== "agent")) parts.push([words("Agent ", roleOf(e, joining)), { text: e.agent, agents: true }, ...(owner ? [words(` (${owner}'s agent)`)] : [])]);
   else if (e.agent && owner) parts.push([words(`${owner}'s agent`)]);
-  if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${e.requester}`)]);
-  if (e.accountable) parts.push([words("Accountable: ", "A"), words(e.accountable)]);
+  if (e.requester && e.requester !== e.actor.name) parts.push([words(`Asked by ${spelled(e.requester)}`)]);
+  if (e.accountable) parts.push([words("Accountable: ", "A"), words(spelled(e.accountable))]);
   return parts.flatMap((p, i) => (i ? [words(" · "), ...p] : p));
 }
 
@@ -160,11 +162,11 @@ export function approvalText(a: Approval | undefined): string {
   if (!a) return "";
   switch (a.mode) {
     case "not_required": return "No approval needed";
-    case "yolo": return `Approved automatically: YOLO, turned on by ${a.by}`;
-    case "rule": return `Approved automatically by ${a.by}'s rule: ${a.rule}`;
-    case "approved_by": return `Approved by ${a.name}`;
-    case "denied_by": return `Denied by ${a.name}`;
-    case "withdrawn_by": return `Withdrawn by ${a.name}`;
+    case "yolo": return `Approved automatically: YOLO, turned on by ${spelled(a.by)}`;
+    case "rule": return `Approved automatically by ${spelled(a.by)}'s rule: ${a.rule}`;
+    case "approved_by": return `Approved by ${spelled(a.name)}`;
+    case "denied_by": return `Denied by ${spelled(a.name)}`;
+    case "withdrawn_by": return `Withdrawn by ${spelled(a.name)}`;
     case "pending": return "Waiting for approval";
   }
 }
@@ -180,8 +182,8 @@ export function linkText(link: string | undefined): string {
   if (!link) return "";
   const [kind, ...rest] = link.split(":");
   const id = rest.join(":");
-  // A task goes by the name people see, not the tracker's own prefix.
-  if (kind === "task") return `task-${id.slice(id.lastIndexOf("-") + 1)}`;
+  // A task or epic goes by the name people see, not the tracker's own prefix.
+  if (kind === "task" || kind === "epic") return `${kind}-${id.slice(id.lastIndexOf("-") + 1)}`;
   const word = { message: "Message", agent: "Agent message", posted: "Post", bot: "Bot line", reaction: "Reaction" }[kind] ?? kind;
   return `${word} ${id}`;
 }
@@ -199,10 +201,11 @@ export function auditRows(log: AuditLog, projectName: (id: string) => string | u
     const message = linkedMessage(e.link);
     const byAgent = !!message && (!!message.agents || !!message.posted || e.kind === "reply" || (e.kind === "bot" && e.actor.kind === "agent") || /^reaction:[^:]*:reply\|/.test(e.link ?? ""));
     const at = placed(e, projectName);
+    const runs = actionRuns(e, at.action);
     const elsewhere = at.elsewhere || (e.kind === "reply" && sent.get(e.link) === true) || offers(e) || offered.has(e.link);
     // Older steers and interruptions, and agents' own chat, keep only the agent's name.
     const unsure = !!message?.agents || (e.kind === "reply" ? !sent.has(e.link) : ["steer", "interrupt"].includes(e.kind) && at.action === e.action);
-    return { id: e.id, at: e.at, ...at, actionRuns: actionRuns(e, at.action), whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
+    return { id: e.id, at: e.at, ...at, action: runs.map((r) => r.text).join(""), actionRuns: runs, whoRuns: by, elsewhere, unsure, who, terms, link: linkText(e.link), message, words: !!message && e.kind !== "interrupt", byAgent };
   }).reverse();
 }
 

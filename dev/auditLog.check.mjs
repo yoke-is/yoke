@@ -31,12 +31,16 @@ try {
     await button.click();
   };
 
+  // The asserts on `rows` below call the mock's Marlow and Tamsin by their earlier names.
+  const earlier = (row) => row.replaceAll('Marlow', 'DROdio').replaceAll('Tamsin', 'Megan');
   for (const [query, shot] of [['', 'audit-log'], ['?audit=broken', 'audit-log-broken']]) {
     const { page, errors, facts } = await open(query);
     await openAudit(facts);
     const dialog = page.locator('.dialog .audit-log');
     await dialog.locator('.audit-row').first().waitFor({ timeout: 15000 });
-    const rows = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    const shown = await dialog.locator('.audit-row').evaluateAll((els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    assert.doesNotMatch(shown.join(' '), /DROdio|Megan/, 'the sample log shows made-up names');
+    const rows = shown.map(earlier);
     console.log(shot, rows);
     assert.equal(rows.length, 6);
     assert.match(rows[0], /Approved automatically: dragon is on YOLO/);

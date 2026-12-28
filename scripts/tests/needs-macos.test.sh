@@ -31,6 +31,7 @@ expect scripts scripts/changelog/old.mjs scripts/release-local.sh
 expect full crates/x/Cargo.toml
 expect full rust-toolchain
 expect scripts .github/actions/setup/action.yml
+expect full .github/actions/rust/action.yml
 expect full Cargo.toml
 expect full rust-toolchain.toml
 expect full .cargo/config.toml

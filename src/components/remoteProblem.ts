@@ -5,6 +5,7 @@ import type { Project } from "../logic";
 import { lastSeenRemote, type RemoteProblem } from "../remoteStatus";
 import { codeRuns } from "./codeSnippet";
 import { icon } from "./icons";
+import { kitchenDetails } from "./kitchenRestart";
 
 export function remoteProblemNote(p: Project, problem: RemoteProblem): HTMLElement {
   const seen = lastSeenRemote(p);
@@ -15,6 +16,7 @@ export function remoteProblemNote(p: Project, problem: RemoteProblem): HTMLEleme
     time,
     h("p", { class: "remote-action" }, problem.action),
     problem.detail ? h("p", { class: "remote-detail" }, ...codeRuns(problem.detail)) : null,
+    problem.toolText ? kitchenDetails(`mac:${p.id}`, problem.toolText) : null,
     problem.help ? remoteAccessHelp(p, problem.help) : null,
   );
 }
