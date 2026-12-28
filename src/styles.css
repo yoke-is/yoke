@@ -731,6 +731,8 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
 .person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
+.person-face { cursor: pointer; }
+.person-face:hover { opacity: 0.85; }
 /* A person's side panel and their People page (personPanel.ts). */
 /* The card a name or picture in chat opens on hover (personCard.ts), over the thread panel and under toasts. */
 .person-card { position: fixed; z-index: 40; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 220px; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--white); box-shadow: 0 6px 24px rgb(var(--shade) / 0.16); color: var(--ink); font-size: 13px; }

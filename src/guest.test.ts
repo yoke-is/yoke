@@ -1316,6 +1316,21 @@ describe("pending turns", () => {
     expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
+  it("opens your side panel from your picture or name on a message that waits", async () => {
+    const { personPanelOpen } = await import("./components/personPanel");
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Yes, Friday works" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const you = { id: (app.state.joined[0] as { member: string }).member, name: "", role: "guest" } as const;
+    for (const open of [".person-face", ".person-pill"]) {
+      expect(personPanelOpen("p", you)).toBe(false);
+      for (const now of [true, false]) {
+        pendingTurns(project as never)[0].querySelector<HTMLElement>(`.who > ${open}`)!.click();
+        expect(personPanelOpen("p", you)).toBe(now);
+      }
+    }
+  });
+
   it("names the channel a message was written for once that channel is gone", () => {
     app.state.role = "guest";
     const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
