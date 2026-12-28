@@ -147,13 +147,12 @@ struct Done<'a> {
     refs: Vec<Ref>,
 }
 
-/// When `bead` was closed, if that is recent enough to tell anyone of. One closed before the
-/// project's first look is old work.
-fn closed_lately(bead: &Bead, seen: &Seen, now: u64) -> Option<u64> {
+/// When `bead` was closed, unless that was before the project's first look: old work, which no one
+/// is told of.
+fn closed_since(bead: &Bead, seen: &Seen) -> Option<u64> {
     let closed = bead.closed_at.as_deref().and_then(epoch_ms)?;
     // `closed_at` is to the second.
-    let lately = closed + 1000 > seen.since && now.saturating_sub(closed) <= WAIT_MS;
-    (bead.status == "closed" && lately).then_some(closed)
+    (bead.status == "closed" && closed + 1000 > seen.since).then_some(closed)
 }
 
 /// The tasks to look at now. An epic's pull requests are its tasks'; a message that one of its
@@ -181,7 +180,10 @@ fn done<'a>(beads: &'a [Bead], seen: &Seen, now: u64) -> Vec<Done<'a>> {
     let mut found: Vec<Done> = (beads.iter())
         .filter(|b| !seen.settled.contains_key(&b.id))
         .filter_map(|bead| {
-            let closed = closed_lately(bead, seen, now)?;
+            let closed = closed_since(bead, seen)?;
+            if now.saturating_sub(closed) > WAIT_MS {
+                return None;
+            }
             let mut cites = cited(bead);
             if cites.is_empty() {
                 return None;
@@ -190,7 +192,7 @@ fn done<'a>(beads: &'a [Bead], seen: &Seen, now: u64) -> Vec<Done<'a>> {
                 for task in under(&bead.id, &children) {
                     let theirs = cited(task);
                     if cites.iter().any(|id| theirs.contains(id))
-                        && closed_lately(task, seen, now).is_some()
+                        && closed_since(task, seen).is_some()
                         && !refs_of(task).is_empty()
                     {
                         cites.retain(|id| !theirs.contains(id));

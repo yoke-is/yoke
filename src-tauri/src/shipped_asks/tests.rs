@@ -408,6 +408,23 @@ fn an_epic_is_told_of_when_the_task_that_cites_its_message_cant_be() {
 }
 
 #[test]
+fn an_epic_leaves_a_message_to_its_task_however_long_ago_that_was_told_of() {
+    let room = Room::new();
+    let cites = format!("msg-{ANA}");
+    let mut epic = task("p-1", "Exports", &cites, "All done");
+    epic["issue_type"] = json!("epic");
+    epic["closed_at"] = json!("2026-12-28T12:00:00Z");
+    let mut child = task("p-2", "CSV", &cites, "#12");
+    child["parent"] = json!("p-1");
+    let github = GitHub::new(release("v1"), &[12]);
+    let mut seen = began();
+    let tasks = [epic, child];
+    room.look_at(&tasks, &github, &mut seen, at("2026-12-28T12:00:00Z"));
+    room.look_at(&tasks, &github, &mut seen, at(CLOSED) + WAIT_MS + 1);
+    assert_eq!(room.posts().len(), 1);
+}
+
+#[test]
 fn a_task_that_isnt_out_is_asked_about_again_only_once_something_ships() {
     let room = Room::new();
     let tasks = [task("p-1", "Export", &format!("msg-{ANA}"), "#12")];
