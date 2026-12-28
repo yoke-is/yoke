@@ -682,7 +682,7 @@ describe("Settings commit matching", () => {
     try {
       expect(section().querySelector("h2")?.textContent).toBe("Pull requests");
       expect(box().closest("label")?.textContent).toBe("Match commits to agent sessions on this Mac");
-      expect(section().textContent).toContain("Once an hour, Yoke reads your pull requests from GitHub and looks through your agents' conversations for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept.");
+      expect(section().textContent).toContain("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept.");
       expect(box().checked).toBe(false);
       old = true;
       box().click();

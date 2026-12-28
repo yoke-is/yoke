@@ -50,7 +50,7 @@ pub struct Searched {
 }
 
 /// Reads the conversations in `homes` changed at `since` (Unix seconds) or later, for `wants`.
-/// None when `go` said to stop.
+/// None when `go` said to stop, which it must go on saying from then on.
 pub fn search(
     homes: &[(Kind, PathBuf)],
     since: u64,
@@ -253,7 +253,7 @@ impl<'a> Reading<'a> {
         let mut buf = Vec::new();
         for n in 0u64.. {
             if n % 4096 == 4095 && !go() {
-                break;
+                return Err(ErrorKind::Interrupted.into());
             }
             buf.clear();
             if lines.read_until(b'\n', &mut buf)? == 0 {
@@ -352,7 +352,8 @@ impl<'a> Reading<'a> {
     /// The agent called a tool with these words.
     fn call(&mut self, id: &str, at: u64, text: String) {
         static COMMITS: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(r"\bgit\b[^\n;|&]*\b(commit|merge)\b").expect("a fixed pattern")
+            regex::Regex::new(r"\bgit\b[^\n;|&]*\b(commit|merge)([^\w-]|$)")
+                .expect("a fixed pattern")
         });
         for line in text.lines() {
             // A patch marks each line it adds.

@@ -926,7 +926,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Pull requests"),
         h("label", { class: "check" }, commitsBox, "Match commits to agent sessions on this Mac"),
-        settingsHelp("Once an hour, Yoke reads your pull requests from GitHub and looks through your agents' conversations for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept."),
+        settingsHelp("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept."),
         d?.commit_sessions && d.commit_sessions_old_kitchen
           ? h("p", { class: "help", role: "status" }, "The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.")
           : null,

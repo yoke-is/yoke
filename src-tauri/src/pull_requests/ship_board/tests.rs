@@ -926,6 +926,17 @@ fn commits_come_from_open_pull_requests_and_those_merged_or_updated_lately() {
 }
 
 #[test]
+fn every_pull_request_merged_in_the_time_asked_for_is_read_however_many() {
+    let gh = GitHub {
+        merged: (0..620).map(|n| pull(1 + n, 1 + n, true)).collect(),
+        ..GitHub::new()
+    };
+    let (pulls, all) = commits_of(&gh, None);
+    assert!(all);
+    assert_eq!(pulls.len(), 620);
+}
+
+#[test]
 fn a_pull_request_whose_later_commits_werent_read_is_left_out_and_said() {
     let mut long = pull(5, 10, false);
     long["commits"]["pageInfo"] = json!({ "hasNextPage": true, "endCursor": "c100" });

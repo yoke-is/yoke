@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 pub mod search;
@@ -174,9 +174,18 @@ fn gone(done: io::Result<()>) -> io::Result<()> {
     }
 }
 
+/// How often the switch was turned off, so a look that was under way then ends even when it was
+/// turned on again since. Counted under [`WRITE`].
+static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn forgotten() -> u64 {
+    FORGOTTEN.load(Ordering::Relaxed)
+}
+
 /// Deletes what was kept, as turning the switch off does.
 pub fn forget(data: &Path) -> io::Result<()> {
     let _one = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    FORGOTTEN.fetch_add(1, Ordering::Relaxed);
     gone(std::fs::remove_dir_all(data.join(DIR)))
 }
 
@@ -246,9 +255,17 @@ struct Due<'a> {
 /// or conversations weren't all read gets none, and the next look tries again.
 pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
     let mut did = Did::default();
+    // Once told to stop it stays stopped: a Resume meanwhile doesn't make half a read whole.
+    let ended = AtomicBool::new(false);
+    let go = || {
+        if !ended.load(Ordering::Relaxed) && !(w.go)() {
+            ended.store(true, Ordering::Relaxed);
+        }
+        !ended.load(Ordering::Relaxed)
+    };
     let mut due: Vec<Due> = vec![];
     for project in projects {
-        if !(w.go)() {
+        if !go() {
             return did;
         }
         match self::due(project, w, before) {
@@ -276,7 +293,7 @@ pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
         return did;
     }
     let since = wants.iter().map(|w| w.at).min().unwrap_or(0);
-    let Some(found) = search::search(&w.homes, since, &wants, w.go) else {
+    let Some(found) = search::search(&w.homes, since, &wants, &go) else {
         return did;
     };
     did.conversations = found.read;
@@ -317,7 +334,7 @@ pub fn look(projects: &[Project], w: &World, before: &mut Before) -> Did {
         }
         let _one = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         // Asked under the lock `forget` takes, so nothing deleted comes back.
-        if !(w.go)() {
+        if !go() {
             return did;
         }
         if !(w.has)(&d.project.id) {
@@ -544,10 +561,13 @@ pub fn start(
     crate::stop::spawn("commit-sessions", move || {
         let mut before = Before::default();
         let mut last: Option<u64> = None;
+        let mut off = forgotten();
         loop {
             std::thread::sleep(std::time::Duration::from_secs(5));
+            if off != forgotten() {
+                (before, last, off) = (Before::default(), None, forgotten());
+            }
             if !bridge.config().commit_sessions {
-                (before, last) = (Before::default(), None);
                 OLD_KITCHEN.store(false, Ordering::Relaxed);
                 continue;
             }
@@ -558,7 +578,7 @@ pub fn start(
                 continue;
             }
             last = Some(now);
-            let go = || !stop.is_stopped() && bridge.config().commit_sessions;
+            let go = || !stop.is_stopped() && bridge.config().commit_sessions && off == forgotten();
             let did = look_now(&bridge, homes(bridge.store()), &go, now, &mut before);
             OLD_KITCHEN.store(did.old_kitchen, Ordering::Relaxed);
             for why in &did.problems {

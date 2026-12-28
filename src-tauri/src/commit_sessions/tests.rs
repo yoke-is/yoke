@@ -294,6 +294,7 @@ fn a_commit_without_a_link_is_found_by_its_time_and_subject() {
         "git commit -m 'Something else'",
         // Not a commit.
         "echo 'Keep the tab'",
+        "git merge-base HEAD main; echo 'Keep the tab'",
     ] {
         let mac = unlinked(&ran(command));
         mac.look();
@@ -719,6 +720,49 @@ fn a_look_that_is_stopped_or_turned_off_writes_nothing() {
         assert!(!data.join(DIR).exists(), "after {turns}");
     }
     panic!("it always asked again");
+}
+
+#[test]
+fn a_look_told_to_stop_once_stays_stopped() {
+    let mut said = vec![String::from("{}"); 9000];
+    said.extend(ran("git commit -m 'Keep the tab'"));
+    let mac = unlinked(&said);
+    let homes = vec![(Kind::Claude, mac.dir.path().join("claude"))];
+    let (data, asked) = (mac.data(), AtomicU64::new(0));
+    let look = |refused| {
+        asked.store(0, Ordering::Relaxed);
+        let w = World {
+            data: &data,
+            homes: homes.clone(),
+            pulls: &|_, _, _| Ok((mac.pulls.borrow().clone(), true)),
+            agents: &|_| Ok(Agents::new()),
+            go: &|| asked.fetch_add(1, Ordering::Relaxed) != refused,
+            has: &|_| true,
+            now: NOON,
+        };
+        look(
+            std::slice::from_ref(&mac.project),
+            &w,
+            &mut Before::default(),
+        )
+        .lines
+    };
+    // Each time it asks in a whole look: at the start, before the file, twice inside it, after it
+    // and before it writes.
+    for refused in 0..6 {
+        assert_eq!(look(refused), 0, "refused at {refused}");
+        assert!(!data.join(DIR).exists());
+    }
+    assert_eq!(look(u64::MAX), 1);
+    assert_eq!(asked.load(Ordering::Relaxed), 6);
+}
+
+#[test]
+fn turning_it_off_and_on_again_is_told_apart_from_leaving_it_on() {
+    let data = tempfile::tempdir().unwrap();
+    let before = forgotten();
+    forget(data.path()).unwrap();
+    assert!(forgotten() > before);
 }
 
 #[test]

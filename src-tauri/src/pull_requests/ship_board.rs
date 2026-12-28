@@ -841,26 +841,22 @@ fn commits_with(
     let mut pulls: Vec<Pull> = vec![];
     let mut had = HashSet::new();
     // Open ones first, so one that merges meanwhile is in both, never in neither. A push or a
-    // merge is an update, so past `from` nothing is left to find.
-    for (state, from, most) in [
-        ("OPEN", updated, usize::MAX),
-        ("MERGED", updated.max(merged), MOST_MERGED),
-    ] {
+    // merge is an update, so past `from` nothing is left to find. No limit but that: later looks
+    // ask only for what changed, so one passed over here would never be read.
+    for (state, from) in [("OPEN", updated), ("MERGED", updated.max(merged))] {
         let query = format!("query($owner:String!,$name:String!,$after:String){{repository(owner:$owner,name:$name){{pullRequests(states:{state},first:50,after:$after,orderBy:{{field:UPDATED_AT,direction:DESC}}){{pageInfo{{hasNextPage endCursor}} nodes{{{FIELDS}}}}}}}}}");
         let mut after: Option<String> = None;
-        let mut read = 0;
         loop {
             let mut vars = vec![("owner", owner), ("name", name)];
             vars.extend(after.as_deref().map(|a| ("after", a)));
             let (found, next) = page(&query, &vars, gh).ok_or_else(unread)?;
-            read += PAGE;
             let past = found.last().is_none_or(|p| p.updated_at < from);
             pulls.extend(found.into_iter().filter(|p| {
                 p.updated_at >= from
                     && p.merged_at.is_none_or(|at| at >= merged)
                     && had.insert(p.number)
             }));
-            if past || read >= most || next.is_none() || next == after {
+            if past || next.is_none() || next == after {
                 break;
             }
             after = next;
