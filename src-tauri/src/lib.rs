@@ -149,6 +149,7 @@ pub mod setup;
 mod share_image;
 pub mod share_privacy;
 mod shared_item_link;
+mod shipped_asks;
 mod short_clip;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -10566,6 +10567,20 @@ pub fn run() {
             }
         })
     };
+    // Tells each person in the chat when what they asked for there is out.
+    let shipped_loop = {
+        let (b, t) = (Arc::clone(&bridge), Arc::clone(&threads));
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(shipped_asks::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = shipped_asks::tick(&b, &t, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Shipped asks: {e}"));
+            }
+        })
+    };
     // Sends the lead of each project its agents' permission prompts, whatever the window shows.
     let prompt_loop = {
         let b = Arc::clone(&bridge);
@@ -10820,6 +10835,8 @@ pub fn run() {
             lead_audit_loop.start();
             stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
             brief_loop.start();
+            stop.govern(Arc::clone(&shipped_loop) as Arc<dyn stop::Halt>);
+            shipped_loop.start();
             stop.govern(Arc::clone(&prompt_loop) as Arc<dyn stop::Halt>);
             prompt_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
