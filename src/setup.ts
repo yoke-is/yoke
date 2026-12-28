@@ -85,8 +85,9 @@ async function run(id: string) {
     await refreshSetup();
     working = null;
     render();
-    // Its button is gone once it is done: the keyboard goes on to the main one.
-    if (pressed && document.activeElement === document.body) document.querySelector<HTMLElement>("[data-focus-key=setup-next]")?.focus({ preventScroll: true });
+    // The keyboard goes back to its button, or on to the main one when the part is done.
+    const next = document.querySelector<HTMLElement>(`[data-focus-key=setup-${id}]`) ?? document.querySelector<HTMLElement>("[data-focus-key=setup-next]");
+    if (pressed && document.activeElement === document.body) next?.focus({ preventScroll: true });
   }
 }
 
@@ -163,8 +164,7 @@ function partRow(s: Step, busy: boolean): HTMLElement {
     { class: s.done ? "done" : "" },
     h("span", { class: "first-run-mark", "aria-hidden": "true" }, s.done ? icon(Check, 14) : now ? "…" : null),
     h("div", {}, h("h2", {}, name), h("span", { class: "note" }, tool), h("p", {}, why),
-      // What the check itself ran into: the row can't say it any other way.
-      !s.done && s.detail.startsWith("couldn't check") ? h("p", { class: "error" }, s.detail) : null),
+      !s.done && s.detail.startsWith("couldn't check") ? h("p", { class: "error", title: s.detail }, "Yoke couldn't check whether you're signed in. Sign in, or come back to this window to check again.") : null),
     s.done ? h("span", { class: "note", title: s.detail }, "Ready") : now ? h("span", { class: "note" }, "Working…") : busy ? null : add(),
   );
 }
@@ -195,5 +195,5 @@ export function setupView(): HTMLElement {
       focusKeyed(button("Skip", () => (leave(), render()), "link"), "setup-skip"),
     ),
     ready ? null : h("p", { class: "note" }, "No Homebrew or admin rights needed."),
-  ], ready ? "How people and agents swarm together" : "While it installs", ["handbook"]);
+  ], all || (working && working !== "sign_in" && working !== "open") ? "While it installs" : "How people and agents swarm together", ["handbook"]);
 }

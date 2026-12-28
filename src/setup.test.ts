@@ -91,10 +91,39 @@ describe("host setup", () => {
     ]);
   });
 
-  it("shows why a sign-in couldn't be checked, and no file paths", async () => {
-    app.call.mockResolvedValue(steps({ bd: true }).map((s) => (s.id === "sign_in" ? { ...s, detail: "couldn't check: claude timed out" } : s)));
+  it("says a sign-in couldn't be checked, and shows no file paths", async () => {
+    app.call.mockResolvedValue(steps({ bd: true }).map((s) => (s.id === "sign_in" ? { ...s, detail: "couldn't check: /x/claude: timed out after 20s" } : s)));
     await startSetup();
-    expect(setupView().querySelector("li .error")!.textContent).toBe("couldn't check: claude timed out");
-    expect(setupView().textContent).not.toContain("/x/bd");
+    expect(setupView().querySelector("li .error")!.textContent).toContain("Yoke couldn't check whether you're signed in.");
+    expect(setupView().textContent).not.toContain("/x/");
+  });
+
+  it("gives the keyboard back to a part's button when adding it failed", async () => {
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "setup_install") throw { kind: "failed", message: "offline" };
+      return steps({});
+    });
+    app.render.mockImplementation(() => document.body.replaceChildren(setupView()));
+    await startSetup();
+    const tmux = () => document.querySelector<HTMLButtonElement>("[data-focus-key=setup-tmux]")!;
+    tmux().focus();
+    tmux().click();
+    await vi.waitFor(() => expect(document.querySelector(".first-run-card > .error")?.textContent).toBe("tmux: offline"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(tmux()));
+    app.render.mockReset();
+    document.body.replaceChildren();
+  });
+
+  it("offers something to read while it installs, and says so only then", async () => {
+    let installed!: (v: unknown) => void;
+    app.call.mockImplementation((cmd: string) => (cmd === "setup_install" ? new Promise((r) => (installed = r)) : Promise.resolve(steps({ bd: true, claude: true, tmux: true }))));
+    const heading = () => setupView().querySelector("aside h2")!.textContent;
+    await startSetup();
+    expect(heading()).toBe("How people and agents swarm together");
+    const adding = installAll();
+    expect(heading()).toBe("While it installs");
+    installed(null);
+    await adding;
+    expect(heading()).toBe("How people and agents swarm together");
   });
 });
