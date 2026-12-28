@@ -407,7 +407,7 @@ describe("support ticket", () => {
     t.resetTicket();
   });
 
-  it("keeps an answer half written on another ticket when a selection's ticket that didn't go is closed", async () => {
+  it("keeps an answer half written on another ticket when a selection's ticket is closed, sent or not", async () => {
     const t = await import("./supportTicket");
     const listed = { number: 42, subject: "Older", status: "awaiting_support", updated_at: "", url: URL_, signed_in: true };
     app.call.mockResolvedValue(ticket([["user", "Hi"]]));
@@ -421,6 +421,14 @@ describe("support ticket", () => {
     t.startTicket(P, "");
     t.showTicket(listed);
     expect(t.openTicket()).toMatchObject({ ticket: { number: 42 }, draft: "It also happens on" });
+    // Nor does closing one that went.
+    app.call.mockResolvedValueOnce({ ...ticket([["user", "About"]]), number: 43 });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(43));
+    t.closeTicket();
+    t.startTicket(P, "");
+    t.showTicket(listed);
+    expect(t.openTicket()?.draft).toBe("It also happens on");
     // Closing that ticket's own panel throws them away, as before.
     t.closeTicket();
     t.startTicket(P, "");

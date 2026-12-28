@@ -313,8 +313,8 @@ export function sendSelection(): Promise<boolean> {
 }
 
 export function closeTicket() {
-  // A selection's ticket that never went took the panel by itself: answers waiting on others still wait.
-  if (!open?.selection || open.ticket) left.clear();
+  // A selection's ticket took the panel by itself: answers waiting on others still wait.
+  if (!open?.selection) left.clear();
   open = null;
   list = null;
   stopPolling();
