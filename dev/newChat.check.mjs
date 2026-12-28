@@ -33,7 +33,7 @@ try {
     assert.ok(at[0].top < at[1].top && at[1].top < at[2].top, `${name}: New chat, Threads, Groups in order`);
     assert.ok(Math.abs(at[0].right - at[1].right) <= 1 && at[0].left > at[1].left, `${name}: New chat is at the right`);
 
-    await nav.getByRole('button', { name: 'Add a group' }).click();
+    await nav.getByRole('button', { name: 'New group' }).click();
     await nav.getByRole('textbox', { name: 'Group name' }).fill('Engineering');
     for (const who of ['Sam Ortiz', 'Priya Nair']) await nav.locator('.channel-pick', { hasText: who }).locator('input').check();
     await shot('group-form');

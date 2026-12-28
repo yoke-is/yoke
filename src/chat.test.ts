@@ -974,6 +974,24 @@ describe("a message to an Owner's own agent", () => {
     await done();
   });
 
+  it("is refused in a channel for chosen agents, naming whose Mac it runs on as they spell it", async () => {
+    const m = await setUp("host");
+    const { sendMessage, chat, sent } = m;
+    const answer = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a?: Record<string, unknown>) =>
+      cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["app"] }], placed: {}, names: {} } : answer(cmd, a));
+    const { channelsOf, limitedChannel } = await import("./components/channelsPanel");
+    channelsOf("op");
+    await vi.waitFor(() => expect(limitedChannel("op", "c1")).not.toBeNull());
+    for (const [owner, whose] of [["drodio", "DROdio"], ["Dana Ruiz", "Dana Ruiz"], [" ", "its person"]]) {
+      m.ownerAgentsFrom(() => [{ ...finch, owned: { ...finch.owned, owner } }]);
+      expect(await (sendMessage as (...a: unknown[]) => Promise<boolean>)(p, "@finch look", undefined, false, undefined, [], "c1")).toBe(false);
+      expect(chat.sendError.get("op")).toBe(`@finch runs on ${whose}'s Mac, and this channel holds only some of the project's own agents. Write to it in another channel.`);
+    }
+    expect(sent).toEqual([]);
+    await done();
+  });
+
   it("is refused with a quote, an attachment or no words, sending nothing", async () => {
     const { sendMessage, chat, sent } = await setUp("host");
     const said = async (...args: unknown[]) => {

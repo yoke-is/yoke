@@ -3,9 +3,9 @@ import { expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { selected: "p1", view: "chat", mode: { kind: "view" }, projects: [] } }));
 vi.mock("../app", () => app);
-vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
-const signin = vi.hoisted(() => ({ then: null as null | (() => void) }));
-vi.mock("../signin", () => ({ signedIn: (_what: string, then: () => void) => void (signin.then = then) }));
+vi.mock("../stopSignal", () => ({ connectionsRunning: () => true, onResume: () => {} }));
+const signin = vi.hoisted(() => ({ then: null as null | (() => void), who: "user_a" as string | null }));
+vi.mock("../signin", () => ({ signedIn: (_what: string, then: () => void) => void (signin.then = then), signedInPerson: () => (signin.who ? { user_id: signin.who } : null), signInAgain: () => false }));
 vi.mock("./chatTaskPanel", () => ({ chatTaskRequest: () => null }));
 
 it("says the draft is kept while its Send waits on a sign-in, then that the ticket it made is open", async () => {
@@ -28,6 +28,42 @@ it("says the draft is kept while its Send waits on a sign-in, then that the tick
   await vi.waitFor(() => expect(box.value).toBe(""));
   expect(ticketPanel(p)).toBe(panel);
   expect([note.hidden, note.textContent]).toEqual([false, "Ticket #42 is open here. To start another, copy its link, then close this panel."]);
+});
+
+it("copies the link by a button that says so, through a redraw, and says when it couldn't", async () => {
+  const { startTicket, sendTicket, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  const p = { id: "p1", name: "Site" } as never;
+  startTicket(p, "");
+  app.call.mockResolvedValueOnce({ number: 42, subject: "My agents stopped", url: "https://yoke.is/support/t/#ab", status: "awaiting_support", messages: [] });
+  const sent = sendTicket("My agents stopped");
+  signin.then!();
+  await sent;
+  const copy = () => ticketPanel(p)!.querySelector<HTMLButtonElement>(".ticket-copy")!;
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValueOnce();
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.useFakeTimers();
+  try {
+    expect(copy().textContent).toBe("Copy link");
+    copy().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledExactlyOnceWith("https://yoke.is/support/t/#ab");
+    expect(copy().textContent).toBe("Copied");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(copy().textContent).toBe("Copy link");
+    const refused = new Error("refused");
+    write.mockRejectedValueOnce(refused);
+    copy().click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copy().textContent).toBe("Couldn't copy");
+    expect(logged).toHaveBeenCalledExactlyOnceWith("copy", refused);
+  } finally {
+    vi.useRealTimers();
+    write.mockRestore();
+    logged.mockRestore();
+    resetTicket();
+  }
 });
 
 it("offers neither to copy a link that stopped working nor says anyone can read by it, until it works again", async () => {
@@ -78,5 +114,125 @@ it("offers neither to copy a link that stopped working nor says anyone can read 
   app.call.mockRejectedValueOnce({ kind: "support", message: "Too many messages. Wait a minute, then try again." });
   await refreshTicket();
   expect(shown()).toEqual({ ...works, error: "Too many messages. Wait a minute, then try again." });
+  resetTicket();
+});
+
+it("lists all the person's tickets over the one just made; one picked shows its chat, and a half-written answer waits", async () => {
+  const { startTicket, sendTicket, resetTicket, openTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  app.call.mockReset();
+  document.body.replaceChildren();
+  const p = { id: "p1", name: "Site" } as never;
+  const draw = () => { const el = ticketPanel(p)!; if (!el.isConnected) document.body.replaceChildren(el); return el; };
+  app.render.mockImplementation(draw);
+  const url = (n: number) => `https://yoke.is/support/t/#${n}`;
+  startTicket(p, "");
+  app.call.mockImplementation(async (cmd: string, a: { number: number; link?: string }) => {
+    if (cmd === "support_tickets_mine") return { more: true, tickets: [
+      { number: 42, subject: "My agents stopped", status: "awaiting_support", updated_at: "2026-12-21T10:00:00Z", url: url(42), signed_in: true },
+      { number: 9, subject: "Invoice", status: "resolved", updated_at: "2026-12-01T10:00:00Z", url: url(9), signed_in: false }] };
+    const n = cmd === "support_ticket_create" ? 42 : a.number;
+    return { number: n, subject: n === 9 ? "Invoice" : "My agents stopped", url: a.link ?? url(n), status: "resolved", messages: [{ role: "user", body: `About ${n}`, created_at: "" }] };
+  });
+  const sent = sendTicket("My agents stopped");
+  signin.then!();
+  await sent;
+  const press = (words: string) => [...draw().querySelectorAll("button")].find((b) => b.textContent === words)!.click();
+  const type = (words: string) => { const b = draw().querySelector("textarea")!; b.value = words; b.dispatchEvent(new Event("input")); };
+  type("Yoke 0.1.30, and");
+  press("View all your tickets");
+  expect(draw().textContent).toContain("Loading your tickets…");
+  await vi.waitFor(() => expect(draw().querySelectorAll(".ticket-row")).toHaveLength(2));
+  expect(app.call).toHaveBeenCalledWith("support_tickets_mine", { expectedUser: "user_a" });
+  const rows = [...draw().querySelectorAll<HTMLButtonElement>(".ticket-row")];
+  expect(rows[0].textContent).toMatch(/^#42 My agents stoppedWaiting for support · last change Dec 21, /);
+  expect(rows[1].textContent).toMatch(/^#9 InvoiceResolved · last change Dec 1, .* · made without signing in$/);
+  expect(draw().textContent).toContain("Only your most recent tickets are shown.");
+  rows[1].click();
+  expect(draw().querySelector("h3")!.textContent).toBe("Invoice");
+  expect(draw().textContent).toContain("Loading this ticket…");
+  await vi.waitFor(() => expect(draw().querySelector(".ticket-text")!.textContent).toBe("About 9"));
+  expect(app.call).toHaveBeenLastCalledWith("support_ticket_read", { number: 9, link: url(9) });
+  expect(draw().textContent).not.toContain("Loading");
+  expect(draw().querySelector(".ticket-created")!.textContent).toContain("Ticket #9");
+  expect(draw().querySelector("textarea")!.value).toBe("");
+  // Back to the first through the list: its half-written answer is still in the box.
+  press("View all your tickets");
+  await vi.waitFor(() => expect(draw().querySelectorAll(".ticket-row")).toHaveLength(2));
+  draw().querySelector<HTMLButtonElement>(".ticket-row")!.click();
+  expect(draw().querySelector("textarea")!.value).toBe("Yoke 0.1.30, and");
+  // Closing the list gives the open ticket back.
+  press("View all your tickets");
+  draw().querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+  expect(draw().querySelector("textarea")!.value).toBe("Yoke 0.1.30, and");
+  expect(openTicket()?.ticket?.number).toBe(42);
+  app.render.mockReset();
+  resetTicket();
+});
+
+it("tells someone signed out to sign in, reads their list once they have, and says why a read failed", async () => {
+  const { startTicket, sendTicket, resetTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  app.call.mockReset();
+  const p = { id: "p1", name: "Site" } as never;
+  startTicket(p, "");
+  app.call.mockResolvedValueOnce({ number: 42, subject: "s", url: "https://yoke.is/support/t/#ab", status: "awaiting_support", messages: [] });
+  const sent = sendTicket("s");
+  signin.then!();
+  await sent;
+  const press = (words: string) => [...ticketPanel(p)!.querySelectorAll("button")].find((b) => b.textContent === words)!.click();
+  const says = () => ticketPanel(p)!.querySelector(".ticket-list")!.textContent;
+  try {
+    signin.who = null;
+    app.call.mockClear();
+    press("View all your tickets");
+    expect(says()).toBe("Sign in to Yoke to see your tickets.Sign in");
+    expect(app.call).not.toHaveBeenCalled();
+    app.call.mockRejectedValueOnce({ kind: "support", message: "Yoke couldn't reach yoke.is. Check your connection and try again." });
+    signin.who = "user_a";
+    ticketPanel(p);
+    await vi.waitFor(() => expect(says()).toBe("Yoke couldn't reach yoke.is. Check your connection and try again.Try again"));
+    app.call.mockResolvedValueOnce({ tickets: [], more: false });
+    press("Try again");
+    await vi.waitFor(() => expect(says()).toBe("You have no tickets."));
+  } finally {
+    signin.who = "user_a";
+    resetTicket();
+  }
+});
+
+it("an answer that goes while another ticket is open clears only its own words from the box it left", async () => {
+  const { startTicket, sendTicket, resetTicket, showTicket } = await import("../supportTicket");
+  const { ticketPanel } = await import("./ticketPanel");
+  resetTicket();
+  app.call.mockReset();
+  const p = { id: "p1", name: "Site" } as never;
+  const listed = (number: number) => ({ number, subject: `About ${number}`, status: "resolved", updated_at: "", url: `https://yoke.is/support/t/#${number}`, signed_in: true });
+  const read = (number: number) => ({ ...listed(number), messages: [] });
+  const box = () => ticketPanel(p)!.querySelector("textarea")!;
+  const type = (words: string) => { const b = box(); b.value = words; b.dispatchEvent(new Event("input")); };
+  startTicket(p, "");
+  app.call.mockResolvedValueOnce(read(42));
+  const made = sendTicket("s");
+  signin.then!();
+  await made;
+  for (const [later, left] of [[null, ""], ["One more thing", "One more thing"]] as const) {
+    let went!: (v: unknown) => void;
+    type("Thanks");
+    app.call.mockImplementation((cmd: string, a: { number: number }) =>
+      cmd === "support_ticket_send" ? new Promise((r) => { went = r; }) : Promise.resolve(read(a.number)));
+    ticketPanel(p)!.querySelector<HTMLButtonElement>(".ticket-send")!.click();
+    showTicket(listed(9));
+    expect(box().value).toBe("");
+    showTicket(listed(42));
+    expect(box().value).toBe("Thanks");
+    if (later) type(later);
+    went(read(42));
+    await vi.waitFor(() => expect(box().value).toBe(left));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(box().value).toBe(left);
+  }
   resetTicket();
 });

@@ -1,3 +1,4 @@
+import { spelled } from "./spelledName";
 /** Channels in a project's chat: which messages each one shows. Kept by `src-tauri/src/channels.rs`. */
 
 /** The channel every project starts with. */
@@ -140,8 +141,8 @@ export function guestChannels(
   const channels = view.channels.map((c) => (c.people ? { ...c, people: [HOST_HERE, ...c.people.filter((id) => id !== v.member)] } : c));
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
-  const people = Object.entries(v.channels?.names ?? {}).map(([id, label]) => ({ id, label }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the owner" }, ...people] };
+  const people = Object.entries(v.channels?.names ?? {}).map(([id, name]) => ({ id, label: spelled(name) }));
+  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
 const HOST_HERE = "host";

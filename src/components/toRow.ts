@@ -12,6 +12,7 @@ import { founderOf } from "../supportDmLogic";
 import { openSupportTo, supportAccount, supportTeammates, writeToSelf } from "../supportDm";
 import { HOST, type Author } from "../thread";
 import { factsIn } from "./personPanel";
+import { spelled } from "../spelledName";
 import { messageTarget } from "./personPill";
 
 interface Choice {
@@ -57,7 +58,7 @@ function groups(): Group[] {
     open: () => openPerson(p, id),
   }))).sort((a, b) => a.label.localeCompare(b.label));
   return [
-    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: m.name, open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
+    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: spelled(m.name), open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
     { label: "People in your projects", choices: people },
     { label: "Only on this Mac", choices: supportAccount() ? [{ key: TO_SELF, label: "Yourself", open: () => { closeDm(); writeToSelf(); } }] : [] },
   ].filter((g) => g.choices.length);

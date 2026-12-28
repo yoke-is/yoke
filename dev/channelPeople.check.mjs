@@ -11,7 +11,7 @@ try {
   const panel = page.getByRole("navigation", { name: "Channels" });
   await panel.locator(".channel-row").first().waitFor();
 
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await panel.getByRole("textbox", { name: "Channel name" }).fill("plans");
   const note = panel.locator(".channel-note");
   assert.equal(await note.textContent(), "From now on, only you and the people chosen can read what's said here.");
@@ -41,7 +41,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&members=3&relay=up&oldyoke`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await panel.locator(".channel-row").first().waitFor();
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await panel.getByRole("textbox", { name: "Channel name" }).fill("budget");
   await panel.locator(".channel-everyone").uncheck();
   await panel.locator(".channel-pick", { hasText: "Priya Nair" }).getByText("needs newest Yoke").waitFor();
@@ -56,7 +56,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?silent&update=none&members=3&relay=up&movedproject`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await panel.locator(".channel-row").first().waitFor();
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await panel.locator(".channel-everyone").uncheck();
   await panel.getByText("it can't be opened to everyone again").waitFor({ timeout: 5000 });
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-people-moved-${process.env.SHOT_TAG ?? "after"}.png` });

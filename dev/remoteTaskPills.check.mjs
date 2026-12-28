@@ -40,7 +40,7 @@ try {
               if (own) return own;
               const result = await t.invoke(cmd, args, options);
               if (cmd !== 'list_projects') return result;
-              return [...result, { id: MINI, name: 'Pool House Mac Mini', folder: '/Users/me/Plow/agents/mini', kitchen: { host: 'DROdio-Mac-Mini.local', name: 'mini' }, chief: 'MM' }];
+              return [...result, { id: MINI, name: 'Sunroom Mac Mini', folder: '/Users/me/Plow/agents/mini', kitchen: { host: 'Marlow-Mac-Mini.local', name: 'mini' }, chief: 'MM' }];
             }),
           });
         },
