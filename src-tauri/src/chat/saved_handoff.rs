@@ -941,16 +941,19 @@ impl Hands for Reach<'_> {
                     || r.decision.choice == Some(Choice::Answer))
         });
         let by_itself = ends && r.is_some_and(|r| r.reply.written);
+        let channel = r.map(|r| r.scope.channel.clone()).unwrap_or_default();
+        let dir = self.bridge.store().dir();
+        let name = (by_itself.then(|| crate::channels::view(dir, &self.project.id).ok()))
+            .flatten()
+            .and_then(|v| v.channels.into_iter().find(|c| c.id == channel))
+            .map(|c| c.name);
+        let _w = (self.threads.write.lock()).unwrap_or_else(|e| e.into_inner());
         let events = self.events()?;
-        if shows(&events, &file) {
+        // Cancelled since it was saved: a late reply isn't shown, or told to the lead.
+        if shows(&events, &file) || front_desk::cancelled(&events, id) {
             return Ok(());
         }
         if by_itself {
-            let channel = r.map(|r| r.scope.channel.clone()).unwrap_or_default();
-            let dir = self.bridge.store().dir();
-            let name = (crate::channels::view(dir, &self.project.id).ok())
-                .and_then(|v| v.channels.into_iter().find(|c| c.id == channel))
-                .map(|c| c.name);
             let (asked, who) = match sent_with_id(&events, id) {
                 Some(Event::Sent { text, author, .. }) => (text.clone(), author.name.clone()),
                 _ => Default::default(),
@@ -968,11 +971,6 @@ impl Hands for Reach<'_> {
                     said: text.into(),
                 },
             )?;
-        }
-        let _w = (self.threads.write.lock()).unwrap_or_else(|e| e.into_inner());
-        // Cancelled since: a late reply isn't shown.
-        if front_desk::cancelled(&self.events()?, id) {
-            return Ok(());
         }
         let e = Event::Reply {
             id: id.into(),
@@ -1949,19 +1947,28 @@ mod tests {
     }
 
     #[test]
-    fn a_front_line_reply_saved_before_a_cancel_isn_t_shown_after_it() {
-        let w = World::on(LOCAL);
-        w.message("sous", true);
-        w.word(|_, h| {
-            let cancelled = Event::Cancelled {
-                id: w.id.clone(),
-                at: now_ms(),
-                deleted: false,
-            };
-            w.threads.note(&w.project.id, &[cancelled])?;
-            h.show(&w.id, PROMISE)
-        });
-        assert!(w.replies().is_empty(), "{:?}", w.replies());
+    fn a_front_line_answer_saved_before_a_cancel_is_neither_shown_nor_told_to_the_lead() {
+        for cancelled in [false, true] {
+            let w = World::on(LOCAL);
+            w.message("sous", true);
+            w.word(|r, h| r.line(FL, Line::Answer, h).map(|_| ()));
+            w.word(|r, h| {
+                if cancelled {
+                    let cancel = Event::Cancelled {
+                        id: w.id.clone(),
+                        at: now_ms(),
+                        deleted: false,
+                    };
+                    w.threads.note(&w.project.id, &[cancel])?;
+                }
+                r.finish(FL, "It was the badge.", h)?;
+                h.show(&w.id, "It was the badge.")
+            });
+            let dir = w.rig.bridge.store().dir();
+            let told = notes::brief(dir, &w.project.id).unwrap();
+            assert_eq!(w.replies().is_empty(), cancelled, "{:?}", w.replies());
+            assert_eq!(told.is_none(), cancelled);
+        }
     }
 
     #[test]
