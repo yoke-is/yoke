@@ -101,7 +101,8 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
     const [first] = group;
     if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
     for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
-      if (r.note) continue;
+      // The front line's reply to the first message shows under it in the channel.
+      if (r.note || (r.front && group === root)) continue;
       if (!r.isFinal) {
         sum.progress = true;
         continue;

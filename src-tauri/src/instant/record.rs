@@ -177,6 +177,9 @@ pub struct Handoff {
     /// gone counts as asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_asked: Option<u64>,
+    /// The ticket that asked it, when kitchen said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_ticket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<Why>,
 }

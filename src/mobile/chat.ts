@@ -1,6 +1,8 @@
 // One project's chat on the phone. Its element is kept across redraws, so typing, the keyboard and
 // the scroll stay where they are while the Mac's messages come in.
 
+import { Check } from "lucide";
+import { icon } from "../components/icons";
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
 import { phoneMarkdown } from "./phoneMarkdown";
@@ -320,5 +322,6 @@ function lineRow(l: Line): HTMLElement {
     h("div", { class: "line-who" }, h("span", { class: "who" }, l.who), h("time", {}, clock(l.at))),
     h("div", { class: "bubble" }, phoneMarkdown(l.text)),
     l.cancelled ? h("div", { class: "line-state" }, "Cancelled") : null,
+    l.received ? h("div", { class: "line-state received" }, icon(Check, 14), "Received") : null,
   );
 }

@@ -95,3 +95,12 @@ describe("a message on its way", () => {
     expect(stillPending([p], "p1", [sent("new", "key [REDACTED SECRET]", 2)])).toEqual([]);
   });
 });
+
+it("marks the person's own message Received while its answer is to come", () => {
+  const sent = { type: "sent", id: "m1", at: 1_000, text: "Why is it slow?", to: "p", label: "Dragon", author: { name: "Sam", role: "host" } };
+  const front = { type: "reply", id: "m1", at: 1_100, file: "front-m1", seq: null, is_final: false, text: "Passing it on." };
+  const marks = (events: object[], now = 2_000) => chatLines(events, now).map((l) => [l.text, !!l.received]);
+  expect(marks([sent, front])).toEqual([["Why is it slow?", true], ["Passing it on.", false]]);
+  expect(marks([sent, front, { ...front, at: 1_200, file: "m1.md", is_final: true, text: "The badge." }])[0]).toEqual(["Why is it slow?", false]);
+  expect(marks([{ ...sent, author: { id: "g", name: "Ann", role: "guest" } }])).toEqual([["Why is it slow?", false]]);
+});

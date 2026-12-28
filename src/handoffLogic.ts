@@ -1,0 +1,51 @@
+// The line under a message the front line took: how its handoff stands, in words. The Mac reads it
+// from the message's saved record (`HandoffLine` in src-tauri/src/chat/live_line.rs).
+
+import { isReaction } from "./imageFeedbackLogic";
+import { lookedFor, type Turn } from "./thread";
+
+export interface HandoffLine {
+  id: string;
+  stage: "replying" | "saved" | "held" | "sent" | "unconfirmed" | "picked_up" | "findings_in" | "unanswered";
+  /** The agent that has it or gets it next, by name. */
+  to?: string;
+  /** When its agent picked it up. */
+  at?: number;
+  /** The ticket that asks the lead to answer from the findings. */
+  lead_ticket?: string;
+  /** What it waits for, when it is held. */
+  words?: string;
+  /** Yoke does nothing more by itself, so the person can ask again. */
+  ask: boolean;
+}
+
+/** Where message `h` stands. `lead` and `to` are what the chat calls the lead and the agent that has
+ *  it, `active` is the ticket the lead is on, and `clock` gives a time as the chat writes it. */
+export function handoffWords(h: HandoffLine, lead: string, to: string, active: string | null | undefined, clock: (at: number) => string): string {
+  switch (h.stage) {
+    case "replying":
+      return `${lead} is replying`;
+    case "saved":
+      return `Waiting to go to ${to}`;
+    case "held":
+      return (h.words ?? "This waits for the owner's Approve.").replace(/\.$/, "");
+    case "sent":
+      return `Sent to ${to} · not picked up yet`;
+    case "unconfirmed":
+      return `May not have reached ${to}`;
+    case "picked_up":
+      return h.at === undefined ? `With ${to}` : `With ${to} · picked up ${clock(h.at)}`;
+    case "findings_in":
+      if (h.lead_ticket && active === h.lead_ticket) return `${lead} is finishing the answer`;
+      return h.ask ? `Findings are in, but ${lead} hasn't answered` : `Findings are in, waiting for ${lead}`;
+    case "unanswered":
+      return `${to} had it and didn't answer`;
+  }
+}
+
+/** Whether "Received" shows under a person's own message: it is saved, and an answer to it is still
+ *  to come. `server`: the project is on its server, where only a message to an agent waits. */
+export function isReceived(t: Turn, now: number, server = false): boolean {
+  return !t.answered && !t.cancelled && !t.deleted && !t.notSent && !t.posted && !t.steered && !t.interrupted && !t.bot
+    && (!server || !!t.cook) && !isReaction(t) && lookedFor(t, now);
+}

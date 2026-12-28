@@ -9,6 +9,7 @@
 //! Lock order: the message's turn (`take_turn`), then its record, then the front desk's route, then
 //! `Threads::write`.
 
+use super::live_line::HandoffLine;
 use super::*;
 use crate::bridge::{KitchenStatus, CHIEF_OF_STAFF};
 use crate::instant::files::{self, Files, Place};
@@ -235,6 +236,7 @@ impl Threads {
         if r.waits_on_session() && waited < SESSION_MS {
             return Ok(());
         }
+        self.front_text_over(reach.thread, &id, r.reply.written);
         let cancelled = front_desk::cancelled(&reach.events()?, &id);
         // The person's Cancel is saved in the thread first.
         if cancelled && !r.is_settled() && r.state() != Some(State::Ended) {
@@ -364,6 +366,18 @@ impl Threads {
             *all = Some(open);
         }
         Ok(with(all.get_or_insert_with(HashMap::new)))
+    }
+
+    /// `thread`'s messages whose handoff isn't settled, oldest first.
+    pub(super) fn open_in(&self, thread: &str) -> io::Result<Vec<String>> {
+        self.open_handoffs(|all| {
+            let mut ids: Vec<String> = (all.iter())
+                .filter(|(_, o)| o.thread == thread)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.sort();
+            ids
+        })
     }
 
     fn leave_handoff(&self, id: &str, until: u64) {
@@ -892,7 +906,13 @@ impl Hands for Reach<'_> {
     fn save(&mut self, record: &Record) -> io::Result<()> {
         crash::at_save(false);
         self.locked.save(record)?;
+        let line = HandoffLine::of(record);
+        let told = self.last.as_ref().and_then(HandoffLine::of) == line;
         self.last = Some(record.clone());
+        // Nothing may be added to the thread for it, so the window is told to look here too.
+        if !told {
+            self.threads.tell_changed(self.thread);
+        }
         crash::at_save(true);
         Ok(())
     }
@@ -2262,5 +2282,136 @@ mod tests {
             (w.threads).send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, true);
         assert!(sent.is_err());
         assert!(w.events().is_empty());
+    }
+
+    /// The line under the message, as the window gets it.
+    fn line(w: &World) -> serde_json::Value {
+        let polled = w.threads.history_from(&w.project.id, None).unwrap();
+        serde_json::to_value(polled.handoffs.first()).unwrap()
+    }
+
+    #[test]
+    fn the_window_is_told_of_each_step_even_when_the_thread_gets_no_line_for_it() {
+        let mut w = World::on(LOCAL);
+        let (tell, told) = std::sync::mpsc::channel();
+        w.threads
+            .on_change(move |t| tell.send(t.to_string()).unwrap());
+        w.message("sous", true);
+        assert_eq!(line(&w)["stage"], "replying");
+        w.word(|r, h| {
+            r.line(FL, Line::Handoff(target("researcher-1")), h)
+                .map(|_| ())
+        });
+        assert_eq!(line(&w)["stage"], "replying", "its reply isn't whole yet");
+        w.word(|r, h| r.finish(FL, PROMISE, h));
+        let sent = line(&w);
+        assert_eq!(
+            sent,
+            serde_json::json!({"id": w.id, "stage": "sent", "to": "researcher-1", "ask": false})
+        );
+        w.agents_run();
+        let lines = w.events().len();
+        told.try_iter().for_each(drop);
+        w.later(LOOK_MS);
+        assert_eq!(w.events().len(), lines, "the thread says nothing new");
+        assert_eq!(told.try_iter().next(), Some(w.project.id.clone()));
+        let picked = line(&w);
+        assert_eq!(
+            (&picked["stage"], &picked["to"]),
+            (&"picked_up".into(), &"researcher-1".into())
+        );
+        assert_eq!(
+            picked["at"].as_u64(),
+            w.record().unwrap().handoff.unwrap().taken_at
+        );
+        assert!(picked["at"].is_u64());
+        w.later(LOOK_MS);
+        assert_eq!(told.try_iter().count(), 0, "nothing moved");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.writes(
+            &slot,
+            &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+        );
+        w.later(LOOK_MS);
+        let found = line(&w);
+        assert_eq!(
+            (&found["stage"], &found["lead_ticket"]),
+            (&"findings_in".into(), &"t2".into())
+        );
+        w.writes(&w.id, "It was the badge.");
+        w.later(LOOK_MS);
+        assert!(line(&w).is_null(), "answered");
+    }
+
+    #[test]
+    fn a_ticket_that_may_have_gone_can_be_asked_again_from_the_line() {
+        let mut w = World::on(LOCAL);
+        w.flag("unsure", true);
+        w.hand_to("sous");
+        let line = line(&w);
+        assert_eq!(
+            (&line["stage"], &line["ask"]),
+            (&"unconfirmed".into(), &true.into())
+        );
+    }
+
+    /// What the window is given of a reply as it is written.
+    fn pieces(w: &World) -> std::sync::mpsc::Receiver<Option<String>> {
+        let (tell, told) = std::sync::mpsc::channel();
+        w.threads
+            .on_front_text(move |p: FrontText| tell.send(p.text).unwrap());
+        told
+    }
+
+    fn writes_so_far(w: &World, text: &str) -> bool {
+        w.threads
+            .front_line_text(&w.rig.bridge, &w.project.id, &w.id, FL, text)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reply_shows_as_it_is_written_and_only_the_whole_one_is_saved() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        assert!(
+            !writes_so_far(&w, "Too early"),
+            "nothing before its decision"
+        );
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        assert!(writes_so_far(&w, "I'm passing"));
+        assert!(writes_so_far(&w, PROMISE));
+        assert!(w.replies().is_empty(), "the thread has none of it");
+        w.word(|r, h| r.finish(FL, PROMISE, h));
+        assert_eq!(w.replies(), [(None, PROMISE.to_string(), false)]);
+        let shown: Vec<_> = told.try_iter().collect();
+        // Nothing is taken back: the thread's own copy takes its place.
+        assert_eq!(shown, [Some("I'm passing".into()), Some(PROMISE.into())]);
+    }
+
+    #[test]
+    fn a_reply_cut_off_is_taken_back() {
+        for how in ["ended", "cancelled", "stopped"] {
+            let w = World::on(LOCAL);
+            let told = pieces(&w);
+            w.message("sous", true);
+            w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+            assert!(writes_so_far(&w, "Half a rep"));
+            match how {
+                "ended" => w.word(|r, h| r.session_ended(FL, h)),
+                "cancelled" => {
+                    let (b, t) = (&w.rig.bridge, &w.project.id);
+                    w.threads.cancel(b, t, &w.id).unwrap();
+                }
+                _ => {
+                    fs::write(w.rig.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+                    assert!(!writes_so_far(&w, "Half a reply"));
+                }
+            }
+            let shown: Vec<_> = told.try_iter().collect();
+            assert_eq!(shown, [Some("Half a rep".into()), None], "{how}");
+            assert!(!writes_so_far(&w, "Half a reply"), "{how}");
+            assert_eq!(told.try_iter().count(), 0, "{how}");
+        }
     }
 }

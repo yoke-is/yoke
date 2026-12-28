@@ -2,6 +2,8 @@ import { pageSummary } from "./pageMediaLogic";
 import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
 import { spelled } from "./spelledName";
 import { readOnce } from "./readOnce";
+import { isFrontReply } from "./frontLine";
+import type { HandoffLine } from "./handoffLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -131,6 +133,8 @@ export interface ReplyPart {
   from?: string;
   /** A status line, not a reply. */
   note?: boolean;
+  /** The front line wrote it: the first word on the message, before whoever it is passed to. */
+  front?: boolean;
   /** The model that wrote it, as its agent's session log names it. */
   model?: string;
   /** Its event's `eventKey`, which a redraw doesn't change; `turn#n` can name another reply. */
@@ -343,7 +347,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       t.handedOff = true;
       t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true }));
     } else {
-      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
+      t.replies.push(part(e, { key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(isFrontReply(e) ? { front: true } : {}), ...(e.from ? { from: e.from } : {}), ...(models.has(`${e.id}/${e.file}`) ? { model: models.get(`${e.id}/${e.file}`) } : {}) }));
       t.answered ||= e.is_final;
       // A researcher's findings on what the lead handed it: the message waits for the lead again.
       if (e.from && !e.is_final) [t.handedOff, t.foundAt] = [false, e.at];
@@ -387,8 +391,8 @@ function buildTurns(events: ChatEvent[]): Turn[] {
  *  not the message's place: its current turn may be this very message, so the line says what the
  *  count says about the lead and nothing about which ticket comes next. */
 export function busyLeadLine(name: string, queued: number | null | undefined): string {
-  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
-  return `${name} has it and is busy`;
+  if (queued && queued > 0) return `Waiting for ${name}, who is busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
+  return `Waiting for ${name}, who is busy`;
 }
 
 /** How many times Yoke asks again on its own for an unanswered message (`RETRIES` in
@@ -972,7 +976,8 @@ const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat
  *  that the agent picked it up. */
 export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  // The front line's word that it passes the message on comes before the agent has it.
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) && !isFrontReply(last) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
   return said && !movedPast(turns(events), id);
 }
 
@@ -1468,6 +1473,8 @@ export interface Held {
 /** A poll's answer: what followed the cursor sent, or the whole thread when `full`. */
 export interface Polled {
   events: ChatEvent[];
+  /** How the messages the front line took stand; the host's alone. */
+  handoffs?: HandoffLine[];
   errors: [string, string][];
   cursor?: number | null;
   full?: boolean;

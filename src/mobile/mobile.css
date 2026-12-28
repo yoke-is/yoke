@@ -83,6 +83,7 @@ html.scanning, html.scanning body { background: transparent; }
 .line.mine .bubble { max-width: 86%; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .line.pending .bubble { opacity: 0.65; }
 .line-state { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0 14px; margin-top: 3px; font-size: 13px; color: var(--muted); }
+.line-state.received { gap: 4px; }
 .line.failed .line-state { color: var(--danger); }
 .line-state button { min-height: 44px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .md > * { margin: 0 0 8px; }

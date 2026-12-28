@@ -648,6 +648,7 @@ impl Record {
             taken_at: None,
             next: None,
             lead_asked: None,
+            lead_ticket: None,
             why: None,
         });
     }
@@ -690,6 +691,7 @@ impl Record {
             }
             State::FindingsIn => {
                 a.lead_asked = None;
+                a.lead_ticket = None;
                 true
             }
             State::Withdrawn => true,
@@ -1186,7 +1188,13 @@ impl Record {
             self.lead_asked(Some(now));
             h.save(self)?;
             match h.ask_lead(self) {
-                Sent::Ticket(_) | Sent::Unknown => {}
+                Sent::Ticket(ticket) => {
+                    if let Some(a) = self.handoff.as_mut() {
+                        a.lead_ticket = Some(ticket);
+                    }
+                    h.save(self)?;
+                }
+                Sent::Unknown => {}
                 Sent::NotDelivered => {
                     self.lead_asked(None);
                     h.save(self)?;
@@ -1215,6 +1223,7 @@ impl Record {
     fn lead_asked(&mut self, at: Option<u64>) {
         if let Some(a) = self.handoff.as_mut() {
             a.lead_asked = at;
+            a.lead_ticket = None;
         }
     }
 

@@ -15,9 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod live_line;
 mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use live_line::{FrontText, HandoffLine};
 pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
@@ -601,6 +603,8 @@ pub struct Polled {
     pub still_asking: Vec<String>,
     /// Those of `still_asking` that wait for their agent's prompt to be answered.
     pub at_prompt: Vec<String>,
+    /// How each message the front line took and nobody has answered stands; empty in a guest's room.
+    pub handoffs: Vec<HandoffLine>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -621,6 +625,7 @@ impl Polled {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            handoffs: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -1095,6 +1100,10 @@ pub struct Threads {
     changed: std::sync::OnceLock<Changed>,
     /// The messages with a saved handoff that isn't settled (`saved_handoff`), once looked for.
     handoffs: Mutex<Option<HashMap<String, saved_handoff::Open>>>,
+    /// Told each piece of a front-line reply (see `on_front_text`).
+    front_text: std::sync::OnceLock<live_line::FrontTextSink>,
+    /// The messages whose reply the window shows as it is written.
+    writing: Mutex<HashSet<String>>,
     /// The people's messages being timed.
     timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
@@ -1132,6 +1141,8 @@ impl Threads {
             retrying: Default::default(),
             changed: Default::default(),
             handoffs: Default::default(),
+            front_text: Default::default(),
+            writing: Default::default(),
             timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
@@ -1409,6 +1420,7 @@ impl Threads {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            handoffs: self.handoff_lines(thread),
             cursor: Some(cursor),
             full,
             lines,
@@ -1462,17 +1474,24 @@ impl Threads {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            handoffs: self.handoff_lines(thread),
             cursor: Some(cursor),
             full,
             lines,
         })
     }
 
-    /// Call `f` with a thread's name each time this process saves lines to it, once they can be
-    /// read. It runs while the thread is locked for writing, so it must only pass the word on. Set
+    /// Call `f` with a thread's name each time this process saves lines to it, or a handoff in it
+    /// moves on, once that can be read. It runs while the thread is locked for writing, so it must only pass the word on. Set
     /// once; a later call changes nothing.
     pub fn on_change(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.changed.set(Box::new(f));
+    }
+
+    fn tell_changed(&self, thread: &str) {
+        if let Some(changed) = self.changed.get() {
+            changed(thread);
+        }
     }
 
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
@@ -1509,9 +1528,7 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
-        if let Some(changed) = self.changed.get() {
-            changed(thread);
-        }
+        self.tell_changed(thread);
         self.time_replies(thread, events);
         Ok(())
     }

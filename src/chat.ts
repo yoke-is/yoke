@@ -33,6 +33,7 @@ import { asShown, HOST, answeredCook, authoredMentions, mentionKey, eventKey, le
 import { forgetList, keepList } from "./beadLists";
 import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
+import { tookFrontText, tookHandoffs, type FrontText } from "./frontLine";
 import { listen } from "@tauri-apps/api/event";
 import { channelName, currentChannel, haveChannels, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
@@ -389,6 +390,7 @@ export async function loadThreads(projects: Project[]) {
           // thread again; a joined room's thread (and an older backend) comes without one.
           const got = await call<ChatEvent[] | Polled>("chat_history", { id: p.id, cursor: true });
           const events = Array.isArray(got) ? got : got.events;
+          if (!Array.isArray(got)) tookHandoffs(p.id, got.handoffs);
           if (!Array.isArray(got) && typeof got.cursor === "number") held.set(p.id, { cursor: got.cursor, events });
           baseline(p.id, events);
           savedCopies.set(p.id, events);
@@ -1182,13 +1184,11 @@ async function readSaved(id: string) {
       const got = await call<Polled>("chat_history", { id, cursor: true, ...(sent ? { since: sent.cursor } : {}) });
       await placeArrivals(id, got.events);
       if (!chat.threads.has(id)) return;
+      const moved = tookHandoffs(id, got.handoffs);
       const { copy } = takeLines(id, sent, got);
-      if (copy) {
-        if (showCopy(id, copy)) render(new Arrival(id, true));
-      } else if (got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) {
-        // Another read moved the cursor on while this one ran, though not as far: read on from there.
-        savedMeanwhile.add(id);
-      }
+      if ((copy && showCopy(id, copy)) || moved) render(new Arrival(id, true));
+      // Another read moved the cursor on while this one ran, though not as far: read on from there.
+      if (!copy && got.events.length && (held.get(id)?.cursor ?? -1) < (got.cursor ?? 0)) savedMeanwhile.add(id);
     } while (savedMeanwhile.has(id));
   } catch (e) {
     console.warn("couldn't read a thread's new lines; the next poll does", e);
@@ -1202,6 +1202,9 @@ async function readSaved(id: string) {
  *  shows anything this misses. */
 export function watchThreads() {
   void listen<string>("thread-changed", ({ payload }) => void readSaved(payload));
+  void listen<FrontText>("front-line-text", ({ payload }) => {
+    if (tookFrontText(payload)) render(new Arrival(payload.thread, true));
+  });
 }
 
 /** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
@@ -1229,7 +1232,7 @@ async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") 
     if (isGuestIn(id)) await readJoined(id);
     const took = takeLines(id, sent, polled);
     const events = took.copy;
-    let errorsChanged = activityChanged;
+    let errorsChanged = tookHandoffs(id, polled.handoffs) || activityChanged;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
       const ids = new Set([id, ...turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id)]);

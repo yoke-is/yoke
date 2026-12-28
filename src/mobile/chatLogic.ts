@@ -2,6 +2,7 @@
 // until the Mac's thread has them.
 
 import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
+import { isReceived } from "../handoffLogic";
 import type { CommandState, Phase } from "./stopLogic";
 
 /** One bubble in the chat. */
@@ -17,6 +18,8 @@ export interface Line {
   /** Milliseconds, by the Mac's clock. */
   at: number;
   cancelled?: boolean;
+  /** The Mac has saved it, and an answer is still to come. */
+  received?: boolean;
 }
 
 /** The thread as the Mac sent it, each event once: a Mac that lost its place sends its latest again. */
@@ -39,7 +42,7 @@ function withParents(events: ChatEvent[]): ChatEvent[] {
 const agentName = (t: Turn) => (t.cook ? t.label || t.cook : t.bot ? t.label : "Concierge");
 
 /** The chat's lines, oldest first. */
-export function chatLines(events: unknown[]): Line[] {
+export function chatLines(events: unknown[], now = Date.now()): Line[] {
   const out: Line[] = [];
   const groups = new Set<string>();
   for (const t of turns(withParents(once(events)))) {
@@ -48,7 +51,7 @@ export function chatLines(events: unknown[]): Line[] {
     if (t.group_id) groups.add(t.group_id);
     if (!t.posted && !t.interrupted && !repeat && t.text.trim()) {
       const mine = t.author.role === "host";
-      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}) });
+      out.push({ key: `turn|${t.id}`, who: mine ? "You" : authorName(t.author), mine, agent: false, text: t.text, at: t.at, ...(t.cancelled ? { cancelled: true } : {}), ...(mine && isReceived(t, now) ? { received: true } : {}) });
     }
     for (const r of t.replies) {
       if (isRoomConversation(r.text)) continue;
