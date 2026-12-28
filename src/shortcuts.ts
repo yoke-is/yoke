@@ -1,3 +1,4 @@
+import { appModals } from "./components/modal";
 import { listen } from "@tauri-apps/api/event";
 import { select, selectedProject, setMode, setView, render, state, type Mode } from "./app";
 import type { View } from "./context";
@@ -137,7 +138,7 @@ function step(by: 1 | -1): boolean {
 const REPEATABLE = new Set(["previous-project", "next-project"]);
 /** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
 const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
-const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
+const modalOpen = () => appModals('[aria-modal="true"], dialog[open]').length > 0;
 
 /** A key press and the native menu item it also triggers arrive as two events: whichever comes
  *  second within 400 ms is the same press. Two presses from one source always both count. */

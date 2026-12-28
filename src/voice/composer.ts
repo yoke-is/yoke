@@ -1,3 +1,4 @@
+import { appModals } from "../components/modal";
 // The chat composer with voice: listening bar (which carries the send countdown), text box,
 // Send / Push to talk / Speak, Auto-send and Send button. Amber on a mode button means the mic is live: Speak whenever it's
 // the mode, Push to talk while held (the talk key or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
@@ -441,7 +442,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const target = e.target instanceof Element ? e.target : null;
     const modeButton = modeBtns.includes(target as HTMLButtonElement);
     const page = !target || target === document.body || target === document.documentElement || target === root;
-    if ((!modeButton && !page) || !visibleForReturn(root) || document.querySelector('dialog[open], [aria-modal="true"]')) return;
+    if ((!modeButton && !page) || !visibleForReturn(root) || appModals('dialog[open], [aria-modal="true"]').length) return;
     if (!modeButton && [...shortcutRoots].filter(el => visibleForReturn(el) && el.dataset.sendNow === "true").at(-1) !== root) return;
     e.preventDefault();
     controller.sendNow();

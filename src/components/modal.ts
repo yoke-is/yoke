@@ -20,9 +20,15 @@ export function isAppModal(el: Element): boolean {
   return !el.closest(".canvas-host") && shown(el);
 }
 
+/** Visible app overlays, excluding inline drawing controls that the editor owns. Callers retain
+ *  their native-dialog policy through the selector. */
+export function appModals(selector = '[aria-modal="true"]'): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(selector)].filter(isAppModal);
+}
+
 /** The overlay on top: the last visible modal one in the page. */
 function top(): Element | undefined {
-  return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].filter(isAppModal).at(-1);
+  return appModals('[aria-modal="true"], dialog[open]').at(-1);
 }
 
 /** Where something drawn over the window goes: inside the dialog `showModal()` has open on top, since

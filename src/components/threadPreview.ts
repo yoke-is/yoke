@@ -1,3 +1,4 @@
+import { appModals } from "./modal";
 // Resting on the line under a message ("3 replies") shows the newest of its thread, which scroll where
 // they don't all fit. It lies over the window, outside the chat, so the chat doesn't move for it, and
 // looking at it doesn't mark the thread read.
@@ -58,7 +59,7 @@ for (const type of ["pointermove", "pointerover"] as const) document.addEventLis
   if (dismissed?.by === "pointer" && on?.dataset.focusKey !== dismissed.key) dismissed = null;
 }, { capture: true, passive: true });
 
-const covered = (line: HTMLElement) => !!line.closest("[inert]") || !!document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])');
+const covered = (line: HTMLElement) => !!line.closest("[inert]") || !!appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').length;
 
 /** The line on the page now for `key`. */
 const lineFor = (key: string) => [...document.querySelectorAll<HTMLElement>(".thread .thread-bar")].find((line) => line.dataset.focusKey === key);

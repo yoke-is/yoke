@@ -138,3 +138,18 @@ it("leaves text indentation to the drawing while trapping Tab from Sketch contro
     expect(r.panel.el.contains(document.activeElement)).toBe(true);
   } finally { await r.panel.close(true); }
 });
+
+it("leaves Tab inside editor dialogs to the editor while trapping ordinary drawing controls", async () => {
+  const r = await keyboardPanel();
+  try {
+    const host = r.text.parentElement!;
+    const picker = document.createElement("div"); picker.setAttribute("role", "dialog"); picker.setAttribute("aria-modal", "true");
+    const color = document.createElement("button"); color.textContent = "Blue"; picker.append(color); host.append(picker);
+    color.focus();
+    expect(key(color, "Tab").defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(color);
+    const tool = document.createElement("button"); host.append(tool); tool.focus();
+    expect(key(tool, "Tab").defaultPrevented).toBe(true);
+    expect(r.panel.el.contains(document.activeElement)).toBe(true);
+  } finally { await r.panel.close(true); }
+});

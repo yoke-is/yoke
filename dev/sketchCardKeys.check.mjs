@@ -29,6 +29,13 @@ for (const engine of [chromium, webkit]) {
     if (!indented) failures.push(`${engine.name()}: text Tab lost indentation or focus`);
     await page.screenshot({ path: `${out}/${engine.name()}-text-keys.png` });
     await panel.locator('label:has([data-testid="toolbar-selection"])').click();
+    await panel.locator('.color-picker__button.active-color').first().click();
+    const picker = panel.locator('.color-picker-content');
+    await picker.waitFor();
+    await picker.locator('button').first().focus();
+    await page.keyboard.press('Tab');
+    assert.ok(await picker.evaluate(el => el.contains(document.activeElement)), 'editor color popup retains Tab navigation');
+    await page.keyboard.press('Escape');
     // Fail only the follow-up card read: the drawing saves, but the Concierge can't be told.
     await page.evaluate(() => {
       window.sketchOriginalInvoke = window.__TAURI_INTERNALS__.invoke;

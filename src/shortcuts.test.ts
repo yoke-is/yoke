@@ -543,3 +543,12 @@ it("⌘F goes to Settings' search only while Settings is open and nothing is ove
   expect(press("KeyF", { metaKey: true }).defaultPrevented).toBe(true);
   expect(settingsMod.focusSettingsSearch).toHaveBeenCalledOnce();
 });
+
+it("keeps app shortcuts available beside inline Sketch pickers", () => {
+  dispose = installShortcuts();
+  const host = document.createElement("div"); host.className = "canvas-host";
+  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';
+  document.body.append(host);
+  expect(press("KeyN", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+});

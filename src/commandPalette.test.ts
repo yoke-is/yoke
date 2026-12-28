@@ -435,3 +435,13 @@ it("opens at the top of the window when the magnifier isn't on screen", () => {
   glassAt({ left: -218, right: -190, top: 12, bottom: 40, width: 28, height: 28 });
   openCommandPalette(); expect(placed()[0]).toBe(false);
 });
+
+it("opens beside inline Sketch pickers while still refusing app dialogs", () => {
+  const host = document.createElement("div"); host.className = "canvas-host";
+  host.innerHTML = '<div role="dialog" aria-modal="true"><button>Stroke</button></div>';
+  document.body.append(host);
+  openCommandPalette(); expect(input()).not.toBeNull();
+  closeCommandPalette();
+  const dialog = document.createElement("div"); dialog.setAttribute("aria-modal", "true"); document.body.append(dialog);
+  openCommandPalette(); expect(input()).toBeNull();
+});

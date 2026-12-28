@@ -3,7 +3,7 @@
 // page now; a control only needs its ARIA role to have it. docs/accessible-controls.md has the rules.
 
 import { focusAgain } from "../dom";
-import { isAppModal } from "./modal";
+import { appModals } from "./modal";
 import "./controlKeys.css";
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, summary, iframe, audio[controls], video[controls], [tabindex], [contenteditable="true"]';
@@ -13,7 +13,7 @@ const usable = (el: HTMLElement) => !el.matches(":disabled") && !el.closest("[hi
 /** The modal window on top, or null when none is open or a native dialog, which the browser keeps
  *  focus in, is above it. */
 function topWindow(): HTMLElement | null {
-  const top = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')].filter(isAppModal).at(-1);
+  const top = appModals('[aria-modal="true"], dialog[open]:not([aria-modal="false"])').at(-1);
   return top && !(top instanceof HTMLDialogElement) ? top : null;
 }
 
