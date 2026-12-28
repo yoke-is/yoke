@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import written from "../test-fixtures/written-mentions.json";
-import { authoredMentions, oldestWaiting, queuedBehind, turns, yokeSentAsHost, type Author, type ChatEvent } from "./thread";
+import { authoredMentions, HOST, NEEDS_ANSWER_MARKER, oldestWaiting, queuedBehind, turns, waitingAsks, yokeSentAsHost, type Author, type ChatEvent } from "./thread";
 
 describe("messages to people", () => {
   const dana = (more = {}) => turns([{ type: "sent", id: "m1", at: 0, text: "@Dana hi", to: "Y", label: "AD", unwatched: true, ...more }])[0];
@@ -9,6 +9,15 @@ describe("messages to people", () => {
     const sent = (text: string, more = {}) => ({ type: "sent", id: "m1", at: 0, text, to: "Y", label: "AD", unwatched: true, ...more }) as ChatEvent;
     expect(yokeSentAsHost(sent("@Dana hi"))).toBe(false);
     expect(yokeSentAsHost(sent("Keep improving is on."))).toBe(true);
+  });
+
+  it("answer what waited on the host, as any message they write does and Yoke's setup message doesn't", () => {
+    const ask: ChatEvent = { type: "posted", id: "q", at: 0, file: "q.md", text: `Ship it?\n${NEEDS_ANSWER_MARKER}` };
+    const waiting = (text: string, more = {}) =>
+      waitingAsks([ask, { type: "sent", id: "m1", at: 1, text, to: "Y", label: "AD", unwatched: true, ...more }], HOST, new Set()).map((e) => e.id);
+    expect(waiting("@Dana hi")).toEqual([]);
+    expect(waiting("Keep improving is on.")).toEqual(["q"]);
+    expect(waiting("@Dana hi", { author: guest })).toEqual(["q"]);
   });
 
   it("are the ones Yoke saves unwatched that a person wrote", () => {
