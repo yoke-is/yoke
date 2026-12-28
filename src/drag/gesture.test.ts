@@ -171,6 +171,25 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   chat.threads.delete("p");
 });
 
+it("asks about the whole address of a link that draws it in short", async () => {
+  await installed();
+  const { markdown } = await import("../components/markdownView");
+  const { askAbout } = await import("./askAbout");
+  const long = "https://docs.example.com/guides/getting-started/installing-on-a-mac";
+  const [p] = markdown(`See ${long}`);
+  const help = document.createElement("button");
+  help.textContent = "Help with this";
+  document.body.append(p, help);
+  const drawn = [...p.querySelector("a")!.childNodes].find((n) => n.nodeType === Node.TEXT_NODE)!;
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  for (const el of [p, p.querySelector("a")!, help]) vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect);
+  // The parts at no size have boxes of no width.
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return [drawn.contains(this.startContainer) ? rect : { ...rect, right: 10, width: 0 }]; } });
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
+  expect(ask.mock.calls[0]?.[2]).toContain(`"text":"${long}"`);
+});
+
 it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
   Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
   Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [{ left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 }] });
