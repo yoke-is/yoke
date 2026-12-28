@@ -12,6 +12,7 @@
 //! start of every [`make`] and [`open`] and should run at launch.
 
 pub mod move_in;
+pub mod tracker;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
