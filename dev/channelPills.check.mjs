@@ -24,7 +24,7 @@ async function run(engine, width) {
     const panel = page.getByRole('navigation', { name: 'Channels' });
     await panel.locator('.channel-row').first().waitFor();
     // A channel just added has everything there was to offer: its agents, its people and an Undo.
-    await panel.getByRole('button', { name: 'Add a channel' }).click();
+    await panel.getByRole('button', { name: 'New channel' }).click();
     await panel.getByRole('textbox', { name: 'Channel name' }).fill(LONG);
     await panel.getByRole('button', { name: 'Add', exact: true }).click();
     await panel.locator('.channel-row.current', { hasText: LONG }).waitFor();

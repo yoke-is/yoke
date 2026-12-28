@@ -153,6 +153,8 @@ async function say(words: string) {
 async function launch() {
   stopAppTimers();
   vi.resetModules();
+  // A fresh copy: no pause before a redraw is on the page, as in src/vitestSetup.ts.
+  (await import("./scrollStill")).STILL.ms = 0;
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");
@@ -193,14 +195,19 @@ afterAll(async () => {
   // still waiting when the file ends, and once its time is up nothing may ask for a frame.
   const frame = vi.fn();
   let waiting = 0;
+  // The clock stands still, so the wait is there however long the redraw takes.
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
   try {
     const { render } = await import("./app");
     const { SOON } = await import("./renderSoon");
-    render();
+    // Before the redraw: one that itself asks for a background redraw has set the timer already.
     const armed = timeouts.mock.calls.length;
+    render();
     render(SOON);
-    waiting = timeouts.mock.calls.length - armed;
+    // Rounded: the app works the delay out from fractions of a millisecond.
+    waiting = timeouts.mock.calls.slice(armed).filter(([, ms]) => Math.round(Number(ms)) === SOON_BATCH.ms).length;
   } finally {
+    clock.mockRestore();
     stopAppTimers();
     vi.stubGlobal("requestAnimationFrame", frame);
     await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
