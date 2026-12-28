@@ -207,6 +207,7 @@ const NO_WORDS: Record<string, string> = {
   "yoke.report.email": "the person's address",
   "yoke.secret-share.hide": "a choice",
   "yoke.secret-share.visibility.chosen": "a choice",
+  "yoke.send-key": "a setting",
   "yoke.settings-drafts": "words typed in Settings, which are for every project",
   "yoke.setupPending": "that setup isn't done",
   "yoke.severalChannels.": "that there were several",
