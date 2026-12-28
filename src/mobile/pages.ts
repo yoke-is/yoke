@@ -46,6 +46,8 @@ export function createPages(d: PagesDeps): Pages {
   let looked = false;
   /** Why the list couldn't be read, while there is none to show. */
   let unread: string | null = null;
+  /** They pressed Try again and its answer isn't in. */
+  let checking = false;
   /** The newest read of the list: an earlier one's answer is ignored. */
   let read = 0;
   /** Bumped when a list or an opening stops counting. */
@@ -82,6 +84,7 @@ export function createPages(d: PagesDeps): Pages {
         pages = [];
         opening = null;
         unread = null;
+        checking = false;
         leave();
       }
       if (!account || looked) return;
@@ -90,12 +93,14 @@ export function createPages(d: PagesDeps): Pages {
       d.list().then(
         (all) => {
           if (mine !== read) return;
+          checking = false;
           pages = all;
           unread = null;
           d.changed();
         },
         (e) => {
           if (mine !== read) return;
+          checking = false;
           unread = failure(e, "Yoke couldn't check your pages. Try again.");
           console.error("your pages:", unread);
           d.changed();
@@ -109,10 +114,10 @@ export function createPages(d: PagesDeps): Pages {
       if (!pages.length) {
         const again = button("Try again", () => {
           looked = false;
-          unread = null;
+          checking = true;
           d.changed();
         }, "action");
-        return h("section", { class: "pages" }, title, h("p", { class: "error", role: "alert" }, unread), again);
+        return h("section", { class: "pages" }, title, checking ? h("p", { class: "hint", role: "status" }, "Checking…") : h("p", { class: "error", role: "alert" }, unread), checking ? null : again);
       }
       return h(
         "section",

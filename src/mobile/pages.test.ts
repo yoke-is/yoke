@@ -37,9 +37,16 @@ describe("the person's own pages on the phone", () => {
     expect(m.said()).toBe("Yoke couldn't check your pages. Try again.");
     expect(log).toHaveBeenCalledTimes(1);
     m.rows()[0].click();
-    expect(m.pages.view(PROJECTS)).toBeNull();
     m.pages.see("u1");
-    m.lists[1].give([GARDEN]);
+    // The section stays while the answer is on its way.
+    const section = () => m.pages.view(PROJECTS)?.textContent;
+    expect(section()).toBe("Your pagesChecking…");
+    m.lists[1].fail();
+    await settled();
+    expect(m.said()).toBe("Yoke couldn't check your pages. Try again.");
+    m.rows()[0].click();
+    m.pages.see("u1");
+    m.lists[2].give([GARDEN]);
     await settled();
     expect(m.said()).toBeNull();
     expect(m.rows().map((b) => b.textContent)).toEqual(["Garden plan"]);
