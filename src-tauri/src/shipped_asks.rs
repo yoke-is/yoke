@@ -200,14 +200,10 @@ fn askers<'a>(cites: &[&'a str], events: &'a [Event]) -> Vec<(&'a str, &'a Autho
             Event::Sent {
                 id: i,
                 author,
-                unwatched: false,
+                unwatched,
                 ..
-            }
-            | Event::Steered { id: i, author, .. }
-                if i == id =>
-            {
-                Some(author)
-            }
+            } if i == id && (!unwatched || crate::chat::to_people(e)) => Some(author),
+            Event::Steered { id: i, author, .. } if i == id => Some(author),
             _ => None,
         });
         let Some(by) = by.filter(|a| matches!(a.role, Role::Host | Role::Guest)) else {

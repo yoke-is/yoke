@@ -109,11 +109,19 @@ def shared():
     return [entry.path for folder in SHARED_TMP for entry in os.scandir(folder)]
 
 
+def unlock(find):
+    """Clears the flags, access lists and modes of what `find` finds. One at a time, so that each folder is opened up
+    before find goes into it."""
+    undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
+    subprocess.run([*find, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
+
+
 def delete(path):
     """Deletes a file or folder, whatever flags, modes or access lists a job set on it."""
-    for undo in (["/usr/bin/chflags", "-R", "-P", "0"], ["/bin/chmod", "-R", "-P", "-N"], ["/bin/chmod", "-R", "-P", "u+rwx"]):
-        subprocess.run([*undo, path], stderr=subprocess.DEVNULL)
-    subprocess.run(["/bin/rm", "-rf", path])
+    subprocess.run(["/bin/rm", "-rf", path], stderr=subprocess.DEVNULL)
+    if os.path.lexists(path):  # Only what is locked is left, so unlocking it is quick.
+        unlock(["/usr/bin/find", path])
+        subprocess.run(["/bin/rm", "-rf", path])
     if os.path.lexists(path):
         raise RuntimeError(f"couldn't delete {path}")
 
@@ -130,9 +138,7 @@ def delete_new(path):
     if stat.S_ISDIR(is_.st_mode):
         mine = ["/usr/bin/find", path, "-mindepth", "1", "-user", str(os.getuid())]
         subprocess.run(["/bin/chmod", "u+rwx", path], stderr=subprocess.DEVNULL)
-        # One at a time, so that each folder is opened up before find goes into it.
-        undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
-        subprocess.run([*mine, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
+        unlock(mine)
         subprocess.run([*mine, "-delete"], stderr=subprocess.DEVNULL)
         if subprocess.run(mine, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout:
             raise RuntimeError(f"couldn't empty {path}")

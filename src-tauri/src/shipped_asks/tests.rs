@@ -289,6 +289,20 @@ fn a_deleted_message_an_agents_and_one_yoke_sent_for_the_host_are_no_ones_ask() 
 }
 
 #[test]
+fn a_message_written_to_another_person_is_an_ask_like_any_other() {
+    let room = Room::new();
+    let ana = json!({"id": "m1", "name": "Ana López", "role": "guest"});
+    room.add(
+        json!({"type": "sent", "id": "01TOPEOPLE", "at": 1, "text": "@DROdio can I export this?",
+        "to": room.project.id, "label": "Concierge", "author": ana, "unwatched": true}),
+    );
+    let tasks = [task("p-1", "Export", "msg-01TOPEOPLE", "#12")];
+    let github = GitHub::new(release("v1"), &[12]);
+    room.look_at(&tasks, &github, &mut began(), at(CLOSED));
+    assert_eq!(room.posts()[0].0, "01TOPEOPLE");
+}
+
+#[test]
 fn a_task_that_cites_several_messages_tells_each_person_once() {
     let room = Room::new();
     room.says(

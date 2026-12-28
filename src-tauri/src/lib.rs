@@ -124,6 +124,7 @@ mod readings;
 pub mod redact;
 pub mod registry;
 pub mod relay;
+mod remote_limits;
 mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
@@ -3138,7 +3139,9 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
+        let limits = remote_limits::read(&project, &st);
         let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
+        remote_limits::stamp(&limits, &mut st);
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -10672,8 +10675,8 @@ pub fn run() {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         let copies = presence::AgentCopies::default();
         let logged = std::sync::Mutex::new(std::collections::BTreeMap::<String, String>::new());
-        // The idle check and backlog drain scripts go to each agent Mac once a launch, a failed
-        // write again after `AGENT_RETRY`.
+        // The idle check and backlog drain scripts go to each agent Mac once a launch and
+        // when the kitchen the app runs there changes, a failed write again after `AGENT_RETRY`.
         let scripts = std::sync::Mutex::new(std::collections::BTreeMap::<
             String,
             (bool, std::time::Instant),
@@ -10699,9 +10702,10 @@ pub fn run() {
             );
             let mut scripts = scripts.lock().unwrap_or_else(|e| e.into_inner());
             for h in &hosts {
-                let done = scripts
-                    .get(*h)
-                    .is_some_and(|(ok, at)| *ok || at.elapsed() < presence::AGENT_RETRY);
+                let done = b.keep_busy_is_current(h)
+                    || scripts
+                        .get(*h)
+                        .is_some_and(|(ok, at)| !*ok && at.elapsed() < presence::AGENT_RETRY);
                 if done || !go() {
                     continue;
                 }
