@@ -61,7 +61,10 @@ def hits(pattern, base, head, only):
         for match in pattern.finditer(text):
             matched = match.group()
             # `^\s*call` starts on the blank lines above the call: the call's own line is the one to name.
+            # A pattern that needs those blank lines keeps them.
             blank = LEADING_BLANK_LINES.match(matched).end() if matched.strip() else 0
+            if not pattern.match(text, match.start() + blank):
+                blank = 0
             first = text.count("\n", 0, match.start() + blank) + 1
             found.append((first, first + matched[blank:].removesuffix("\n").count("\n")))
         if not found:

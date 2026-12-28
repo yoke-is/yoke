@@ -76,6 +76,7 @@ it("names the open PRs that add a pattern, and each one it couldn't read", () =>
     expect(run([blank], "^\\s*wait\\(").status).toBe(0);
     expect(run([spaced], "^\\s*wait\\(").stdout).toContain("  dev/new.mjs:3: wait(async spaced)\n");
     expect(run([blank], "one\\n\\n").stdout).toContain("  dev/old.mjs:1: one\n");
+    expect(run([blank], "\\n\\nwait").stdout).toContain("#10 PR 10");
 
     const partial = run([gone, adds], pattern);
     expect(partial.status).toBe(2);
