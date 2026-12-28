@@ -10,7 +10,7 @@ vi.mock("./components/channelsPanel", () => ({ channelsOf: () => ({ channels: ap
 vi.mock("./dm", () => ({
   UNNAMED: "Someone",
   dmLists: { get: () => app.list },
-  dmName: (_p: string, id: string) => ({ host: "Marlow", m7: "Tamsin", m8: "Noor" })[id] ?? "Someone",
+  dmName: (_p: string, id: string) => ({ host: "Marlow", m7: "Tamsin", m8: "Noor", m5: "Quiet Kim" })[id] ?? "Someone",
   openDm: vi.fn(),
   sendPictureDm: (...a: unknown[]) => app.call(...a),
 }));

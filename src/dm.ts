@@ -4,6 +4,7 @@ import { call, render, state } from "./app";
 import { chat } from "./chat";
 import { sameList, type DmList, type DmThread } from "./dmLogic";
 import { plainSentence } from "./logic";
+import { NO_NAME } from "./peopleMentionLogic";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn } from "./role";
 import { roomMembers } from "./room";
@@ -223,5 +224,9 @@ export function dmName(p: string, member: string): string {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;
     if (a?.id === member && a.name?.trim()) return spelled(a.name.trim());
   }
-  return UNNAMED;
+  // Or as someone in a project on its server, or in a group with them: the host gives the id of one
+  // with no name in place of it.
+  const room = isGuestIn(p) ? joinedIn(p) : undefined;
+  const name = room?.server?.people.find((x) => x.id === member)?.name.trim() || room?.channels?.names?.[member]?.trim();
+  return name && name !== member && name !== NO_NAME ? spelled(name) : UNNAMED;
 }
