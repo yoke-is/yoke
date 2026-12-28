@@ -43,6 +43,8 @@ export interface InboxProject {
   /** Someone else's project, which the viewer joined: who they are there, and the handles that
    *  @-mention them there. */
   joined?: { viewer: Author; handles: readonly string[] };
+  /** Of the questions waiting there, those still asked (see `stillAsked`). Absent: all of them. */
+  stillAsked?: (asks: ChatEvent[]) => ChatEvent[];
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
@@ -203,8 +205,10 @@ export function inboxOf(
     // keeps the question's words, while a second copy of a file doesn't.
     const drawn = drawnPlaces(talk);
     const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
-    for (const { ask: e, at } of p.joined ? [] : waitingAsksAt(talk, viewer, p.reachable)) {
-      if (!("text" in e)) continue;
+    const asks = p.joined ? [] : waitingAsksAt(talk, viewer, p.reachable);
+    const still = p.stillAsked && new Set(p.stillAsked(asks.map((a) => a.ask)));
+    for (const { ask: e, at } of asks) {
+      if (!("text" in e) || (still && !still.has(e))) continue;
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }

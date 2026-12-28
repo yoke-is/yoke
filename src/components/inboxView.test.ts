@@ -107,7 +107,7 @@ it("starts each project read up to now, so only what comes after shows; a questi
   expect(inboxView().textContent).not.toContain("Yoke knows your name");
 });
 
-it("a question opens its card, whose Discuss opens it in the chat", async () => {
+it("a question opens its card, whose Show in the chat opens it there", async () => {
   const { inboxView } = await import("./inboxView");
   inboxView().querySelector<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")!.click();
   expect(app.setMode).not.toHaveBeenCalled();
@@ -451,6 +451,25 @@ it("lists a reminder you left yourself with your own @name under Mentions until 
   blue()[0].click();
   expect(showInChat).toHaveBeenCalledWith("p", "r1");
   expect(blue()).toEqual([]);
+});
+
+it("drops a question once the task it was about no longer needs you", async () => {
+  const { inboxView } = await import("./inboxView");
+  const { forgetTaskAsks, noteNeeds } = await import("../taskAsks");
+  forgetTaskAsks();
+  const min = 60_000;
+  chat.threads.set("p", [
+    { type: "posted", id: "q1", at: 100 * min, file: "g", text: `${NEEDS_ANSWER_MARKER}\ntask-1 needs you: A or B?` },
+    { type: "posted", id: "q2", at: 101 * min, file: "h", text: `${NEEDS_ANSWER_MARKER}\nWhich logo?` },
+  ]);
+  const asked = () => [...inboxView().querySelectorAll("section[aria-label='Needs you'] .inbox-item")].map((e) => e.textContent).join("|");
+  noteNeeds("p", new Set(["y-1"]), ["y-1"], 100 * min);
+  expect(asked()).toContain("A or B?");
+  noteNeeds("p", new Set(), ["y-1"], 200 * min);
+  noteNeeds("p", new Set(), ["y-1"], 202 * min);
+  expect(asked()).not.toContain("A or B?");
+  expect(asked()).toContain("Which logo?");
+  forgetTaskAsks();
 });
 
 it("keeps a question waiting on your answer under Needs you, not blue, beside a blue mention", async () => {

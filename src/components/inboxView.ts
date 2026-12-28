@@ -23,6 +23,7 @@ import { handledTaskIds, handsCount, handsSection, handsTaskIds, markTaskHandled
 import { mergeAsks, mergeSection, orphanCount, orphanMergeAsks, readMergeAsks, rememberMergeAsks, rereadMergeAsks, type MergeAsk, type Waiting } from "./mergeApprovals";
 import { blockedFor } from "../blockedFor";
 import { needsYouTasks } from "./needsYouTasks";
+import { stillAsked, taskAsksVersion } from "../taskAsks";
 import { lightBesidesInbox, lightOf } from "../statusLights";
 import { openInboxCard } from "./inboxCard";
 import { leaveInboxFor, onLeavingInbox } from "./inboxArrival";
@@ -172,7 +173,7 @@ export function currentInbox(now = Date.now()): Inbox {
   const handles = listing.map(ownHandles);
   const selves = listing.map(selfHandles);
   const opened = listing.map((p) => openedIn(browserStore(), p.id));
-  const projects = listing.map((p, i) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), joined: isGuestIn(p.id) ? { viewer: viewerIn(p.id), handles: handles[i] } : undefined }));
+  const projects = listing.map((p, i) => ({ id: p.id, name: p.name, concierge: conciergeName(p), reachable: writableAgents(p), stillAsked: (asks: ChatEvent[]) => stillAsked(p.id, asks), joined: isGuestIn(p.id) ? { viewer: viewerIn(p.id), handles: handles[i] } : undefined }));
   // Where they stopped reading, kept apart for who they are in a project they joined.
   const readAs = (some: typeof projects, viewer: Author) => {
     const was = readCursors(viewer);
@@ -194,7 +195,7 @@ export function currentInbox(now = Date.now()): Inbox {
     read,
     projects.map((p, i) => {
       const events = threads.get(p.id) ?? [];
-      return [p.id, p.name, p.joined?.viewer.id, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]]];
+      return [p.id, p.name, p.joined?.viewer.id, p.concierge, [...p.reachable].sort(), events.length, lastKey(events), handles[i], selves[i], [...opened[i]], taskAsksVersion(p.id)];
     }),
     // A mention stops being marked once it is older than the marks reach.
     Math.floor(now / 3_600_000),
@@ -628,6 +629,12 @@ function taskNews(): TaskNews[] {
 function openTask(n: TaskNews) {
   seenTaskNews([n]);
   openTaskCard(n.project, n.id);
+}
+
+/** What a task needs from the person, on its card over the project's Inbox, where cards show. */
+export function openTaskAsk(project: string, id: string) {
+  openInboxFor(project);
+  openInboxCard({ kind: "task", news: { project, id, title: beadTitle(project, id) ?? id }, discuss: () => openTaskCard(project, id), approved: () => rereadMergeAsks(project) });
 }
 
 function openTaskCard(project: string, id: string) {

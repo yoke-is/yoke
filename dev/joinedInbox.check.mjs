@@ -47,16 +47,16 @@ try {
   // One press opens the message, in the project it is in.
   await headline.click();
   await page.locator('.app-bar h1', { hasText: 'Launch' }).waitFor();
-  await page.locator('.msg', { hasText: 'can you write the headline?' }).first().waitFor();
-  assert.ok(await page.locator('.msg', { hasText: 'can you write the headline?' }).first().evaluate((el) => {
+  // On screen once the chat has settled: it is drawn again as it opens.
+  await page.waitForFunction(() => [...document.querySelectorAll('.msg')].some((el) => {
     const r = el.getBoundingClientRect();
-    return r.top < innerHeight && r.bottom > 0;
-  }), 'the message is on screen');
+    return el.textContent.includes('can you write the headline?') && r.top < innerHeight && r.bottom > 0;
+  }), null, { timeout: 8000 });
   await page.screenshot({ path: `${out}/joined-inbox-opened${tag}.png` });
 
   // Reading the chat cleared both.
   await openInbox();
-  await page.getByRole('heading', { name: 'Inbox', exact: true }).first().waitFor();
+  await page.locator('.app-bar', { hasText: /Inbox/ }).waitFor();
   assert.deepEqual([await headline.count(), await plans.count()], [0, 0], 'what was read is gone');
 
   // A mention in a channel shows while Sam is in it, and goes once they are taken out.
