@@ -490,16 +490,36 @@ describe("the thread panel", () => {
     expect(openThread("p")).toBeNull();
   });
 
+  it("a click on the channel's name leaves the thread for a new message there, and keeps the reply being written", async () => {
+    call.mockImplementation(async (cmd, a) => (cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null));
+    const { to } = await start();
+    await to("a");
+    write("Half a reply");
+    const general = () => document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!;
+    general().click();
+    await flush();
+    expect(document.querySelector(".thread-panel")).toBeNull();
+    expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]);
+    write("Something new");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await vi.waitFor(() => expect(sends()).toHaveLength(1));
+    expect(sends()[0]).toMatchObject({ text: "Something new" });
+    expect(sends()[0].context).toBeUndefined();
+    await vi.waitFor(() => expect(box().value).toBe(""));
+    await to("a");
+    await vi.waitFor(() => expect(box().value).toBe("Half a reply"));
+  });
+
   it("answers one message picked in the open thread, and says to whom", async () => {
     const { chat, draw, to } = await start();
     const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." });
     chat.threads.set("p", [...events, sent("c", 6, "And you?", { cook: "vale", label: "vale", context }), answer("c", 7, "From another agent.")] as never);
     await to("a");
-    expect(box().placeholder).toContain("Reply to vale…");
+    expect(box().placeholder).toContain("Reply to vale in this thread…");
     document.querySelector<HTMLButtonElement>(".thread-panel [data-msg='a#0'] .message-reply")!.click();
     draw();
     await flush();
-    expect(box().placeholder).toContain("Reply to AD…");
+    expect(box().placeholder).toContain("Reply to AD in this thread…");
     write("Bigger");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
@@ -528,7 +548,7 @@ describe("the thread panel", () => {
       chat.threads.set("p", [...events, sent("c", 6, "And you?", { cook: "vale", label: "vale", context }), answer("c", 7, "From another agent."), ...more] as never);
       await to("a");
       // The box, then the line under it and the agent the message is sent to, for "Bigger" and for words that name fern.
-      const out: unknown[] = [/^Reply to (\w+)…/.exec(box().placeholder)?.[1]];
+      const out: unknown[] = [/^Reply to (\w+) in this thread…/.exec(box().placeholder)?.[1]];
       for (const words of ["Bigger", "@fern bigger"]) {
         const before = sends().length;
         write(words);
@@ -562,7 +582,7 @@ describe("the thread panel", () => {
       chat.threads.set("p", [sent("c", 6, "And you?", { cook: "vale", label: "vale" }), answer("c", 7, "From another agent.")] as never);
       await to("c");
       write("Again?");
-      expect(box().placeholder).toMatch(/^Reply…/);
+      expect(box().placeholder).toMatch(/^Reply in this thread…/);
       expect(document.querySelector<HTMLElement>(".composer-to")!.textContent).toBe("");
     } finally {
       s.role = "host";
@@ -582,9 +602,9 @@ describe("the thread panel", () => {
     await pick("a#0");
     await pick("b");
     expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Nice");
-    expect(box().placeholder).toMatch(/^Reply…/);
+    expect(box().placeholder).toMatch(/^Reply in this thread…/);
     document.querySelector<HTMLButtonElement>(".composer-wrap [aria-label='Cancel reply']")!.click();
-    expect(box().placeholder).toMatch(/^Reply to AD…/);
+    expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
   });
 
   it.each([[true, true], [false, true], [true, false], [false, false]])("finishes a thread's message where it was written, after another project was open (sent: %s, its box had settled: %s)", async (ok, settle) => {

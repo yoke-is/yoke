@@ -206,7 +206,7 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] :is(.mention, .agent-pill)`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD — @ to ask several agents, ⌥↩ to steer one mid-task");
+    expect(asHost.querySelector<TextBox>(".vc-text")!.placeholder).toBe("Message AD in #General — @ to ask several agents, ⌥↩ to steer one mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@codex-1", "@AD"]);
     Object.assign(app.state, { role: "guest", joined: [{ name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });

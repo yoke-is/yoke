@@ -42,7 +42,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -360,6 +360,13 @@ onLeaving((id) => {
   if (built && current?.id === id) built.vc.controller.holdSend();
 });
 
+onOpened((id) => {
+  // On a touch screen the caret would bring up the keyboard over the channel just opened.
+  if (!built || window.matchMedia?.("(pointer: coarse)")?.matches) return;
+  aim = { project: id, at: Infinity };
+  aimBox(built);
+});
+
 /** Keep the note of where the box's content was written true to what it holds: none once it is
  *  empty, and the channel on screen for anything that came without saying. */
 function noteBox() {
@@ -611,7 +618,8 @@ function label(b: Built, p: Project) {
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
   const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
+  const channel = channelHere(p.id);
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
