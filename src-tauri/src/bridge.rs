@@ -168,6 +168,9 @@ pub struct AgentState {
     /// Present only when Kitchen supports an in-place lead account cutover.
     #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
     pub(crate) lead_cutover: Option<LeadCutover>,
+    /// Its plan's usage windows (`remote_limits`). Never serialized: rooms and the phone get the rest.
+    #[serde(default, skip_serializing)]
+    pub(crate) rate_limits: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -4314,16 +4317,11 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
-    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
-    let mut s = St::deserialize(&raw).map_err(parse)?;
-    let rows = raw["agents"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for (a, row) in s.agents.iter_mut().zip(rows) {
+    let mut s: St = serde_json::from_str(stdout)
+        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
+    for a in &mut s.agents {
         if a.state == "paused" && a.paused.is_none() {
-            a.paused = window_used_up(&row["rate_limits"]);
+            a.paused = a.rate_limits.as_ref().and_then(window_used_up);
         }
     }
     Ok(KitchenStatus {

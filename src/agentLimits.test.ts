@@ -52,9 +52,23 @@ describe("agentLimits", () => {
     expect(rowsOf([agent("ada", "claude")], [{ ...claude, same_login_as: "Personal" }, mine])[0].account).toBe("Personal");
   });
 
-  it("says why there is no number: another Mac, another provider, signed out, or nothing read", () => {
-    const far = project("r", "Pool House", "imac");
-    expect(rowsOf([agent("ph", "claude")], [claude], far)[0].lines).toEqual(["Not shown for agents on imac"]);
+  const far = project("r", "Pool House", "imac");
+  it("shows a Claude agent on another Mac what it last reported, never this Mac's login", () => {
+    const limits = [{ name: "5h", used_percent: 88, resets_at: NOW - 60 }, { name: "7d", used_percent: 33.3, resets_at: NOW + 2 * DAY }];
+    const [r, quiet, over] = rowsOf([agent("quiet", "claude"), agent("over", "claude", { limits: limits.slice(0, 1) }), agent("ph", "claude", { limits })], [claude], far);
+    expect([r.name, r.account, r.used, r.lines]).toEqual(["ph", null, 33.3, ["5h: reset since the last report", "7d: 33% used, resets in 2d", "As of its last reply"]]);
+    // An older kitchen there, or an agent that hasn't replied yet, sends nothing.
+    expect([quiet.used, quiet.lines]).toEqual([null, ["No limits reported from imac yet"]]);
+    expect([over.used, over.lines]).toEqual([null, ["5h: reset since the last report"]]);
+  });
+
+  it("shows no number for a Mac that went offline", () => {
+    const { rows, unread } = agentLimits([far], new Map([["r", { kind: "unreachable", message: "No route to host" }]]), {}, [claude], NOW);
+    expect([rows, unread]).toEqual([[], ["Pool House"]]);
+  });
+
+  it("says why there is no number: another Mac's Codex, another provider, signed out, or nothing read", () => {
+    expect(rowsOf([agent("ph", "codex")], [codex], far)[0].lines).toEqual(["Codex keeps its limits in a log on imac, which Yoke doesn't read"]);
     expect(rowsOf([agent("g", "gemini")], [claude])[0].lines).toEqual(["Yoke can't read Gemini limits"]);
     expect(rowsOf([agent("x", null)], [claude])[0].lines).toEqual(["Yoke doesn't know which provider runs it"]);
     expect(rowsOf([agent("a", "claude")], [{ ...claude, logged_in: false, sign_in: "out" }])[0].lines).toEqual(["Signed out"]);
