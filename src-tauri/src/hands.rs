@@ -981,10 +981,13 @@ pub(crate) struct Ask {
     pub task: Option<String>,
 }
 
-/// A question of the Concierge's that still waits: its message, and how it starts.
+/// A question that still waits: its message, and how it starts.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Question {
     pub id: String,
+    /// The agent that signed it; none for the Concierge's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub text: String,
 }
 
@@ -1021,14 +1024,15 @@ fn rechecks(saved: &Saved, item: &Item) -> bool {
 
 /// The messages in which the project's Concierge asked the host something that still waits: the
 /// host hasn't written to it since, and it hasn't marked them resolved. `events` may start
-/// partway through the chat. Another agent's question is left out, as only that agent can mark it,
-/// and so is an answer to a message from before `events`, which may be another agent's.
+/// partway through the chat. Another agent's post is listed under its name, as nothing else
+/// rechecks it. Its reply is left out, as only that agent can mark it, and so is an answer to a
+/// message from before `events`, which may be another agent's.
 pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
-    use crate::chat::{Event, Role};
+    use crate::chat::{channel_post::signer, Event, Role};
     let mut to_concierge = BTreeSet::new();
-    let mut open: Vec<(&str, &str)> = Vec::new();
+    let mut open: Vec<(&str, &str, Option<&str>)> = Vec::new();
     for event in events {
-        let (id, text) = match event {
+        let (id, text, from) = match event {
             Event::Sent { cook: Some(_), .. } => continue,
             Event::Sent {
                 id,
@@ -1047,30 +1051,31 @@ pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
                 text,
                 by_concierge: true,
                 ..
-            } => (id, text),
+            } => (id, text, signer(text)),
             Event::Reply {
                 id,
                 text,
                 is_final: true,
                 ..
-            } if to_concierge.contains(id.as_str()) => (id, text),
+            } if to_concierge.contains(id.as_str()) => (id, text, None),
             _ => continue,
         };
         let lines = || text.lines().map(str::trim);
-        open.retain(|(asked, _)| {
+        open.retain(|(asked, ..)| {
             let resolved = format!("<!-- yoke:resolved msg-{asked} -->");
             !lines().any(|line| line == resolved)
         });
         if lines().any(|line| line == "<!-- yoke:needs-answer -->") {
-            open.push((id, text));
+            open.push((id, text, from));
         }
     }
     open.into_iter()
-        .map(|(id, text)| {
+        .map(|(id, text, from)| {
             let words = |line: &&str| !line.trim().starts_with("<!-- yoke:");
             let said: Vec<&str> = text.lines().filter(words).collect();
             Question {
                 id: id.into(),
+                from: from.map(Into::into),
                 text: excerpt(said.join("\n").trim()),
             }
         })
