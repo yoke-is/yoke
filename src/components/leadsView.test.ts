@@ -72,6 +72,18 @@ describe("leads view", () => {
     expect([...el.querySelectorAll(".mac-head")].map((r) => r.textContent)).toEqual(["This MacRuns CINo agents", "BravoYoke can't see its agents"]);
   });
 
+  it("gives the project's own Mac no second row, and none while no other Mac is listed", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const macs = [{ name: "Attic", here: true }];
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs }], ["attic", { kitchen_id: "a", agents: [] }]]);
+    expect((await panel()).querySelectorAll(".mac-head")).toHaveLength(0);
+    app.state.projects = [p, { id: "attic", name: "Attic", folder: "/a", kitchen: { host: "attic.local", name: "a" }, remote_agent: true }];
+    const rows = [...(await panel()).querySelectorAll(".mac-head .name")].map((n) => n.textContent);
+    app.state.projects = [];
+    expect(rows).toEqual(["Attic"]);
+  });
+
   it("lists the agents as before, without the control, in a project with no job on", async () => {
     answers.jobs_list = { jobs: { marketing: { on: false, version: 0 } }, changes: {} };
     answers.jobs_status = {};
