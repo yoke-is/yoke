@@ -108,6 +108,24 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     assert.equal(await line.getByRole('button', { name: 'Ask again' }).count(), 1);
     await page.close();
 
+    // One the lead gave on says who has it, and one with no answer says so and can be asked again.
+    const now = Date.now();
+    const late = await open(browser, 'frontline&researchers', [
+      { type: 'sent', id: 'late', at: now - 20 * 60_000, to: HERE, label: 'AD', text: ASKED },
+      { type: 'reply', id: 'late', at: now - 19 * 60_000, file: 'front-late', seq: null, is_final: false, text: SAID },
+      { type: 'sent', id: 'given', at: now - 60_000, to: HERE, label: 'AD', text: 'Is the relay up?' },
+      { type: 'reply', id: 'given', at: now - 30_000, file: 'given.1.md', seq: 1, is_final: false, text: '<!-- yoke:front-desk-receipt -->AD passed this to @researcher-1.' },
+    ]);
+    await late.evaluate(([here, at]) => {
+      window.__frontLine.stands(here, 'late', { stage: 'picked_up', to: 'researcher-1', at });
+      window.__frontLine.stands(here, 'given', { stage: 'picked_up', to: 'sous', at });
+    }, [HERE, new Date().setHours(18, 41, 0, 0)]);
+    const lines = late.locator('.thread .working.handoff');
+    await late.waitForFunction(() => /no answer after 10 minutes/.test(document.querySelector('.thread .working.handoff')?.innerText ?? ''), null, { timeout: 12_000 });
+    assert.deepEqual((await lines.allInnerTexts()).map((l) => l.replace(/\s+/g, ' ').trim()), ['With Researcher 1 · picked up 6:41 PM · no answer after 10 minutes Ask again', 'AD passed this to @researcher-1']);
+    await shot(late, 'mac-6-no-answer');
+    await late.close();
+
     // Not sent for a day: Ask again, and Cancel beside it.
     const day = Date.now() - 25 * 3600_000;
     const old = await open(browser, 'frontline', [{ type: 'sent', id: 'old', at: day, to: HERE, label: 'AD', text: 'Is the relay up?' }, { type: 'delivery', id: 'old', at: day + 1, attempt: 1, state: 'refused' }]);

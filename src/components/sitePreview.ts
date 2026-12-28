@@ -121,7 +121,7 @@ async function act(id: string, s: Preview, busy: Action) {
     }
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
-    s.error = err?.kind === "stopped" && err.message ? err.message : "That didn't go through. Try again.";
+    s.error = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : "That didn't go through. Try again.";
   } finally { s.busy = null; render(); }
 }
 
