@@ -1,6 +1,8 @@
 /** The merge approvals the Inbox last listed, kept on this Mac so that one whose project has since
- *  left Yoke is still shown, as unavailable, until the person marks it handled. */
+ *  left Yoke is still shown, as unavailable, until the person marks it handled. Those of a project that
+ *  moved to its server only this window has. */
 import { columnOf, type Bead } from "./boardLogic";
+import { hasMoved } from "./movedProjects";
 
 export interface KeptAsk {
   project: string;
@@ -25,12 +27,16 @@ const ok = (v: unknown): v is KeptAsk => {
     && (a.handled === undefined || typeof a.handled === "number");
 };
 
-/** The last text read and what it parsed to: the sidebar's count reads it on every draw. */
-let parsed: { raw: string | null; list: KeptAsk[] } | null = null;
+/** The asks of moved projects, by the store they are kept out of. */
+const held = new WeakMap<Store, KeptAsk[]>();
+
+/** The last text read and what it came to with what was held: the sidebar's count reads it on every draw. */
+let parsed: { raw: string | null; held: KeptAsk[] | undefined; list: KeptAsk[] } | null = null;
 
 export function keptAsks(store: Store | undefined = globalThis.localStorage): KeptAsk[] {
   const raw = store?.getItem(KEY) ?? null;
-  if (parsed?.raw === raw) return parsed.list;
+  const more = store && held.get(store);
+  if (parsed?.raw === raw && parsed.held === more) return parsed.list;
   let list: KeptAsk[] = [];
   try {
     const got: unknown = JSON.parse(raw ?? "[]");
@@ -38,18 +44,29 @@ export function keptAsks(store: Store | undefined = globalThis.localStorage): Ke
   } catch {
     list = [];
   }
-  parsed = { raw, list };
+  if (more) list = [...list, ...more];
+  parsed = { raw, held: more, list };
   return list;
 }
 
 function save(list: KeptAsk[], store: Store | undefined) {
-  const next = JSON.stringify(list);
-  if (next === JSON.stringify(keptAsks(store))) return;
+  if (JSON.stringify(list) !== JSON.stringify(keptAsks(store))) put(list, store);
+}
+
+function put(list: readonly KeptAsk[], store: Store | undefined) {
+  if (!store) return;
+  held.set(store, list.filter((a) => hasMoved(a.project)));
   try {
-    store?.setItem(KEY, next);
+    store.setItem(KEY, JSON.stringify(list.filter((a) => !hasMoved(a.project))));
   } catch {
     // Storage is full: the Inbox still lists what it can read now.
   }
+}
+
+/** Take the asks of projects known to have moved out of the store. */
+export function holdMovedAsks(store: Store | undefined = globalThis.localStorage) {
+  const all = keptAsks(store);
+  if (all.some((a) => hasMoved(a.project))) put(all, store);
 }
 
 /** Keep `asks` as all that `project` is asking now. */

@@ -186,6 +186,11 @@ pub(crate) fn kept_here(project: &Project) -> bool {
     project.is_local() && project_tasks::moved(Path::new(&project.folder))
 }
 
+/// The same, and also when that can't be told.
+pub(crate) fn may_be_kept_here(project: &Project) -> bool {
+    project.is_local() && project_tasks::may_have_moved(Path::new(&project.folder))
+}
+
 /// The server of a moved project whose room this Mac keeps.
 pub(crate) fn server_of(
     dir: &Path,

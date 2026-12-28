@@ -1,3 +1,5 @@
+import { hasMoved } from "../movedProjects";
+
 /** What `sync_project_tasks` answers: the Board's issue count after the sync and, for a GitHub
  *  sync, what Beads reported moving each way. */
 export type GithubSync = { pulled: number; created: number; updated: number; pushed: number; conflicts: number };
@@ -56,10 +58,16 @@ export function loadLastSync(project: string, storage: Storage | undefined = glo
   }
 }
 
+/** Not for a project that moved to its server: what Beads says of an error can quote a task. */
 export function saveLastSync(project: string, last: LastSync, storage: Storage | undefined = globalThis.localStorage) {
+  if (hasMoved(project)) return;
   try {
     storage?.setItem(KEY + project, JSON.stringify(last));
   } catch {
     // A full or refused store only loses the line after a relaunch.
   }
+}
+
+export function forgetLastSync(project: string, storage: Storage | undefined = globalThis.localStorage) {
+  storage?.removeItem(KEY + project);
 }

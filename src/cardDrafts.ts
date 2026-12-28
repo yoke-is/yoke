@@ -1,9 +1,12 @@
 // What a person typed about a task or epic and hasn't sent, by project and card. Kept on this Mac,
 // so it is there when the card is opened again, after a restart too. A browser, which others may
-// use, holds it only until its tab closes.
+// use, holds it only until its tab closes, and so does any window for a project that moved to its
+// server.
+import { hasMoved } from "./movedProjects";
 import { browserGuest } from "./platform";
 
-const key = (project: string) => `yoke.card-drafts.${project}`;
+const KEY = "yoke.card-drafts.";
+const key = (project: string) => KEY + project;
 const cache = new Map<string, Record<string, string>>();
 
 function draftsOf(project: string): Record<string, string> {
@@ -47,9 +50,21 @@ function save(project: string) {
   for (const post of going) if (post.project === project) all[post.card] = [all[post.card], post.words].filter(Boolean).join(" ");
   for (const [card, words] of Object.entries(draftsOf(project))) all[card] = [all[card], words].filter(Boolean).join(" ");
   try {
-    if (Object.keys(all).length) localStorage.setItem(key(project), JSON.stringify(all));
+    if (Object.keys(all).length && !hasMoved(project)) localStorage.setItem(key(project), JSON.stringify(all));
     else localStorage.removeItem(key(project));
   } catch { /* kept until Yoke quits */ }
+}
+
+/** Take the drafts of projects known to have moved out of storage, into this window. */
+export function holdMovedDrafts() {
+  if (browserGuest) return;
+  const kept = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? "");
+  for (const k of kept) {
+    const project = k.startsWith(KEY) ? k.slice(KEY.length) : "";
+    if (!hasMoved(project)) continue;
+    draftsOf(project);
+    save(project);
+  }
 }
 
 /** Why the last post about each card didn't go, by project and card, until its words change. */

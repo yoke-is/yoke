@@ -28,6 +28,10 @@ enum Shape {
     ByProject,
     /// `{"projects": {…}}`, with a project's part under its id.
     Projects,
+    /// An object of records by their own ids, each with its `project`.
+    Records,
+    /// `[{"project": …}]`
+    List,
     /// Messages waiting for an agent, and the last ticket each agent got.
     Waiting,
     /// What a person wrote in a project they joined and its host hasn't yet.
@@ -212,6 +216,21 @@ impl Cut {
                 let part = all.get_mut("projects")?.as_object_mut()?.remove(project)?;
                 Some(json!({"projects": { project: part }}))
             }
+            Shape::Records => {
+                let records = all.as_object_mut()?;
+                let ours: Vec<String> = (records.iter())
+                    .filter(|(_, r)| ids.project(&r["project"]))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                let records: serde_json::Map<_, _> = (ours.iter())
+                    .filter_map(|id| records.remove_entry(id))
+                    .collect();
+                (!records.is_empty()).then(|| records.into())
+            }
+            Shape::List => {
+                let ours = take(Some(all), |r| ids.project(&r["project"]));
+                (!ours.is_empty()).then(|| ours.into())
+            }
             Shape::Waiting => {
                 let entries = take(all.get_mut("entries"), |e| ids.project(&e["project"]));
                 let last = take(all.get_mut("last"), |l| ids.project(&l[0]));
@@ -359,7 +378,8 @@ const PICTURES: [&str; 3] = ["yoke-shots", "yoke-images", "yoke-clips"];
 ///
 /// A record that can't be tied to exactly one project stays where it is and goes into no image: a
 /// review from before they named one, its reviewer's answer, an answer from the phone to something no
-/// longer known, and a line cut short before it says whose it is or with another written onto it.
+/// longer known, a picture from a swarm two projects share, a line cut short before it says whose it
+/// is or with another written onto it, and a file that Yoke couldn't read and set aside.
 pub(super) fn sources(
     roots: &Roots,
     project: &str,
@@ -454,6 +474,7 @@ pub(super) fn sources(
     for id in &ids.agents {
         named(id)?;
         yoke.push(format!("yoked/agents/{id}/output.log"));
+        yoke.push(format!("yoked/agents/{id}/system-prompt.txt"));
     }
     for folder in ["replies", "replies/shown", "replies/late"] {
         for name in names(roots.yoke, folder)? {
@@ -472,6 +493,20 @@ pub(super) fn sources(
                 ids.replies.insert(file.into());
                 yoke.push(format!("{folder}/{name}"));
             }
+        }
+    }
+
+    // The newest picture of each agent's work, with a line of words, by its swarm's name on the Mac the
+    // swarm is on. One swarm can work on two projects, and then a picture doesn't say which it is of.
+    let projects = document(roots.app, "projects.json")?;
+    let swarms = projects["projects"].as_array().into_iter().flatten();
+    let (own, others): (Vec<_>, Vec<_>) = swarms.partition(|p| ids.project(&p["id"]));
+    if let Some(swarm) = own.first().map(|p| &p["kitchen"]) {
+        let name = swarm["name"].as_str().unwrap_or_default();
+        let here = swarm["host"] == crate::store::LOCAL;
+        let shared = others.iter().any(|p| p["kitchen"] == *swarm);
+        if here && !shared && !name.is_empty() && !name.starts_with('.') && !name.contains('/') {
+            yoke.push(format!("progress/{name}"));
         }
     }
 
@@ -524,11 +559,17 @@ pub(super) fn sources(
         ("room-owner-actions.jsonl", Shape::Lines),
         ("jobs.jsonl", Shape::Lines),
         ("deploys.jsonl", Shape::Previews),
+        // Who each link is for, as the person put it.
+        ("deploy-access.jsonl", Shape::Previews),
         ("hands.json", Shape::Checklist),
         ("project-actions.json", Shape::Actions),
         ("informed-notices.json", Shape::ByProject),
         ("jobs.json", Shape::ByProject),
         ("waiting-messages.json", Shape::Waiting),
+        ("lead-audits.json", Shape::ByProject),
+        ("prompt-routes.json", Shape::Records),
+        // What a link not sent yet will show, with its key.
+        ("item-shares.json", Shape::List),
     ] {
         cut(roots.app, "app", path.into(), shape)?;
     }

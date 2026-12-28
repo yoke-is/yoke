@@ -13,6 +13,7 @@ import { toast } from "./components/toast";
 import { callOwner, isGuestIn } from "./role";
 import { kitchenWorded } from "./kitchenWords";
 import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { takeMoved } from "./movedStorage";
 import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
@@ -226,7 +227,10 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
   try {
-    return await invoke<T>(cmd, args);
+    const answer = await invoke<T>(cmd, args);
+    // Whoever asks for the list, what moved is known before anything else is saved.
+    if (cmd === "list_projects" && Array.isArray(answer)) takeMoved(answer);
+    return answer;
   } catch (e) {
     const error = kitchenWorded(toUiError(e));
     if (error.details) logLeftOut(invoke, error.kind, error.details);

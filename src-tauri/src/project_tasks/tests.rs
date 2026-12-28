@@ -1389,6 +1389,33 @@ fn moved_reads_yokes_read_only_line_and_follows_a_redirect() {
 }
 
 #[test]
+fn a_project_may_have_moved_when_nothing_can_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir_all(&project).unwrap();
+    assert!(!may_have_moved(&project), "no tracker: nothing moved");
+    let beads = project.join(".beads");
+    std::fs::create_dir(&beads).unwrap();
+    assert!(!may_have_moved(&project), "no settings: bd's own defaults");
+    let config = beads.join("config.yaml");
+    std::fs::write(&config, "issue-prefix: p\n").unwrap();
+    assert!(!may_have_moved(&project));
+    std::fs::write(&config, format!("{LOCK}\n")).unwrap();
+    assert!(may_have_moved(&project));
+
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    assert!(!moved(&project) && may_have_moved(&project), "unreadable");
+
+    std::fs::remove_dir_all(&beads).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("a closed disk/.beads"), &beads).unwrap();
+    assert!(
+        !moved(&project) && may_have_moved(&project),
+        "a link to nothing"
+    );
+}
+
+#[test]
 fn a_status_bd_lacks_is_named_and_every_other_task_still_follows_the_server() {
     let Some((_dir, bd)) = tracker() else { return };
     let server = Fake::default();

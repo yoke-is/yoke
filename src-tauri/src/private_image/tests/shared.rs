@@ -7,12 +7,12 @@ use crate::private_image::move_in::{
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-const M1: &str = "01M1AAAAAAAAAAAAAAAAAAAAAA";
+pub(super) const M1: &str = "01M1AAAAAAAAAAAAAAAAAAAAAA";
 const M2: &str = "01M2AAAAAAAAAAAAAAAAAAAAAA";
 const R1: &str = "01R1AAAAAAAAAAAAAAAAAAAAAA";
 const R2: &str = "01R2AAAAAAAAAAAAAAAAAAAAAA";
 const U1: &str = "01V1AAAAAAAAAAAAAAAAAAAAAA";
-const S1: &str = "01S1AAAAAAAAAAAAAAAAAAAAAA";
+pub(super) const S1: &str = "01S1AAAAAAAAAAAAAAAAAAAAAA";
 const S2: &str = "01S2AAAAAAAAAAAAAAAAAAAAAA";
 
 /// The id of the ask for `project`'s task `b-1`, which nothing asks any more.
@@ -64,6 +64,13 @@ fn lines() -> Vec<(&'static str, Vec<(Value, bool)>)> {
                     json!({"project": "p-2.shop", "product": {"name": "two's shop"}}),
                     false,
                 ),
+            ],
+        ),
+        (
+            "data/deploy-access.jsonl",
+            vec![
+                (json!({"project": "p-1.shop", "for": "one's friend"}), true),
+                (json!({"project": "p-2", "for": "two's friend"}), false),
             ],
         ),
         (
@@ -170,8 +177,13 @@ fn lines() -> Vec<(&'static str, Vec<(Value, bool)>)> {
 fn documents() -> Vec<(&'static str, Value, Value, Value)> {
     let item = |p: &str| json!({"project": p, "source": format!("task/{p}/b-1"), "need": {"title": format!("{p}'s step")}});
     let change = |id: &str| json!({"id": id, "done": true, "reason": id});
-    let review = |id: &str| json!({"signature": "s", "pending": id, "retired": [{"id": id}]});
+    let review = |id: &str| {
+        let words = if id == U1 { "one's" } else { "two's" };
+        json!({"signature": words, "pending": id, "retired": [{"id": id}]})
+    };
     let entry = |p: &str| json!({"project": p, "body": format!("{p}'s message")});
+    let route = |p: &str, why: &str| json!({"project": p, "route": {"escalated": {"why": why}}});
+    let share = |p: &str| json!({"project": p, "names": [format!("{p}'s friend")]});
     vec![
         (
             "data/hands.json",
@@ -195,8 +207,8 @@ fn documents() -> Vec<(&'static str, Value, Value, Value)> {
         ),
         (
             "data/jobs.json",
-            json!({"p-1": {"marketing": {"on": true}}, "p-2": {}}),
-            json!({"p-1": {"marketing": {"on": true}}}),
+            json!({"p-1": {"marketing": {"rules": ["one's"]}}, "p-2": {}}),
+            json!({"p-1": {"marketing": {"rules": ["one's"]}}}),
             json!({"p-2": {}}),
         ),
         (
@@ -205,6 +217,24 @@ fn documents() -> Vec<(&'static str, Value, Value, Value)> {
                 "entries": [entry("p-2"), entry("p-1")]}),
             json!({"last": [["p-1", "ann", "t1"]], "entries": [entry("p-1")]}),
             json!({"last": [["p-2", "bo", "t2"]], "entries": [entry("p-2")]}),
+        ),
+        (
+            "data/lead-audits.json",
+            json!({"p-1": {"since": 1, "pending": {"answer": "one's"}}, "p-2": {"since": 2}}),
+            json!({"p-1": {"since": 1, "pending": {"answer": "one's"}}}),
+            json!({"p-2": {"since": 2}}),
+        ),
+        (
+            "data/prompt-routes.json",
+            json!({"h1": route("p-1", "one's"), "h2": route("p-2", "two's"), "h3": route("p-1", "")}),
+            json!({"h1": route("p-1", "one's"), "h3": route("p-1", "")}),
+            json!({"h2": route("p-2", "two's")}),
+        ),
+        (
+            "data/item-shares.json",
+            json!([share("p-2"), share("p-1"), share("p-2")]),
+            json!([share("p-1")]),
+            json!([share("p-2"), share("p-2")]),
         ),
         (
             "data/unblock-reviews.json",
@@ -216,7 +246,7 @@ fn documents() -> Vec<(&'static str, Value, Value, Value)> {
 }
 
 /// Files that are the project's without its name on them.
-fn unnamed() -> Vec<String> {
+pub(super) fn unnamed() -> Vec<String> {
     vec![
         format!("data/reply-reviews/{}.json", "a".repeat(64)),
         format!("data/reply-reviews/{}.json.7.1.tmp", "a".repeat(64)),
@@ -228,6 +258,7 @@ fn unnamed() -> Vec<String> {
         format!("temp/yoke-paste-{S1}.png"),
         format!("temp/yoke-attach-{S1}-notes.pdf"),
         format!("temp/yoke-shots/Screenshot-{S1}.png"),
+        format!("temp/yoke-canvas-{S1}.png"),
         "yoke/yoked/agents/a-1/output.log".into(),
         // Joined through its room, the node knows the project by that.
         "yoke/yoked/agents/a-3/output.log".into(),
@@ -239,6 +270,8 @@ fn unnamed() -> Vec<String> {
         format!("yoke/replies/late/{M1}.2.md"),
         format!("yoke/replies/shown/{R1}.md"),
         format!("yoke/replies/shown/{U1}.md"),
+        "yoke/yoked/agents/a-1/system-prompt.txt".into(),
+        "yoke/progress/one/ann.picture".into(),
     ]
 }
 
@@ -260,10 +293,11 @@ fn left() -> Vec<String> {
         format!("yoke/replies/shown/{R2}.md"),
         "yoke/replies/shown/plan.md".into(),
         "yoke/replies/shown/plan.md.msg".into(),
+        "yoke/progress/two/bo.picture".into(),
     ]
 }
 
-fn put(dir: &Path, path: &str, bytes: impl AsRef<[u8]>) {
+pub(super) fn put(dir: &Path, path: &str, bytes: impl AsRef<[u8]>) {
     let at = dir.join("mac").join(path);
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::fs::write(at, bytes).unwrap();
@@ -273,7 +307,7 @@ fn text(lines: impl IntoIterator<Item = Value>) -> String {
     lines.into_iter().map(|l| format!("{l}\n")).collect()
 }
 
-fn a_mac(dir: &Path) -> Vec<Source> {
+pub(super) fn a_mac(dir: &Path) -> Vec<Source> {
     for r in ["data", "yoke", "code", "temp"] {
         std::fs::create_dir_all(dir.join("mac").join(r)).unwrap();
     }
@@ -281,7 +315,7 @@ fn a_mac(dir: &Path) -> Vec<Source> {
         put(dir, &path, format!("words of {path}"));
     }
     let pictures = format!(
-        "See\n\nAttached:\n- /a/sketches/Sketch-{S1}.png\n- /t/yoke-paste-{S1}.png\n- /t/yoke-attach-{S1}-notes.pdf\n- /t/yoke-shots/Screenshot-{S1}.png"
+        "See\n\nAttached:\n- /a/sketches/Sketch-{S1}.png\n- /t/yoke-paste-{S1}.png\n- /t/yoke-attach-{S1}-notes.pdf\n- /t/yoke-shots/Screenshot-{S1}.png\n- /t/yoke-canvas-{S1}.png"
     );
     put(
         dir,
@@ -344,6 +378,11 @@ fn a_mac(dir: &Path) -> Vec<Source> {
     put(dir, "yoke/yoked/agents/agents.json", agents.to_string());
     let control = json!({"key": "secret", "announced": [["tk1", "p-1"], ["tk2", "p-2"]]});
     put(dir, "data/control.json", control.to_string());
+    let projects = json!({"projects": [
+        {"id": "p-1", "kitchen": {"host": "local", "name": "one"}},
+        {"id": "p-2", "kitchen": {"host": "local", "name": "two"}},
+    ]});
+    put(dir, "data/projects.json", projects.to_string());
     for (path, all) in lines() {
         put(dir, path, text(all.into_iter().map(|(l, _)| l)));
     }
@@ -353,7 +392,7 @@ fn a_mac(dir: &Path) -> Vec<Source> {
     listed(dir)
 }
 
-fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
+pub(super) fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
     let [app, yoke, folder, temp] =
         ["data", "yoke", "code", "temp"].map(|r| dir.join("mac").join(r));
     then(&Roots {
@@ -364,7 +403,7 @@ fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
     })
 }
 
-fn listed(dir: &Path) -> Vec<Source> {
+pub(super) fn listed(dir: &Path) -> Vec<Source> {
     with_roots(dir, |r| project_sources(r, "p-1", "acct-1", Some("room-1"))).unwrap()
 }
 
@@ -383,7 +422,7 @@ fn meaning(path: &str, bytes: &[u8]) -> Value {
 }
 
 /// What the image must hold of each shared file, and what the original must be without it.
-fn parts() -> BTreeMap<&'static str, (Value, Value)> {
+pub(super) fn parts() -> BTreeMap<&'static str, (Value, Value)> {
     let of_lines = lines().into_iter().map(|(path, all)| {
         let mine = text(all.iter().filter(|(_, ours)| *ours).map(|(l, _)| l.clone()));
         let rest = text(all.into_iter().filter_map(|(l, ours)| match ours {
@@ -406,7 +445,7 @@ fn parts() -> BTreeMap<&'static str, (Value, Value)> {
 }
 
 /// Puts the copy in use, as the piece that comes after it will.
-fn put_in_use(p: &Place) {
+pub(super) fn put_in_use(p: &Place) {
     std::fs::rename(p.at.join("incoming/p-1"), p.at.join("files")).unwrap();
 }
 
@@ -427,6 +466,38 @@ fn of_each_shared_file_the_projects_part_is_copied_and_every_file_without_its_na
     assert_eq!(image.len(), parts().len() + unnamed().len() + 1);
     assert_eq!(copied.files, image.len());
     assert_eq!(contents(d.path()), before);
+}
+
+#[test]
+fn a_picture_goes_with_the_project_only_when_its_swarm_works_on_no_other() {
+    let d = tempfile::tempdir().unwrap();
+    a_mac(d.path());
+    let progress = |kitchens: Value| {
+        put(d.path(), "data/projects.json", kitchens.to_string());
+        let all = listed(d.path()).into_iter().map(|s| s.from);
+        let at = d.path().join("mac/yoke/progress");
+        let ours = all.filter(|p| p.starts_with(&at));
+        ours.map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let swarm = |id: &str, host: &str, name: &str| json!({"id": id, "kitchen": {"host": host, "name": name}});
+    let two = |a: Value, b: Value| json!({"projects": [a, b]});
+    let one = swarm("p-1", "local", "one");
+    assert_eq!(
+        progress(two(one.clone(), swarm("p-2", "local", "two"))),
+        ["one"]
+    );
+    // Another Mac's swarm of that name keeps its pictures there.
+    assert_eq!(
+        progress(two(one.clone(), swarm("p-2", "imac", "one"))),
+        ["one"]
+    );
+    let away = swarm("p-1", "imac", "one");
+    assert!(progress(two(away, swarm("p-2", "local", "one"))).is_empty());
+    assert!(progress(two(one, swarm("p-2", "local", "one"))).is_empty());
+    for name in ["", "..", "a/b"] {
+        assert!(progress(json!({"projects": [swarm("p-1", "local", name)]})).is_empty());
+    }
 }
 
 #[test]

@@ -12,6 +12,8 @@ export interface KitchenRef {
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
   task_tracker?: "beads" | "linear" | "postgres";
+  /** Whether it moved to its server: the window saves none of its words. Absent when the answer doesn't say. */
+  moved?: boolean;
   id: string;
   name: string;
   folder: string;

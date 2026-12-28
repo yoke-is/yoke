@@ -809,6 +809,20 @@ struct ListedProject {
     task_tracker: Option<storage::Tasks>,
     #[serde(skip_serializing_if = "Option::is_none")]
     storage: Option<storage::Plan>,
+    /// Whether it moved to its server, so the window saves none of its words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved: Option<bool>,
+}
+
+impl ListedProject {
+    fn own(project: Project, plan: storage::Plan) -> Self {
+        Self {
+            task_tracker: Some(plan.tasks),
+            storage: Some(plan),
+            moved: Some(bd_mirror::may_be_kept_here(&project)),
+            project,
+        }
+    }
 }
 
 #[tauri::command]
@@ -819,10 +833,9 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
             let plans = b.store().storage_plans()?;
             Ok(projects
                 .into_iter()
-                .map(|project| ListedProject {
-                    task_tracker: Some(plans.get(&project.id).copied().unwrap_or_default().tasks),
-                    storage: Some(plans.get(&project.id).copied().unwrap_or_default()),
-                    project,
+                .map(|project| {
+                    let plan = plans.get(&project.id).copied().unwrap_or_default();
+                    ListedProject::own(project, plan)
                 })
                 .collect::<Vec<_>>())
         })
@@ -834,6 +847,7 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedP
         project,
         task_tracker: None,
         storage: None,
+        moved: None,
     }));
     Ok(all)
 }
@@ -11361,6 +11375,22 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_windows_list_says_which_projects_moved_to_their_server() {
+        let d = tempfile::tempdir().unwrap();
+        let listed = |config: &str| {
+            std::fs::create_dir_all(d.path().join(".beads")).unwrap();
+            std::fs::write(d.path().join(".beads/config.yaml"), config).unwrap();
+            let project = serde_json::json!({"id": "p", "name": "P", "folder": d.path(),
+                "kitchen": {"host": "local", "name": "k"}});
+            let project = serde_json::from_value(project).unwrap();
+            let own = super::ListedProject::own(project, Default::default());
+            serde_json::to_value(own).unwrap()["moved"].clone()
+        };
+        assert_eq!(listed("issue-prefix: p\n"), false);
+        assert_eq!(listed(&format!("{}\n", super::project_tasks::LOCK)), true);
+    }
+
     #[test]
     fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
         use super::{kitchen_revive::Down, BridgeError};

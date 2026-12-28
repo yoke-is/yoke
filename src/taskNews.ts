@@ -1,8 +1,10 @@
 /** Task news for the Inbox: a task the host is Accountable for or Informed on became blocked or
  *  done. A banner or notice says so once and is easily missed, so each change also waits here
- *  until the host opens it, and leaves once it no longer holds. Kept on this Mac. */
+ *  until the host opens it, and leaves once it no longer holds. Kept on this Mac, but for a project
+ *  that moved to its server, whose news only this window has. */
 import type { Bead } from "./boardLogic";
 import { taskState, type TaskChange } from "./arciNotice";
+import { hasMoved } from "./movedProjects";
 
 export interface TaskNews {
   project: string;
@@ -26,13 +28,17 @@ const ok = (v: unknown): v is TaskNews => {
     && (n.to === "blocked" || n.to === "done") && (n.why === "accountable" || n.why === "informed") && typeof n.at === "number";
 };
 
-/** The last text read and what it parsed to: the sidebar reads the news on every draw. */
-let parsed: { raw: string | null; list: TaskNews[] } | null = null;
+/** The news of moved projects, by the store it is kept out of. */
+const held = new WeakMap<Store, TaskNews[]>();
+
+/** The last text read and what it came to with what was held: the sidebar reads the news on every draw. */
+let parsed: { raw: string | null; held: TaskNews[] | undefined; list: TaskNews[] } | null = null;
 
 /** The news waiting, newest first. */
 export function readTaskNews(store: Store | undefined = globalThis.localStorage): TaskNews[] {
   const raw = store?.getItem(KEY) ?? null;
-  if (parsed?.raw === raw) return parsed.list;
+  const more = store && held.get(store);
+  if (parsed?.raw === raw && parsed.held === more) return parsed.list;
   let list: TaskNews[] = [];
   try {
     const got: unknown = JSON.parse(raw ?? "[]");
@@ -40,8 +46,9 @@ export function readTaskNews(store: Store | undefined = globalThis.localStorage)
   } catch {
     list = [];
   }
+  if (more) list = [...more, ...list];
   list.sort((a, b) => b.at - a.at);
-  parsed = { raw, list };
+  parsed = { raw, held: more, list };
   return list;
 }
 
@@ -55,8 +62,20 @@ function save(all: TaskNews[], store: Store | undefined, live?: ReadonlySet<stri
   list = list.slice(0, MOST);
   const before = readTaskNews(store);
   if (list.length === before.length && list.every((n, i) => n === before[i])) return false;
-  store?.setItem(KEY, JSON.stringify(list));
+  put(list, store);
   return true;
+}
+
+function put(list: readonly TaskNews[], store: Store | undefined) {
+  if (!store) return;
+  held.set(store, list.filter((n) => hasMoved(n.project)));
+  store.setItem(KEY, JSON.stringify(list.filter((n) => !hasMoved(n.project))));
+}
+
+/** Take the news of projects known to have moved out of the store. */
+export function holdMovedNews(store: Store | undefined = globalThis.localStorage) {
+  const all = readTaskNews(store);
+  if (all.some((n) => hasMoved(n.project))) put(all, store);
 }
 
 /** Keep what the host was just told in `project`; a task's newer change replaces its older one.
