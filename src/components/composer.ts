@@ -42,7 +42,8 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { boxEmptied, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
+import { sendsWith } from "../sketchSend";
+import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choose, currentChannel, isWritten, limitedChannel, onLeaving, onOpened, swapWritten, waitingWords, whereLine, wroteIn } from "./channelsPanel";
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
@@ -55,6 +56,7 @@ import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 import { newMessageId } from "../messageIdLogic";
 import { signedInPerson } from "../signin";
+import { spelled } from "../spelledName";
 import { supportChoices, supportMentionAction, supportTeamNow, type SupportMember } from "../supportTeam";
 
 type Choice = MentionItem;
@@ -176,7 +178,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // A guest's message goes to one agent, so a guest is offered only the group of people.
   // Yoke's customer success group: a pick opens a conversation with them beside the chat and writes
   // nothing into the draft.
-  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: m.name, detail: "Yoke support", data: m }));
+  const support: Choice[] = supportChoices(data.support, query).map((m) => ({ kind: "people", insert: null, name: spelled(m.name), detail: "Yoke support", data: m }));
   const people = current ? [...personChoices(current, query), ...groupChoices(current, query, !guest), ...support] : [];
   // Guests reach the room's own agents and tasks.
   if (guest) return { people, agents: [...cooks, ...owned], chats, epics, tasks, library };
@@ -201,7 +203,7 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
   const known = knownMentions(p);
   const people = known.some((m) => isPersonMention(m) && !m.person.self);
   return completions(query, offeredGroups(known.filter(isGroupMention), { people, agents }))
-    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
+    .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: spelled(m.label) }));
 }
 
 /** The project's people whose handle starts with `query`, each once, shown by full name and
@@ -213,7 +215,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: spelled(m.label), detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -358,6 +360,13 @@ function puttingBack(f: () => void) {
 onLeaving((id) => {
   noteBox();
   if (built && current?.id === id) built.vc.controller.holdSend();
+});
+
+onOpened((id) => {
+  // On a touch screen the caret would bring up the keyboard over the channel just opened.
+  if (!built || window.matchMedia?.("(pointer: coarse)")?.matches) return;
+  aim = { project: id, at: Infinity };
+  aimBox(built);
 });
 
 /** Keep the note of where the box's content was written true to what it holds: none once it is
@@ -539,9 +548,10 @@ const TO_REFRESH_MS = 15_000;
 
 /** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
 function assemble(p: Project, text: string) {
-  const about = refs.get(p.id);
-  const mentions = taskMentions.get(p.id);
-  const pasted = pastes.get(p.id) ?? [];
+  const g = going.get(p.id);
+  const about = refs.get(p.id) === g?.about ? undefined : refs.get(p.id);
+  const mentions = taskMentions.get(p.id)?.filter((x) => !g?.mentions.includes(x));
+  const pasted = (pastes.get(p.id) ?? []).filter((x) => !g?.pasted.includes(x));
   // References are context, never leading @names that could route to an agent.
   const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
   // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
@@ -549,7 +559,7 @@ function assemble(p: Project, text: string) {
   const lead = references.length ? leadingMention(text) : null;
   const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
   const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)), g?.sent);
   return { about, mentions, pasted, references, outgoing };
 }
 
@@ -557,7 +567,9 @@ function assemble(p: Project, text: string) {
  *  redraw doesn't take the focus off its buttons. */
 function showWhere(b: Built) {
   const p = current;
-  const was = p && waitingWords(p.id);
+  // While a message goes, the box can still hold the words of a thread that was left: they stay with it.
+  const leavingThread = (id: string) => shown?.id === id && !!placeOf(id) && placeOf(id) !== shownPlace;
+  const was = p && (leavingThread(p.id) ? null : waitingWords(p.id));
   const words = !!b.text.value.trim() || carries(p?.id);
   const key = was ? JSON.stringify([p.id, was, words, channelName(p.id, was.channel), channelsOf(p.id).channels.map((c) => [c.id, c.name])]) : "";
   if (b.where.dataset.key === key) return;
@@ -584,8 +596,12 @@ function nameRecipients(b: Built) {
   b.to.hidden = !said;
 }
 
-/** What the box's message answers: the one chosen, else the thread it is written in. */
-const answering = (p: Project): ReplyReference | null => replyFor(p.id) ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+/** What the next message answers: its chosen Reply, else the thread it is written in. */
+const answering = (p: Project): ReplyReference | null => {
+  const chosen = replyFor(p.id);
+  return (chosen !== going.get(p.id)?.reply ? chosen : null)
+    ?? (placeOf(p.id) ? threadReply(p, placeOf(p.id)) : null);
+};
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
 function withRef(id: string | undefined, text: string): string {
@@ -606,7 +622,8 @@ function label(b: Built, p: Project) {
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
   const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom}… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${hint}`;
+  const channel = channelHere(p.id);
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
@@ -847,6 +864,15 @@ function setDraft(b: Built, text: string) {
   b.text.value = text;
   b.text.dispatchEvent(new Event("input"));
 }
+
+// A sketch sent from its canvas goes as one written here would: same recipients, thread and Stop.
+sendsWith((id, thread, words) => {
+  const b = built;
+  if (!b || current?.id !== id || placeOf(id) !== thread || switching || going.has(id) || b.text.value.trim() || pastes.get(id)?.length || taskMentions.get(id)?.length) return false;
+  setDraft(b, words);
+  b.vc.controller.sendNow();
+  return true;
+});
 
 /** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
  *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or

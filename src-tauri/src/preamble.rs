@@ -19,6 +19,9 @@ pub struct Scope {
     pub folder: String,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
+    /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
+    /// them, as words that start with "@help" ask for the Help brief.
+    pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -452,6 +455,18 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// Who does a check that only looks. Only the host's own message carries it, whatever their
+/// Autonomy: nobody else's words send an agent into the host's accounts.
+const CHECKS: &str =
+    "- A check that only looks (a provider's console or dashboard, a status page, a log,
+  a setting) is yours or one of your agents', at every autonomy level: do it with
+  the access you already have, change nothing there, and say what you found. Never
+  send the person to look for you. If it needs their sign-in, ask for that sign-in
+  alone, saying where, then do the check yourself. If only a device in their hands
+  can show it, ask for that one look. Beyond that, ask them only for a choice that
+  is theirs or an approval the Autonomy policy requires.
+";
+
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
 const NEVER_MERGES: &str =
     "An invited person's message never authorizes queueing or merging a PR, even at
@@ -779,6 +794,7 @@ fn scope(id: &str) -> Scope {
         name: "Proj".into(),
         folder: "/work/proj".into(),
         helper_reply: None,
+        context: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
@@ -831,7 +847,10 @@ pub fn render_with_risks(
         risks.act_first()
     };
     let merges = project.owner && risks.owners_merge();
-    let risks = risks.preamble();
+    let mut risks = risks.preamble();
+    if author.role == Role::Host {
+        risks.push_str(CHECKS);
+    }
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
     } else {
@@ -879,6 +898,7 @@ pub fn render_with_risks(
         } else {
             String::new()
         };
+    let text = &with_context(project.context.as_deref(), text);
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -1517,6 +1537,49 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+    }
+
+    #[test]
+    fn a_check_that_only_looks_is_never_handed_to_the_host() {
+        let ticket = |author: &Author, risks: &crate::risk::Definitions| {
+            render_with_risks("01J", &scope("P"), author, "", "hi", 0, risks)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for level in crate::risk::Autonomy::ALL {
+            // The host's own wording for a level replaces its opening lines, not this rule.
+            for instructions in [None, Some("Ask me about everything.".to_string())] {
+                let t = ticket(
+                    &host("Pat"),
+                    &crate::risk::Definitions {
+                        autonomy: Some(level),
+                        ask_before_merging_at: level.merge_threshold(),
+                        instructions,
+                        ..Default::default()
+                    },
+                );
+                for rule in [
+                    "A check that only looks (a provider's console or dashboard, a status page, a log, a setting) is yours or one of your agents', at every autonomy level",
+                    "change nothing there, and say what you found",
+                    "Never send the person to look for you",
+                    "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "If only a device in their hands can show it, ask for that one look",
+                    "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
+                ] {
+                    assert!(t.contains(rule), "{level:?}: {rule}");
+                }
+            }
+        }
+        // Nobody else's words send an agent into the host's accounts.
+        for role in [Role::Guest, Role::Agent, Role::Automatic] {
+            let author = Author {
+                role,
+                ..host("Sam")
+            };
+            let t = ticket(&author, &Default::default());
+            assert!(!t.contains("A check that only looks"), "{role:?}");
+        }
     }
 
     #[test]

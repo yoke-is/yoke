@@ -41,6 +41,7 @@ pub mod chat;
 pub mod claude_pointer;
 mod codex_update;
 mod concierge_brief;
+pub mod concierge_model;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -64,7 +65,6 @@ pub mod hired_on;
 pub mod ideas;
 pub mod imessage_inbound;
 pub mod instant;
-pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 mod item_share_ids;
@@ -380,6 +380,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
+    "concierge_model",
     "dismiss_project_action",
     "ensure_project_swarms",
     "epic_deploy_target_set",
@@ -387,7 +388,6 @@ const HOST_ONLY: &[&str] = &[
     "front_desks",
     "give_own_team",
     "host_name",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -452,6 +452,7 @@ const HOST_ONLY: &[&str] = &[
     "set_agent_alias",
     "set_bot_alias",
     "set_chief",
+    "set_concierge_model",
     "set_default_instructions",
     "set_environment",
     "set_front_desk",
@@ -702,6 +703,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -1453,16 +1455,38 @@ async fn support_ticket_create<Rt: tauri::Runtime>(
     .await
 }
 
-/// A ticket this Mac made, as yoke.is has it now.
+/// `expected_user`'s tickets on yoke.is, wherever they were made. Once someone else is signed in,
+/// nothing is asked: the window drew this for the person before.
 #[tauri::command]
-async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
-    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+async fn support_tickets_mine(expected_user: String) -> R<support_api::Mine> {
+    on_support(move |_| {
+        let token = match auth::token_of(&expected_user, support_api::SITE) {
+            Err(auth::AuthError::Account(_)) => None,
+            token => support_answer(token)?,
+        };
+        support_api::mine(support_api::SITE, token.as_deref())
+    })
+    .await
 }
 
-/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
+/// A ticket as yoke.is has it now: one this Mac made, or by `link`, as the person's list gave it.
 #[tauri::command]
-async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
-    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+async fn support_ticket_read(number: u64, link: Option<String>) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number, link.as_deref())).await
+}
+
+/// The person's reply on a ticket, found as [`support_ticket_read`] does; None when it went but
+/// couldn't be read back.
+#[tauri::command]
+async fn support_ticket_send(
+    number: u64,
+    link: Option<String>,
+    message: String,
+) -> R<Option<support_api::Ticket>> {
+    on_support(move |dir| {
+        support_api::send(support_api::SITE, dir, number, link.as_deref(), &message)
+    })
+    .await
 }
 
 /// The customer success group, by handle and name, for @mention and direct messages.
@@ -2005,6 +2029,32 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
         Ok(b.set_front_desk(&project, cook.as_deref())?)
+    })
+    .await
+}
+
+/// What Settings offers for a project's Concierge to run on, and what it is on now.
+#[tauri::command]
+async fn concierge_model(b: State<'_, Bridge>, id: String) -> R<concierge_model::Offer> {
+    blocking(&b, move |b| {
+        Ok(concierge_model::offer(b, &b.store().get_project(&id)?)?)
+    })
+    .await
+}
+
+/// Restart a project's Concierge on `pick`, the id of one of [`concierge_model`]'s picks, and save
+/// it. Answers once the Concierge has checked in, or after a minute; later if it had to be put back.
+#[tauri::command]
+async fn set_concierge_model(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pick: String,
+) -> R<concierge_model::Switch> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(concierge_model::switch(b, &stop, &project, &pick)?)
     })
     .await
 }
@@ -3068,7 +3118,7 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        let mut st = owners::for_window(b.store(), st, auth::known_person().as_ref())?;
+        let mut st = owners::for_window(b.store(), &id, st, auth::known_person().as_ref())?;
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)
@@ -6129,7 +6179,13 @@ async fn library_change_in_room(
 ) -> R<library::Shown> {
     let g = Arc::clone(g.inner());
     blocking(b, move |_| {
-        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+        let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
+            library_room::Ask::Edit {
+                labels: Some(_), ..
+            } => library_room::labels_refusal(e),
+            _ => e,
+        });
+        from_room(answer.and_then(|r| match r {
             (library_room::Reply::Changed { item }, _) => Ok(item.shown(false)),
             _ => Err(library_room::OTHER_REPLY.into()),
         }))
@@ -6152,7 +6208,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
     .await
 }
 
-/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
+/// Rename an item, set its labels, and for a text item replace its words. A guest's goes to the host's app.
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
@@ -6168,6 +6224,7 @@ async fn library_edit(
             item,
             title: change.title,
             words,
+            labels: change.labels,
             expected: change.expected,
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
@@ -7362,7 +7419,7 @@ async fn dm_read(g: GuestState<'_>, r: RoomsState<'_>, id: String, with: String,
     .await
 }
 
-/// Send `text` from this person directly to `to` in project `id`. It goes sealed through the
+/// Send `text`, with `picture` (a data URL) if given, from this person directly to `to` in project `id`. It goes sealed through the
 /// project's relay to that person's Mac alone; a sent one can't be recalled.
 #[tauri::command]
 async fn dm_send(
@@ -7371,12 +7428,13 @@ async fn dm_send(
     id: String,
     to: String,
     text: String,
+    picture: Option<String>,
 ) -> R<()> {
     on_dms(g, r, move |g, r| {
         if g.hosts(&id) {
-            r.dm_send(&id, &to, &text)
+            r.dm_send(&id, &to, &text, picture)
         } else {
-            g.dm_send(&id, &to, &text)
+            g.dm_send(&id, &to, &text, picture)
         }
     })
     .await
@@ -9269,12 +9327,6 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
     .await
 }
 
-/// Exa setup metadata only; never a credential value.
-#[tauri::command]
-async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::Status> {
-    blocking(&b, |_| Ok(instruction_scan::status())).await
-}
-
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
 #[tauri::command]
 async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
@@ -10962,6 +11014,8 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
+            concierge_model,
+            set_concierge_model,
             set_improving,
             remove_project,
             list_kitchens,
@@ -11163,6 +11217,7 @@ pub fn run() {
             support_ticket_create,
             support_ticket_read,
             support_ticket_send,
+            support_tickets_mine,
             support_team,
             log_ui,
             updater::update_schedule,
@@ -11216,7 +11271,6 @@ pub fn run() {
             request_cap_undo,
             agent_instructions_reset,
             set_default_instructions,
-            instruction_scan_status,
             instruction_updates,
             instruction_update_accept,
             instruction_update_skip,
