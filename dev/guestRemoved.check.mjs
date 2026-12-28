@@ -53,7 +53,26 @@ try {
   // This Yoke is a guest nowhere now, so it can take a new invite.
   await page.getByText('Join with a link').waitFor();
   await page.screenshot({ path: `${out}/3-guest-window-removed.png` });
-  assert.equal(await page.evaluate(() => localStorage.getItem('yoke.guest.shutOutNote')), null, 'told once');
+  // Told once: not kept past the toast.
+  await page.waitForFunction(() => localStorage.getItem('yoke.guest.shutOutNote') === null);
+
+  await page.close();
+
+  // Out of two projects while Yoke was closed: both notes show together, in a guest-only window
+  // once it has started over, and on a Mac that also hosts.
+  page = await open('mode=guest&joined&revoked&relay=up&update=none');
+  await page.getByText('Join with a link').waitFor();
+  await page.locator('.toast', { hasText: 'removed you from Shared project.' }).waitFor();
+  const told = (await page.locator('.toast').innerText()).split('\n');
+  assert.equal(told.length, 2, `a line for each project: ${told}`);
+  await page.screenshot({ path: `${out}/4-guest-window-removed-from-two.png` });
+  await page.close();
+
+  page = await open('joined=2&revoked&update=none');
+  await page.locator('.toast', { hasText: 'removed you from Shared project.' }).waitFor();
+  assert.equal((await page.locator('.toast').innerText()).split('\n').length, 2, 'a line for each project');
+  assert.deepEqual(await projects(page), OWN, 'both left the list');
+  await page.screenshot({ path: `${out}/5-host-mac-removed-from-two.png` });
 
   assert.deepEqual(errors, []);
   console.log('guest removed check passed');
