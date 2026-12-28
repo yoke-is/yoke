@@ -15,7 +15,7 @@ was caught. Before it says so it runs the command once more on the restored file
 red there too says nothing about the mutation. It exits with the command's own status, or 2 when
 it refused to run, or 3 when the restore could not be confirmed, or 4 when every test that went
 red is red without the mutation too, or when a shell test fails without it in a line the mutated
-run didn't print, which may be the same check.
+run didn't print, which may be the same check, or when either run exited 75 (RUN_AGAIN).
 
 Unlike scripts/mutation-check.sh, which tests a patch against a fresh checkout of HEAD,
 this edits the working tree, so it mutates uncommitted work and reuses the warm build.
@@ -33,6 +33,8 @@ import time
 from urllib.parse import unquote
 
 INTERRUPT_GRACE = 2.0
+# A run that doesn't count, whatever it printed: check-ui.py's status when files changed under a failing check.
+RUN_AGAIN = 75
 
 # libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
@@ -256,6 +258,9 @@ def main(argv):
     if status == 0:
         print("mutate: SURVIVED: the command passed with the mutation in place")
         return 0
+    if status == RUN_AGAIN:
+        print(f"mutate: NOT PROVEN: the command exited {status}, so this run doesn't count: see why above, then run it again")
+        return 4
     red = red_tests(output)
     if not red:
         print(f"mutate: the command failed (exit {status}) but named no failing test: a build error is not a caught mutation")
@@ -264,9 +269,10 @@ def main(argv):
     plain_status, plain_output = run(echo=False)
     if interrupted is not None:
         return 128 + interrupted
-    plain_red = red_tests(plain_output) if plain_status != 0 else {}  # a passing shell test can print a stand-in's FAIL line
+    plain_red = red_tests(plain_output) if plain_status not in (0, RUN_AGAIN) else {}  # a passing shell test can print a stand-in's FAIL line
     if plain_status != 0 and not plain_red:
-        print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
+        why = "so that run doesn't count: run it again" if plain_status == RUN_AGAIN else "and names no test"
+        print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), {why}:")
         print("\n".join(plain_output.splitlines()[-20:]))
         return 4
     a_check = any(name.startswith("AssertionError ") for name in red)

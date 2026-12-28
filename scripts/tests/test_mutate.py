@@ -242,6 +242,14 @@ class MutateTest(unittest.TestCase):
             self.assertNotIn("CAUGHT", out.stdout)
             self.assertIn("mutate: NOT PROVEN: the c", out.stdout)
 
+    def test_a_run_that_exits_75_proves_nothing_whatever_it_names(self):
+        red = self.check("assert.ok(false, 'held');")
+        for mutated, plain in ((f"{red}; exit 75", "exit 0"), ("echo 'FAIL: test_a (m.T)'; exit 1", "echo 'FAIL: test_b (m.T)'; exit 75")):
+            out = self.run_helper("!stopped()", "true", mutated, unmutated=plain)
+            self.assertEqual(out.returncode, 4, mutated)
+            self.assertNotIn("CAUGHT", out.stdout)
+            self.assertRegex(out.stdout, r"mutate: NOT PROVEN: .*75.* run doesn't count")
+
     def test_shell_test_failures_are_named(self):
         out = self.run_helper("!stopped()", "true", f"cat <<'X'\n{SHELL_RED}X\nexit 1")
         self.assertEqual(out.returncode, 1)
