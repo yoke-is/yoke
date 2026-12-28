@@ -14,7 +14,7 @@ const buttons = () => [...ownerAskBar()!.querySelectorAll("button")];
 const press = (label: string) => buttons().find((b) => b.textContent === label)!.click();
 const agent = (name: string, was: string, ask: string | null = "me") => ({ name, role: "eng", state: "idle", owner: { name: "DROdio", user_id: was, this_mac: false, ask } });
 const show = (...agents: unknown[]) => state.status.set("p", { kitchen_id: "k", agents });
-const QUESTION = "Are these 2 agents yours? Ada and birch were added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are. Your answer covers all of that account's agents, in every project.";
+const QUESTION = "Are these 2 agents yours? Ada and birch were added under another Yoke account named “DROdio”. If that was you, say yes. Yoke can then move them off a full Claude account, and you can change their autonomy. If not, they stay where they are. Your answer covers all of that account's agents, in every project.";
 
 beforeEach(() => {
   forgetOwnerAsk();
@@ -40,17 +40,37 @@ it("a yes is sent for that account and the question goes, with Undo asking again
   expect(call.mock.calls).toEqual([["agent_owner_claim", { me: "me", was: "old", yours: true }]]);
   expect(refreshProject).toHaveBeenCalledWith("p");
   // The status on screen is still the one from before the answer.
-  expect(text()).toBe("Ada and birch count as yours now. Yoke can move them off a full Claude account.UndoOK");
+  expect(text()).toBe("Ada and birch count as yours now. Yoke can move them off a full Claude account, and you can change their autonomy.UndoOK");
   press("Undo");
   await settle();
   expect(call).toHaveBeenLastCalledWith("agent_owner_claim", { me: "me", was: "old", yours: null });
+  // Undo doesn't touch a level set since the yes, and the question says so until it is answered again.
+  expect(text()).toBe(`${QUESTION} Any autonomy level you set meanwhile stays.Yes, they're mineNo`);
+  press("No");
+  await settle();
+  press("Undo");
+  await settle();
   expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
+});
+
+it("promises no autonomy for a Concierge, which follows Settings", async () => {
+  const concierge = { ...agent("sous", "old"), role: "sous" };
+  show(concierge, agent("birch", "old"));
+  expect(text()).toContain("Yoke can then move them off a full Claude account, and you can change the autonomy of all but the Concierge. If not");
+  show(concierge);
+  expect(text()).toContain("Yoke can then move it off a full Claude account. If not");
+  press("Yes, it's mine");
+  await settle();
+  expect(text()).toContain("counts as yours now. Yoke can move it off a full Claude account.Undo");
+  press("Undo");
+  await settle();
+  expect(text()).not.toContain("autonomy");
 });
 
 it("asks about agents added while nobody was signed in, apart from another account's", async () => {
   const before = (name: string, ask_as = "this-mac:5-6") => ({ ...agent(name, ""), owner: { name: "DROdio", this_mac: true, ask: "me", ask_as } });
   show(before("sous"), before("eng1"));
-  expect(text()).toContain("added here while nobody was signed in to Yoke. Yoke can't tell who added them, because more than one person may use this Mac. If that was you, say yes, and Yoke can move them off a full Claude account. If not, they stay where they are. Your answer covers all agents added that way so far, in every project.");
+  expect(text()).toContain("added here while nobody was signed in to Yoke. Yoke can't tell who added them, because more than one person may use this Mac. If that was you, say yes. Yoke can then move them off a full Claude account, and you can change their autonomy. If not, they stay where they are. Your answer covers all agents added that way so far, in every project.");
   press("Yes, they're mine");
   await settle();
   expect(call.mock.calls).toEqual([["agent_owner_claim", { me: "me", was: "this-mac:5-6", yours: true }]]);
@@ -91,7 +111,7 @@ it("asks about one account at a time and names at most three of its agents", asy
   expect(text()).toContain("Are these 5 agents yours? a, b, c and 2 more were added");
   press("No");
   await settle();
-  expect(text()).toContain("Is this agent yours? zed was added under another Yoke account named “DROdio”. If that was you, say yes, and Yoke can move it off");
+  expect(text()).toContain("Is this agent yours? zed was added under another Yoke account named “DROdio”. If that was you, say yes. Yoke can then move it off a full Claude account, and you can change its autonomy.");
 });
 
 it("counts an agent once when two projects share its swarm, and same-named agents of two swarms apart", () => {

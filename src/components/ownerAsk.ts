@@ -9,7 +9,14 @@ import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
 import type { UiError } from "../logic";
 
-interface Question { me: string; was: string; account: string; names: string[] }
+interface Question {
+  me: string;
+  was: string;
+  account: string;
+  names: string[];
+  /** How many of them are Concierges, which have no autonomy of their own: they follow Settings. */
+  concierges: number;
+}
 
 const NAMED = 3;
 /** Starts what stands for an account for agents added while nobody was signed in (THIS_MAC in owners.rs). */
@@ -20,6 +27,8 @@ const answered = new Set<string>();
 let saving: string | null = null;
 let problem: { key: string; text: string } | null = null;
 let last: { q: Question; yours: boolean } | null = null;
+/** The account whose yes was just taken back. */
+let undone: string | null = null;
 
 /** The accounts to ask about, in the order their agents are listed. */
 function questions(): Question[] {
@@ -35,8 +44,9 @@ function questions(): Question[] {
       const one = `${st.kitchen_id}/${a.name}`;
       if (seen.has(one)) continue;
       seen.add(one);
-      const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [] };
+      const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [], concierges: 0 };
       q.names.push(agentName(p, a, agents.aliases[p.id]));
+      if (a.role === "sous") q.concierges++;
       found.set(keyOf(q), q);
     }
   }
@@ -50,6 +60,14 @@ function listed(names: string[]): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0];
 }
 
+/** What a yes lets happen, after "Yoke can". */
+function gains(q: Question): string {
+  const it = q.names.length === 1;
+  const move = `move ${it ? "it" : "them"} off a full Claude account`;
+  if (q.concierges === q.names.length) return move;
+  return `${move}, and you can change ${q.concierges ? `the autonomy of all but the Concierge${q.concierges > 1 ? "s" : ""}` : `${it ? "its" : "their"} autonomy`}`;
+}
+
 async function answer(q: Question, yours: boolean | null): Promise<void> {
   if (saving) return;
   const key = keyOf(q);
@@ -58,6 +76,7 @@ async function answer(q: Question, yours: boolean | null): Promise<void> {
   render();
   try {
     await call("agent_owner_claim", { me: q.me, was: q.was, yours });
+    undone = yours === null && last?.yours ? key : null;
     if (yours === null) {
       answered.delete(key);
       last = null;
@@ -93,7 +112,7 @@ export function ownerAskBar(): HTMLElement | null {
     { class: "limit-bar limit-info owner-ask", role: "region", "aria-label": "Whose agents these are" },
     done ? h("div", { class: "limit-moved" },
       h("span", { role: "status" }, done.yours
-        ? `${listed(done.q.names)} ${one(done.q.names) ? "counts" : "count"} as yours now. Yoke can move ${one(done.q.names) ? "it" : "them"} off a full Claude account.`
+        ? `${listed(done.q.names)} ${one(done.q.names) ? "counts" : "count"} as yours now. Yoke can ${gains(done.q)}.`
         : `${listed(done.q.names)} ${one(done.q.names) ? "stays" : "stay"} as ${one(done.q.names) ? "it is" : "they are"}. Yoke won't ask about ${one(done.q.names) ? "it" : "them"} again.`),
       h("div", { class: "limit-moved-actions" },
         press("Undo", "owner-ask-undo", () => void answer(done.q, null)),
@@ -103,7 +122,9 @@ export function ownerAskBar(): HTMLElement | null {
     q ? h("div", { class: "limit-moved" },
       h("span", {},
         h("strong", {}, one(q.names) ? "Is this agent yours?" : `Are these ${q.names.length} agents yours?`),
-        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? `here while nobody was signed in to Yoke. Yoke can't tell who added ${one(q.names) ? "it" : "them"}, because more than one person may use this Mac` : `under another Yoke account named “${q.account}”`}. If that was you, say yes, and Yoke can move ${one(q.names) ? "it" : "them"} off a full Claude account. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`),
+        ` ${listed(q.names)} ${one(q.names) ? "was" : "were"} added ${q.was.startsWith(THIS_MAC) ? `here while nobody was signed in to Yoke. Yoke can't tell who added ${one(q.names) ? "it" : "them"}, because more than one person may use this Mac` : `under another Yoke account named “${q.account}”`}. If that was you, say yes. Yoke can then ${gains(q)}. If not, ${one(q.names) ? "it stays" : "they stay"} where ${one(q.names) ? "it is" : "they are"}. Your answer covers all ${q.was.startsWith(THIS_MAC) ? "agents added that way so far" : "of that account's agents"}, in every project.`,
+        // The level is the agent's, whoever it counts as (`agent_autonomy.rs`), so Undo leaves it.
+        undone === keyOf(q) && q.concierges < q.names.length ? " Any autonomy level you set meanwhile stays." : ""),
       h("div", { class: "limit-moved-actions" },
         press(one(q.names) ? "Yes, it's mine" : "Yes, they're mine", "owner-ask-yes", () => void answer(q, true), "btn primary"),
         press("No", "owner-ask-no", () => void answer(q, false))),
@@ -115,5 +136,5 @@ export function ownerAskBar(): HTMLElement | null {
 /** Tests only: forget what this window answered. */
 export function forgetOwnerAsk(): void {
   answered.clear();
-  saving = problem = last = null;
+  saving = problem = last = undone = null;
 }
