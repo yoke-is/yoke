@@ -77,7 +77,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     // The whole title reads, and the panel's chat scrolls inside it, not the page.
     const panel = await drawer.evaluate((el) => {
       const t = el.querySelector('.task-title');
-      return { cut: t.scrollWidth - t.clientWidth, scrolls: getComputedStyle(el.querySelector('.task-chat, .task-meta:last-child')).overflowY };
+      return { cut: t.scrollWidth - t.clientWidth, scrolls: getComputedStyle(el.querySelector('.task-scroll')).overflowY };
     });
     console.log(`${name} task panel:`, JSON.stringify(panel));
     assert.ok(panel.cut <= 1, `${name}: the task's title is cut by ${panel.cut}px`);

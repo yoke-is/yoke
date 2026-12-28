@@ -1,4 +1,4 @@
-// The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
+// The toolbar on an image in a chat message: thumbs up, thumbs down and Sketch. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
 import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
@@ -9,6 +9,7 @@ import { annotationScene, choiceText, chosenImage, imageReactions, imageReferenc
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
 import { read } from "../messageReads";
+import { TAKE_BACK_TEXT } from "../imageFeedbackLogic";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
 import { roleIn, viewerIn } from "../role";
@@ -16,14 +17,14 @@ import { openThread } from "../threadOpen";
 import { draw, moveSketch } from "./attachments";
 import { currentChannel } from "./channelsPanel";
 import { replyTo } from "./composer";
-import { CanvasIcon, icon, iconButton } from "./icons";
+import { icon, iconButton, SketchPencilIcon } from "./icons";
 import type { ImageTools } from "./messageImage";
 
 const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" };
 
 /** A thread's turns, folded once per thread update however many images it shows. */
 const foldedTurns = new WeakMap<object, Turn[]>();
-function folded(events: ChatEvent[]): Turn[] {
+export function folded(events: ChatEvent[]): Turn[] {
   let all = foldedTurns.get(events);
   if (!all) foldedTurns.set(events, (all = turns(events)));
   return all;
@@ -62,10 +63,12 @@ export function imageTools(p: Project, key: string): ImageTools {
       }
     };
     const react = (reaction: Reaction) => () => {
-      if (counts.mine !== reaction) void reply(REACTION_TEXT[reaction], "reaction");
+      if (counts.mine === reaction) void reply(TAKE_BACK_TEXT[reaction], "change");
+      else void reply(REACTION_TEXT[reaction], "reaction");
     };
     const buttons = (["up", "down"] as Reaction[]).map((r) => {
       const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", react(r), "image-tool");
+      if (counts.mine === r) b.title = `Take back your ${NAMES[r]}`;
       b.setAttribute("aria-pressed", String(counts.mine === r));
       return b;
     });
@@ -80,7 +83,7 @@ export function imageTools(p: Project, key: string): ImageTools {
     }
     // Attaching a drawing is the host's: a guest's window attaches nothing.
     const annotate = roleIn(p.id) === "host"
-      ? iconButton(CanvasIcon, "Annotate", () => void annotateImage(p, ref, src, img), "image-tool")
+      ? iconButton(SketchPencilIcon, "Sketch", () => void annotateImage(p, ref, src, img), "image-tool")
       : null;
     const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, annotate);
     const shown = (["up", "down"] as Reaction[]).filter((r) => counts[r] > 0);
@@ -108,7 +111,7 @@ async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src
     moveSketch(p.id, openThread(p.id)?.root ?? "");
     render();
   } catch (e) {
-    chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
+    chat.sendError.set(p.id, "Couldn't open that image to sketch on. Try again once it has loaded.");
     console.error("annotate failed", e);
     render();
   }
