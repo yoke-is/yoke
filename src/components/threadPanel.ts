@@ -5,19 +5,20 @@ import { render, state } from "../app";
 import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { button, h, mount } from "../dom";
 import type { Project } from "../logic";
+import { icon } from "./icons";
 import { repliesLabel } from "../threadLogic";
 import { closeThreadList, dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
-import { icon, ThreadIcon } from "./icons";
+import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
-/** `known`: the messages of the last draw, by id. `unseen`: those that came since below what the
+/** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
  *  person has scrolled to, in order, which `more` offers to go to. `callOff` drops a
  *  move to the end that waits for the person's scroll to be over. */
-interface Drawn { callOff?: () => void; known: Set<string>; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -125,7 +126,7 @@ function make(key: string, beside: string): Drawn {
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: new Set(), unseen: [], more, reading };
+  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: null, unseen: [], more, reading };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
 }
@@ -140,8 +141,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     return null;
   }
   const key = `${p.id}|${open.root}`;
-  const first = drawn?.key !== key;
-  if (!drawn || first) drawn = make(key, beside);
+  if (drawn?.key !== key) drawn = make(key, beside);
   const d = drawn;
   if (beside && beside !== d.beside) {
     drawn = null;
@@ -153,6 +153,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   d.beside = beside;
   const { top, replies, notes, sum } = messages;
   const rest = [...replies, ...notes];
+  const { known } = d;
   const height = d.list.scrollHeight;
   const end = height - d.list.clientHeight;
   const atEnd = end - d.list.scrollTop <= NEAR_END_PX;
@@ -169,7 +170,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   mount(d.list, [...top, d.line, ...rest]);
   // A progress note isn't counted as a reply, here or in the thread's own count.
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
-  if (!first) d.unseen.push(...now.filter((m) => !d.known.has(idOf(m)) && !m.classList.contains("me")).map(idOf));
+  if (known) d.unseen.push(...now.filter((m) => !known.has(idOf(m)) && !m.classList.contains("me")).map(idOf));
   d.known = new Set(now.map(idOf));
   mount(d.box, [composer(p, open.root)]);
   redrawListen(d.list);
@@ -180,8 +181,8 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   open.show = undefined;
   queueMicrotask(() => {
     // By height, not by rows: an answer takes the place of the line that waited for it.
-    if (!show && !first && atEnd && d.list.scrollHeight > height) follow(d, end);
-    if (show || first) {
+    if (!show && known && atEnd && d.list.scrollHeight > height) follow(d, end);
+    if (show || !known) {
       stay(d);
       goTo(d, show);
     }
