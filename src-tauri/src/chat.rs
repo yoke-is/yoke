@@ -40,6 +40,7 @@ pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
+mod people;
 mod reaction;
 mod reply_model;
 mod secret_link;
@@ -403,6 +404,8 @@ pub enum Event {
         /// Yoke's own setup message, sent for the host by a switch they turned: Yoke doesn't
         /// watch whether it is picked up, so an agent that is paused leaves no note asking the
         /// person to act. Its ticket waits in the agent's queue until the agent takes it.
+        /// Also set on a person's message that names only people ([`people::to_people`]), which
+        /// waits on no agent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unwatched: bool,
     },
@@ -3228,6 +3231,8 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
+    /// Written to people: its agent may answer, but nobody waits on it.
+    to_people: bool,
     /// The host's own message that wants an answer, the only kind Yoke asks again for on its own.
     host: bool,
     /// The agent it was sent to by name, if any.
@@ -3313,6 +3318,7 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
+                    to_people: people::to_people(event),
                     host: author.role == Role::Host && !image_reaction(text, context.as_deref()),
                     cook: cook.clone(),
                     asked: *at,
@@ -3337,6 +3343,7 @@ impl OpenIndex {
                 ticket: None,
                 session: to.session.then(|| to.name.clone()),
                 unwatched: false,
+                to_people: false,
                 host: false,
                 cook: None,
                 asked: *at,
