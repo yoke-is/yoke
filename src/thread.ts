@@ -1,5 +1,6 @@
 import { pageSummary } from "./pageMediaLogic";
 import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
+import { spelled } from "./spelledName";
 import { readOnce } from "./readOnce";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
@@ -202,7 +203,7 @@ function sameAuthor(a: Author, viewer: Author): boolean {
 
 /** How a turn someone else wrote names them. */
 export function authorName(a: Author): string {
-  return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
+  return spelled(a.name.trim()) || (a.role === "host" ? "Owner" : "Invited person");
 }
 
 /** How an agent is told its author's place: the project's owner, someone invited to it, or Yoke itself.
@@ -843,9 +844,13 @@ export const isQuiet = (text: string) => { const markers = leadingMarkers(text).
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 /** Whether `e` waits on the person's answer. Yoke's note that an agent's own request wasn't
- *  delivered never does: its sender handles it, also for a note saved marked before that changed.
- *  `text` is what is drawn in place of `e`'s own words. */
-export const asksPerson = (e: ChatEvent, text = "text" in e ? e.text : "") => "text" in e && eventAsks(e, text) && !(e.type === "agent_chat" && e.id.startsWith("not-delivered-") && !e.to.person);
+ *  delivered or picked up never does: the agents settle it, also for a note saved marked before that
+ *  changed. `text` is what is drawn in place of `e`'s own words. */
+export const asksPerson = (e: ChatEvent, text = "text" in e ? e.text : "") => "text" in e && eventAsks(e, text) && !(e.type === "agent_chat" && toAgentOnRequest(e));
+/** Yoke's note on a request, addressed to the agent that sent it. One on a person's message names
+ *  them "you", or marks them a person. */
+const toAgentOnRequest = (e: ChatEvent & { type: "agent_chat" }) =>
+  [NOT_DELIVERED, NOT_PICKED_UP, CUT_SHORT].some((kind) => e.id.startsWith(kind)) && !e.to.person && e.to.name !== "you";
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
@@ -944,6 +949,15 @@ export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
   .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
+const STATUS_LINE = /(?:^|\n)[ \t]*(?:\*\*)?STATUS:(?:\*\*)?[ \t]*(DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)(?:\*\*)?\s*$/;
+const STATUS_WORDS: Record<string, string> = { DONE: "Done.", DONE_WITH_CONCERNS: "Done, with concerns.", BLOCKED: "Blocked.", NEEDS_CONTEXT: "Needs more information." };
+/** `text` without the "STATUS: DONE" line an agent's report to its lead ends with. A report that is
+ *  nothing else says it in words. */
+export function withoutStatusLine(text: string): string {
+  const end = STATUS_LINE.exec(text);
+  return end ? text.slice(0, end.index).trimEnd() || STATUS_WORDS[end[1]] : text;
+}
+
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
@@ -982,7 +996,7 @@ export function pickupUnsure(events: ChatEvent[], id: string): boolean {
   const sent = turns(events).find((t) => t.id === id);
   if (sent && deliveryUnconfirmed(events, sent)) return true;
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  return last?.type === "agent_chat" && !last.file && last.id.startsWith("cut-short-") && !movedPast(turns(events), id);
+  return last?.type === "agent_chat" && !last.file && last.id.startsWith(CUT_SHORT) && !movedPast(turns(events), id);
 }
 
 /** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
@@ -1120,8 +1134,9 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
 
 const NOT_PICKED_UP = "not-picked-up-";
 const NOT_DELIVERED = "not-delivered-";
+const CUT_SHORT = "cut-short-";
 /** Yoke writes these only about a message that reached its agent's swarm or inbox. */
-const AFTER_DELIVERY = ["picked-up-", NOT_PICKED_UP, "cut-short-"];
+const AFTER_DELIVERY = ["picked-up-", NOT_PICKED_UP, CUT_SHORT];
 
 /** The agent a message went to, told apart from one of the same name in another project. */
 const agentSent = (e: ChatEvent): string | undefined =>
@@ -1377,7 +1392,7 @@ export const CONCIERGE = "";
 export type AgentAsk = Extract<ChatEvent, { type: "posted" | "reply" }>;
 
 /**
- * The questions waitingOnYou counts, by which of the project's agents asked them, each list oldest
+ * The questions waitingAsks lists, by which of the project's agents asked them, each list oldest
  * first: what an agent's mark is red for. The asker is the cook a message went to, for its answer;
  * CONCIERGE for the Concierge's answers and unasked posts, but not for Yoke's own note that the
  * agents' thread is paused (`agentsPaused`). A bot's reply isn't an agent's in the panel, and an

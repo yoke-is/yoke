@@ -188,6 +188,16 @@ describe("the Yoke team panel", () => {
     });
   });
 
+  it("shows the other person's name its owner's way, everywhere in the panel", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: { ...DRODIO, name: "drodio" }, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    expect(panel().querySelector("h3")!.textContent).toBe("DROdio");
+    expect(panel().querySelector("textarea")!.placeholder).toBe("Message DROdio");
+    expect(panel().outerHTML).not.toContain("drodio");
+  });
+
   it("marks a conversation read only once it is drawn", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
