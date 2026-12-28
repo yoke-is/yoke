@@ -96,6 +96,9 @@
 .vc-format .vc-tool:hover:not(:disabled, [aria-pressed="true"]) { background: rgb(var(--tint) / 0.06); }
 .vc-format .vc-tool[aria-pressed="true"] { background: var(--side-sel); }
 .vc-format .vc-tool:disabled { opacity: 0.45; }
+/* A sketch above the box takes the row's height, to be drawn on; the shortcuts still format, and a code block
+   can be typed. */
+.sketching .vc-format { display: none; }
 /* In a narrow window the row wraps: the hands-free switch and Send go under the mode buttons. */
 .vc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 8px 8px 10px; }
 .vc-spacer { flex: 1; }
