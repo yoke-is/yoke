@@ -34,18 +34,19 @@ def wait_for(child, timeout):
 
 def stop(child):
     # An unreaped live child pins its PID/group identity. Never find a process by port or name.
+    # macOS answers killpg with PermissionError when that child has exited since the poll.
     if child is None or child.poll() is not None:
         return
     try:
         os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
         wait_for(child, 3)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         wait_for(child, 3)
 
