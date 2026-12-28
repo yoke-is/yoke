@@ -113,6 +113,17 @@ print $f JSON::PP->new->utf8->pretty->canonical->encode($n);
 close($f) && rename("$new.tmp", $new) or exit 1;
 "#;
 
+/// `who LAUNCHER…` asks a login whose it is. `known`: it is signed out or gave its email. `mine`: it
+/// is the login in `my_email` and `my_org`.
+const WHO: &str = r#"field() { printf '%s' "$said" | tr ',{}' '\n\n\n' | sed -n 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"\{0,1\}\([^"]*[^"[:space:]]\)"\{0,1\}[[:space:]]*$/\1/p' | head -n 1; }
+who() {
+  said=$("$@" auth status --json </dev/null 2>/dev/null)
+  in=$(field loggedIn) email=$(field email | tr '[:upper:]' '[:lower:]') org=$(field orgId)
+}
+known() { [ "$in" = false ] || { [ "$in" = true ] && [ -n "$email" ]; }; }
+mine() { [ "$in" = true ] && [ -n "$email" ] && [ "$email" = "$my_email" ] && { [ -z "$org" ] || [ -z "$my_org" ] || [ "$org" = "$my_org" ]; }; }
+"#;
+
 /// Where a sign-in stands, as the window shows it (the same shape as [`crate::account_signin`]'s).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -312,6 +323,8 @@ impl Job<'_> {
     fn run(&self) -> Step<usize> {
         self.kitchen_takes_logins()?;
         self.go_on()?;
+        self.known_logins()?;
+        self.go_on()?;
         self.sweep()?;
         let id = new_id().to_lowercase();
         let made = self.prepare(&id).and_then(|dir| self.finish(&id, &dir));
@@ -341,8 +354,10 @@ impl Job<'_> {
             CALL_TIMEOUT,
         )?;
         for id in left.lines().filter_map(|l| l.rsplit('/').nth(1)) {
-            // One that can't go yet is left for the next sign-in.
-            let _ = self.undo(id);
+            // One that can't go yet, or that an agent is on, is left for the next sign-in.
+            if self.in_use(id) == Ok(false) {
+                let _ = self.undo(id);
+            }
         }
         Ok(())
     }
@@ -477,34 +492,64 @@ printf %s "$dir"
     }
 
     fn unreadable(&self) -> String {
-        format!("Yoke couldn't add the login to the list of accounts on {}: its kitchen.json can't be read or changed.", self.host)
+        format!(
+            "Yoke couldn't read or change the list of accounts on {}, which is its kitchen.json.",
+            self.host
+        )
+    }
+
+    /// Whether every login that Mac has can say whose it is, asked before anyone signs in: a new one
+    /// couldn't be compared with one that can't.
+    fn known_logins(&self) -> Step<()> {
+        let script = format!("{WHO}{}echo new\n", self.others("")?);
+        self.compared(self.sh(&script, CHECK_LIMIT)?.1.trim())
+    }
+
+    /// Shell that asks each login that Mac has whose it is, says `unsure` and its name for one that
+    /// can't say, then runs `then`.
+    fn others(&self, then: &str) -> Step<String> {
+        let config = self.config()?;
+        with_login(&config, "", None).ok_or_else(|| self.unreadable())?;
+        let (_, launchers) = remote_accounts(self.host, &config, &[], now_secs());
+        Ok(launchers
+            .iter()
+            .map(|(id, l)| {
+                format!(
+                    "who {}\nknown || {{ echo unsure {}; exit 0; }}\n{then}",
+                    sh_join(l),
+                    sh_quote(id)
+                )
+            })
+            .collect())
+    }
+
+    /// What that Mac's one-word answer about its logins means.
+    fn compared(&self, said: &str) -> Step<()> {
+        let host = self.host;
+        Err(match said.split_once(' ').unwrap_or((said, "")) {
+            ("new", _) => return Ok(()),
+            ("same", _) => format!("{host} already has that Claude login, so adding it again would gain nothing. Start again and sign in with another account."),
+            ("unsure", id) => {
+                let which = if id == crate::accounts::default_id(CLAUDE) {
+                    "That Mac's own Claude login".to_string()
+                } else {
+                    format!("The login named {id} in that Mac's kitchen.json")
+                };
+                format!("{which} can't say whose it is, so Yoke couldn't tell whether a new one on {host} is the same. Sign in to it again there or take it out, then try again.")
+            }
+            ("out", _) => format!("Claude on {host} didn't keep the sign-in. Its Keychain may be locked: log in at that Mac's screen, then try again."),
+            _ => format!("Yoke couldn't check the Claude logins on {host}. Start the sign-in again."),
+        })
     }
 
     /// Whether the new login works there and is none that Mac already has. Who each login is stays
-    /// on that Mac: its answer is one word. Same email in another organization is another login.
+    /// on that Mac. Same email in another organization is another login.
     fn check(&self, dir: &str) -> Step<()> {
-        let config = self.config()?;
-        let (_, launchers) = remote_accounts(self.host, &config, &[], now_secs());
-        let others: String = launchers
-            .values()
-            .map(|l| {
-                format!(
-                    "who {}\nknown || {{ echo unsure; exit 0; }}\nmine && {{ echo same; exit 0; }}\n",
-                    sh_join(l)
-                )
-            })
-            .collect();
+        let others = self.others("mine && { echo same; exit 0; }\n")?;
         let mut new = self.launcher(dir);
         new.push(CLAUDE.into());
         let script = format!(
-            r#"field() {{ printf '%s' "$said" | tr ',{{}}' '\n\n\n' | sed -n 's/^[[:space:]]*"'"$1"'"[[:space:]]*:[[:space:]]*"\{{0,1\}}\([^"]*[^"[:space:]]\)"\{{0,1\}}[[:space:]]*$/\1/p' | head -n 1; }}
-who() {{
-  said=$("$@" auth status --json </dev/null 2>/dev/null)
-  in=$(field loggedIn) email=$(field email | tr '[:upper:]' '[:lower:]') org=$(field orgId)
-}}
-known() {{ [ "$in" = false ] || {{ [ "$in" = true ] && [ -n "$email" ]; }}; }}
-mine() {{ [ "$in" = true ] && [ -n "$email" ] && [ "$email" = "$my_email" ] && {{ [ -z "$org" ] || [ -z "$my_org" ] || [ "$org" = "$my_org" ]; }}; }}
-who {new}
+            r#"{WHO}who {new}
 [ "$in" = true ] || {{ echo out; exit 0; }}
 [ -n "$email" ] || {{ echo unknown; exit 0; }}
 my_email=$email my_org=$org
@@ -512,13 +557,7 @@ my_email=$email my_org=$org
 "#,
             new = sh_join(&new)
         );
-        match self.sh(&script, CHECK_LIMIT)?.1.trim() {
-            "new" => Ok(()),
-            "same" => Err(format!("{} already has that Claude login, so adding it again would gain nothing. Start again and sign in with another account.", self.host)),
-            "unsure" => Err(format!("Yoke couldn't read whose login each of the others on {} is, so it can't tell whether this one is new. Check the Claude logins on that Mac, then try again.", self.host)),
-            "out" => Err(format!("Claude on {} didn't keep the sign-in. Its Keychain may be locked: log in at that Mac's screen, then try again.", self.host)),
-            _ => Err(format!("Yoke couldn't check the new login on {}. Start the sign-in again.", self.host)),
-        }
+        self.compared(self.sh(&script, CHECK_LIMIT)?.1.trim())
     }
 
     /// Copy that Mac's own login's [`ANSWERS`] for the person's projects there.
@@ -608,7 +647,7 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
         match self.sh(&script, CALL_TIMEOUT)?.0 {
             Some(0) => Ok(()),
             _ => Err(format!(
-                "Yoke couldn't delete the login's folder on {}. Try again.",
+                "Yoke couldn't delete the login's folder on {}.",
                 self.host
             )),
         }
@@ -619,7 +658,14 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
     fn in_use(&self, id: &str) -> Step<bool> {
         let script = format!(
             r#"all=$(ps -axEww -o command=) || exit 11
-case $all in *"CLAUDE_CONFIG_DIR=$root/{id}"*) echo used ;; *) echo free ;; esac
+printf '%s\n' "$all" | {{
+  while IFS= read -r p; do
+    # A sign-in left running isn't an agent.
+    case ${{p%% auth login --claudeai*}} in *" "*) ;; *) continue ;; esac
+    case $p in *"CLAUDE_CONFIG_DIR=$root/{id}"*) echo used; exit 0 ;; esac
+  done
+  echo free
+}}
 "#
         );
         match self.sh(&script, CALL_TIMEOUT)? {
@@ -679,7 +725,10 @@ pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::br
         run: &run,
     };
     let gone = || -> Step<()> {
-        let config: Value = serde_json::from_str(&job.config()?).map_err(|_| job.unreadable())?;
+        let config = match job.config()? {
+            c if c.trim().is_empty() => Value::Null,
+            c => serde_json::from_str(&c).map_err(|_| job.unreadable())?,
+        };
         if !is_ours(id, &config["accounts"][id]) {
             return Err(format!("{host} has no such login from Yoke any more."));
         }
@@ -688,7 +737,18 @@ pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::br
                 "An agent on {host} is using that login. Remove or move the agent first."
             ));
         }
-        job.undo(id)
+        // Marked as unfinished first, so the next sign-in there finishes a removal cut short.
+        let mark = format!(
+            "m=\"$root/{id}/yoke-signin\"\nmkdir -p \"$m\" && touch -t 202001010000 \"$m\"\n"
+        );
+        if job.sh(&mark, CALL_TIMEOUT)?.0 != Some(0) {
+            return Err(format!(
+                "Yoke couldn't remove that login on {host}. Try again."
+            ));
+        }
+        job.undo(id).map_err(|why| {
+            format!("{why} Yoke finishes removing the login at the next sign-in on {host}.")
+        })
     };
     gone().map_err(BridgeError::Invalid)?;
     crate::applog::write(&format!("Removed a Claude login on {host}"));

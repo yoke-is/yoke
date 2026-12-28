@@ -94,8 +94,14 @@ it("removes a login Yoke added there once the person confirms, and says why when
   await press("Remove login");
   expect(call).toHaveBeenCalledWith("remote_login_remove", { host: "mini", id: "01new" });
   expect(el.querySelector('[role="alert"]')!.textContent).toContain("An agent on mini is using that login.");
-  macs[0] = { host: "mini", logins: 1, added: [] };
+  let finish = () => {};
+  call.mockImplementationOnce(() => new Promise((done) => { finish = () => done(null); }));
   await press("Remove login");
+  const button = row("mini").querySelector<HTMLButtonElement>(".mac-login-remove")!;
+  expect([button.textContent, button.disabled]).toEqual(["Removing…", true]);
+  macs[0] = { host: "mini", logins: 1, added: [] };
+  finish();
+  await vi.advanceTimersByTimeAsync(0);
   expect(row("mini").querySelector(".mac-login-remove")).toBeNull();
   expect(el.querySelector('[role="alert"]')).toBeNull();
 });

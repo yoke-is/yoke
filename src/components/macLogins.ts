@@ -51,7 +51,11 @@ export function macLogins(call: Call): HTMLElement {
     p.begin();
   };
 
+  /** Logins being taken away now, by ID. */
+  const going = new Set<string>();
   const take = async (host: string, id: string) => {
+    going.add(id);
+    draw();
     try {
       await call("remote_login_remove", { host, id });
       if (panel?.host === host && !signingIn) panel = null;
@@ -59,12 +63,15 @@ export function macLogins(call: Call): HTMLElement {
     } catch (e) {
       failure = plainSentence(call, e, { from: "Yoke", failed: `Yoke couldn't remove that login on ${host}.` });
       draw();
+    } finally {
+      going.delete(id);
+      draw();
     }
   };
 
   const addedRow = (host: string, login: { id: string; at: number }) => {
     const when = new Date(login.at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-    const b = button("Remove", () => void confirmDialog({
+    const b = button(going.has(login.id) ? "Removing…" : "Remove", () => void confirmDialog({
       title: `Remove the Claude login added on ${host} ${when}?`,
       detail: `Claude on ${host} forgets it, and agents there can no longer start on it. The account itself isn't changed. To use it there again, sign in again.`,
       yes: "Remove login",
@@ -72,6 +79,7 @@ export function macLogins(call: Call): HTMLElement {
       act: () => void take(host, login.id),
     }), "danger mac-login-remove");
     b.setAttribute("aria-label", `Remove the Claude login added on ${host} ${when}`);
+    b.disabled = going.has(login.id);
     return h("div", { class: "row" }, h("span", { class: "muted" }, `Added from Yoke ${when}`), b);
   };
 

@@ -360,9 +360,10 @@ fn a_kitchen_json_that_cant_be_read_is_never_written_over() {
     let m = mac();
     m.put(".kitchen/kitchen.json", "{ not json");
     m.begin();
-    m.link();
-    m.signins.code("good#st4te").unwrap();
-    assert_eq!(m.failed(), "Yoke couldn't add the login to the list of accounts on box: its kitchen.json can't be read or changed.");
+    assert_eq!(
+        m.failed(),
+        "Yoke couldn't read or change the list of accounts on box, which is its kitchen.json."
+    );
     m.untouched("{ not json");
 }
 
@@ -400,7 +401,7 @@ fn an_unfinished_sign_in_an_hour_old_goes_at_the_next_one_and_a_finished_login_s
             }
         }
         if named {
-            config = with_login(&config, name, Some(json!({"launcher": ["x"]}))).unwrap();
+            config = with_login(&config, name, Some(json!({"launcher": ["/usr/bin/env", format!("CLAUDE_CONFIG_DIR={}", root.join(name).display())]}))).unwrap();
         }
     }
     m.put(".kitchen/kitchen.json", &config);
@@ -419,6 +420,82 @@ fn an_unfinished_sign_in_an_hour_old_goes_at_the_next_one_and_a_finished_login_s
     entries.sort();
     assert_eq!(entries, ["finished", "spare"]);
     m.signins.cancel();
+}
+
+/// A login Yoke added on `m`'s Mac: its ID and its folder.
+fn added_login(m: &Mac) -> (String, PathBuf) {
+    m.begin();
+    m.link();
+    m.signins.code("good#st4te").unwrap();
+    m.end();
+    let id = list(&m.b, &m.stop).unwrap()[0].added[0].id.clone();
+    (id, m.folders()[0].clone())
+}
+
+/// An agent paused on the login `account`, as that Mac's Kitchen lists it; none when empty.
+fn kitchen_lists(m: &Mac, account: &str) {
+    let status = json!({"kitchen_id": "i1", "agents": [{"name": "eng1", "role": "eng", "state": "paused", "active": null, "account": account}]});
+    m.put(
+        "kitchen-hook",
+        &format!("case \"$1\" in\n  status) echo '{status}' ;;\n  *) exit 99 ;;\nesac\n"),
+    );
+}
+
+#[test]
+fn a_paused_agents_login_stays_and_so_does_one_yoke_cant_check() {
+    let m = mac();
+    let (id, dir) = added_login(&m);
+    let why = |m: &Mac| remove(&m.b, &m.stop, "box", &id).unwrap_err().to_string();
+    kitchen_lists(&m, &id);
+    assert!(
+        why(&m).contains("An agent on box is using that login."),
+        "{}",
+        why(&m)
+    );
+    // Nor does the next sign-in sweep it, though its own never finished.
+    let marker = dir.join("yoke-signin");
+    fs::create_dir(&marker).unwrap();
+    assert!(std::process::Command::new("touch")
+        .args(["-t", "202601010000"])
+        .arg(&marker)
+        .status()
+        .unwrap()
+        .success());
+    m.put("new-who", "third@example.com org-third\n");
+    m.begin();
+    m.link();
+    m.signins.cancel();
+    assert!(marker.exists());
+    m.put(
+        "kitchen-hook",
+        "case \"$1\" in\n  status) exit 1 ;;\n  *) exit 99 ;;\nesac\n",
+    );
+    assert!(
+        why(&m).contains("couldn't check whether agents on box are using that login"),
+        "{}",
+        why(&m)
+    );
+    assert!(m.text(".kitchen/kitchen.json").contains(&id) && dir.exists());
+}
+
+#[test]
+fn a_removal_cut_short_is_finished_at_the_next_sign_in() {
+    let m = mac();
+    let (id, dir) = added_login(&m);
+    let rm = "#!/bin/sh\nexit 1\n";
+    m.put("rm", rm);
+    fs::set_permissions(m.at("rm"), fs::Permissions::from_mode(0o755)).unwrap();
+    let why = remove(&m.b, &m.stop, "box", &id).unwrap_err().to_string();
+    assert!(
+        why.contains("Yoke finishes removing the login at the next sign-in on box."),
+        "{why}"
+    );
+    assert!(dir.exists());
+    fs::remove_file(m.at("rm")).unwrap();
+    m.begin();
+    m.link();
+    m.signins.cancel();
+    assert!(!dir.exists());
 }
 
 #[test]
@@ -447,10 +524,13 @@ fn another_login_that_cant_say_whose_it_is_stops_the_sign_in() {
     m.put("spare/who", " org-spare\n");
     m.put("spare/noemail", "");
     m.begin();
-    m.link();
-    m.signins.code("good#st4te").unwrap();
-    assert_eq!(m.failed(), "Yoke couldn't read whose login each of the others on box is, so it can't tell whether this one is new. Check the Claude logins on that Mac, then try again.");
+    let why = "The login named spare in that Mac's kitchen.json can't say whose it is, so Yoke couldn't tell whether a new one on box is the same. Sign in to it again there or take it out, then try again.";
+    assert_eq!(m.failed(), why);
     m.untouched(&was);
+    assert!(
+        !m.text("claude.log").contains("auth login"),
+        "nobody signed in for nothing"
+    );
 
     // One that is signed out is nobody's, and is no reason to stop.
     let m = mac();
