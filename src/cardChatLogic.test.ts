@@ -93,4 +93,8 @@ describe("card conversation", () => {
     ]);
     expect(movedMessage("Ship it?", lines)).toBe("Taking our discussion of “Ship it?” to the main chat.\n\n**Dana:** why now?\n\n**Concierge:** Because the release is Friday.");
   });
+
+  it("takes a heading's and a quote's marks off when a line moves to the main chat, where they'd sit mid-line", () => {
+    expect(movedMessage("T", [{ key: "k", at: 1, who: "Dana", text: "## Testing\n> **why** now?", reply: false }])).toBe("Taking our discussion of “T” to the main chat.\n\n**Dana:** Testing **why** now?");
+  });
 });

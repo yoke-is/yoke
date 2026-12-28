@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exa research and review-only publishing for the weekly instructions scan."""
+"""Ticket the weekly instructions scan to an agent, and publish what it proposes for review only."""
 import argparse
 from contextlib import contextmanager
 import datetime as dt
@@ -12,118 +12,14 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
-MISSING_KEY = "The weekly scan needs an Exa API key."
-NOT_SET_UP = "The weekly scan isn't set up on this Mac."
-BAD_SETUP = "The weekly scan's setup file is unreadable. Check ~/.yoke/instruction-scan.json."
-VAULT_ERROR = "Could not read your vault. Check its connection."
-# This Mac's own setup, kept out of the repository: {"cli": "/absolute/path/to/a 1Password-compatible
-# CLI", "vault": "vault name", "item": "item title"}. EXA_API_KEY in the environment takes its place.
-SETUP = Path.home() / ".yoke/instruction-scan.json"
 QUERY = ("Latest useful best practices for AGENTS.md and CLAUDE.md agent instruction "
          "files, official OpenAI Codex and Claude Code documentation, agents.md "
          "specification, and practitioner research from the last six months")
 
 
 class ScanError(Exception):
-    """A safe error without subprocess or HTTP response bodies."""
-
-
-def load_setup(path=None):
-    try:
-        data = json.loads((path or SETUP).read_text())
-    except FileNotFoundError:
-        raise ScanError(NOT_SET_UP) from None
-    except (OSError, ValueError):
-        raise ScanError(BAD_SETUP) from None
-    if not (isinstance(data, dict)
-            and all(isinstance(data.get(k), str) and data[k].strip() for k in ("cli", "vault", "item"))
-            and Path(data["cli"]).is_absolute()):
-        raise ScanError(BAD_SETUP)
-    return data
-
-
-def vault_for(setup):
-    def run(args):
-        cli = Path(setup["cli"])
-        if not cli.is_file():
-            raise ScanError(VAULT_ERROR)
-        try:
-            result = subprocess.run([str(cli), *args], capture_output=True,
-                                    text=True, timeout=30, check=True)
-            return json.loads(result.stdout)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            raise ScanError(VAULT_ERROR) from None
-    return run
-
-
-def env_key(env):
-    key = env.get("EXA_API_KEY", "").strip()
-    if re.search(r"[\r\n]", key):
-        raise ScanError("EXA_API_KEY must be a single line.")
-    return key
-
-
-def has_key(run, setup):
-    items = run(["item", "list", "--vault", setup["vault"], "--format", "json"])
-    if not isinstance(items, list):
-        raise ScanError(VAULT_ERROR)
-    return any(i.get("title") == setup["item"] for i in items if isinstance(i, dict))
-
-
-def read_key(run, setup):
-    item = run(["item", "get", setup["item"], "--vault", setup["vault"], "--format", "json"])
-    fields = item.get("fields", []) if isinstance(item, dict) else []
-    if not isinstance(fields, list):
-        raise ScanError("The Exa vault item has no API key field.")
-    for field in fields:
-        if not isinstance(field, dict):
-            continue
-        names = {str(field.get(k, "")).lower() for k in ("id", "label")}
-        if names & {"credential", "password", "api key", "api_key", "apikey"}:
-            value = field.get("value", "")
-            if isinstance(value, str) and value.strip() and not re.search(r"[\r\n]", value):
-                return value.strip()
-    raise ScanError("The Exa vault item has no API key field.")
-
-
-def key_present(env=None, setup=None, run=None):
-    if env_key(os.environ if env is None else env):
-        return True
-    setup = setup or load_setup()
-    return has_key(run or vault_for(setup), setup)
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ScanError("Exa redirected the request; the scan was stopped.")
-
-
-def open_search(request):
-    return urllib.request.build_opener(NoRedirect()).open(request, timeout=30)
-
-
-def search(key):
-    request = urllib.request.Request(
-        "https://api.exa.ai/search",
-        data=json.dumps({"query": QUERY, "numResults": 10,
-                         "contents": {"text": {"maxCharacters": 4000}}}).encode(),
-        headers={"x-api-key": key, "Content-Type": "application/json"}, method="POST")
-    try:
-        with open_search(request) as response:
-            raw = response.read(1_000_001)
-        if len(raw) > 1_000_000:
-            raise ValueError()
-        results = json.loads(raw)["results"]
-        if not isinstance(results, list):
-            raise ValueError()
-        return [{k: r[k] if isinstance(r.get(k), str) else ""
-                 for k in ("title", "url", "publishedDate", "text")}
-                for r in results[:10] if isinstance(r, dict)
-                and isinstance(r.get("url"), str) and r["url"].startswith("https://")]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        raise ScanError("Exa search failed; the scan did not run. Check the API key and connection.") from None
+    """A safe error without subprocess output."""
 
 
 def atomic(path, text):
@@ -137,22 +33,6 @@ def atomic(path, text):
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
-
-
-def research(support, run=None, find=search, today=None, env=None, setup=None):
-    key = env_key(os.environ if env is None else env)
-    if not key:
-        setup = setup or load_setup()
-        run = run or vault_for(setup)
-        if not has_key(run, setup):
-            return {"state": "missing-key", "message": MISSING_KEY}
-        # One secret read per scan; the agent sees only public search results.
-        key = read_key(run, setup)
-    results = find(key)
-    stamp = today or dt.date.today().isoformat()
-    path = support / "instruction-research" / (stamp + ".json")
-    atomic(path, json.dumps({"date": stamp, "query": QUERY, "results": results}))
-    return {"state": "researched", "research": str(path), "sources": len(results)}
 
 
 @contextmanager
@@ -244,27 +124,26 @@ def publish(support, outbox, research_path, proposals_path):
         return {"state": "published", "count": len(updates), "post": str(post)}
 
 
-def scheduled(support, outbox, template, prepare=research, ticket=subprocess.run):
-    result = prepare(support)
-    if result["state"] != "researched" or result["sources"] == 0:
-        return result
+def scheduled(support, outbox, template, ticket=subprocess.run, today=None):
+    stamp = today or dt.date.today().isoformat()
+    research = support / "instruction-research" / (stamp + ".json")
     runner = Path(__file__).resolve()
     publish_command = shlex.join(["python3", str(runner), "publish", "--support", str(support),
-                                 "--research", result["research"], "--outbox", str(outbox)])
-    body = ("Weekly instructions review: Exa research is complete. Do not read the key or search again. "
-            "Use research JSON " + shlex.quote(result["research"]) + ".\n" + template.read_text()
-            + "\nPublish with " + publish_command + " --proposals YOUR_QUOTED_PROPOSALS_FILE\n")
+                                 "--research", str(research), "--outbox", str(outbox)])
+    body = (template.read_text() + "\nSearch query: " + QUERY
+            + "\nResearch date: " + stamp + "\nResearch file: " + shlex.quote(str(research))
+            + "\nPublish with: " + publish_command + " --proposals YOUR_QUOTED_PROPOSALS_FILE\n")
     try:
         ticket(["kitchen", "ticket", "--", "sous", body], check=True,
                capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
-        raise ScanError("The research could not be queued for review. Check the swarm connection.") from None
-    return {"state": "queued", "sources": result["sources"]}
+        raise ScanError("The weekly review could not be queued. Check the swarm connection.") from None
+    return {"state": "queued", "research": str(research)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["status", "research", "publish", "scheduled"])
+    parser.add_argument("mode", choices=["publish", "scheduled"])
     parser.add_argument("--support", type=Path, default=Path.home() / "Library/Application Support/is.yoke.app")
     parser.add_argument("--outbox", type=Path)
     parser.add_argument("--research", type=Path)
@@ -272,13 +151,7 @@ def main():
     parser.add_argument("--template", type=Path, default=Path(__file__).with_name("instructions-scan-ticket.md"))
     args = parser.parse_args()
     try:
-        if args.mode == "status":
-            present = key_present()
-            result = {"state": "key-present" if present else "missing-key",
-                      "message": "Exa API key is available." if present else MISSING_KEY}
-        elif args.mode == "research":
-            result = research(args.support)
-        elif args.mode == "scheduled":
+        if args.mode == "scheduled":
             if not args.outbox:
                 parser.error("scheduled requires --outbox")
             result = scheduled(args.support, args.outbox, args.template)

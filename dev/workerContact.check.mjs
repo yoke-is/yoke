@@ -25,7 +25,7 @@ try {
   await setup.getByRole('button', { name: 'Check this Mac' }).click();
 
   const step = setup.locator('.worker-contact-step');
-  await step.locator('h4', { hasText: 'Is this your Pool House iMac?' }).waitFor();
+  await step.locator('h4', { hasText: 'Is this your Sunroom iMac?' }).waitFor();
   assert.match(await step.locator('.worker-fingerprint').textContent(), /^SHA256:/);
   assert.equal(await step.locator('.worker-key-command code').textContent(), 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
   assert.equal(await setup.locator('.worker-tools').count(), 0, 'setup waits for the key to be trusted');
@@ -33,7 +33,7 @@ try {
   await setup.screenshot({ path: `${out}/contact-1-trust.png` });
 
   await step.getByRole('button', { name: 'Trust this Mac' }).click();
-  await step.locator('h4', { hasText: 'Let this Mac connect to Pool House iMac' }).waitFor();
+  await step.locator('h4', { hasText: 'Let this Mac connect to Sunroom iMac' }).waitFor();
   assert.ok(await setup.getByRole('button', { name: "Forget this Mac's key" }).isVisible());
   await setup.screenshot({ path: `${out}/contact-2-password.png` });
 
@@ -58,7 +58,7 @@ try {
     await own.getByRole('button', { name: 'Check this Mac' }).click();
     const ownStep = own.locator('.worker-contact-step');
     await ownStep.getByRole('button', { name: 'Trust this Mac' }).click();
-    await ownStep.locator('h4', { hasText: "Set up this Mac's key on Pool House iMac yourself" }).waitFor();
+    await ownStep.locator('h4', { hasText: "Set up this Mac's key on Sunroom iMac yourself" }).waitFor();
     assert.match(await ownStep.textContent(), new RegExp(says));
     assert.equal(await own.locator('.worker-password').count(), 0, 'no password field');
     assert.equal(await ownStep.getByRole('button', { name: 'Connect' }).count(), 0);

@@ -188,6 +188,16 @@ describe("the Yoke team panel", () => {
     });
   });
 
+  it("shows the other person's name its owner's way, everywhere in the panel", async () => {
+    const { s, panel } = await load();
+    app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: { ...DRODIO, name: "drodio" }, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
+    await s.refreshSupport();
+    s.openSupportConversation(7);
+    expect(panel().querySelector("h3")!.textContent).toBe("DROdio");
+    expect(panel().querySelector("textarea")!.placeholder).toBe("Message DROdio");
+    expect(panel().outerHTML).not.toContain("drodio");
+  });
+
   it("marks a conversation read only once it is drawn", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce(page([{ id: 7, as: "user", with: DRODIO, messages: [{ id: 1, from: "them", body: "hi", created_at: at }] }]));
@@ -198,12 +208,13 @@ describe("the Yoke team panel", () => {
     expect(s.unreadSupportMessages()).toEqual([]);
   });
 
-  it("says plainly that yoke.is can read the conversation", async () => {
+  it("shows no notice about who can read the conversation above its box", async () => {
     const { s, panel } = await load();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("");
-    expect(panel().querySelector(".support-dm-notice")!.textContent).toBe(
-      "yoke.is keeps this conversation and can read it: unlike messages in a shared project, it isn't sealed. No agent sees it, and a message you send can't be recalled.");
+    const compose = panel().querySelector(".support-dm-compose")!;
+    expect(compose.firstElementChild!.matches("textarea.support-dm-box")).toBe(true);
+    expect(panel().textContent).not.toMatch(/yoke\.is|sealed|recalled/);
   });
 
   it("leaves a conversation unread while the window is in the background", async () => {
