@@ -9,7 +9,8 @@ export interface DmMessage {
   text: string;
   at: number;
   got?: number;
-  /** A picture sent with the words, as a data URL; `dm_conversations` leaves it out. */
+  /** A picture sent with the words, as a data URL; `dm_conversations` leaves it out, and
+   *  `dm_conversation` does for the messages it is told the window has. */
   picture?: string;
   /** For one this person sent: the other person's app has it. */
   delivered: boolean;
@@ -87,6 +88,23 @@ export function unreadDms(
 /** Whether two reads of a project's conversations differ in anything the window shows. */
 export function sameList(a: DmList | undefined, b: DmList): boolean {
   return !!a && JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Message id → its picture, for each message of `t` with one. */
+export function picturesOf(t: DmThread | null): Map<string, string> {
+  return new Map((t?.messages ?? []).flatMap((m) => (m.picture ? [[m.id, m.picture] as const] : [])));
+}
+
+/** `t` with the pictures its read left out because the window had them. */
+export function withPictures(t: DmThread, had: ReadonlyMap<string, string>): DmThread {
+  return { ...t, messages: t.messages.map((m) => (!m.picture && had.has(m.id) ? { ...m, picture: had.get(m.id) } : m)) };
+}
+
+/** Whether two reads of a conversation show the same. A kept message's picture never changes, so
+ *  only whether it has one is compared. */
+export function sameThread(a: DmThread, b: DmThread): boolean {
+  const plain = (t: DmThread) => JSON.stringify(t, (k, v) => (k === "picture" ? !!v : v));
+  return plain(a) === plain(b);
 }
 
 /** The conversation a window with no Inbox opens: the newest with unread messages, else the

@@ -2,7 +2,8 @@
 // Direct messages: the Inbox lists unread ones and opening one reads it; the person panel's
 // Message opens the conversation, which warns before the first send that it can't be recalled;
 // a sent message says Delivered, or Not delivered yet with Send again. Delete my copy takes the
-// conversation off this Mac, and Undo brings it back.
+// conversation off this Mac, and Undo brings it back. A poll brings no picture the window has, and
+// each still shows and opens, also after the conversation is closed and reopened.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -92,6 +93,43 @@ try {
   await gone.waitFor({ state: 'detached' });
   await page.waitForFunction(() => document.querySelectorAll('aside.dm-panel .dm-line').length === 4);
   assert.ok(await panel.locator('.dm-forget').isVisible());
+
+  // Pictures: read once per opening, and still there to open after polls and a reopen.
+  const opensPicture = async () => {
+    const pic = panel.locator('.dm-picture');
+    assert.ok(await pic.locator('img').evaluate((el) => el.decode().then(() => el.naturalWidth === 40)));
+    await pic.click();
+    assert.ok(await page.locator('.image-dialog img').first().evaluate((el) => el.decode().then(() => el.naturalWidth === 40)));
+    await page.locator('.viewer-close').click();
+    await page.locator('.image-scrim').waitFor({ state: 'detached' });
+  };
+  const other = await page.evaluate(async () => {
+    const { sendPictureDm, dmLists } = await import('/src/dm.ts');
+    const [project, list] = [...dmLists].find(([, l]) => l.conversations.length);
+    const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 });
+    c.getContext('2d').fillRect(5, 5, 20, 20);
+    await sendPictureDm(project, list.conversations[0].with, 'A sketch', c.toDataURL('image/png'));
+    return { project, with: list.conversations[0].with };
+  });
+  const polls = async () => {
+    await panel.locator('.dm-picture img').waitFor();
+    return page.evaluate(async () => {
+      const { refreshDms } = await import('/src/dm.ts');
+      window.__dmPictures = [];
+      await refreshDms();
+      await refreshDms();
+      return window.__dmPictures;
+    });
+  };
+  const none = (counts) => assert.ok(counts.length >= 2 && counts.every((n) => n === 0), `a poll brought pictures again: ${counts}`);
+  none(await polls());
+  await opensPicture();
+  await panel.locator('.side-panel-close').click();
+  await panel.waitFor({ state: 'detached' });
+  await page.evaluate(async (o) => (await import('/src/dm.ts')).openDm(o.project, o.with), other);
+  none(await polls());
+  await opensPicture();
+  await page.screenshot({ path: join(output, `dm-picture-reopened${tag}.png`) });
 
   assert.deepEqual(errors, []);
 
