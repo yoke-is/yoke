@@ -60,4 +60,10 @@ for path in "$home/other/a/b" "$home/actions-runner/_work/yoke/link" "$home/acti
   if ! clean "$path" && [ -e "$home/other/a/b/file" ] && [ -e "$home/actions-runner/_work/keep" ]; then echo "ok   ${path#"$home"/} is left alone"
   else echo "FAIL ${path#"$home"/} was accepted"; fail=1; fi
 done
+# With no _work folder nothing is emptied. `find` is a stub here, and the system protects /usr/bin.
+find() { echo "find $*"; }
+export -f find
+if out=$(HOME=$home/other GITHUB_WORKSPACE=/usr/bin bash -e scripts/ci/own-mac-job-completed.sh 2>/dev/null) || [ -n "$out" ]; then
+  echo "FAIL without a _work folder it ran: $out"; fail=1
+else echo "ok   without a _work folder nothing is emptied"; fi
 exit $fail

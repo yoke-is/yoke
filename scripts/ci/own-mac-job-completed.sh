@@ -4,8 +4,8 @@
 # It touches only a checkout under the runner's own _work folder.
 set -euo pipefail
 PATH=/usr/bin:/bin
-work=$HOME/actions-runner/_work
+work=$(cd "$HOME/actions-runner/_work" && pwd -P) # On its own line, so a missing folder stops the script.
 here=$(cd "$GITHUB_WORKSPACE" && pwd -P)
-[[ "$here" =~ ^"$(cd "$work" && pwd -P)"/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]] || { echo "Not a checkout under $work: $here"; exit 1; }
+[[ "$here" =~ ^"$work"/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$ ]] || { echo "Not a checkout under $work: $here"; exit 1; }
 find "$here" -mindepth 1 -delete
 echo "Emptied $here"
