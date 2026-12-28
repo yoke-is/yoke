@@ -36,11 +36,12 @@ const KITCHEN: &str = r#"  move|status|peek|press|open)
     move) case " $* " in
         *" --account "*) case " $* " in *" --account $(cat registered) "*) ;; *) echo "no such account" >&2; exit 1 ;; esac ;;
       esac
-      [ -e refuses-move ] && { . ./refuses-move; echo "the sous already has a move pending" >&2; exit 1; }
+      [ -e refuses-move ] && { . ./refuses-move; echo "ERR_KITCHEN lead cutover refused: the sous already has a move pending" >&2; exit 1; }
       cp account old-account; case " $* " in *" --account "*) printf '"%s"' "$(cat registered)" ;; *) echo null ;; esac > account
       echo e2 > execution; echo awaiting_session > phase; echo false > ready
       cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog"
-      [ -e slow-move ] && exec sleep 30 ;;
+      [ -e slow-move ] && exec sleep 30
+      [ -e garbled-reply ] && { echo "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8" >&2; exit 1; } ;;
     status) n=$(($(cat looks) + 1)); echo $n > looks
       [ -e on-status ] && . ./on-status
       printf '{"agents":[{"alive":%s,"agent":{"name":"sous","role":"%s","execution":"%s","session":"%s","account":%s,"ready":%s,"cutover":%s}}]}\n' \
@@ -525,7 +526,7 @@ fn a_move_kitchen_refuses_never_answers_the_dialog_of_another() {
     assert_eq!(s.did(), ["move"]);
     assert_eq!(
         said,
-        format!("{LEAD_PROBLEM}Kitchen didn't confirm the move, and the lead is changing logins, so Yoke did nothing more. Check on the lead's live screen that it takes messages.")
+        format!("{LEAD_PROBLEM}Kitchen refused the move because the lead is already changing, so Yoke did nothing more. Check on the lead's live screen that it takes messages.")
     );
 }
 
@@ -540,6 +541,16 @@ fn a_move_whose_reply_is_lost_answers_nothing() {
     assert!(out.unwrap_err().to_string().contains(LEAD_PROBLEM));
     assert_eq!(s.get("pressed"), "");
     assert_eq!(s.get("execution"), "e3");
+}
+
+/// Kitchen can begin, and then the command fails: that isn't Kitchen refusing.
+#[test]
+fn a_move_whose_reply_cant_be_read_answers_nothing_and_goes_back() {
+    let s = Stand::new();
+    s.set("garbled-reply", "");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "didn't start taking tickets on Other");
 }
 
 #[test]

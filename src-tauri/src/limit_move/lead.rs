@@ -133,7 +133,8 @@ pub(super) struct Waits {
     pub ready: Duration,
     /// For Kitchen to end a move past `ready`, and for the session it started to exit.
     pub gone: Duration,
-    /// For one call to Kitchen made in Stop's turn with it, which a Stop waits for.
+    /// For the move, the last look and the key, each made in Stop's turn with the kitchen, which a
+    /// Stop waits for. Starting the lead again there takes as long as Resume lets it.
     pub in_turn: Duration,
 }
 
@@ -241,8 +242,9 @@ enum Answer {
 #[derive(Clone, Copy, PartialEq)]
 enum Asked {
     Accepted,
+    /// Kitchen said so itself, having changed nothing.
     Refused,
-    /// The reply was lost, and Kitchen may still begin for a while.
+    /// The reply was lost or can't be read, and Kitchen may still begin for a while.
     NoReply,
 }
 
@@ -283,7 +285,9 @@ impl Lead<'_> {
             .ok_or_else(|| failed("Stop is on"))??;
         let asked = match asked {
             Ok(_) => Asked::Accepted,
-            Err(BridgeError::Failed(_)) => Asked::Refused,
+            Err(BridgeError::Failed(said)) if said.contains("ERR_KITCHEN lead cutover refused") => {
+                Asked::Refused
+            }
             Err(_) => Asked::NoReply,
         };
         let Err(over) = self.wait_for_new(m, &before, asked) else {
@@ -450,7 +454,7 @@ impl Lead<'_> {
                     // Someone else's change to the lead, which isn't Yoke's to answer or undo.
                     Some(_) if asked == Asked::Refused => {
                         return Err(over(
-                            "Kitchen didn't confirm the move, and the lead is changing logins, so Yoke did nothing more. Check on the lead's live screen that it takes messages.",
+                            "Kitchen refused the move because the lead is already changing, so Yoke did nothing more. Check on the lead's live screen that it takes messages.",
                         ));
                     }
                     Some("failed") => {
