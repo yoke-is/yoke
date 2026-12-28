@@ -956,6 +956,23 @@ fn pid_in(f: &Path) -> i32 {
     file_when_written(f).trim().parse().unwrap()
 }
 
+/// The error of a start whose id may be a running agent's.
+const MAY_RUN: &str = "An agent with this id may still be running. Start it under another id.";
+
+/// Ask for a start under the id of an agent that ended. The node refuses it while any process on
+/// this Mac can't be read, as one that is exiting can't, whoever's it is; it remembers no refusal,
+/// so ask again until every one could be read.
+fn start_under_an_ended_id(c: &mut Client, id: &str, params: &Value) -> Message {
+    let until = Instant::now() + HANG;
+    loop {
+        let r = c.ask(id, "agent.start", params.clone());
+        if body(&r)["error"] != MAY_RUN || Instant::now() >= until {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
         id,
@@ -6234,11 +6251,11 @@ fn a_concierge_start_under_an_ended_agents_id_is_counted_once_its_request_is_for
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let concierge = |n: &Node| {
-        let r = Client::connected(n).ask(
+        let r = start_under_an_ended_id(
+            &mut Client::connected(n),
             "con",
-            "agent.start",
-            json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
-                   "role": "concierge", "autonomy": "teammate"}),
+            &json!({"name": "Lead", "project": "p1", "folder": work, "prompt": "lead", "runtime": "claude",
+                    "role": "concierge", "autonomy": "teammate"}),
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         n.shared.lock().agents.get("con").cloned().unwrap()
@@ -6776,7 +6793,10 @@ fn an_unconfirmed_agent_the_listing_skipped_may_still_run() {
     assert_eq!(runs(&agents), [true; 4]);
     spawned.kill().unwrap();
     spawned.wait().unwrap();
-    assert_eq!(runs(&agents), [false; 4]);
+    // Any other process on this Mac that can't be read just then makes it count again.
+    wait_for("nothing of the agent to run", &|| {
+        runs(&agents) == [false; 4]
+    });
 }
 
 #[test]
@@ -6904,11 +6924,7 @@ fn a_start_reusing_the_id_of_a_running_agent_the_listing_skipped_is_refused() {
     let mut c = Client::connected(&n);
     let start = json!({"name": "again", "project": "p1", "folder": home.path(), "prompt": "work", "autonomy": "teammate"});
     let r = c.ask(id, "agent.start", start);
-    assert_eq!(
-        body(&r)["error"],
-        "An agent with this id may still be running. Start it under another id.",
-        "{r:?}"
-    );
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     assert_eq!(n.shared.lock().agents.get(id).unwrap().pid, Some(pid));
 }
 
@@ -7385,9 +7401,8 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
         .set("a1", saved.clone(), None, None)
         .unwrap();
     let mut left = tagged_sleep(home.path(), &tag);
-    let refused = "An agent with this id may still be running. Start it under another id.";
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
     // Untouched, so a Stop still finds it by its tag.
     let a = n.shared.lock().agents.get("a1").cloned().unwrap();
     assert_eq!((a.tag.as_deref(), a.life), (Some(tag.as_str()), saved));
@@ -7396,10 +7411,16 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
     left.wait().unwrap();
     n.shared.lock().agents.set_listing(unlisted);
     let r = c.ask("a1", "agent.start", start.clone());
-    assert_eq!(body(&r)["error"], refused, "{r:?}");
-    // Refused, not remembered: once nothing of it runs, the same id starts an agent.
-    n.shared.lock().agents.set_listing(super::tree::listed);
-    let r = c.ask("a1", "agent.start", start);
+    assert_eq!(body(&r)["error"], MAY_RUN, "{r:?}");
+    // Refused, not remembered: once they can be, and nothing of it runs, the same id starts an
+    // agent. They can only while it is being asked for again.
+    let shared = n.shared.clone();
+    let listable = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        shared.lock().agents.set_listing(super::tree::listed);
+    });
+    let r = start_under_an_ended_id(&mut c, "a1", &start);
+    listable.join().unwrap();
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert_ne!(
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),
