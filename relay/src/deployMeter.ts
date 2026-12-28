@@ -15,7 +15,9 @@ export const RENEW_RETRY_MS = 10 * 60 * 1000;
  * down: taken down. none: this person never deployed the project. */
 export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
-type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean };
+/** `state` marks the browser that asked to sign in, by a hash only it can match. `own` is a session that browser
+ * then got: a link opened from anywhere else can hold someone else's sign-in. */
+type AccessGrant = { hash: string; user: string; expires: number; kind?: "bootstrap" | "session"; brief?: boolean; state?: string; own?: boolean };
 /** One person's way in from outside the project. Only the link itself holds the secret. */
 type AccessLink = { id: string; hash: string; made: number; expires: number; used?: { by: string; at: number } };
 /** The most links a preview keeps, used and unused together. */
@@ -247,15 +249,15 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   /** A `brief` grant is for a screenshot: its session lasts no longer than the link, and is
    * counted apart, so it never pushes out one of the person's own browser sessions. `link` is the
    * secret of a link to this preview, used only when they can't open it without one. */
-  async issueGrant(user: string, brief = false, link?: string): Promise<string | null> {
+  async issueGrant(user: string, brief = false, link?: string, state?: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
       if (!await this.guarded()) return null;
       if (!await this.member(user) && !(link && await this.useLink(user, link))) return null;
-      return this.mintGrant(user, "bootstrap", GRANT_MS, brief);
+      return this.mintGrant(user, "bootstrap", GRANT_MS, brief, { state });
     });
   }
 
-  private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number, brief: boolean): Promise<string> {
+  private async mintGrant(user: string, kind: "bootstrap" | "session", lifetime: number, brief: boolean, browser: Pick<AccessGrant, "state" | "own">): Promise<string> {
     const now = Date.now();
     const grants = (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.expires > now);
     const alike = (g: AccessGrant) => (g.kind ?? "session") === kind && !!g.brief === brief;
@@ -266,19 +268,19 @@ export class DeployMeter extends DurableObject<MeterEnv> {
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, "0")).join("");
     const signature = new Uint8Array(await crypto.subtle.sign("HMAC", await this.signingKey(), new TextEncoder().encode(nonce)));
     const token = nonce + "." + Array.from(signature, b => b.toString(16).padStart(2, "0")).join("");
-    grants.push({ hash: await accessHash(token), user, expires: now + lifetime, kind, brief });
+    grants.push({ hash: await accessHash(token), user, expires: now + lifetime, kind, brief, ...browser });
     await this.ctx.storage.put("access_grants", grants);
     return token;
   }
 
   /** A URL capability is spent once; the longer credential travels only in an HttpOnly cookie.
    * Both remain scoped to this preview and current membership is checked on every asset. */
-  async exchangeGrant(token: string): Promise<string | null> {
+  async exchangeGrant(token: string, state?: string): Promise<string | null> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const grant = await this.readGrant(token);
       if (!grant || grant.kind === "session" || !await this.member(grant.user)) return null;
       await this.ctx.storage.put("access_grants", (await this.ctx.storage.get<AccessGrant[]>("access_grants") ?? []).filter(g => g.hash !== grant.hash));
-      return this.mintGrant(grant.user, "session", grant.brief ? GRANT_MS : PREVIEW_SESSION_MS, !!grant.brief);
+      return this.mintGrant(grant.user, "session", grant.brief ? GRANT_MS : PREVIEW_SESSION_MS, !!grant.brief, { own: !!grant.state && grant.state === state });
     });
   }
 
@@ -303,14 +305,15 @@ export class DeployMeter extends DurableObject<MeterEnv> {
 
   /** One request for what this app keeps for the person signed in, checked under the same gate as it is
    * answered, so nothing is stored for someone who has just lost access. A Public app keeps nothing for
-   * anyone, and a screenshot's session can't read: its picture may be shown to other people. */
+   * anyone. A session must be this browser's own sign-in: with one from a link someone sent, what this
+   * person saves would go to the sender. That refuses a screenshot's too, whose picture others may see. */
   async appData(token: string, ask: AppDataAsk): Promise<AppDataAnswer> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const meter = await this.open();
       if (!meter) return { ok: false as const, error: (await this.status()).state === "paused" ? "paused" as const : "not_found" as const };
       if (await this.access() === "public") return { ok: false as const, error: "private_only" as const };
       const grant = await this.readGrant(token);
-      if (!grant || grant.kind !== "session" || grant.brief || !await this.member(grant.user)) return { ok: false as const, error: "sign_in_required" as const };
+      if (!grant || grant.kind !== "session" || !grant.own || !await this.member(grant.user)) return { ok: false as const, error: "sign_in_required" as const };
       return answerAppData(this.ctx.storage, grant.user, ask, () => this.env.CREDITS.get(this.env.CREDITS.idFromName(grant.user)).noteAppData(meter.name));
     });
   }

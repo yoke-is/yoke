@@ -39,7 +39,6 @@ export async function handleData(request: Request, relay: string | null, name: s
   if (!fromOwnPage(request, url.origin)) return failed("own_page_only", 403);
   const key = url.pathname === PATH ? undefined : url.pathname.slice(PATH.length + 1);
   if (key === undefined ? request.method === "PUT" : !APP_KEY.test(key)) return failed("invalid_key", 400);
-  if (!token) return failed("sign_in_required", 403);
   const match = request.method === "GET" ? undefined : expected(request);
   if (match === null || (key === undefined && match !== undefined)) return failed("invalid_version", 400);
   let body: string | undefined;

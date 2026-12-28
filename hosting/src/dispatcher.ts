@@ -26,8 +26,22 @@ const denied = (status: number, text: string) => new Response(text, { status, he
 function destination(value: string | null): string {
   try {
     const url = new URL(value ?? "/", "https://preview.invalid");
-    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && url.pathname !== "/__yoke/access" ? url.pathname + url.search + url.hash : "/";
+    return value?.startsWith("/") && url.origin === "https://preview.invalid" && !url.pathname.startsWith("//") && !url.pathname.startsWith("/__yoke/") ? url.pathname + url.search + url.hash : "/";
   } catch { return "/"; }
+}
+
+const HASH = /^[a-f0-9]{64}$/;
+const cookieNamed = (request: Request, name: string) => (request.headers.get("cookie") ?? "").split(";").map(s => s.trim()).find(s => s.startsWith(name + "="))?.slice(name.length + 1) ?? "";
+const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+
+/** Marks this browser before it signs in. The sign-in carries only the mark's hash, so the session that comes
+ *  back is known to be this browser's own, not from a link someone else made with their sign-in. */
+const MARK = "__Host-yoke-browser";
+const markHash = async (mark: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(mark))));
+async function signIn(request: Request, relay: string, name: string): Promise<Response> {
+  const kept = cookieNamed(request, MARK), mark = HASH.test(kept) ? kept : hex(crypto.getRandomValues(new Uint8Array(32)));
+  const to = new URLSearchParams({ return: destination(new URL(request.url).searchParams.get("return")), state: await markHash(mark) });
+  return new Response(null, { status: 303, headers: { location: `${relay}/preview/${name}#${to}`, "cache-control": "no-store", "referrer-policy": "no-referrer", "set-cookie": `${MARK}=${mark}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600` } });
 }
 
 /** The relay this environment belongs to, or throws when the two are paired wrongly. */
@@ -46,25 +60,25 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     if (!name) return denied(404, "Preview not found.");
     const bootstrap = url.pathname === "/__yoke/access";
     const cookieName = "__Host-yoke-preview";
-    const token = bootstrap ? url.searchParams.get("grant") ?? "" : (request.headers.get("cookie") ?? "").split(";").map(s => s.trim()).find(s => s.startsWith(cookieName + "="))?.slice(cookieName.length + 1) ?? "";
+    const token = bootstrap ? url.searchParams.get("grant") ?? "" : cookieNamed(request, cookieName);
     if (bootstrap && !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(token)) return denied(403, "Sign up or log in to open this preview.");
-    if (asksForData(url.pathname)) {
-      let relay: string | null = null;
-      try { relay = relayOrigin(env); } catch { /* Refused as unavailable. */ }
-      return handleData(request, relay, name, token, env.ACCESS_CHECK_KEY, transport);
-    }
+    let relay: string | null = null;
+    try { relay = relayOrigin(env); } catch { /* Refused as unavailable below. */ }
+    if (asksForData(url.pathname)) return handleData(request, relay, name, token, env.ACCESS_CHECK_KEY, transport);
+    if (!relay) return denied(503, "Preview access is unavailable. Try again shortly.");
+    if (url.pathname === "/__yoke/sign-in") return signIn(request, relay, name);
     const counting = !bootstrap && !!later && countsViews(env) && asksForPage(request);
     let access: Response;
     try {
-      const relay = relayOrigin(env);
-      access = await transport(await createHostingCheck(`${relay}/api/preview-access/${name}${bootstrap ? "?exchange=1" : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
+      const mark = bootstrap ? cookieNamed(request, MARK) : "";
+      access = await transport(await createHostingCheck(`${relay}/api/preview-access/${name}${bootstrap ? `?exchange=1${mark ? `&state=${await markHash(mark)}` : ""}` : counting ? "?visitors=1" : ""}`, token, env.ACCESS_CHECK_KEY));
     }
     catch { return denied(503, "Preview access is unavailable. Try again shortly."); }
     if (access.status === 402) return denied(503, "This preview is paused.");
     if (access.status === 404) return denied(404, "Preview not found.");
     if (access.status >= 500) return denied(503, "Preview access is unavailable. Try again shortly.");
     if (access.status !== 200 && access.status !== 403) return denied(503, "Preview access is unavailable. Try again shortly.");
-    if (access.status !== 200) return new Response(`<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="${env.LOGIN_ORIGIN}/preview/${name}#return=${encodeURIComponent(bootstrap ? destination(url.searchParams.get("return")) : url.pathname + url.search)}">Sign up or log in to open</a>`, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    if (access.status !== 200) return new Response(`<!doctype html><title>Permissioned preview</title><p>Only people this preview is shared with can open it.</p><a href="/__yoke/sign-in?return=${encodeURIComponent(bootstrap ? destination(url.searchParams.get("return")) : url.pathname + url.search)}">Sign up or log in to open</a>`, { status: 403, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     if (bootstrap) {
       const session = await access.json<{ session?: string }>().catch(() => null);
       if (!session?.session || !/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(session.session)) return denied(503, "Preview access is unavailable.");
@@ -75,7 +89,7 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
     const headers = new Headers(request.headers);
     headers.delete("authorization");
     for (const key of [...headers.keys()]) if (key.startsWith("x-yoke-")) headers.delete(key);
-    const cookies = (headers.get("cookie") ?? "").split(";").filter(s => !s.trim().startsWith(cookieName + "="));
+    const cookies = (headers.get("cookie") ?? "").split(";").filter(s => ![cookieName, MARK].some(own => s.trim().startsWith(own + "=")));
     if (cookies.some(s => s.trim())) headers.set("cookie", cookies.join(";")); else headers.delete("cookie");
     try {
       const worker = env.DISPATCHER.get(target.script, {}, { limits: { cpuMs: positive(env.CPU_MS, 50, 1000), subRequests: positive(env.SUBREQUESTS, 50, 1000) }, outbound: { tenant: { id: target.tenant!, domain: env.CONTENT_DOMAIN } } });

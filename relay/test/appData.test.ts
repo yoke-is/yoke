@@ -1,4 +1,5 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handle, type HostingEnv } from "../../hosting/src/dispatcher";
 import { APP_DATA_KEEP_MS, MAX_APP_KEYS, MAX_APP_VALUE_BYTES } from "../src/appData";
@@ -16,9 +17,11 @@ const reached = vi.fn();
 const hosting = { CONTENT_DOMAIN: "users.example.test", LOGIN_ORIGIN: "https://relay.example.test", ACCESS_CHECK_KEY: secret, DISPATCHER: { get: () => ({ fetch: async () => { reached(); return new Response("the app"); } }) } } as unknown as HostingEnv;
 const throughRelay = ((request: Request) => worker.fetch(request, relayEnv)) as unknown as typeof fetch;
 
-/** A browser signed in to the app as `user`: what it answers to the app's own page. */
-async function browser(user: string, brief = false) {
-  const session = await meter().exchangeGrant((await meter().issueGrant(user, brief))!);
+const mark = "d".repeat(64);
+/** A browser that signed in to the app itself as `user`, or, not its `own`, was handed a link: what the
+ *  app's own page is answered there. */
+async function browser(user: string, own = true) {
+  const session = await meter().exchangeGrant((await meter().issueGrant(user, false, undefined, own ? mark : undefined))!, mark);
   return (method: string, key?: string, init: { body?: string; headers?: Record<string, string> } = {}) => handle(new Request(`${origin}/__yoke/data${key === undefined ? "" : `/${key}`}`, {
     method, body: init.body,
     headers: { cookie: `__Host-yoke-preview=${session}`, "sec-fetch-site": "same-origin", ...(method === "GET" ? {} : { origin }), ...init.headers },
@@ -36,7 +39,7 @@ beforeEach(async () => {
   await ledger(owner).setDeployLive("site", true);
   await runInDurableObject(meter(), async (_, state) => {
     await state.storage.put({
-      meter: { user: owner, project: "site", name, period: 1, paid_until: Date.now() + 60 * DAY, state: "live" }, guarded: true,
+      meter: { user: owner, project: "site", name, period: 1, paid_until: Date.now() + 60 * DAY, state: "live" }, guarded: true, namespace_current: { script: `${name}-v${"f".repeat(20)}`, tenant: "e".repeat(20) },
       access_links: [{ id: "a".repeat(32), hash: "none", made: 1, expires: 2, used: { by: guest, at: 1 } }],
     });
   });
@@ -93,24 +96,57 @@ describe("a private hosted app's own data", () => {
     const neighbour = `https://other--ydp-${"0".repeat(20)}.users.example.test`;
     for (const method of ["PUT", "DELETE"]) expect(await said(await mac(method, "words", { body: method === "PUT" ? "2" : undefined, headers: { origin: neighbour } }))).toEqual([403, "own_page_only"]);
     // A browser too old to say where a request comes from still names the origin on a write.
-    const session = await meter().exchangeGrant((await meter().issueGrant(owner))!);
+    const session = await meter().exchangeGrant((await meter().issueGrant(owner, false, undefined, mark))!, mark);
     const old = await handle(new Request(`${origin}/__yoke/data/words`, { method: "DELETE", headers: { cookie: `__Host-yoke-preview=${session}` } }), hosting, throughRelay);
     expect(await said(old)).toEqual([403, "own_page_only"]);
     expect(await (await mac("GET", "words")).json()).toBe(1);
   });
 
   it("needs a signed-in person who can still open a Private app", async () => {
-    const mac = await browser(owner), other = await browser(guest), shot = await browser(owner, true);
+    const mac = await browser(owner), other = await browser(guest);
     await other("PUT", "words", { body: "1" });
-    expect(await said(await shot("GET", "words"))).toEqual([403, "sign_in_required"]);
-    const nobody = await handle(new Request(`${origin}/__yoke/data/words`, { headers: { "sec-fetch-site": "same-origin" } }), hosting, throughRelay);
-    expect(await said(nobody)).toEqual([403, "sign_in_required"]);
+    const nobody = async () => said(await handle(new Request(`${origin}/__yoke/data/words`, { headers: { "sec-fetch-site": "same-origin" } }), hosting, throughRelay));
+    expect(await nobody()).toEqual([403, "sign_in_required"]);
     await runInDurableObject(meter(), (_, state) => state.storage.delete("access_links"));
     for (const method of ["GET", "PUT", "DELETE"]) expect(await said(await other(method, "words", { body: method === "PUT" ? "2" : undefined }))).toEqual([403, "sign_in_required"]);
     await runInDurableObject(meter(), (_, state) => state.storage.put("access", "public"));
     expect(await said(await mac("GET", "words"))).toEqual([403, "private_only"]);
+    expect(await nobody()).toEqual([403, "private_only"]);
     await runInDurableObject(meter(), async (_, state) => state.storage.put("meter", { ...(await state.storage.get<object>("meter")), state: "paused" }));
     expect(await said(await mac("GET", "words"))).toEqual([503, "paused"]);
+  });
+
+  it("saves nothing for a browser that was handed a link, until it signs in itself", async () => {
+    const jar = new Map<string, string>();
+    const visit = async (path: string, init: RequestInit = {}) => {
+      const headers = { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; "), "sec-fetch-site": "same-origin", ...(init.method ? { origin } : {}) };
+      const answer = await handle(new Request(origin + path, { ...init, headers }), hosting, throughRelay);
+      const [, k, v] = /^([^=]+)=([^;]+)/.exec(answer.headers.get("set-cookie") ?? "") ?? [];
+      if (k) jar.set(k, v);
+      return answer;
+    };
+    // The sender's link, even one that carries the mark of the sender's own browser.
+    for (const sent of [undefined, mark]) {
+      await visit(`/__yoke/access?grant=${await meter().issueGrant(owner, false, undefined, sent)}`);
+      expect((await visit("/")).status).toBe(200);
+      expect(await said(await visit("/__yoke/data/words", { method: "PUT", body: "1" }))).toEqual([403, "sign_in_required"]);
+    }
+    expect(await stored()).toEqual([]);
+    const to = await visit("/__yoke/sign-in?return=/list");
+    const [page, fragment] = to.headers.get("location")!.split("#"), asked = new URLSearchParams(fragment);
+    expect([to.status, page, asked.get("return")]).toEqual([303, `https://relay.example.test/preview/${name}`, "/list"]);
+    expect(asked.get("state")).toMatch(/^[a-f0-9]{64}$/);
+    expect(to.headers.get("set-cookie")).toMatch(/^__Host-yoke-browser=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Lax/);
+    // The address holds only the mark's hash.
+    expect(to.headers.get("set-cookie")).not.toContain(asked.get("state"));
+    // A second tab signing in at the same time keeps the first one's mark.
+    expect((await visit("/__yoke/sign-in")).headers.get("location")).toContain(asked.get("state"));
+    const bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE }).setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject(guest).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+    const granted = await worker.fetch(new Request(`https://relay.example.test/api/preview-grants/${name}`, { method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ state: asked.get("state") }) }), { ...relayEnv, ROOMS_RL: undefined } as unknown as Env);
+    await visit(`/__yoke/access?grant=${(await granted.json<{ token: string }>()).token}`);
+    expect((await visit("/__yoke/data/words", { method: "PUT", body: "1" })).status).toBe(200);
+    expect(await stored()).toEqual([`app_index:${guest}`, `app_value:${guest}:words`]);
   });
 
   it("takes JSON up to the limits, and says which one was reached", async () => {
@@ -138,7 +174,7 @@ describe("a private hosted app's own data", () => {
   });
 
   it("answers only the hosting server, for exactly the body it signed", async () => {
-    const session = (await meter().exchangeGrant((await meter().issueGrant(owner))!))!;
+    const session = (await meter().exchangeGrant((await meter().issueGrant(owner, false, undefined, mark))!, mark))!;
     const url = `https://relay.example.test/api/preview-data/${name}/words`;
     const signed = await createHostingCheck(url, session, secret, Date.now(), { method: "PUT", body: "1" });
     expect((await worker.fetch(new Request(url, { method: "PUT", body: "2", headers: signed.headers }), relayEnv)).status).toBe(404);

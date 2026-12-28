@@ -26,10 +26,15 @@
   const DATA = "/__yoke/data/words";
   const form = document.querySelector("form"), list = document.querySelector("ul"), status = document.querySelector("[role=status]");
 
+  const ask = (init) => fetch(DATA, init).catch(() => { throw Error("Yoke couldn't be reached. Try again."); });
+
   async function read() {
-    const answer = await fetch(DATA);
-    if (answer.status === 404) return { words: [], version: null };
-    if (!answer.ok) throw await problem(answer);
+    const answer = await ask();
+    if (!answer.ok) {
+      const { error } = await answer.clone().json().catch(() => ({}));
+      if (error === "no_value") return { words: [], version: null };
+      throw await problem(answer);
+    }
     return { words: await answer.json(), version: answer.headers.get("etag") };
   }
 
@@ -38,7 +43,7 @@
     for (let tries = 0; tries < 5; tries++) {
       const { words, version } = await read();
       const next = edit(words);
-      const answer = await fetch(DATA, {
+      const answer = await ask({
         method: "PUT", body: JSON.stringify(next),
         headers: version ? { "if-match": version } : { "if-none-match": "*" },
       });
@@ -50,8 +55,8 @@
 
   async function problem(answer) {
     const { error } = await answer.json().catch(() => ({}));
+    if (error === "sign_in_required") return Object.assign(Error("Sign in with Yoke to see and save your words. "), { signIn: true });
     return Error({
-      sign_in_required: "You're signed out. Reload this page to sign in.",
       private_only: "Saving works only while this app is Private in Yoke.",
       full: "Your list is full. Remove some words first.",
       value_too_large: "Your list is full. Remove some words first.",
@@ -71,9 +76,18 @@
     }));
   }
 
+  function explain(error) {
+    status.textContent = error.message;
+    if (!error.signIn) return;
+    const link = document.createElement("a");
+    link.href = "/__yoke/sign-in?return=" + encodeURIComponent(location.pathname);
+    link.textContent = "Sign in";
+    status.append(link);
+  }
+
   // One at a time, so a slow read can't put an older list back on screen after a change.
   let last = Promise.resolve();
-  const run = (work) => last = last.then(work).catch((error) => { status.textContent = error.message; });
+  const run = (work) => last = last.then(work).catch(explain);
   const refresh = () => run(async () => show((await read()).words));
 
   form.onsubmit = (event) => {

@@ -25,7 +25,7 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
       const token = request.headers.get("x-yoke-preview-grant") ?? "";
       const asked = new URL(request.url);
       if (asked.searchParams.get("exchange") === "1") {
-        const session = await meter.exchangeGrant(token);
+        const session = await meter.exchangeGrant(token, asked.searchParams.get("state") ?? undefined);
         return session ? reply({ ok: true, session, expires_in: PREVIEW_SESSION_MS / 1000 }, 200) : reply({ error: "sign_in_required" }, 403);
       }
       const counting = asked.hostname !== "relay.internal" && asked.searchParams.get("visitors") === "1";
@@ -42,10 +42,10 @@ export async function previewAccess(request: Request, env: Env, name: string, gr
     const person = await verifyToken(bearer, env) ?? (env.DEPLOY_LOGIN_ORIGIN ? await verifyPreviewSession(bearer, env, env.DEPLOY_LOGIN_ORIGIN) : null);
     if (!person) return reply({ error: "unauthorized" }, 401);
     if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `preview-grant:${person.user}` })).success) return reply({ error: "rate_limited" }, 429);
-    const read = await jsonWithin<{ link?: unknown }>(request);
+    const read = await jsonWithin<{ link?: unknown; state?: unknown }>(request);
     if (read instanceof Response) return read;
-    const link = read.body?.link;
-    const token = await meter.issueGrant(person.user, false, typeof link === "string" ? link : undefined);
+    const link = read.body?.link, state = read.body?.state;
+    const token = await meter.issueGrant(person.user, false, typeof link === "string" ? link : undefined, typeof state === "string" && /^[a-f0-9]{64}$/.test(state) ? state : undefined);
     if (token) return reply({ token, url: await meter.previewUrl(), expires_in: GRANT_MS / 1000 }, 200);
     // A link that was refused gets the same answer whatever was wrong with it. Only a 403 says no to
     // the person or their link, so the sign-in page forgets a link on that alone.
@@ -77,7 +77,7 @@ export async function previewData(request: Request, env: Env, name: string, key?
   } else return reply({ error: "method_not_allowed" }, 405);
   const token = request.headers.get("x-yoke-preview-grant") ?? "";
   try {
-    if (env.LINK_RL && !(await env.LINK_RL.limit({ key: `app-data:${await accessHash(token)}` })).success) return reply({ error: "rate_limited" }, 429);
+    if (env.LINK_RL && !(await env.LINK_RL.limit({ key: `app-data:${token ? await accessHash(token) : name}` })).success) return reply({ error: "rate_limited" }, 429);
     const answer = await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).appData(token, ask);
     if (!answer.ok) return reply({ error: answer.error }, DATA_STATUS[answer.error], answer.version);
     if (answer.text !== undefined) return new Response(answer.text, { headers: { "content-type": "application/json", "cache-control": "no-store", "x-yoke-version": answer.version! } });
@@ -104,12 +104,13 @@ interface PreviewWindow {
 }
 
 /** Runs in the browser before Clerk's script; it is embedded in the sign-in page with
- * Function.prototype.toString. It moves the path to return to, and a link's secret, out of the
- * address into this tab's storage, so neither is ever in a relay or Clerk request. */
+ * Function.prototype.toString. It moves the path to return to, a link's secret and the mark
+ * of the browser that asked out of the address into this tab's storage, so none is ever in the address
+ * of a relay or Clerk request. */
 export function keepFragment(w: PreviewWindow, name: string): void {
   const keep = () => {
     const sent = new URLSearchParams(w.location.hash.slice(1));
-    for (const key of ["return", "link"]) {
+    for (const key of ["return", "link", "state"]) {
       const value = sent.get(key);
       if (!value) continue;
       // With storage off the value is lost, but it still leaves the address.

@@ -1138,7 +1138,7 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
 - `/api/preview-data/<script>` and `/api/preview-data/<script>/<key>` hold what a Private hosted app keeps
   for each person, in the preview's `DeployMeter` ([what the app sees](../hosting/README.md#an-apps-own-data)).
   Only the hosting dispatcher can call them, with the signed check it uses for access; a `PUT` is signed
-  with its body's hash too. The session grant says who the person is. `?match=<version>`, or `?match=none`,
+  with its body's hash too. The session grant says who the person is, and must be one the same browser signed in for: `state`, 64 hex characters, in the grant request's body and again as `&state=` on the exchange. `?match=<version>`, or `?match=none`,
   makes a change conditional, and `x-yoke-version` answers the value's version. The person's `CreditAccount` lists the
   previews that keep data for them, so deleting their account finds it.
 - For each link the preview's `DeployMeter` keeps its id, the secret's SHA-256, when it was made and

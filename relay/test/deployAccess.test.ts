@@ -112,9 +112,9 @@ describe("preview access", () => {
       return page;
     };
     const clean = `/preview/${name}?a=1`, kept: Record<string, string> = {};
-    const page = visit("#link=s3cret&return=%2Fdraft%3Fview%3D2", (key, value) => { kept[key] = value; });
+    const page = visit("#link=s3cret&return=%2Fdraft%3Fview%3D2&state=mark", (key, value) => { kept[key] = value; });
     expect(page.address).toBe(clean);
-    expect(kept).toEqual({ [`yoke-preview-link:${name}`]: "s3cret", [`yoke-preview-return:${name}`]: "/draft?view=2" });
+    expect(kept).toEqual({ [`yoke-preview-link:${name}`]: "s3cret", [`yoke-preview-return:${name}`]: "/draft?view=2", [`yoke-preview-state:${name}`]: "mark" });
     page.paste("#link=another");
     expect([page.address, kept[`yoke-preview-link:${name}`]]).toEqual([clean, "another"]);
     expect(visit("#link=s3cret", () => { throw new Error("storage off"); }).address).toBe(clean);
