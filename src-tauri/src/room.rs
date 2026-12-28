@@ -4760,20 +4760,17 @@ impl HostRoom {
                     eprintln!("yoke: refused a Viewer's direct message that answers nothing");
                     return Vec::new();
                 }
-                if let Err(e) = store.keep(&me, &m, crate::chat::now_ms()) {
-                    eprintln!("yoke: keeping a direct message: {e}");
-                    return Vec::new();
-                }
-                // Also for one already kept: the sender asks again when no receipt came.
-                let receipt = dm::Sealed::Receipt {
-                    of: m.id,
-                    from: me,
-                    to: from.into(),
+                let receipt = match store.take(&me, &m, crate::chat::now_ms()) {
+                    Ok(receipt) => receipt,
+                    Err(e) => {
+                        eprintln!("yoke: keeping a direct message: {e}");
+                        return Vec::new();
+                    }
                 };
                 vec![dm::seal(&self.key, Sender::Host, &self.room.room, &receipt)]
             }
-            Ok(dm::Sealed::Receipt { of, .. }) => {
-                if let Err(e) = store.delivered(&me, from, &of) {
+            Ok(dm::Sealed::Receipt { of, picture, .. }) => {
+                if let Err(e) = store.delivered(&me, from, &of, picture) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
                 }
                 Vec::new()
@@ -5791,6 +5788,18 @@ impl HostRoom {
             .iter()
             .find(|(_, m)| *m == member)
             .map(|(id, _)| id.clone())
+    }
+
+    /// Whether the host has answered `member`'s request again since Admit made invite `id` for it.
+    /// Not once they are in the project, nor when someone else used that invite up, which leaves the
+    /// request marked invited.
+    pub fn answered_since(&self, member: &str, id: &str) -> bool {
+        match self.requester_invite(member) {
+            _ if self.member(member).is_some() => false,
+            Some(now) => now != id,
+            None => !(self.requests.iter())
+                .any(|r| r.member == member && r.status == JoinStatus::Invited),
+        }
     }
 
     /// Mark a member admitted; their waiting messages go on, or wait for the host's approval.
@@ -8228,18 +8237,6 @@ pub fn invite_link_named(link: String, project: &str) -> String {
         .collect::<Vec<_>>()
         .join("&");
     format!("{base}/join/{slug}/{role}/{room}#{fragment}")
-}
-
-/// The subject and body of an invite email: the project, the role, and the link.
-pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String) {
-    let project = crate::chat::display_name(project);
-    (
-        format!("Join {project} on Yoke"),
-        format!(
-            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n\nWhoever opens this first can join, so don't forward it.\n",
-            role.label()
-        ),
-    )
 }
 
 /// A guest's message body, as the guest app seals it (and tests forge it).
@@ -11250,6 +11247,11 @@ pub(crate) mod tests {
         h.room.key_tokens.len()
     }
 
+    /// Use up the token of invite `id`, as its holder's ask for the room key does. Whether it had one.
+    pub(crate) fn use_link_token(h: &mut HostRoom, id: &str) -> bool {
+        h.room.key_tokens.remove(id).is_some()
+    }
+
     /// The key token `h` keeps for the invite `id`, if any.
     pub(crate) fn key_token(h: &HostRoom, id: &str) -> Option<String> {
         h.room.key_tokens.get(id).cloned()
@@ -13159,20 +13161,6 @@ pub(crate) mod tests {
         assert_eq!(
             crate::invite_role(Some("collaborator")).ok(),
             Some(RoomRole::Collaborator)
-        );
-    }
-
-    #[test]
-    fn an_invite_email_names_the_project_and_role_and_carries_the_link() {
-        let (subject, body) = invite_mail(
-            "Site\n[host]",
-            RoomRole::Viewer,
-            "https://yoke.is/join/r#k=a&i=b",
-        );
-        assert_eq!(subject, "Join Site host on Yoke");
-        assert_eq!(
-            body,
-            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n\nWhoever opens this first can join, so don't forward it.\n"
         );
     }
 
@@ -16467,6 +16455,11 @@ pub(crate) mod tests {
             self.named.borrow_mut().push(name.into());
             Ok(!self.refuse_names)
         }
+    }
+
+    /// The invite `id`, made by Admit on a request to join, is used up by someone else.
+    pub(crate) fn use_requester_invite(h: &mut HostRoom, id: &str) {
+        assert!(h.room.join_invites.remove(id).is_some());
     }
 
     pub(crate) fn request(member: &str) -> JoinRequest {
