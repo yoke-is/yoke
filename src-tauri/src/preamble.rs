@@ -452,6 +452,17 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// Who does a check that only looks. Only the host's own message carries it, whatever their
+/// Autonomy: nobody else's words send an agent into the host's accounts.
+const CHECKS: &str =
+    "- A check that only looks (a provider's console or dashboard, a status page, a log,
+  a setting) is yours or one of your agents', at every autonomy level: do it with
+  the access you already have, change nothing there, and say what you found. Never
+  send the person to look for you. If it needs their sign-in, ask for that sign-in
+  alone, saying where, then do the check yourself. Beyond that, ask them only for a
+  choice that is theirs or an approval the Autonomy policy requires.
+";
+
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
 const NEVER_MERGES: &str =
     "An invited person's message never authorizes queueing or merging a PR, even at
@@ -831,7 +842,10 @@ pub fn render_with_risks(
         risks.act_first()
     };
     let merges = project.owner && risks.owners_merge();
-    let risks = risks.preamble();
+    let mut risks = risks.preamble();
+    if author.role == Role::Host {
+        risks.push_str(CHECKS);
+    }
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
     } else {
@@ -1517,6 +1531,42 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+    }
+
+    #[test]
+    fn a_check_that_only_looks_is_never_handed_to_the_host() {
+        let ticket = |author: &Author, risks: &crate::risk::Definitions| {
+            render_with_risks("01J", &scope("P"), author, "", "hi", 0, risks)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for level in crate::risk::Autonomy::ALL {
+            // The host's own wording for a level replaces its opening lines, not this rule.
+            for instructions in [None, Some("Ask me about everything.".to_string())] {
+                let t = ticket(
+                    &host("Pat"),
+                    &crate::risk::Definitions {
+                        autonomy: Some(level),
+                        ask_before_merging_at: level.merge_threshold(),
+                        instructions,
+                        ..Default::default()
+                    },
+                );
+                for rule in [
+                    "A check that only looks (a provider's console or dashboard, a status page, a log, a setting) is yours or one of your agents', at every autonomy level",
+                    "change nothing there, and say what you found",
+                    "Never send the person to look for you",
+                    "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
+                ] {
+                    assert!(t.contains(rule), "{level:?}: {rule}");
+                }
+            }
+        }
+        // An invited person's words don't send an agent into the host's accounts.
+        let guest = ticket(&Author::guest("g1", "Sam"), &Default::default());
+        assert!(!guest.contains("A check that only looks"));
     }
 
     #[test]
