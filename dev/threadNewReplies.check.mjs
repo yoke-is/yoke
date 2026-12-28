@@ -1,0 +1,91 @@
+// python3 scripts/check-ui.py --timeout 120 -- node dev/threadNewReplies.check.mjs [OUT_DIR]
+// An open thread in Chromium and WebKit, as replies arrive: at its end it follows them, an answer
+// that takes the place of the line that waited for it too. Further up it stays put and a button
+// says how many came in below; pressing it goes to the first of them, and it goes once they are seen.
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { chromium, webkit } from 'playwright-core';
+import { ID, openReplies, record } from './threadFixture.mjs';
+
+const out = process.argv[2];
+if (out) mkdirSync(out, { recursive: true });
+const now = Date.now() - 60_000;
+const lines = (n, what) => Array.from({ length: n }, (_, i) => `${what} ${i + 1}: check the wording with Sam.`).join('\n\n');
+const under = { context: `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id: 'a', source: 'reply|a|a-1.md', from: 'Concierge', text: 'Item 1' })}\n[End quoted Yoke message]` };
+const events = [
+  { type: 'sent', id: 'a', at: now, to: ID, label: 'Concierge', text: 'What is left on the pricing page?' },
+  { type: 'reply', id: 'a', at: now + 1000, file: 'a-1.md', seq: null, is_final: true, text: lines(30, 'Item') },
+  { type: 'sent', id: 'b', at: now + 2000, to: ID, label: 'Concierge', text: 'And the FAQ?', ...under },
+];
+
+async function run(engine) {
+  const browser = await engine.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.setDefaultTimeout(30_000);
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
+    await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const panel = await openReplies(page, 'pricing page');
+    const button = panel.locator('.thread-new-replies');
+    const look = () => panel.evaluate((panel) => {
+      const list = panel.querySelector('.thread-list');
+      return { top: Math.round(list.scrollTop), fromEnd: Math.round(list.scrollHeight - list.clientHeight - list.scrollTop) };
+    });
+    const arrive = async (id, text) => {
+      await record(page, { type: 'posted', id, at: Date.now(), file: `${id}.md`, text, answers: 'b' });
+      await panel.locator(`[data-msg="${id}#0"]`).waitFor({ state: 'attached' });
+      await page.waitForTimeout(200);
+    };
+    const shot = (name) => out && page.screenshot({ path: `${out}/thread-new-replies-${engine.name()}-${name}.png` });
+    const at = (what) => `${engine.name()}: ${what}`;
+
+    await panel.locator('.working').waitFor();
+    await page.waitForTimeout(300);
+    assert.ok((await look()).fromEnd <= 1, at('the thread opens at its end'));
+    await record(page, { type: 'reply', id: 'b', at: Date.now(), file: 'b-1.md', seq: null, is_final: true, text: 'The FAQ is nearly there.\n\nTwo answers are left.\n\nThen it ships.' });
+    await panel.locator('[data-msg="b#0"]').waitFor({ state: 'attached' });
+    await page.waitForTimeout(200);
+    assert.ok((await look()).fromEnd <= 1, at(`the answer that takes its waiting line's place is followed (${JSON.stringify(await look())})`));
+    assert.equal(await button.isVisible(), false, at('no button at the end'));
+
+    await panel.locator('.thread-list').hover();
+    await page.mouse.wheel(0, -500);
+    await page.waitForTimeout(500);
+    const reading = await look();
+    assert.ok(reading.fromEnd > 100, at('the reader is further up'));
+    await arrive('n1', lines(20, 'Answer'));
+    assert.equal(await button.innerText(), '1 new reply', at('the first'));
+    await arrive('n2', 'The last answer is written.');
+    assert.equal(await button.innerText(), '2 new replies', at('the second'));
+    assert.equal((await look()).top, reading.top, at('the reader stays where they were'));
+    const place = await panel.evaluate((panel) => {
+      const [b, l, c] = ['.thread-new-replies', '.thread-list', '.composer-wrap'].map((s) => panel.querySelector(s).getBoundingClientRect());
+      return { centred: Math.abs((b.left + b.right) / 2 - (l.left + l.right) / 2), aboveBox: c.top - b.bottom, inList: b.top > l.top };
+    });
+    assert.ok(place.centred <= 1 && place.aboveBox >= 0 && place.inList, at(`the button sits at the foot of the messages (${JSON.stringify(place)})`));
+    await shot('button');
+
+    await button.click();
+    await page.waitForTimeout(200);
+    const first = await panel.evaluate((panel) => panel.querySelector('[data-msg="n1#0"]').getBoundingClientRect().top - panel.querySelector('.thread-list').getBoundingClientRect().top);
+    assert.ok(first >= 0 && first < 20, at(`pressed, the first new reply is at the top (${first}px)`));
+    // The second is still below the first, a long one.
+    assert.equal(await button.innerText(), '1 new reply', at('the one still below'));
+    await shot('pressed');
+    await panel.locator('.thread-list').hover();
+    await page.mouse.wheel(0, 3000);
+    await button.waitFor({ state: 'hidden' });
+
+    await arrive('n3', 'And it is live.');
+    assert.ok((await look()).fromEnd <= 1, at('back at the end, it follows again'));
+    assert.equal(await button.isVisible(), false, at('and offers nothing'));
+    assert.deepEqual(errors, []);
+    console.log(at('ok'));
+  } finally {
+    await browser.close();
+  }
+}
+await Promise.all([chromium, webkit].map(run));

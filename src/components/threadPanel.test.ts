@@ -1089,6 +1089,85 @@ describe("the thread panel", () => {
     }
   });
 
+  /** The open thread of "a" in a list 100 tall, whose rows are 60 tall each. */
+  async function laidOut() {
+    const { chat, draw, to } = await start();
+    await to("a");
+    const list = document.querySelector<HTMLElement>(".thread-list")!;
+    const rows = () => [...list.children].filter((el) => el.matches("[data-msg], .working, .chat-fold"));
+    Object.defineProperty(list, "clientHeight", { get: () => 100 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => rows().length * 60 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === list) return { top: 0, bottom: 100, height: 100 } as DOMRect;
+      const top = rows().indexOf(this) * 60 - list.scrollTop;
+      return { top, bottom: top + 60, height: 60 } as DOMRect;
+    });
+    list.scrollBy = ((o: ScrollToOptions) => { list.scrollTop += o.top!; }) as never;
+    const scrollTo = (top: number) => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event("scroll"));
+    };
+    const now = [...events] as object[];
+    const arrive = async (...more: object[]) => {
+      now.push(...more);
+      chat.threads.set("p", [...now] as never);
+      draw();
+      await flush();
+    };
+    const offer = () => { const b = document.querySelector<HTMLButtonElement>(".thread-new-replies")!; return b.hidden ? null : b.textContent; };
+    return { list, scrollTo, arrive, offer, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
+  }
+  const post = (id: string, at: number) => ({ type: "posted", id, at, file: `${id}.md`, text: `Post ${id}.`, answers: "b" });
+
+  it("says how many replies came in below a reader further up, and goes to the first", async () => {
+    const { list, scrollTo, arrive, offer, press } = await laidOut();
+    scrollTo(20);
+    await arrive(post("f", 6));
+    expect(offer()).toBe("1 new reply");
+    await arrive(post("g", 7), post("h", 8));
+    expect(offer()).toBe("3 new replies");
+    expect(list.scrollTop, "the reader stays put").toBe(20);
+    // f, the fifth row, goes near the top; g starts in view with it, h doesn't.
+    press();
+    expect(list.scrollTop).toBe(4 * 60 - 8);
+    expect(offer()).toBe("2 new replies");
+    scrollTo(7 * 60 - 100);
+    expect(offer()).toBeNull();
+    scrollTo(0);
+    expect(offer(), "seen once is enough").toBeNull();
+  });
+
+  it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
+    const { scrollTo, arrive, offer } = await laidOut();
+    const { chat } = await import("../chat");
+    scrollTo(0);
+    await arrive(sent("mine", 6, "One more thing", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
+    expect(inPanel()).toContain("mine");
+    expect(offer()).toBeNull();
+    await arrive(post("f", 7));
+    expect(offer()).toBe("1 new reply");
+    chat.threads.set("p", events as never);
+    app.render();
+    await flush();
+    expect(offer()).toBeNull();
+  });
+
+  it("follows an answer that takes the place of the line that waited for it", async () => {
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    const height = vi.fn(() => 360);
+    Object.defineProperty(list, "scrollHeight", { get: height });
+    await arrive(sent("c", Date.now(), "And the font?", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
+    const rows = list.children.length;
+    expect(list.querySelector(".working")).not.toBeNull();
+    scrollTo(260);
+    // Taller than the line it replaces.
+    height.mockImplementation(() => (list.querySelector('[data-msg="c#0"]') ? 500 : 360));
+    await arrive(answer("c", Date.now(), "Inter."));
+    expect(list.children.length).toBe(rows);
+    expect(list.scrollTop).toBe(500);
+    expect(offer()).toBeNull();
+  });
+
   it("counts as hiding the replies of a thread until it is open, and never the channel's own messages", async () => {
     const attention = await import("../attention");
     const from = vi.spyOn(attention, "channelsFrom");

@@ -483,11 +483,11 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .window:not(.compact-guest) > aside.panel { --panel-reach: calc(var(--rail-gap, 4px) + 2px); margin-left: calc(-1 * var(--panel-reach)); padding-left: calc(16px + var(--panel-reach)); }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
 .thread-box { flex: 1; min-height: 0; display: flex; position: relative; }
-.chat-new-messages { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12.5px; box-shadow: 0 2px 8px rgb(var(--shade) / 0.12); cursor: pointer; }
-.chat-new-messages:hover { background: var(--side-hover); }
+.chat-new-messages, .thread-new-replies { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12.5px; box-shadow: 0 2px 8px rgb(var(--shade) / 0.12); cursor: pointer; }
+.chat-new-messages:hover, .thread-new-replies:hover { background: var(--side-hover); }
 /* Centred on the thread, not on the channel list beside it. */
 .window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: calc(50% + var(--channels-w) / 2); }
-.chat-new-messages[hidden] { display: none; }
+.chat-new-messages[hidden], .thread-new-replies[hidden] { display: none; }
 /* Channels: General and the ones the host added, left of the thread. */
 .channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px var(--channel-inset) 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
@@ -1178,6 +1178,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
    a sketch open too. */
 .thread-panel .composer-wrap { padding: 10px; }
 .window .thread-panel .composer-wrap > .col { width: 100%; }
+/* No height of its own: its button lies over the end of the messages. */
+.thread-new-slot { flex: none; position: relative; height: 0; }
 .thread-box-slot { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .thread-panel .thread-list:focus-visible { outline-offset: -2px; }
 .thread-count { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--muted); font-size: 12.5px; }
