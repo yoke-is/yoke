@@ -2365,6 +2365,8 @@ mod tests {
                         "\"name\":\"sous\"",
                         "\"name\":\"sous\",\"paused\":\"usage limit\"",
                     );
+                    // The lead is the first agent listed.
+                    let text = text.replacen("\"state\":\"idle\"", "\"state\":\"paused\"", 1);
                     fs::write(path, text).unwrap();
                 }
             }
