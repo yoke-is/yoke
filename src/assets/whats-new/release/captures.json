@@ -1,6 +1,6 @@
 {
   "version": "0.1.50",
-  "source": "c8fc48ec2f0cb0315241cb23de799292aeb54b2f",
+  "source": "5e7d22bb2fe1c28843a7eeb5b094721664d379ee",
   "images": [
     {
       "id": "task-chat",
@@ -65,8 +65,8 @@
         },
         {
           "text": "Type @ and the group’s name to mention everyone in it.",
-          "x": 52.3,
-          "y": 62.7
+          "x": 44.7,
+          "y": 59.2
         }
       ]
     },
@@ -94,8 +94,8 @@
       "steps": [
         {
           "text": "One press on Get support sent this ticket. Here is its number.",
-          "x": 82.5,
-          "y": 39.2
+          "x": 76.4,
+          "y": 26.1
         },
         {
           "text": "This is the picture that went with it.",
