@@ -24,6 +24,8 @@ export interface ShellState {
   stop: Stop;
   /** What the Mac has said; null until the app core has been read. */
   control: Mirror | null;
+  /** The person's own hosted pages, when they have any. */
+  pages: HTMLElement | null;
 }
 
 export interface ShellActions {
@@ -54,7 +56,7 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
       h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
     ),
-    h("main", { class: "phone-page" }, page(s, act), demoOffer(s, act)),
+    h("main", { class: "phone-page" }, page(s, act), s.tab === "projects" ? s.pages : null, demoOffer(s, act)),
     h(
       "nav",
       { class: "tabs", "aria-label": "Tabs" },

@@ -11,6 +11,10 @@ class AuthenticateArgs: Decodable {
   let callback: String
 }
 
+class OpenArgs: Decodable {
+  let url: String
+}
+
 class WebAuthPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
   /// Held until it finishes: the session stops if nothing keeps it alive.
   private var session: ASWebAuthenticationSession?
@@ -21,6 +25,24 @@ class WebAuthPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
       invoke.resolve(["supported": true])
     } else {
       invoke.resolve(["supported": false])
+    }
+  }
+
+  /// Opens an https address in the person's browser.
+  @objc public func openInBrowser(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(OpenArgs.self)
+    guard let url = URL(string: args.url), url.scheme == "https" else {
+      invoke.reject("the address isn't an https URL")
+      return
+    }
+    DispatchQueue.main.async {
+      UIApplication.shared.open(url, options: [:]) { opened in
+        if opened {
+          invoke.resolve([:])
+        } else {
+          invoke.reject("the browser didn't open")
+        }
+      }
     }
   }
 

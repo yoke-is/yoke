@@ -42,6 +42,28 @@ impl<R: Runtime> WebAuth<R> {
         Ok(false)
     }
 
+    /// Opens `url`, an https address, in the person's browser. Blocks: call it off the main thread.
+    pub fn open(&self, url: &str) -> Result<(), WebAuthError> {
+        #[cfg(target_os = "ios")]
+        {
+            #[derive(serde::Serialize)]
+            struct Args<'a> {
+                url: &'a str,
+            }
+            #[derive(serde::Deserialize)]
+            struct Opened {}
+            self.handle
+                .run_mobile_plugin::<Opened>("openInBrowser", Args { url })
+                .map(|_| ())
+                .map_err(|e| WebAuthError::Failed(e.to_string()))
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = url;
+            Err(WebAuthError::Failed("this opens only on iOS".into()))
+        }
+    }
+
     /// Shows `url` and waits for its redirect to `callback`: an address at the app's own scheme,
     /// or an https one the app is entitled to claim, where `takes_https`. Blocks: call it off the
     /// main thread.

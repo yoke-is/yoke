@@ -16,6 +16,7 @@ function core({ needed, projects }) {
   window.core = { needed, calls, refuse: null };
   const answers = {
     account_state: () => ({ kind: 'signed_in', person }),
+    own_pages: () => [],
     link_state: () => ({ kind: 'connected', mac: 'studio' }),
     control_state: () => ({ version: 1, projects, boards: {}, threads: {}, asks: [] }),
     name_needed: async () => {

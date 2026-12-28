@@ -41,6 +41,7 @@ beforeEach(() => {
   core.invoke.mockReset().mockImplementation(async (cmd: string) => {
     if (cmd === "link_state") return { kind: "unpaired" };
     if (cmd === "account_state") return { kind: "signed_out" };
+    if (cmd === "own_pages") return [];
     if (cmd === "control_state") return { version: 0, projects: null, boards: {}, threads: {}, asks: [] };
     return null;
   });
