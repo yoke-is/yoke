@@ -21,18 +21,20 @@ export function insidePath(path: string | null): string {
 
 const openAt = (path: string) => path === "/" ? OPEN : `${OPEN}?to=${encodeURIComponent(path)}`;
 
-/** `response` with Yoke's manifest linked, when it is a page the person opened rather than a piece of one that a
- *  script asked for. The link goes first in the head: browsers use the first one, and only from there. The
+/** `response` with Yoke's manifest linked, when it is a page: one the person opened, or a whole one that a script asked
+ *  for, as a page that works offline does, and not a piece of one. The link goes first in the head: browsers use the first one, and only from there. The
  *  page's own manifest is still what it is installed as, since [`manifestFor`] answers with that. */
 export function installable(request: Request, response: Response): Response {
-  if (!["document", null].includes(request.headers.get("sec-fetch-dest"))) return response;
+  let whole = ["document", null].includes(request.headers.get("sec-fetch-dest"));
   const { pathname, search } = new URL(request.url), page = insidePath(pathname + search);
   // With the cookie, which a browser leaves out unless told: a private page answers nobody it doesn't know.
   const link = `<link rel="manifest" href="${MANIFEST}${page === "/" ? "" : `?page=${encodeURIComponent(page)}`}" crossorigin="use-credentials">`;
   let linked = false;
-  return new HTMLRewriter().on("*", { element(e) {
+  return new HTMLRewriter().onDocument({ doctype() { whole = true; } }).on("*", { element(e) {
+    whole ||= e.tagName === "html" || e.tagName === "head";
     if (linked || e.tagName === "html") return;
     linked = true;
+    if (!whole) return;
     if (e.tagName === "head") e.prepend(link, { html: true }); else e.before(link, { html: true });
   } }).transform(response);
 }
@@ -40,27 +42,27 @@ export function installable(request: Request, response: Response): Response {
 const words = (value: string | null) => (value ?? "").toLowerCase().split(/\s+/).filter(Boolean);
 
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", middot: "·", ndash: "–", mdash: "—", hellip: "…" };
-const plain = (html: string) => html.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (all, dec?: string, hex?: string, name?: string) => {
+const decoded = (html: string) => html.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (all, dec?: string, hex?: string, name?: string) => {
   if (name) return Object.hasOwn(NAMED, name) ? NAMED[name]! : all;
   const code = dec ? Number(dec) : parseInt(hex!, 16);
   return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
-}).replace(/\s+/g, " ").trim();
+});
 
 interface Icon { src: string; sizes: string; type?: string }
 
 /** An icon large enough to install with: browsers want 144 px or more, or one that scales. */
-function icon(rel: string[], href: string | null, sizes: string | null, type: string | null): Icon | null {
+function icon(at: URL, rel: string[], href: string | null, sizes: string | null, type: string | null): Icon | null {
   const apple = rel.includes("apple-touch-icon");
   if (!href || !(apple || rel.includes("icon"))) return null;
   let url: URL;
-  try { url = new URL(href, HERE); } catch { return null; }
-  if (url.protocol !== "https:" && url.protocol !== "data:") return null;
+  try { url = new URL(href, at); } catch { return null; }
+  if (url.origin !== at.origin && url.protocol !== "https:" && url.protocol !== "data:") return null;
   const svg = type === "image/svg+xml" || /\.svg$/i.test(url.pathname) || href.startsWith("data:image/svg+xml");
   const said = svg ? "any" : words(sizes).find(s => s === "any" || Number(/^(\d+)x\d+$/.exec(s)?.[1] ?? 0) >= 144);
   // An Apple icon that says no size is 180 px, the one Apple asks for.
   const size = said ?? (apple && !sizes ? "180x180" : undefined);
   if (!size) return null;
-  return { src: url.origin === HERE ? url.pathname + url.search : url.href, sizes: size, ...(svg ? { type: "image/svg+xml" } : type ? { type } : {}) };
+  return { src: url.origin === at.origin ? url.pathname + url.search : url.href, sizes: size, ...(svg ? { type: "image/svg+xml" } : type ? { type } : {}) };
 }
 
 /** What the page at `at` is installed as: its own manifest, else its title, or `fallback`, and its own icons. `get`
@@ -84,8 +86,8 @@ export async function manifestFor(at: URL, get: (at: URL) => Promise<Response>, 
       })
       .on("link[rel]", { element(e) {
         const rel = words(e.getAttribute("rel"));
-        if (rel.includes("manifest")) manifest ||= e.getAttribute("href") ?? "";
-        const found = icon(rel, e.getAttribute("href"), e.getAttribute("sizes"), e.getAttribute("type"));
+        if (rel.includes("manifest")) manifest ||= decoded(e.getAttribute("href") ?? "").trim();
+        const found = icon(at, rel, decoded(e.getAttribute("href") ?? ""), e.getAttribute("sizes"), e.getAttribute("type"));
         if (found && icons.length < 10) icons.push(found);
       } })
       .transform(page);
@@ -93,27 +95,48 @@ export async function manifestFor(at: URL, get: (at: URL) => Promise<Response>, 
   }
   const own = manifest && await ownManifest(manifest, at, get);
   if (own) return own;
-  const name = [...(plain(title) || fallback)].slice(0, MOST_NAME).join("");
+  const name = [...(decoded(title).replace(/\s+/g, " ").trim() || fallback)].slice(0, MOST_NAME).join("");
   const letter = /[\p{L}\p{N}]/u.exec(name)?.[0] ?? "Y";
   return {
-    id: "/", name, start_url: OPEN, scope: "/", display: "standalone",
+    id: at.pathname + at.search, name, start_url: openAt(at.pathname + at.search), scope: "/", display: "standalone",
     // Only when the page has none: a browser takes one that scales over the page's own.
     icons: icons.length ? icons : [{ src: `${ICON}?letter=${encodeURIComponent(letter)}`, sizes: "any", type: "image/svg+xml" }],
   };
 }
 
-/** The addresses in a manifest, which are read from where it is. */
-const ADDRESSES = ["src", "url", "action"];
+/** `value`, a manifest or a part of one, with its addresses read from `at`. */
+function placed(value: unknown, at: URL): unknown {
+  if (Array.isArray(value)) return value.map(v => placed(v, at));
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => {
+    // A share target's are names of fields: `url` there is no address.
+    if (key === "params") return [key, v];
+    return [key, ["src", "url", "action"].includes(key) && typeof v === "string" ? new URL(v, at).href : placed(v, at)];
+  }));
+}
+
+/** What a `data:` address holds. */
+function inline(href: string): string {
+  const [, base64, data] = /^data:[^,]*?(;base64)?,(.*)$/is.exec(href)!;
+  const text = decodeURIComponent(data!);
+  return base64 ? new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0))) : text;
+}
 
 /** The manifest the page at `page` links as `href`, opening through Yoke; null when it is on another site or can't
  *  be read. */
 async function ownManifest(href: string, page: URL, get: (at: URL) => Promise<Response>): Promise<Record<string, unknown> | null> {
   try {
-    const at = new URL(href, page);
-    if (at.origin !== page.origin) return null;
-    const answer = await get(at);
-    if (!answer.ok) return null;
-    const own = JSON.parse(await textWithin(answer) ?? "", (key, value) => ADDRESSES.includes(key) && typeof value === "string" ? new URL(value, at).href : value) as Record<string, unknown> | null;
+    let at = new URL(href, page), text: string | null;
+    if (at.protocol === "data:") {
+      text = inline(href);
+      at = page;
+    } else {
+      if (at.origin !== page.origin) return null;
+      const answer = await get(at);
+      if (!answer.ok) return null;
+      text = await textWithin(answer);
+    }
+    const own = placed(JSON.parse(text ?? ""), at) as Record<string, unknown> | null;
     if (!own || typeof own !== "object" || Array.isArray(own)) return null;
     let start = new URL("/", at);
     if (own.start_url && typeof own.start_url === "string") {

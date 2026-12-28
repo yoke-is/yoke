@@ -88,7 +88,10 @@ export async function handle(request: Request, env: HostingEnv, transport: typeo
       const worker = env.DISPATCHER.get(target.script, {}, { limits: { cpuMs: positive(env.CPU_MS, 50, 1000), subRequests: positive(env.SUBREQUESTS, 50, 1000) }, outbound: { tenant: { id: target.tenant!, domain: env.CONTENT_DOMAIN } } });
       if (url.pathname === MANIFEST) {
         const page = new URL(insidePath(url.searchParams.get("page")), url);
-        return own(JSON.stringify(await manifestFor(page, at => worker.fetch(new Request(at, { headers })), nameFromHost(url.hostname))), "application/manifest+json");
+        // As a browser opens it: some sites answer anything else with an error.
+        const opened = new Headers(headers);
+        for (const [key, value] of [["accept", "text/html"], ["sec-fetch-dest", "document"], ["sec-fetch-mode", "navigate"]]) opened.set(key!, value!);
+        return own(JSON.stringify(await manifestFor(page, at => worker.fetch(new Request(at, { headers: at === page ? opened : headers })), nameFromHost(url.hostname))), "application/manifest+json");
       }
       const response = await worker.fetch(new Request(request, { headers }));
       if (counting) later!(countView(name, target.visitors, request, response, env));

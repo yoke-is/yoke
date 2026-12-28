@@ -136,6 +136,8 @@ describe("a hosted page installed as an app", () => {
   it("leaves a piece of a page that a script asks for as it is", async () => {
     expect(await page("<li>row</li>", "/rows", { "sec-fetch-dest": "empty" })).toMatch(/^<li>row<\/li><p>Hosted/);
     expect(await page("<p>hi</p>", "/", { "sec-fetch-dest": "document" })).toContain(LINK);
+    // A page that works offline asks for itself this way, to keep.
+    for (const start of ["<!doctype html><title>A</title>", "<html><title>A</title>", "<head><title>A</title></head>"]) expect(await page(start, "/", { "sec-fetch-dest": "empty" })).toContain(LINK);
   });
 
   it("installs under the page's title and its own icons, opening through Yoke", async () => {
@@ -147,6 +149,14 @@ describe("a hosted page installed as an app", () => {
         { src: "/logo.svg", sizes: "any", type: "image/svg+xml" },
       ],
     });
+  });
+
+  it("opens at the page it was installed from, under that page's name", async () => {
+    const f = fixture();
+    // Answers a page only to a browser opening one, as a site of one page does.
+    f.fetch.mockImplementation(async (r: Request) => r.headers.get("sec-fetch-dest") === "document" && r.headers.get("sec-fetch-mode") === "navigate" && r.headers.get("accept") === "text/html" ? html(`<title>${new URL(r.url).pathname}</title><link rel="apple-touch-icon" href="i.png?a=1&amp;b=2">`) : new Response(null, { status: 404 }));
+    const r = await dispatcher.fetch(at("/__yoke/app.webmanifest?page=%2Fapp%2Fdeck%3Fn%3D2", { "sec-fetch-dest": "manifest", "sec-fetch-mode": "cors", accept: "*/*" }), f.env);
+    expect(await r.json()).toEqual({ id: "/app/deck?n=2", name: "/app/deck", start_url: "/__yoke/open?to=%2Fapp%2Fdeck%3Fn%3D2", scope: "/", display: "standalone", icons: [{ src: "/app/i.png?a=1&b=2", sizes: "180x180" }] });
   });
 
   it("names a page with no title by its project, with its first letter for an icon", async () => {
@@ -181,6 +191,11 @@ describe("a hosted page installed as an app", () => {
       id: "/app/m/index.html", start_url: "/__yoke/open?to=%2Fapp%2Fm%2Findex.html", scope: "/",
       icons: [{ src: `https://${host}/app/m/i.png`, sizes: "192x192" }], shortcuts: [{ name: "New", url: `https://${host}/app/m/new` }],
     } });
+    // What is shared to it goes in fields it names, which aren't addresses.
+    expect((await read('{"share_target":{"action":"share","params":{"url":"url"}}}', { href: "/app/own.json" })).own.share_target).toEqual({ action: `https://${host}/app/share`, params: { url: "url" } });
+    // Written in the page itself, or linked with an address of two parts.
+    for (const href of ["data:application/manifest+json,%7B%22name%22%3A%22In%C3%A9%22%7D", `data:application/json;base64,${btoa('{"name":"In\\u00e9"}')}`]) expect(await read("", { href })).toEqual({ asked: ["/"], own: { name: "Iné", id: "/", start_url: "/__yoke/open", scope: "/" } });
+    expect((await read("{}", { href: "/own.json?a=1&amp;b=2" })).asked).toEqual(["/", "/own.json?a=1&b=2"]);
     const opens = async (start: string) => (await read(JSON.stringify({ start_url: start }))).own.start_url;
     // One on another site isn't this page's, as browsers have it too.
     expect([await opens(""), await opens(`https://${host}/deck`), await opens("https://elsewhere.example/x")]).toEqual(["/__yoke/open", "/__yoke/open?to=%2Fdeck", "/__yoke/open"]);
