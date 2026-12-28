@@ -8,9 +8,15 @@ const events = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
+/** Runs what waits on the Sign in step, as signing in again does. */
+let signedInAgain: () => void = () => {};
 vi.mock("./signin", () => ({
   signedIn: (_purpose: string, action: () => void) => action(),
-  signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
+  signInAgain: (e: unknown, _what: string, then: () => void) => {
+    if ((e as { kind?: string })?.kind !== "auth") return false;
+    signedInAgain = then;
+    return true;
+  },
   awaitsSignIn: () => false,
   signedInPerson: () => null,
 }));
@@ -20,13 +26,13 @@ const { controlContext } = await import("./context");
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
 const openRoom = { online: true, members: [], held: [] };
-/** The dialog with an open room where each Email invite goes out by `how`, as invite i1, then i2 and so on.
+/** The dialog with an open room where Yoke emails each Email invite, as invite i1, then i2 and so on.
  *  Withdrawing one fails with `fail`, or finds it `used` already. */
-function emails(how: "emailed" | "mail_app", fail?: unknown, used = false) {
+function emails(fail?: unknown, used = false) {
   let n = 0;
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
-    if (cmd === "room_invite_email") return { how, invite: `i${++n}` };
+    if (cmd === "room_invite_email") return `i${++n}`;
     if (cmd === "room_link_revoke" && fail) throw fail;
     if (cmd === "room_link_revoke") return used;
     return null;
@@ -457,7 +463,7 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
 });
 
 it("Email invite is a button that says Sending… while it goes and Sent once the relay emailed it", async () => {
-  let went: (v: { how: string; invite: string }) => void = () => {};
+  let went: (invite: string) => void = () => {};
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_invite_email") return new Promise((r) => (went = r));
@@ -480,14 +486,14 @@ it("Email invite is a button that says Sending… while it goes and Sent once th
   await vi.waitFor(() => expect(document.activeElement).toBe(b()));
   // A second press while it goes sends nothing more.
   b().click();
-  went({ how: "emailed", invite: "i1" });
+  went("i1");
   await vi.waitFor(() => expect(b().textContent).toBe("Sent"));
   expect(b().getAttribute("aria-disabled")).toBe("false");
   expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite_email")).toHaveLength(1);
 });
 
 it("keeps the next address typed while an invite goes, without saying Sent beside it", async () => {
-  let went: (v: { how: string; invite: string }) => void = () => {};
+  let went: (invite: string) => void = () => {};
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
     if (cmd === "room_invite_email") return new Promise((r) => (went = r));
@@ -503,14 +509,14 @@ it("keeps the next address typed while an invite goes, without saying Sent besid
   await vi.waitFor(() => expect(sendButton().textContent).toBe("Sending…"));
   box().value = "bo@example.com";
   box().dispatchEvent(new Event("input"));
-  went({ how: "emailed", invite: "i1" });
+  went("i1");
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
   expect(box().value).toBe("bo@example.com");
   expect(sendButton().textContent).toBe("Email invite");
 });
 
 it("clears the address it sent, and Sent goes back to Email invite after a moment", async () => {
-  emails("emailed");
+  emails();
   const p = project("sharing-email-sent-expires");
   mount(p);
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
@@ -533,7 +539,7 @@ it("clears the address it sent, and Sent goes back to Email invite after a momen
 });
 
 it("typing the next address takes Sent away at once", async () => {
-  emails("emailed");
+  emails();
   const p = project("sharing-email-sent-typing");
   mount(p);
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
@@ -547,29 +553,199 @@ it("typing the next address takes Sent away at once", async () => {
   expect(sendButton().classList.contains("sent")).toBe(false);
 });
 
-it("doesn't say Sent when the invite only opened in the mail app, or didn't go", async () => {
-  emails("mail_app");
-  const p = project("sharing-email-mail-app");
-  mount(p);
-  await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
-  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
-  sendButton().click();
-  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
-  expect(sendButton().textContent).toBe("Email invite");
+/** What the app answers when the relay couldn't email an invite, now withdrawn. */
+const notEmailed = { kind: "invite_not_emailed", message: "Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself." };
+const note = () => document.querySelector(".room-note");
+const copyInvite = () => [...document.querySelectorAll<HTMLButtonElement>(".room-note button")].find((b) => b.textContent === "Copy invite link");
+const invited = () => [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
+
+it("says an invite couldn't be emailed, and copies a new one's link for the host to send", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  let fail: unknown = notEmailed;
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return openRoom;
-    if (cmd === "room_invite_email") throw { kind: "relay", message: "Couldn't open your mail app. Use Copy invite link instead." };
+    if (cmd === "room_invite_email") throw fail;
+    if (cmd === "room_invite") return { id: "i2", link: "https://example.test/join/r#i=once" };
+    if (cmd === "room_link_revoke") return false;
     return null;
   });
+  const p = project("sharing-email-failed");
+  mount(p, "card-2", "c2");
+  await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+  const pick = document.querySelector<HTMLSelectElement>("select.room-role")!;
+  pick.value = "viewer";
+  pick.dispatchEvent(new Event("change"));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
   sendButton().click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Couldn't open your mail app."));
+  await vi.waitFor(() => expect(note()?.textContent).toBe("Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself. Copy invite link"));
+  expect(note()?.getAttribute("role")).toBe("alert");
   expect(sendButton().textContent).toBe("Email invite");
   expect(sendButton().getAttribute("aria-disabled")).toBe("false");
+  expect(document.querySelector(".share-sent")).toBeNull();
+  expect(invited()).toEqual([]);
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Invite link copied. Send it only to bo@example.com: whoever opens it first can ask to join."));
+  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, name: "Site", role: "viewer", bead: "card-2", canvas: "c2" });
+  expect(copy).toHaveBeenCalledWith("https://example.test/join/r#i=once");
+  expect(copyInvite()).toBeUndefined();
+  // The copied one can be withdrawn as an emailed one can.
+  expect(invited()).toEqual([["bo@example.com", "Viewer", "Link copied", ""]]);
+  withdrawButton("bo@example.com")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_link_revoke", { id: p.id, link: "i2" }));
+  await vi.waitFor(() => expect(invited()).toEqual([]));
+  // Any other refusal offers no link: it would be refused the same way.
+  fail = { kind: "stopped", message: "Everything is stopped. Resume to invite someone." };
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Everything is stopped."));
+  expect(copyInvite()).toBeUndefined();
 });
 
-it("opens an invite with the picked role in the host's mail app, and asks for an address first", async () => {
-  emails("mail_app");
+it("keeps offering the invite link when making it fails, and shows a link the clipboard refused", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => { throw new Error("refused"); }) } });
+  let made: unknown = null;
+  let refused = { kind: "auth", message: "Sign in again." };
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") throw notEmailed;
+    if (cmd === "room_invite") {
+      if (!made) throw refused;
+      return made;
+    }
+    return null;
+  });
+  mount(project("sharing-email-failed-twice"));
+  await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Making an invite link…"));
+  // The Sign in step comes up: cancelling it leaves the offer as it was.
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  expect(note()?.textContent).toContain("Yoke couldn't email the invite,");
+  // Signed in again and refused the same way: the error shows, with the offer still there.
+  signedInAgain();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Sign in again."));
+  expect(copyInvite()).toBeDefined();
+  refused = { kind: "failed", message: "Yoke can't reach the sharing service." };
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Yoke can't reach the sharing service."));
+  made = { id: "i2", link: "https://example.test/join/r#i=once" };
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Couldn't copy the invite link. Select it here instead: https://example.test/join/r#i=once"));
+  expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link made", ""]]);
+});
+
+it("takes the invite link offer away once another error takes its note's place", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => { throw new Error("refused"); }) } });
+  let down = false;
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" && down) throw { kind: "failed", message: "gone" };
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return [link("owner")];
+    if (cmd === "room_link") return link("owner");
+    if (cmd === "room_invite_email") throw notEmailed;
+    return null;
+  });
+  const p = project("sharing-offer-replaced");
+  mount(p);
+  const fail = async () => {
+    await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+    document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+    sendButton().click();
+    await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  };
+  await fail();
+  inRow("Admin secret link", "Copy Admin secret link")!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Couldn't copy. Select the link in Invite history and copy it."));
+  expect(copyInvite()).toBeUndefined();
+  await fail();
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  create("owner");
+  await vi.waitFor(() => expect(note()?.textContent).toContain("already"));
+  expect(copyInvite()).toBeUndefined();
+  await fail();
+  down = true;
+  watchRooms();
+  const changed = events.listen.mock.calls.filter(([name]) => name === "room-changed").at(-1)![1] as (e: { payload: string }) => Promise<void>;
+  await changed({ payload: p.id });
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Could not read this project's sharing state."));
+  expect(copyInvite()).toBeUndefined();
+});
+
+it("offers no invite link beside the note of another action that ends after the send failed", async () => {
+  let refuse: (e: unknown) => void = () => {};
+  let revoked: () => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return [link("owner")];
+    if (cmd === "room_invite_email") return new Promise((_, no) => (refuse = no));
+    if (cmd === "room_link_revoke") return new Promise((r) => (revoked = () => r(false)));
+    return null;
+  });
+  mount(project("sharing-offer-overlap"));
+  await vi.waitFor(() => expect(row("Admin secret link")).toBeDefined());
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(sendButton().textContent).toBe("Sending…"));
+  inRow("Admin secret link", "Revoke Admin secret link")!.click();
+  refuse(notEmailed);
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  revoked();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Admin link revoked."));
+  expect(copyInvite()).toBeUndefined();
+});
+
+it("makes one invite link however often Copy invite link is pressed while it is made", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  let made: (v: unknown) => void = () => {};
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_invite_email") throw notEmailed;
+    if (cmd === "room_invite") return new Promise((r) => (made = r));
+    return null;
+  });
+  mount(project("sharing-copy-twice"));
+  await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+  sendButton().click();
+  await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+  const button = copyInvite()!;
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("Making an invite link…"));
+  expect(copyInvite()).toBeUndefined();
+  made({ id: "i2", link: "https://example.test/join/r#i=once" });
+  await vi.waitFor(() => expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link copied", ""]]));
+  expect(answers.mock.calls.filter(([cmd]) => cmd === "room_invite")).toHaveLength(1);
+});
+
+it("says an Admit's invite couldn't be emailed, keeps the request, and copies a Viewer link to send", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  const asking = { ...openRoom, requests: [{ member: "u9", name: "Cy", email: "cy@example.com", status: "open" }] };
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return asking;
+    if (cmd === "room_join_request") throw { kind: "invite_not_emailed", message: "Yoke couldn't email them the invite, so its link was turned off and their request is open again. You can send a new one yourself." };
+    if (cmd === "room_invite") return { id: "i3", link: "https://example.test/join/r#i=cy" };
+    return null;
+  });
+  const p = project("sharing-admit-failed");
+  mount(p);
+  const admit = () => [...document.querySelectorAll<HTMLButtonElement>(".share-person.request button")].find((b) => b.textContent === "Admit Cy");
+  await vi.waitFor(() => expect(admit()).toBeDefined());
+  admit()!.click();
+  await vi.waitFor(() => expect(note()?.textContent).toContain("their request is open again."));
+  expect(admit()).toBeDefined();
+  copyInvite()!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#i=cy"));
+  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, name: "Site", role: "viewer" });
+});
+
+it("emails an invite with the picked role, and asks for an address first", async () => {
+  emails();
   const p = project("sharing-email");
   mount(p, "card-2");
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
@@ -581,17 +757,16 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
   sendButton().click();
   const sent = () => document.querySelector(".share-sent")?.textContent;
-  const invited = () => [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
-  await vi.waitFor(() => expect(sent()).toBe("Mail opened for ada@example.com"));
+  await vi.waitFor(() => expect(sent()).toBe("Emailed to ada@example.com"));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
-  expect(invited()).toEqual([["ada@example.com", "Admin", "Mail opened", ""]]);
+  expect(invited()).toEqual([["ada@example.com", "Admin", "Emailed", ""]]);
   // It stays: through redraws and the next sharing action, which clears the dialog's note.
   app.render();
   sendButton().click();
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
   sendButton().click();
-  await vi.waitFor(() => expect(sent()).toBe("Mail opened for bo@example.com"));
-  expect(invited()).toEqual([["ada@example.com", "Admin", "Mail opened", ""], ["bo@example.com", "Admin", "Mail opened", ""]]);
+  await vi.waitFor(() => expect(sent()).toBe("Emailed to bo@example.com"));
+  expect(invited()).toEqual([["ada@example.com", "Admin", "Emailed", ""], ["bo@example.com", "Admin", "Emailed", ""]]);
   expect(document.querySelector(".room-note")).toBeNull();
   // The same address again is another invite, and the first one's link still works: both stay.
   pick.value = "viewer";
@@ -599,14 +774,14 @@ it("opens an invite with the picked role in the host's mail app, and asks for an
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
   sendButton().click();
   await vi.waitFor(() => expect(invited()).toEqual([
-    ["ada@example.com", "Admin", "Mail opened", ""],
-    ["bo@example.com", "Admin", "Mail opened", ""],
-    ["ada@example.com", "Viewer", "Mail opened", ""],
+    ["ada@example.com", "Admin", "Emailed", ""],
+    ["bo@example.com", "Admin", "Emailed", ""],
+    ["ada@example.com", "Viewer", "Emailed", ""],
   ]));
 });
 
 it("withdraws an emailed invite from its row, so its link stops working", async () => {
-  emails("emailed");
+  emails();
   const p = project("sharing-email-withdraw");
   mount(p);
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
@@ -632,7 +807,7 @@ it("withdraws an emailed invite from its row, so its link stops working", async 
 });
 
 it("keeps an invite's row when it couldn't be withdrawn, and says so", async () => {
-  emails("emailed", throttle);
+  emails(throttle);
   mount(project("sharing-email-withdraw-fails"));
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
@@ -645,7 +820,7 @@ it("keeps an invite's row when it couldn't be withdrawn, and says so", async () 
 });
 
 it("says when someone had already used the invite it withdraws, since that doesn't take them out", async () => {
-  emails("emailed", undefined, true);
+  emails(undefined, true);
   mount(project("sharing-email-withdraw-used"));
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
@@ -657,15 +832,14 @@ it("says when someone had already used the invite it withdraws, since that doesn
 });
 
 it("says the invite was emailed when Yoke sent it itself", async () => {
-  emails("emailed");
+  emails();
   const p = project("sharing-email-sent");
   mount(p);
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
   sendButton().click();
   await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
-  const invited = [...document.querySelectorAll(".share-person.invited")].map((r) => [...r.children].map((c) => c.textContent));
-  expect(invited).toEqual([["ada@example.com", "Collaborator", "Emailed", ""]]);
+  expect(invited()).toEqual([["ada@example.com", "Collaborator", "Emailed", ""]]);
 });
 
 it("opened from a canvas, copies and emails a link that opens on that canvas", async () => {
@@ -683,8 +857,8 @@ it("opened from a canvas, copies and emails a link that opens on that canvas", a
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
 });
 
-it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {
-  emails("mail_app");
+it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is sent", async () => {
+  emails();
   const p = project("sharing-email-draft");
   mount(p);
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
@@ -698,8 +872,8 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
   expect(document.activeElement).toBe(box());
   box().value = "ada@example.com";
   box().dispatchEvent(new Event("input"));
-  // The relay makes the invite, then the mail app doesn't open: the history shows the invite,
-  // the address stays typed, and nothing says Mail opened.
+  // The relay makes the invite, then doesn't email it: the history is read again, the address
+  // stays typed, and nothing says Emailed.
   const invite = { id: "once", role: "collaborator", reusable: false, created: Date.now(), expires: Date.now() + 86_400_000, status: "active", revoked: null, by: "host", revoked_by: null, people: [] };
   let made = false;
   answers.mockImplementation(async (cmd: string) => {
@@ -707,7 +881,7 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
     if (cmd === "room_history") return made ? [invite] : [];
     if (cmd === "room_invite_email") {
       made = true;
-      throw { kind: "failed", message: "Couldn't open your mail app. Use Copy invite link instead." };
+      throw notEmailed;
     }
     return null;
   });
@@ -715,10 +889,10 @@ it("keeps a half-typed address and its focus through a redraw, and clears it onc
   await vi.waitFor(() => expect(document.querySelector(".share-history summary")?.textContent).toBe("Invite history (1)"));
   expect(box().value).toBe("ada@example.com");
   expect(document.querySelector(".share-sent")).toBeNull();
-  // Sent again, and this time the mail app opens.
+  // Sent again, and this time it goes.
   answers.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : cmd === "room_history" ? [invite] : null));
   sendButton().click();
-  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Mail opened for ada@example.com"));
+  await vi.waitFor(() => expect(document.querySelector(".share-sent")?.textContent).toBe("Emailed to ada@example.com"));
   expect(box().value).toBe("");
 });
 
