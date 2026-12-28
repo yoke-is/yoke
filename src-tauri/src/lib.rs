@@ -5507,9 +5507,20 @@ async fn agent_sessions(
 }
 
 /// Where this Mac's Claude Code and Codex keep their sessions: their own folders, and each
-/// account folder Yoke knows.
-pub fn agent_sessions_homes(
+/// account folder Yoke knows. Leaves the account folders out when the accounts can't be read.
+fn agent_sessions_homes(store: &store::Store) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
+    session_homes(accounts::saved(store).unwrap_or_default())
+}
+
+/// The same folders, or why the accounts can't be read.
+pub fn every_agent_sessions_home(
     store: &store::Store,
+) -> std::io::Result<Vec<(agent_sessions::Kind, std::path::PathBuf)>> {
+    accounts::saved(store).map(session_homes)
+}
+
+fn session_homes(
+    accounts: Vec<accounts::Account>,
 ) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
     use agent_sessions::Kind;
     let own = store::home();
@@ -5517,7 +5528,7 @@ pub fn agent_sessions_homes(
         (Kind::Claude, own.join(".claude")),
         (Kind::Codex, own.join(".codex")),
     ];
-    for acc in accounts::saved(store).unwrap_or_default() {
+    for acc in accounts {
         let kind = match acc.provider.as_str() {
             "claude" => Kind::Claude,
             "codex" => Kind::Codex,
@@ -10302,7 +10313,11 @@ pub fn run() {
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     // Looks only while the host has it on in Settings; each look checks.
-    commit_sessions::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
+    commit_sessions::start(
+        Arc::clone(&bridge),
+        Arc::clone(&stop),
+        every_agent_sessions_home,
+    );
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {

@@ -107,7 +107,7 @@ fn newest(
     let mut by_session: BTreeMap<(bool, String), (std::time::SystemTime, Kind, PathBuf)> =
         BTreeMap::new();
     for (kind, home) in homes {
-        for path in files(*kind, home, unread) {
+        for path in crate::agent_sessions::walk(*kind, home, unread) {
             let changed = match std::fs::metadata(&path).and_then(|m| m.modified()) {
                 Ok(at) => at,
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -142,43 +142,6 @@ fn newest(
     (by_session.into_iter())
         .map(|((_, session), (_, kind, path))| (kind, session, path))
         .collect()
-}
-
-/// The conversations kept under one CLI's folder, where [`crate::agent_sessions::transcripts`]
-/// finds them, noting each folder that couldn't be listed.
-fn files(kind: Kind, home: &Path, unread: &mut Vec<PathBuf>) -> Vec<PathBuf> {
-    let (top, deepest) = match kind {
-        Kind::Claude => ("projects", 1),
-        Kind::Codex => ("sessions", usize::MAX),
-    };
-    let mut out = vec![];
-    let mut dirs = vec![(home.join(top), 0)];
-    while let Some((dir, depth)) = dirs.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(_) => {
-                unread.push(dir);
-                continue;
-            }
-        };
-        for entry in entries {
-            let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
-                unread.push(dir.clone());
-                continue;
-            };
-            // A link is neither, so one back up the tree can't make the walk go round for ever.
-            if kind.is_dir() && depth < deepest {
-                dirs.push((path, depth + 1));
-            } else if kind.is_file()
-                && (depth > 0 || deepest > 1)
-                && path.extension().is_some_and(|e| e == "jsonl")
-            {
-                out.push(path);
-            }
-        }
-    }
-    out
 }
 
 /// The commits to find, by when they were written and by their subject.
@@ -456,14 +419,16 @@ fn unquoted(command: &str) -> String {
 /// Whether a command gives `subject` as a message's whole first line: between quotes, on a line
 /// of its own, or as the one bare word after `-m`. A subject that is only part of another one
 /// doesn't count.
-fn names(command: &str, subject: &str) -> bool {
+pub(super) fn names(command: &str, subject: &str) -> bool {
     let quote = |c: char| matches!(c, '"' | '\'' | '`');
     command.match_indices(subject).any(|(at, _)| {
         let (before, after) = (&command[..at], &command[at + subject.len()..]);
         let bare = !subject.contains(char::is_whitespace)
-            && ["-m", "-am", "--message", "--message="]
-                .iter()
-                .any(|f| before.trim_end_matches(' ').ends_with(f));
+            && (before.split_whitespace().last()).is_some_and(|word| {
+                let short = word.strip_prefix('-').and_then(|w| w.strip_suffix('m'));
+                short.is_some_and(|w| w.chars().all(|c| c.is_ascii_alphabetic()))
+                    || matches!(word, "--message" | "--message=")
+            });
         let starts = bare
             || before.ends_with(quote)
             || before.trim_end_matches([' ', '\t']).ends_with('\n')

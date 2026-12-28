@@ -23,7 +23,7 @@ fn main() {
     if Stop::load(store.dir()).is_stopped() {
         fail(&"Everything is stopped: Resume in Yoke first.");
     }
-    let homes = yoke_lib::agent_sessions_homes(&store);
+    let homes = yoke_lib::every_agent_sessions_home(&store).unwrap_or_else(|e| fail(&e));
     let mut answers = HashMap::new();
     let commits = match args[..] {
         ["--project", name] => {

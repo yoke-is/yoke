@@ -723,6 +723,36 @@ fn a_look_that_is_stopped_or_turned_off_writes_nothing() {
 }
 
 #[test]
+fn nothing_is_looked_for_while_the_accounts_cant_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::new(dir.path().to_path_buf());
+    std::fs::create_dir(dir.path().join("accounts.json")).unwrap();
+    let homes = crate::every_agent_sessions_home(&store);
+    assert!(homes.is_err());
+    let bridge = KitchenBridge::open(store);
+    let did = look_now(&bridge, homes, &|| true, NOON, &mut Before::default());
+    assert_eq!(did.problems.len(), 1);
+    assert!(did.problems[0].starts_with("the accounts couldn't be read"));
+}
+
+#[test]
+fn one_word_counts_as_a_message_after_any_flags_that_end_in_m() {
+    for flags in ["-m", "-am", "-qm", "-qam", "-sm", "--message", "--message="] {
+        assert!(
+            search::names(&format!("git commit {flags} wip"), "wip"),
+            "{flags}"
+        );
+    }
+    for command in [
+        "git commit -qm 'fix wip'",
+        "git switch team-m wip",
+        "git add -p wip",
+    ] {
+        assert!(!search::names(command, "wip"), "{command}");
+    }
+}
+
+#[test]
 fn a_look_told_to_stop_once_stays_stopped() {
     let mut said = vec![String::from("{}"); 9000];
     said.extend(ran("git commit -m 'Keep the tab'"));

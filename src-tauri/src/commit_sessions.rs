@@ -209,7 +209,7 @@ pub type Agents = HashMap<String, String>;
 /// What a look asks of the app.
 pub struct World<'a> {
     pub data: &'a Path,
-    pub homes: Vec<(Kind, PathBuf)>,
+    pub homes: Homes,
     /// The pull requests' commits: of those merged since the first time and, when the second is
     /// given, updated since then, in Unix seconds; and whether all of them were read.
     #[allow(clippy::type_complexity)]
@@ -551,12 +551,15 @@ pub fn old_kitchen() -> bool {
     OLD_KITCHEN.load(Ordering::Relaxed)
 }
 
+/// Each folder a CLI keeps its conversations in.
+type Homes = Vec<(Kind, PathBuf)>;
+
 /// Looks once an hour while the switch is on and nothing is stopped, the first time as soon as it
 /// is on.
 pub fn start(
     bridge: std::sync::Arc<KitchenBridge>,
     stop: std::sync::Arc<crate::stop::Stop>,
-    homes: fn(&crate::store::Store) -> Vec<(Kind, PathBuf)>,
+    homes: fn(&crate::store::Store) -> io::Result<Homes>,
 ) {
     crate::stop::spawn("commit-sessions", move || {
         let mut before = Before::default();
@@ -609,19 +612,23 @@ fn pulls(
 
 fn look_now(
     b: &KitchenBridge,
-    homes: Vec<(Kind, PathBuf)>,
+    homes: io::Result<Homes>,
     go: &(dyn Fn() -> bool + Sync),
     now: u64,
     before: &mut Before,
 ) -> Did {
+    let failed = |why| Did {
+        problems: vec![why],
+        ..Did::default()
+    };
     let projects = match b.store().load_projects() {
         Ok(all) => all.unwrap_or_default(),
-        Err(e) => {
-            return Did {
-                problems: vec![format!("the projects couldn't be read: {e}")],
-                ..Did::default()
-            }
-        }
+        Err(e) => return failed(format!("the projects couldn't be read: {e}")),
+    };
+    // Without the accounts, their conversations would be passed over as if they held nothing.
+    let homes = match homes {
+        Ok(homes) => homes,
+        Err(e) => return failed(format!("the accounts couldn't be read: {e}")),
     };
     let node = crate::yoked::contract::dir(&crate::store::home());
     let w = World {
