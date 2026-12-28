@@ -48,9 +48,8 @@ class OwnMacWorker(unittest.TestCase):
 
     def remove(self):
         """A test that fails can leave files a job locked, which a plain delete can't remove."""
-        for _ in range(2):  # Opening a folder up lets the second pass reach what is in it.
-            for undo in (["/usr/bin/chflags", "-R", "-P", "0"], ["/bin/chmod", "-R", "-P", "-N"], ["/bin/chmod", "-R", "-P", "u+rwx"]):
-                subprocess.run([*undo, self.root], stderr=subprocess.DEVNULL)
+        undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
+        subprocess.run(["/usr/bin/find", self.root, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
         shutil.rmtree(self.root)
 
     def left(self):
@@ -123,6 +122,11 @@ class OwnMacWorker(unittest.TestCase):
     def test_files_made_hard_to_delete_go_too(self):
         self.job('mkdir "$HOME/d"; touch "$HOME/d/f"; chmod +a "everyone deny delete" "$HOME/d/f"; chflags uchg "$HOME/d/f" "$HOME/d"; chmod 000 "$HOME/.cargo"')
         self.assertNotIn("job", self.left())
+
+    def test_files_locked_inside_locked_folders_go_too(self):
+        code, out = self.job('mkdir -p "$HOME/a/b/c"; touch "$HOME/a/b/f"; chflags uchg "$HOME/a/b/f"; chmod +a "everyone deny delete" "$HOME/a/b/c"; chmod 000 "$HOME/a/b" "$HOME/a"')
+        self.assertEqual((code, out), (0, ""))
+        self.assertEqual(self.left(), self.kept)
 
     def test_a_process_cut_loose_from_the_job_ends_with_it(self):
         code, out = self.job("perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; $SIG{TERM}=$SIG{HUP}=\"IGNORE\"; open STDOUT, \">/dev/null\"; open STDERR, \">/dev/null\"; open F, \">$ENV{HOME}/pid\"; print F $$; close F; sleep 60'; while ! [ -s \"$HOME/pid\" ]; do sleep 0.1; done; cat \"$HOME/pid\"")
