@@ -762,6 +762,15 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .ticket-number:hover { background: var(--side-hover); }
 .ticket-created .ticket-copy { margin-left: auto; padding: 4px 10px; font-size: 12px; }
 .ticket-status { font-size: 12px; }
+.ticket-all { align-self: flex-start; font-size: 12px; }
+.ticket-list { display: flex; flex-direction: column; gap: 10px; outline: none; }
+.ticket-list-act { align-self: flex-start; }
+.ticket-rows { list-style: none; margin: 0; padding: 0; }
+.ticket-rows li + li { border-top: 1px solid var(--rule); }
+.ticket-row { display: block; width: 100%; padding: 10px 8px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.ticket-row:hover { background: var(--side-hover); }
+.ticket-row-name { display: block; margin-bottom: 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.ticket-row-state.answered { font-weight: 600; }
 .ticket-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .ticket-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
 .ticket-line.mine { align-self: flex-end; text-align: right; }
