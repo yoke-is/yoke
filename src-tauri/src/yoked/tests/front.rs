@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::instant::node::{FrontLine, Piece};
-use crate::instant::scope::{Epoch, Scope, Writer};
+use crate::instant::pool::{self, Pool};
+use crate::instant::scope::{Epoch, Epochs, Scope, Switches, Writer};
+use crate::instant::session::AccountId;
 use crate::yoked::front::{self, Reason, Say, Start};
 
 /// A stand-in Claude Code that stays up and answers each message by its words: `slow` starts and
@@ -510,6 +512,67 @@ fn a_session_that_couldn_t_be_saved_leaves_nothing_behind() {
     assert_eq!(app.list().unwrap(), Vec::<Value>::new());
     fs::remove_dir(&block).unwrap();
     app.start(&wanted("acc-2")).unwrap();
+}
+
+/// The app beside the staged node, with one account that has room.
+struct AppDesk {
+    node: PathBuf,
+    dir: PathBuf,
+}
+
+impl pool::Desk for AppDesk {
+    fn connect(&self) -> Result<Arc<dyn pool::Node>, String> {
+        Ok(Arc::new(FrontLine::connect(&self.node)?))
+    }
+
+    fn switches(&self) -> Switches {
+        Switches {
+            stopped: false,
+            ai: true,
+        }
+    }
+
+    fn epochs(&self, project: &str) -> std::io::Result<Epochs> {
+        Epochs::load(&self.dir, project)
+    }
+
+    fn accounts(&self) -> Result<Vec<AccountId>, String> {
+        Ok(vec![AccountId::try_from("acc-2".to_string()).unwrap()])
+    }
+
+    fn memory_low(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn the_pool_keeps_two_spares_on_the_node_and_each_conversation_apart() {
+    let s = stage();
+    let pool = Pool::with(Box::new(AppDesk {
+        node: s.n.dir.clone(),
+        dir: s._d.path().join("app"),
+    }));
+    let count = |state: &str, bound: bool| {
+        let all = s.n.shared.front().listed();
+        let is = |v: &&Value| v["state"] == state && v["bound"].is_object() == bound;
+        all.iter().filter(is).count()
+    };
+    wait_for("two spares", &|| count("ready", false) == 2);
+    let ask = |channel: &str, text: &str| {
+        let taken = pool.take(&say("", channel, "").scope, HANG).unwrap();
+        let id = taken.session().session.clone();
+        assert_eq!(taken.send(text, |_| {}).unwrap(), "I have it.");
+        id
+    };
+    let private = ask("private", "zqxv");
+    let general = ask("general", "Hello?");
+    assert_ne!(private, general);
+    assert_eq!(ask("private", "And now?"), private);
+    wait_for("the spares' replacements", &|| {
+        count("ready", false) >= 2 && count("ready", true) == 2
+    });
+    drop(pool);
+    wait_for("the end of all", &|| s.all_ended());
 }
 
 #[test]

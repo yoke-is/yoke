@@ -572,6 +572,62 @@ fn another_takes(
     })
 }
 
+/// The saved Claude accounts of this Mac with room for an instant-reply session, the one with the
+/// most room first ([`roomy`]). It asks each project's swarm here how its agents are.
+pub fn with_room(b: &KitchenBridge) -> Result<Vec<String>> {
+    let (store, now) = (b.store(), now_secs());
+    let mut cooks = Vec::new();
+    let projects = store.load_projects()?.unwrap_or_default();
+    for p in projects.iter().filter(|p| p.is_local()) {
+        // One that can't be read hides only which of its agents are paused.
+        if let Ok(mut st) = b.status(p) {
+            crate::hired_on::stamp(store, p, &mut st)?;
+            cooks.extend(st.agents.into_iter().map(|a| cook_of(&p.id, a)));
+        }
+    }
+    // The spend caps already read: this asks nothing of its own.
+    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
+    let room = f64::from(b.config().switch_at().unwrap_or(SWITCH_AT_DEFAULT));
+    let until = full_until(store, "")?;
+    Ok(roomy(&accts, &cooks, &until, room, now))
+}
+
+/// The Claude accounts of `accts` under `room` percent of every limit, the least used first.
+/// Each login is there once, whatever names it has, so two of them are two logins. `until` is
+/// [`Mover::full_until`].
+fn roomy(
+    accts: &[Listed],
+    cooks: &[Cook],
+    until: &BTreeMap<String, i64>,
+    room: f64,
+    now: i64,
+) -> Vec<String> {
+    let mut full = paused_accounts(cooks, accts);
+    for (id, _) in until.iter().filter(|(_, end)| **end > now) {
+        full.extend(twin(accts, id));
+        full.insert(id.clone());
+    }
+    // A login's two names share one limit, though each may have been read at another time.
+    let over = accts
+        .iter()
+        .filter(|a| fullness(a, now).is_some_and(|f| f >= room));
+    let over: Vec<&str> = over.map(|a| a.view.account.id.as_str()).collect();
+    full.extend(over.into_iter().filter_map(|id| twin(accts, id)));
+    let takes = |a: &Listed| {
+        a.view.account.provider == "claude"
+            && !counted_before(accts, &a.view)
+            && no_room(a, &full, room, now).is_none()
+    };
+    let mut open: Vec<&Listed> = accts.iter().filter(|a| takes(a)).collect();
+    // The saved account stands for this Mac's own login on it.
+    let saved = open.iter().any(|a| a.view.mac_login);
+    open.retain(|a| !(saved && a.view.same_login_as.is_some()));
+    let used = |a: &Listed| fullness(a, now).unwrap_or(0.0);
+    open.sort_by(|a, b| used(a).total_cmp(&used(b)));
+    let ids = open.into_iter().map(|a| a.view.account.id.clone());
+    ids.collect()
+}
+
 /// Each account of `accts` but `from`, and why it can't take an agent. `checks` is what asking
 /// about its sign-in said, for those [`move_next`] then marked as signed out.
 fn no_room_words(
@@ -2892,6 +2948,56 @@ mod tests {
             name: "Dana".into(),
             user_id: Some("u1".into()),
         }
+    }
+
+    #[test]
+    fn instant_replies_get_each_login_with_room_once_and_the_emptiest_first() {
+        let none = BTreeMap::new();
+        let takes = |accts: &[Listed]| roomy(accts, &[], &none, 90.0, NOW);
+        let mut out = acct("out", "Out", None);
+        out.view.logged_in = false;
+        let mut codex = acct("codex", "Codex", None);
+        codex.view.account.provider = "codex".into();
+        let mut again = acct("again", "Again", Some(1.0));
+        again.view.duplicate_of = Some("Half".into());
+        let mut spent = acct("spent", "Spent", Some(5.0));
+        spent.spend = Some(crate::spend::Spend {
+            used_percent: Some(95.0),
+            as_of: NOW,
+        });
+        let accts = [
+            acct("full", "Full", Some(90.0)),
+            acct("most", "Most", Some(89.0)),
+            acct("half", "Half", Some(50.0)),
+            out,
+            codex,
+            again,
+            spent,
+            acct("new", "New", None),
+        ];
+        assert_eq!(takes(&accts), ["new", "half", "most"]);
+        // One known to be at its limit, until that resets.
+        let until = |end| BTreeMap::from([("half".to_string(), end)]);
+        assert_eq!(
+            roomy(&accts, &[], &until(NOW + 1), 90.0, NOW),
+            ["new", "most"]
+        );
+        assert_eq!(
+            roomy(&accts, &[], &until(NOW), 90.0, NOW),
+            ["new", "half", "most"]
+        );
+
+        // This Mac's own login and the saved account it is on are one login, with one limit.
+        let own = |mac: f64, saved: f64| {
+            let mut m = acct("claude-default", "This Mac's", Some(mac));
+            m.view.same_login_as = Some("Personal".into());
+            let mut p = acct("personal", "Personal", Some(saved));
+            p.view.mac_login = true;
+            takes(&[m, p])
+        };
+        assert_eq!(own(10.0, 20.0), ["personal"]);
+        assert_eq!(own(10.0, 95.0), Vec::<String>::new());
+        assert_eq!(own(95.0, 10.0), Vec::<String>::new());
     }
 
     fn acct(id: &str, label: &str, used: Option<f64>) -> Listed {

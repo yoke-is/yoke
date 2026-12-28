@@ -133,6 +133,18 @@ impl FrontLine {
         Ok(all.cloned().unwrap_or_default())
     }
 
+    /// Whether the connection has closed, which ends every session it started.
+    pub fn lost(&self) -> bool {
+        let waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        waiting.is_none()
+    }
+
+    /// Close the connection. A request still waiting fails with [`Reason::Gone`].
+    pub fn close(&self) {
+        let out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = out.shutdown(Shutdown::Both);
+    }
+
     fn answer(
         &self,
         method: &str,
@@ -170,8 +182,7 @@ impl FrontLine {
 
 impl Drop for FrontLine {
     fn drop(&mut self) {
-        let out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = out.shutdown(Shutdown::Both);
+        self.close();
     }
 }
 
