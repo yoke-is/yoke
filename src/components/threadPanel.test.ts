@@ -103,6 +103,17 @@ describe("the thread panel", () => {
     expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
   });
 
+  it("says Done in the threads list for an answer that is only STATUS: DONE", async () => {
+    const { chat } = await start();
+    const { threadsView } = await import("./chatView");
+    const { listThreads, pickThreads } = await import("../threadOpen");
+    pickThreads({ all: true });
+    // A row shows a message's first line, so the status line shows there only when it is all there is.
+    chat.threads.set("p", [sent("a", 1, "Ship the logo"), answer("a", 2, "STATUS: DONE")] as never);
+    listThreads("p");
+    expect(threadsView(p as never).querySelector(".threads-last")!.textContent).toBe("AD: Done.");
+  });
+
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;
