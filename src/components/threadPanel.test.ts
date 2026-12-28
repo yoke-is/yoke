@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import { encodeReply, decodeReply } from "../replyLogic";
 
@@ -1120,17 +1120,21 @@ describe("the thread panel", () => {
     };
     const offer = () => { const b = document.querySelector<HTMLButtonElement>(".thread-new-replies")!; return b.hidden ? null : b.textContent; };
     // The panel writes a position only in a frame, so with the frames held a slow machine can't run
-    // it before the test's own scroll. Gives back what lets them go.
+    // it before the test's own scroll. `frame` runs those held so far, `letGo` ends the hold.
     const hold = () => {
       const held = new Map<number, FrameRequestCallback>();
       let id = 0;
       const ask = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((then) => (held.set(--id, then), id));
       const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => void held.delete(id));
-      return () => {
-        ask.mockRestore();
-        cancel.mockRestore();
-        for (const then of held.values()) then(performance.now());
+      const restore = () => { ask.mockRestore(); cancel.mockRestore(); };
+      onTestFinished(restore);
+      const frame = () => {
+        const due = [...held.values()];
+        held.clear();
+        for (const then of due) then(performance.now());
+        return due.length;
       };
+      return { frame, letGo: () => { restore(); frame(); } };
     };
     return { list, scrollTo, arrive, offer, hold, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
   }
@@ -1164,10 +1168,15 @@ describe("the thread panel", () => {
     for (const [back, id] of [[false, "f"], [true, "g"]] as const) {
       const end = list.scrollHeight - 100;
       scrollTo(end - 10);
+      // The wheel step stays a recent one until the clock goes on.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+      onTestFinished(() => clock.mockRestore());
       list.dispatchEvent(new Event("wheel"));
-      const letGo = hold();
+      const { frame, letGo } = hold();
       await arrive(post(id, id === "f" ? 6 : 7));
+      expect(frame(), "a frame the panel waited for").toBeGreaterThan(0);
       expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
+      clock.mockRestore();
       scrollTo(back ? end : end - 100);
       letGo();
       if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
@@ -1184,7 +1193,7 @@ describe("the thread panel", () => {
     const end = list.scrollHeight - 100;
     scrollTo(end);
     list.dispatchEvent(new Event("wheel"));
-    const letGo = hold();
+    const { letGo } = hold();
     await arrive(post("f", 6));
     scrollTo(end + 60);
     list.dispatchEvent(new Event("wheel"));
@@ -1198,7 +1207,7 @@ describe("the thread panel", () => {
     const { list, scrollTo, arrive, offer, hold } = await laidOut();
     const end = list.scrollHeight - 100;
     scrollTo(end - 60);
-    const letGo = hold();
+    const { letGo } = hold();
     await arrive(post("f", 6));
     // No wheel step or key: the glide outlasts them.
     scrollTo(end - short);
@@ -1212,24 +1221,24 @@ describe("the thread panel", () => {
   it("follows two replies that come before it has gone to the first, and offers one further up at once", async () => {
     const { list, scrollTo, arrive, offer, hold } = await laidOut();
     scrollTo(list.scrollHeight - 100);
-    const letGo = hold();
+    const { letGo } = hold();
     await arrive(post("f", 6));
     await arrive(post("g", 7));
     letGo();
     await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
     expect(offer()).toBeNull();
     scrollTo(0);
-    const letGoAgain = hold();
+    const again = hold();
     await arrive(post("h", 8));
     expect(offer()).toBe("1 new reply");
-    letGoAgain();
+    again.letGo();
   });
 
   it("gives a scroll it hasn't heard of yet time to arrive before it follows", async () => {
     const { list, scrollTo, arrive, offer, hold } = await laidOut();
     const end = list.scrollHeight - 100;
     scrollTo(end);
-    const letGo = hold();
+    const { letGo } = hold();
     await arrive(post("f", 6));
     expect(list.scrollTop, "not written at once").toBe(end);
     list.scrollTop = end - 60;
@@ -1243,7 +1252,7 @@ describe("the thread panel", () => {
     const end = list.scrollHeight - 100;
     scrollTo(end);
     list.dispatchEvent(new Event("wheel"));
-    const letGo = hold();
+    const { letGo } = hold();
     await arrive(post("f", 6), post("g", 7), post("h", 8));
     scrollTo(end + 60);
     letGo();
