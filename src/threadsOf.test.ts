@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { encodeReply } from "./replyLogic";
 import { turns, type ChatEvent } from "./thread";
-import { pageOf, threadsOf } from "./threadLogic";
+import { mentionsFirst, pageOf, threadsOf } from "./threadLogic";
 
 const host = { name: "", role: "host" as const };
 const sam = { role: "guest" as const, id: "m1", name: "Sam" };
@@ -28,6 +28,16 @@ it("lists others' threads that mention you, in a message or an answer, but not i
   const others = (id: string, at: number, text: string) => sent(id, at, { author: bo, text });
   expect(rows(sam, ["Sam"], others("a", 1, "@Sam look"), said("a", 2), others("c", 3, "hi"), said("c", 4, "ask @Sam"), others("d", 5, "hi"), said("d", 6, "asking @Sam", false), said("d", 7, "done"), others("e", 8, "hi"), said("e", 9)))
     .toEqual([["c", "general"], ["a", "general"]]);
+});
+
+it("puts threads where someone else mentioned you first, the newest mention first, then the rest by newest reply", () => {
+  const by = (id: string, at: number, text = id, over: object = {}) => sent(id, at, { author: bo, text, ...over });
+  const all = list(sam, ["Sam"],
+    by("old", 1, "@Sam look"), said("old", 20), by("new", 2), said("new", 10, "ask @Sam"),
+    // Their own words name them, and a mention still being written isn't one yet.
+    sent("own", 3, { author: sam, text: "@Sam: remember" }), said("own", 30), sent("busy", 4, { author: sam }), said("busy", 5, "for @Sam", false), said("busy", 25));
+  expect(all.map((t) => [t.root.id, t.named])).toEqual([["own", 0], ["busy", 0], ["old", 1], ["new", 10]]);
+  expect(mentionsFirst(all).map((t) => t.root.id)).toEqual(["new", "old", "own", "busy"]);
 });
 
 it("says who wrote the newest reply and what, and when someone else last did", () => {
