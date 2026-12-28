@@ -33,7 +33,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiErro
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
@@ -88,7 +88,9 @@ import { chatRestart } from "./kitchenRestart";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { watchMentionsRead } from "./mentionReading";
-import { currentInbox, openInboxFor } from "./inboxView";
+import { currentInbox, openInboxFor, openTaskAsk } from "./inboxView";
+import { needsYouTasks } from "./needsYouTasks";
+import { openAsksIn } from "../taskAsks";
 import type { InboxItem } from "../inboxLogic";
 import { agentNamesFrom, firstLine, mentionHandlesFrom, needsPerson, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
@@ -208,7 +210,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
 }
 
 /** A waiting reply opens the question itself, rather than the message it replied to. */
-function answerKey(item: InboxItem, turn: Turn | undefined): string {
+function answerKey(item: Pick<InboxItem, "key" | "at" | "text">, turn: Turn | undefined): string {
   const replies = turn?.replies ?? [];
   let fallback = item.key;
   for (let n = replies.length - 1; n >= 0; n--) {
@@ -467,7 +469,7 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere is drawn even when it is older than the window.
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
-  const asks = waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p));
+  const asks = openAsks(p);
   const wanted = asks.filter((e) => e.type !== "agent_chat").map((e) => threads.top(e.id));
   for (const key of answerIds) wanted.push(threads.top(key));
   // So is the first message of a thread where the viewer's own didn't go.
@@ -655,17 +657,32 @@ let list: { project: string; main: HTMLElement; box: HTMLElement; el: HTMLElemen
 
 /** The messages in `p` that the viewer's Inbox lists for an answer. It lists only their own projects'. */
 const inboxAnswers = (p: Project): ReadonlySet<string> => new Set(currentInbox().answer.filter((item) => item.project === p.id).map((item) => item.key));
-const openAsks = (p: Project) => waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+const openAsks = (p: Project) => openAsksIn(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
+/** The newest question among `asks` in a thread made of `turns`, and where the thread draws it. */
+function askIn(turns: readonly Turn[], asks: readonly ChatEvent[]): { turn: Turn; text: string; key: string } | null {
+  for (const e of asks) {
+    const turn = e.type !== "agent_chat" && "text" in e ? turns.find((t) => t.id === e.id) : undefined;
+    if (turn && "text" in e) return { turn, text: e.text ?? "", key: turn.posted ? `${e.id}#0` : answerKey({ key: e.id, at: e.at, text: e.text ?? "" }, turn) };
+  }
+  return null;
+}
 /** Every message in `p` that waits on the viewer, as the channels count them: one that asks, or one their
  *  reply to didn't go. */
 const waitingOn = (p: Project, answers = inboxAnswers(p), asks = openAsks(p)): ReadonlySet<string> => new Set([...answers, ...asks.map((e) => e.id),
   ...(isGuestIn(p.id) ? joinedIn(p.id)?.outbox ?? [] : []).filter(notSent).map((m) => decodeReply(m.context)?.id ?? "")]);
 
-/** The threads the list shows, as picked above it. Unread keeps a read one while it waits on the viewer. */
-function pickedThreads(p: Project, due: ReadonlySet<string>): MyThread[] {
+/** The threads the list shows, as picked above it. */
+function pickedThreads(p: Project): MyThread[] {
   const { all, mentions } = threadsPick();
-  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t) || threadWaits(t, due));
+  const threads = all ? myThreads(p) : myThreads(p).filter((t) => listedUnread(p, t));
   return mentions ? mentionsFirst(threads) : threads;
+}
+
+function repick(change: Partial<ThreadsPick>) {
+  pickThreads(change);
+  // The new list starts from its first page.
+  list?.drawn.clear();
+  render();
 }
 
 /** Two of the list's choices side by side, the one in use pressed. */
@@ -673,12 +690,7 @@ function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): 
   const now = threadsPick();
   return h("div", { class: "modes", role: "group", "aria-label": label }, ...sides.map(([words, change]) => {
     const on = (Object.keys(change) as (keyof ThreadsPick)[]).every((k) => now[k] === change[k]);
-    const b = focusKeyed(button(words, () => {
-      pickThreads(change);
-      // The new list starts from its first page.
-      list?.drawn.clear();
-      render();
-    }, ""), `threads-pick:${words}`);
+    const b = focusKeyed(button(words, () => repick(change), ""), `threads-pick:${words}`);
     b.setAttribute("aria-pressed", String(on));
     return b;
   }));
@@ -696,7 +708,8 @@ export function threadsView(p: Project): HTMLElement {
   const answerIds = inboxAnswers(p);
   const asks = openAsks(p);
   const due = waitingOn(p, answerIds, asks);
-  const all = pickedThreads(p, due);
+  const all = pickedThreads(p);
+  const owed = threadsPick().all ? 0 : myThreads(p).filter((t) => !listedUnread(p, t) && threadWaits(t, due)).length;
   const shown = pageOf(all, THREADS_PAGE, (t) => now.drawn.has(t.root.id) || threadWaits(t, due) || listedUnread(p, t));
   for (const t of shown) now.drawn.add(t.root.id);
   // Replies waiting to be read aloud are the channel's, which is off screen.
@@ -706,11 +719,16 @@ export function threadsView(p: Project): HTMLElement {
     h("div", { class: "threads-picks" },
       threadsChoice("Which threads", [["Unread", { all: false }], ["All", { all: true }]]),
       threadsChoice("Order", [["Most recent", { mentions: false }], ["Mentions first", { mentions: true }]])),
+    ...(owed ? [button(owed === 1 ? "1 thread you've read needs you" : `${owed} threads you've read need you`, () => {
+      repick({ all: true });
+      // The line is gone from All, and the keyboard's place with it.
+      if (document.activeElement === document.body) document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]')?.focus({ preventScroll: true });
+    }, "link threads-owed")] : []),
     ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
-    ...shown.map((t) => threadRow(p, t, due)),
+    ...shown.map((t) => threadRow(p, t, due, asks)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
-      for (const t of pickedThreads(p, waitingOn(p)).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
+      for (const t of pickedThreads(p).filter((t) => !now.drawn.has(t.root.id)).slice(0, THREADS_PAGE)) now.drawn.add(t.root.id);
       render();
     }, "link threads-more")] : []),
   ]));
@@ -729,27 +747,31 @@ export function threadsView(p: Project): HTMLElement {
 
 const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
-function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>): HTMLElement {
+function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: readonly ChatEvent[]): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
   const waiting = threadWaits(t, due);
+  const ask = askIn(t.turns, asks);
+  // The task the question is about, whose card says what it needs. A guest can't read its comments.
+  const named = ask && !isGuestIn(p.id) ? needsYouTasks(p.id).filter((id) => namesBead(stripMarkers(ask.text), id)) : [];
+  const task = named.length === 1 ? named[0] : null;
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
-  const words = (text: string) => firstLine(quoteText(withoutTicket(sentWithFiles(text))), 200);
+  const words = (text: string) => firstLine(quoteText(withoutStatusLine(withoutTicket(sentWithFiles(text)))), 200);
   const open = openThread(p.id)?.root === root.id;
   const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
     h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
-    h("span", { class: "threads-last" }, h("b", {}, `${who}: `), words(sum.newest!.text)),
+    h("span", { class: "threads-last" }, h("b", {}, `${ask ? answererOf(p, ask.turn) : who}: `), words(ask?.text ?? sum.newest!.text)),
     h("span", { class: "threads-foot" },
       h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),
       repliesLabel(sum.count),
       unread ? h("span", { class: "threads-new" }, "New") : null,
-      waiting ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
+      waiting && !task ? h("span", { class: "threads-needs-you" }, "Needs you") : null),
   ], () => {
     const held = document.activeElement === row;
-    openListed(p.id, channel, root.id);
+    openListed(p.id, channel, root.id, askIn(t.turns, openAsks(p))?.key);
     // A list of only unread threads loses the row just pressed, and the keyboard's place with it.
     if (held && document.activeElement === document.body) document.querySelector<HTMLElement>(".thread-panel .thread-list")?.focus({ preventScroll: true });
   }, `threads-item${unread ? " unread" : ""}${open ? " current" : ""}`), `thread:${p.id}|${root.id}`);
@@ -757,7 +779,11 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>): HTMLEleme
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
   if (open) row.setAttribute("aria-current", "true");
-  return row;
+  if (!task) return row;
+  // Beside the row, since a button can't hold another.
+  const needs = focusKeyed(button("Needs you", () => openTaskAsk(p.id, task), "threads-needs-you"), `thread-ask:${p.id}|${root.id}`);
+  needs.title = `Open what ${beadLabel(task, false)} needs from you`;
+  return h("div", { class: "threads-asking" }, row, needs);
 }
 
 /** Shown while messages that came in wait below a reader further up: it goes to the end, and the
@@ -857,7 +883,8 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   const sum = summarize(top, replies, (t) => isMine(t, viewer), p.id);
   if (!sum && !state) return null;
   const root = top[0].id;
-  const waiting = [top, ...replies].some((group) => group.some((t) => underRoot(t, top[0].id) && answerIds.has(t.id)));
+  const here = [top, ...replies].flatMap((group) => group.filter((t) => underRoot(t, top[0].id)));
+  const waiting = here.some((t) => answerIds.has(t.id));
   const unread = !!sum?.lastOther && threadUnread(p.id, root, sum.lastOther);
   const label = sum ? repliesLabel(sum.count) : "Your reply";
   const el = focusKeyed(button([
@@ -867,7 +894,7 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
     state ? h("span", { class: state.bad ? "thread-waiting" : "thread-state" }, state.text) : null,
     sum?.count ? h("span", { class: "thread-last" }, `Last reply ${lastReplyAt(sum.last)}`) : null,
   ].filter((n) => n !== null), () => {
-    setThread(p.id, root);
+    setThread(p.id, root, askIn(here, openAsks(p))?.key);
     render();
   }, `thread-bar${unread ? " unread" : ""}`), `thread:${p.id}|${root}`);
   el.setAttribute("aria-label", `${unread ? "New: " : ""}${label} in thread${waiting ? ", needs your answer" : ""}${state ? `, ${state.text.toLowerCase()}` : ""}`);
@@ -1831,7 +1858,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
-    const display = withoutTicket(stripMarkers(r.text));
+    const display = withoutStatusLine(withoutTicket(stripMarkers(r.text)));
     const copyReply = () => withImages(p.id, copyableReply(r.text));
     // An alias that no longer reaches a Plow chat may have answered some other way.
     const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;

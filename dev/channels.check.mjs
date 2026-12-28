@@ -13,7 +13,7 @@ try {
   await rows.first().waitFor();
   assert.deepEqual(await rows.allTextContents(), ["General"]);
 
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   const name = panel.getByRole("textbox", { name: "Channel name" });
   await name.fill("launch");
   await name.press("Enter");
@@ -42,7 +42,7 @@ try {
   await sent.first().waitFor();
 
   // A taken name is refused, with the reason.
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await name.fill("General");
   await name.press("Enter");
   await panel.getByRole("alert").filter({ hasText: "There's already a channel named General." }).waitFor();
@@ -53,7 +53,7 @@ try {
   // Each listed agent's name: a closed row on a task shows its pill instead, and its caret names it.
   const agents = { allTextContents: () => page.locator("aside.panel .agent .caret").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label").replace(/^Details for /, ""))) };
   const all = await agents.allTextContents();
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await name.fill("Noor's room");
   await panel.locator(".channel-every").uncheck();
   const pick = panel.locator(".channel-pick", { has: page.locator(".channel-agent") }).first();
@@ -81,7 +81,7 @@ try {
 
   // A second channel with another agent has that one in the list, and General has them all again.
   await composer.fill("");
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await name.fill("Reviews");
   await panel.locator(".channel-every").uncheck();
   const second = panel.locator(".channel-pick", { has: page.locator(".channel-agent") }).nth(1);
