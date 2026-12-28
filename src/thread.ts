@@ -1,5 +1,6 @@
 import { pageSummary } from "./pageMediaLogic";
 import { holdsPage, publishedPages, withPublishedPages } from "./pagePublicationLogic";
+import { spelled } from "./spelledName";
 import { readOnce } from "./readOnce";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
@@ -202,7 +203,7 @@ function sameAuthor(a: Author, viewer: Author): boolean {
 
 /** How a turn someone else wrote names them. */
 export function authorName(a: Author): string {
-  return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
+  return spelled(a.name.trim()) || (a.role === "host" ? "Owner" : "Invited person");
 }
 
 /** How an agent is told its author's place: the project's owner, someone invited to it, or Yoke itself.
@@ -628,7 +629,7 @@ export function recipientMentions(here: Project, projects: Project[], cooksFor: 
 }
 
 /** Mask code and Markdown quote lines in place, preserving offsets and word boundaries. */
-function mentionSource(text: string): string {
+export function mentionSource(text: string): string {
   const mask = (span: string) => span.replace(/[^\r\n]/g, "\0");
   let fence: string | undefined;
   const prose = text.split("\n").map((line) => {
