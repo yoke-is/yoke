@@ -592,18 +592,24 @@ export class Room extends DurableObject<RoomEnv> {
    *  project already, and their app said it can ask (`asks_name`). An app that can't would show them
    *  some other reason, so it lets them in as before. */
   private nameNeeded(user: string, person: Person, asks: unknown): boolean {
-    return asks === true && !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
+    return asks === true && this.newNameless(user, person);
   }
 
-  /** Deploy membership is project-scoped even for legacy organization rooms. */
-  async canViewDeploy(owner: string, user: string): Promise<boolean> {
+  /** Whether Clerk's answer has no name for someone who isn't in the project yet. */
+  private newNameless(user: string, person: Person): boolean {
+    return !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
+  }
+
+  /** Deploy membership is project-scoped even for legacy organization rooms. `adminsOnly` refuses
+   *  every member whose stored role isn't `owner`, which people read as Admin. */
+  async canViewDeploy(owner: string, user: string, adminsOnly = false): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql
-      .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
+      .exec<{ admitted: number; role: RoomRole; issuer: string | null }>("SELECT m.admitted, m.role, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
       .toArray()[0];
     // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
-    if (member?.admitted !== 1) return false;
+    if (member?.admitted !== 1 || (adminsOnly && member.role !== "owner")) return false;
     try {
       return !!await this.person(user, member.issuer || undefined);
     } catch (e) {
@@ -781,14 +787,16 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  /** `caller`, for someone coming in to an older team's room: when their app can ask for a name, one
-   *  Clerk's team list has no name for goes by their username, which that list leaves out. */
-  private async teamCaller(request: Request, asks: unknown): Promise<{ user: string; person: Person } | Response> {
+  /** `caller`, for someone coming in to an older team's room: one Clerk's team list has no name for
+   *  goes by their username, which that list leaves out. When that can't be looked up they are told to
+   *  try again, whatever their app can ask: let in now, they would stay without the name they have. */
+  private async teamCaller(request: Request): Promise<{ user: string; person: Person } | Response> {
     const caller = await this.caller(request);
-    if (caller instanceof Response || !this.nameNeeded(caller.user, caller.person, asks)) return caller;
+    if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
     try {
-      const name = (await profile(this.env, caller.user, caller.person.issuer))?.name ?? "";
-      return { ...caller, person: { ...caller.person, name } };
+      const found = await profile(this.env, caller.user, caller.person.issuer);
+      // `addresses` too, so `endInvitesOnceIn` needn't ask for the same account again.
+      return { ...caller, person: { ...caller.person, name: found?.name ?? "", addresses: found?.addresses } };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -1144,7 +1152,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
       }
-    } else caller = await this.teamCaller(request, sent?.body?.asks_name);
+    } else caller = await (method === "GET" ? this.caller(request) : this.teamCaller(request));
     if (caller instanceof Response) return caller;
     // Read again after Clerk: the host may have revoked the share or deleted the room meanwhile.
     const { user, person } = caller;
@@ -1651,7 +1659,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      // Their chain stays (K7) until a removal, or until they delete their account (`keepsChain`).
+      // Their chain stays (K7) until a removal, or until they delete their account (`keepsAnyOf`).
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
@@ -1977,9 +1985,11 @@ export class Room extends DurableObject<RoomEnv> {
     return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
   }
 
-  /** Whether this room holds a device chain of `user`'s, as it does for someone who left (K7). */
-  keepsChain(user: string): boolean {
-    return this.exists() && hasChain(this.sql, user);
+  /** Whether this room holds anything `forgetJoined` would delete for `user`: a device chain, as it does
+   *  for someone who left (K7), or their membership and details, as it does once its creator's account is gone. */
+  keepsAnyOf(user: string): boolean {
+    return this.exists() && (hasChain(this.sql, user)
+      || this.sql.exec("SELECT 1 FROM members WHERE id = ?1 UNION ALL SELECT 1 FROM people WHERE id = ?1 LIMIT 1", user).toArray().length > 0);
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -2228,6 +2238,8 @@ export class Room extends DurableObject<RoomEnv> {
     const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     if (await this.ownerDeleted()) return error("not_found", 404);
+    // Deleted since the caller was checked.
+    if (!this.exists()) return error("no_room", 404);
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
     const isHost = caller.user === owner;
@@ -2398,7 +2410,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
         throw e;
       }
-    } else caller = await this.teamCaller(request, body.asks_name);
+    } else caller = await this.teamCaller(request);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
