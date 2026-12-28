@@ -137,6 +137,29 @@ impl Server for Unread {
     }
 }
 
+/// A server that gives no answer to a read (`reads`) or to a write, after the first `answers`.
+pub(crate) struct Silent {
+    pub server: std::rc::Rc<Fake>,
+    pub reads: bool,
+    pub answers: std::cell::Cell<u32>,
+}
+
+impl Server for Silent {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        if (method == "GET") == self.reads {
+            if let Some(left) = self.answers.get().checked_sub(1) {
+                self.answers.set(left);
+                return self.server.ask(method, path, body);
+            }
+            return Err(Refusal {
+                code: None,
+                why: "Yoke can't reach the project server: timed out.".into(),
+            });
+        }
+        self.server.ask(method, path, body)
+    }
+}
+
 impl Server for Fake {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let refuse = |code: &str| {
@@ -1086,17 +1109,20 @@ fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
     );
     server.offline.set(false);
 
-    // An answer that couldn't be read says what became of the move, not only of that one write.
-    let unread = UnreadBatch(&server, Cell::new(false));
-    assert_eq!(
-        import(&bd, &unread).unwrap_err(),
-        "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment."
-    );
-    assert!(unread.1.get() && !server.moved.get());
-    assert_eq!(
-        std::fs::read_to_string(bd.config().unwrap()).unwrap(),
-        config
-    );
+    // An answer that doesn't say whether one write was made says what became of the move instead.
+    let unsure = format!("{UNSURE}. {SIGN_IN_AGAIN}");
+    for (why, said) in [
+        (UNREAD_WRITE, "Yoke couldn't read the project server's answer, so nothing was moved. Try again in a moment."),
+        (&unsure, "The project server didn't accept your sign-in. Sign out, log in again, then try again."),
+    ] {
+        let unread = UnreadBatch(&server, Cell::new(false), why);
+        assert_eq!(import(&bd, &unread).unwrap_err(), said);
+        assert!(unread.1.get() && !server.moved.get());
+        assert_eq!(
+            std::fs::read_to_string(bd.config().unwrap()).unwrap(),
+            config
+        );
+    }
 
     // Run again, it moves. When the answer to that is lost, bd stays shut.
     server.lose_answer.set(true);
@@ -1629,8 +1655,8 @@ fn an_ask_made_once_isnt_sent_again_when_no_answer_comes() {
     assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-/// Loses what it answers to the first batch with anything in it, and nothing after.
-struct UnreadBatch<'a>(&'a Fake, Cell<bool>);
+/// Loses what it answers to the first batch with anything in it, for this reason, and nothing after.
+struct UnreadBatch<'a>(&'a Fake, Cell<bool>, &'a str);
 
 impl Server for UnreadBatch<'_> {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
@@ -1639,7 +1665,7 @@ impl Server for UnreadBatch<'_> {
         if batch && !self.1.replace(true) {
             return Err(Refusal {
                 code: None,
-                why: UNREAD_WRITE.into(),
+                why: self.2.into(),
             });
         }
         Ok(said)
@@ -1813,4 +1839,97 @@ fn a_bd_that_fails_is_told_in_plain_words() {
             "{why}"
         );
     }
+}
+
+/// A real `Project` asked to add a task, over a server that gives each connection the next of
+/// `answers` (an empty one hangs up); its sign-in works `tokens` times.
+fn asked_over_http(answers: &'static [&'static str], tokens: usize) -> Refusal {
+    let add = Some(json!({ "title": "Water" }));
+    over_http("POST", add, answers, tokens)
+}
+
+fn over_http(
+    method: &str,
+    body: Option<Value>,
+    answers: &'static [&'static str],
+    tokens: usize,
+) -> Refusal {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    // An open connection keeps the port from every other test once the stand-in stops listening.
+    let _near = std::net::TcpStream::connect(addr).unwrap();
+    let (_far, _) = listener.accept().unwrap();
+    let at = format!("http://{addr}");
+    let end = if body.is_some() { "Water" } else { "\r\n\r\n" };
+    // one-shot: a local stand-in with one response per expected request
+    std::thread::spawn(move || {
+        for answer in answers {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut part = [0; 1024];
+            while !String::from_utf8_lossy(&got).contains(end) {
+                match c.read(&mut part) {
+                    Ok(n) if n > 0 => got.extend(&part[..n]),
+                    _ => break,
+                }
+            }
+            let _ = c.write_all(answer.as_bytes());
+        }
+    });
+    let left = AtomicUsize::new(tokens);
+    let server = at.clone();
+    let token: crate::relay::Token = std::sync::Arc::new(move |asked: &str| {
+        assert_eq!(asked, server, "asked for another server's token");
+        if left.load(SeqCst) == 0 {
+            return Err("Signed out.".to_string());
+        }
+        left.fetch_sub(1, SeqCst);
+        Ok("token".to_string())
+    });
+    super::Project::new(&at, "room", token)
+        .ask(method, "/tasks", body)
+        .unwrap_err()
+}
+
+#[test]
+fn a_write_the_server_may_have_taken_says_so() {
+    const GARBLED: &str =
+        "HTTP/1.1 201 Created\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops";
+    const REFUSED: &str =
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+    assert!(asked_over_http(&[GARBLED], 1).maybe_done());
+    assert!(asked_over_http(&[""], 1).maybe_done());
+    assert!(asked_over_http(&["", "", ""], 3).maybe_done());
+    let signed_out = asked_over_http(&["", REFUSED], 2);
+    assert!(signed_out.maybe_done());
+    assert_eq!(
+        signed_out.why,
+        "The project server may have done that already. The project server didn't accept your sign-in. Sign out, log in again, then try again."
+    );
+    assert!(over_http("DELETE", None, &["", REFUSED], 2).maybe_done());
+    let read = over_http("GET", None, &[GARBLED], 1);
+    assert!(!read.maybe_done());
+    assert!(read
+        .why
+        .starts_with("Yoke couldn't read the project server's answer"));
+    // Sent at the first try, and then nobody listens any more.
+    assert!(asked_over_http(&[""], 3).maybe_done());
+    const BUSY: &str = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    assert!(asked_over_http(&[BUSY], 3).maybe_done());
+    // Nobody listens there, so no try sent it.
+    let token: crate::relay::Token = std::sync::Arc::new(|_: &str| Ok("token".to_string()));
+    let unsent = super::Project::new("http://127.0.0.1:9", "room", token)
+        .ask("POST", "/tasks", Some(json!({ "title": "Water" })))
+        .unwrap_err();
+    assert!(!unsent.maybe_done(), "{unsent:?}");
+    assert_eq!(
+        unsent.why,
+        "Yoke couldn't connect to the project server: Connection Failed."
+    );
+    assert!(super::no_answer(&unsent.why));
+    // Nothing was sent, or it was turned away at the first try.
+    assert!(!asked_over_http(&[], 0).maybe_done());
+    assert!(!asked_over_http(&[REFUSED], 1).maybe_done());
 }

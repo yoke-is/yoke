@@ -98,7 +98,7 @@ pub(super) fn retry_due(retries: u8, asked: u64, now: u64) -> bool {
 
 /// The reminder's words, `now` being when it goes. Its ticket answers under the message's own id,
 /// so whatever the agent says lands on that message.
-fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
+pub(super) fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let quoted = match words.char_indices().nth(QUOTED) {
         Some((cut, _)) => format!("{}…", &words[..cut]),
@@ -114,7 +114,7 @@ fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
 }
 
 /// Yoke's own word: a reminder, and the line for a retry Yoke made without being asked.
-fn yoke() -> Author {
+pub(super) fn yoke() -> Author {
     Author {
         role: Role::Notice,
         name: "Yoke".into(),
@@ -142,6 +142,9 @@ impl Threads {
     ) -> Result<Event> {
         let _turn = (self.take_turn(thread, message)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
+        if self.handoff_records().has(message) {
+            return self.ask_handoff_again(bridge, thread, message);
+        }
         let events = self.load(thread)?;
         // Only Yoke's own retries are ever held back.
         let asked = self
@@ -1900,6 +1903,9 @@ mod tests {
         };
         assert_eq!(react("👍", r#","image":1"#), Vec::<u64>::new());
         assert_eq!(react("👎", r#","image":1"#), Vec::<u64>::new());
+        for back in ["Took back my 👍", "Took back my 👎"] {
+            assert_eq!(react(back, r#","image":1"#), Vec::<u64>::new());
+        }
         // Words about an image, or a thumbs up to a question, do want an answer.
         assert_eq!(react("Crop it", r#","image":1"#), vec![10]);
         assert_eq!(react("👍", ""), vec![10]);

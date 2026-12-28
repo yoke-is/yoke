@@ -15,7 +15,7 @@ vi.mock("./inboxArrival", () => arrival);
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-const snap = (items: (typeof item & { settled?: string })[] = [{ ...item }]) => ({ items });
+const snap = (items: (typeof item & { settled?: string; todo?: string })[] = [{ ...item }]) => ({ items });
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.closed.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();
@@ -31,9 +31,12 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   });
   await hands.refreshHands(true); draw(hands);
   expect(document.querySelector("section")!.getAttribute("aria-label")).toBe("Only you can do");
-  // It starts closed, its count still in the heading; the heading opens it.
+  // It starts open; its heading closes it, the count still there, and opens it again.
   const toggle = document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!;
-  expect([document.querySelector("section")!.classList.contains("collapsed"), toggle.getAttribute("aria-expanded"), toggle.textContent]).toEqual([true, "false", "Only you can do 1"]);
+  const shown = () => [document.querySelector("section")!.classList.contains("collapsed"), toggle.getAttribute("aria-expanded"), toggle.textContent];
+  expect(shown()).toEqual([false, "true", "Only you can do 1"]);
+  toggle.click();
+  expect(shown()).toEqual([true, "false", "Only you can do 1"]);
   toggle.click();
   expect(document.querySelector("section")!.classList.contains("collapsed")).toBe(false);
   expect(document.body.textContent).toContain("Finish browser sign-in.");
@@ -55,7 +58,6 @@ it("says why Yoke marked an item handled, and drops that once Undo puts it back"
     return structuredClone(snapshot);
   });
   await hands.refreshHands(true); draw(hands);
-  document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!.click();
   expect(document.querySelector(".hands-settled")!.textContent).toBe("Yoke marked this handled: You answered it in the chat (msg-01YES).");
   expect(hands.handsCount()).toBe(0);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
@@ -63,6 +65,16 @@ it("says why Yoke marked an item handled, and drops that once Undo puts it back"
   await Promise.resolve(); draw(hands);
   expect(document.querySelector(".hands-settled")).toBeNull();
   expect(hands.handsCount()).toBe(1);
+});
+it("says in one line what is left to do, until the item is handled", async () => {
+  const hands = await import("./hands");
+  let snapshot = snap([{ ...item, todo: "Sign in to the registrar." }]);
+  app.call.mockImplementation(async () => structuredClone(snapshot));
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector(".hands-todo")!.textContent).toBe("What to do: Sign in to the registrar.");
+  snapshot = snap([{ ...item, done: true, todo: "Sign in to the registrar." }]);
+  await hands.refreshHands(true); draw(hands);
+  expect(document.querySelector(".hands-todo")).toBeNull();
 });
 it("does not let an older refresh overwrite a completed choice", async () => {
   const hands = await import("./hands");
@@ -234,6 +246,7 @@ it("keeps a checklist error in sight while the section is closed, where no count
   app.call.mockImplementation(async () => { throw new Error("offline"); });
   await hands.refreshHands(true); draw(hands);
   const section = document.querySelector("section")!;
+  section.querySelector<HTMLButtonElement>(".needs-toggle")!.click();
   expect(section.classList.contains("collapsed")).toBe(true);
   expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("Your checklist couldn't be fully checked. Try again shortly.");
 });

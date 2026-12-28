@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }] } }));
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [{ id: "p1", name: "Search", kitchen: { host: "local" } }, { id: "p2", name: "Mail", kitchen: { host: "imac" } }], status: new Map() } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
 
@@ -439,7 +439,7 @@ describe("Settings: Memory", () => {
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
       expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
-      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
+      expect(el.textContent).toContain("Passwords, API keys and invite links are hidden before any of it is kept or sent, though Yoke can miss one.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();

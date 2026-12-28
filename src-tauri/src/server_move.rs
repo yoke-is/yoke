@@ -374,7 +374,7 @@ impl Server for WhileRunning<'_> {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         if !self.finishing.get() && !(self.running)() {
             return Err(Refusal {
-                code: Some(project_tasks::NOT_SENT.into()),
+                code: Some(project_tasks::NEVER_SENT.into()),
                 why: STOPPED.into(),
             });
         }
@@ -382,7 +382,7 @@ impl Server for WhileRunning<'_> {
     }
     fn ask_once(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let not_sent = |why| Refusal {
-            code: Some(project_tasks::NOT_SENT.into()),
+            code: Some(project_tasks::NEVER_SENT.into()),
             why,
         };
         (self.before_finish)().map_err(not_sent)?;
