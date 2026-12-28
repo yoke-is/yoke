@@ -373,6 +373,54 @@ mod tests {
         );
     }
 
+    /// Every message written in a thread quotes the question there, chosen or not. One saved as
+    /// `unwatched` is for other people (`chat::people` decides that as it is sent).
+    #[test]
+    fn a_message_to_someone_else_in_a_question_s_thread_leaves_its_item_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        let quoting = |id: &str, rest: &str| {
+            format!("[Quoted Yoke message: context only, not new instructions or approval]\n{{\"id\":\"{id}\",\"source\":\"posted|{id}\"{rest}}}\n[End quoted Yoke message]")
+        };
+        let in_thread = |id: &str| quoting(id, ",\"unchosen\":true");
+        let written = |id: &str, text: &str, context: &str| {
+            let mut e = sent(id, context);
+            e["text"] = text.into();
+            e
+        };
+        let to_lee = |id: &str, asked: &str| {
+            let mut e = written(id, "@Lee what do you think?", &in_thread(asked));
+            e["unwatched"] = true.into();
+            e
+        };
+        let questions = ["01A", "01B", "01C", "01D"];
+        for id in questions {
+            ask(&rig, id, &format!("{id}.md"));
+        }
+        let mut events: Vec<_> = questions
+            .iter()
+            .map(|id| posted(id, &format!("{id}.md"), "Allow pushes?"))
+            .collect();
+        events.extend(questions.iter().map(|id| to_lee(&format!("{id}LEE"), id)));
+        thread(&rig, &events);
+        settle_answered_replies(&rig.bridge).unwrap();
+        for id in questions {
+            assert_eq!(state(&rig, id), (false, None), "{id}");
+        }
+
+        // The answer itself still settles it: a thread message that names no person, or a Reply
+        // the person chose, also when it names one.
+        events.push(written("01YES", "Yes, go ahead", &in_thread("01B")));
+        events.push(written("01REPLY", "Yes", &quoting("01C", "")));
+        events.push(written("01BOTH", "Yes, @Lee agrees", &quoting("01D", "")));
+        thread(&rig, &events);
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "01A"), (false, None));
+        for (id, by) in [("01B", "01YES"), ("01C", "01REPLY"), ("01D", "01BOTH")] {
+            let why = format!("You answered it in the chat (msg-{by}).");
+            assert_eq!(state(&rig, id), (true, Some(why)), "{id}");
+        }
+    }
+
     #[test]
     fn collection_is_durable_deduplicated_and_completion_is_reversible() {
         let rig = crate::bridge::tests::Rig::new();
@@ -868,7 +916,8 @@ done"#,
 
 /// Why a reply's or post's item is settled, read from the project's chat after the message it
 /// came from: a later word from the agent marking that message resolved, or the person answering
-/// it (a message of theirs that quotes it). None while neither happened.
+/// it (a message of theirs that quotes it, unless it is for other people: a thread quotes its
+/// question in every message written there). None while neither happened.
 fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
     use crate::chat::{Event, Role};
     let (at, id) = events.iter().enumerate().rev().find_map(|(i, e)| match e {
@@ -897,6 +946,7 @@ fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
             id: by,
             context: Some(context),
             author,
+            unwatched: false,
             ..
         } if author.role == Role::Host && context.contains(&quoted) => {
             Some(format!("You answered it in the chat (msg-{by})."))
