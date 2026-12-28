@@ -476,6 +476,10 @@ impl Threads {
         let (resent, ticket) = match now.state {
             State::Queued | State::Unconfirmed | State::Taken if again => (true, now.ticket),
             State::Taken => (false, self.remind(bridge, thread, id, &now)?),
+            // Nothing says when words in a ticket are read, and they can't be taken back.
+            State::Queued | State::Unconfirmed if now.to.words => {
+                (false, self.remind(bridge, thread, id, &now)?)
+            }
             // The lead was asked for the answer once more.
             State::FindingsIn if now.lead_asked.is_some() => (false, None),
             State::Queued | State::Unconfirmed => {
@@ -2058,6 +2062,28 @@ mod tests {
         assert_eq!(agent, "researcher-1");
         assert!(text.contains(&format!("{slot}.md")) && text.contains("to the lead"));
         assert!(!text.contains("do its work once"), "{text}");
+    }
+
+    #[test]
+    fn asking_again_for_words_in_a_ticket_reminds_its_agent_and_sends_no_second_copy() {
+        for state in [State::Queued, State::Unconfirmed] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("researcher-1");
+            w.word(|r, h| {
+                let a = r.handoff.as_mut().unwrap();
+                (a.to.words, a.state) = (true, state);
+                h.save(r)
+            });
+            let before = w.tickets().len();
+            let asked = w.ask_again().unwrap();
+            let Event::AskedAgain { resent: false, .. } = asked else {
+                panic!("{state:?}: {asked:?}");
+            };
+            let sent = w.tickets().split_off(before);
+            assert_eq!(sent.len(), 1, "{state:?}: {sent:?}");
+            assert_eq!(sent[0].0, "researcher-1");
+            assert!(sent[0].1.contains(&w.id), "{state:?}: {}", sent[0].1);
+        }
     }
 
     /// The lead took the message and gave it to a researcher itself.

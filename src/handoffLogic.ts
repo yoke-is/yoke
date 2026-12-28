@@ -27,6 +27,11 @@ export function waitsOn(h: HandoffLine): string | undefined {
   return h.stage === "sent" || h.stage === "picked_up" ? h.to : undefined;
 }
 
+/** The thread's own words on who has message `t`, once the lead gave it on to an agent itself: `h`
+ *  still names the lead then. */
+export const givenOn = (t: Pick<Turn, "handedOff" | "replies">, h: HandoffLine): string | undefined =>
+  t.handedOff && waitsOn(h) === "sous" ? t.replies.filter((r) => r.note).at(-1)?.text.replace(/\.$/, "") : undefined;
+
 /** Where message `h` stands. `lead` and `to` are what the chat calls the lead and the agent that has
  *  it, `active` is the ticket the lead is on, `clock` gives a time as the chat writes it, and `blocked`
  *  says that the agent it waits on is. */
@@ -40,6 +45,8 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
     case "held":
       return (h.words ?? "This waits for the owner's Approve.").replace(/\.$/, "");
     case "sent":
+      // Its file is gone, so the agent may have taken it.
+      if (h.ask) return `Sent to ${to} · Yoke can't tell if it was picked up`;
       return h.unseen ? `Sent to ${to}` : `Sent to ${to} · not picked up yet`;
     case "unconfirmed":
       return `May not have reached ${to}`;

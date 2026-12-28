@@ -147,3 +147,93 @@ it("says Received while any of the agents asked has yet to answer", () => {
   expect(received(done("m2"))).toBe(1);
   expect(received(done("m1"), done("m2"))).toBe(0);
 });
+
+it("says who a message waits on in each state it can be in", () => {
+  const roster = (state.status.get("p") as { agents: { name: string; state: string; active: string | null; blocked?: object }[] }).agents;
+  const [lead, researcher] = roster;
+  const RECEIPT = "<!-- yoke:front-desk-receipt -->";
+  const HOUR = 3600_000;
+  const passed = "Dragon passed this to @researcher-1";
+  const held = { reason: "needs approval" };
+  type Row = [string, Partial<HandoffLine>, { ago?: number; blocked?: "lead" | "researcher"; givenOn?: boolean }, string, string[]];
+  const rows: Row[] = [
+    ["sent", { stage: "sent", to: "sous" }, {}, "Sent to Dragon · not picked up yet", []],
+    ["sent, slow", { stage: "sent", to: "sous" }, { ago: HOUR }, "Sent to Dragon · not picked up yet · no answer after 10 minutes", ["Ask again"]],
+    ["sent, slow, blocked", { stage: "sent", to: "sous" }, { ago: HOUR, blocked: "lead" }, "Waiting for Dragon, who is blocked · no answer after 10 minutes", ["Ask again"]],
+    ["words, slow", { stage: "sent", to: "researcher-1", unseen: true }, { ago: HOUR }, "Sent to Researcher 1 · no answer after 10 minutes", ["Ask again"]],
+    ["file gone", { stage: "sent", to: "researcher-1", ask: true }, {}, "Sent to Researcher 1 · Yoke can't tell if it was picked up", ["Ask again"]],
+    ["picked up", { stage: "picked_up", to: "sous" }, {}, "With Dragon", []],
+    ["picked up, slow", { stage: "picked_up", to: "sous" }, { ago: HOUR }, "With Dragon · no answer after 10 minutes", ["Ask again"]],
+    // The record still names the lead: the lead's own word says who has it.
+    ["given on", { stage: "picked_up", to: "sous" }, { givenOn: true }, passed, []],
+    ["given on, blocked lead", { stage: "picked_up", to: "sous" }, { givenOn: true, blocked: "lead" }, passed, []],
+    ["given on, slow", { stage: "picked_up", to: "sous" }, { givenOn: true, ago: HOUR }, passed, []],
+    ["given on, then taken by another", { stage: "picked_up", to: "researcher-1" }, { givenOn: true }, "With Researcher 1", []],
+    ["findings, slow", { stage: "findings_in", to: "researcher-1" }, { ago: HOUR }, "Findings are in, waiting for Dragon · no answer after 10 minutes", ["Ask again"]],
+    ["findings, being answered, slow", { stage: "findings_in", to: "researcher-1", lead_ticket: "t2" }, { ago: HOUR }, "Dragon is finishing the answer", []],
+    ["findings, blocked agent", { stage: "findings_in", to: "researcher-1" }, { blocked: "researcher" }, "Findings are in, waiting for Dragon", []],
+    // Nobody has it yet, so nobody is late with an answer.
+    ["saved, slow", { stage: "saved", to: "researcher-1" }, { ago: HOUR }, "Waiting to go to Researcher 1", []],
+    ["replying, slow", { stage: "replying" }, { ago: HOUR }, "Dragon is replying", []],
+  ];
+  chat.stillAsking.set("p", new Set() as never);
+  try {
+    for (const [what, line, { ago = 0, blocked, givenOn }, words, buttons] of rows) {
+      lead.blocked = blocked === "lead" ? held : undefined;
+      researcher.blocked = blocked === "researcher" ? held : undefined;
+      sent.at = at - ago;
+      stands(line);
+      const el = draw(...(givenOn ? [reply("r1.md", false, `${RECEIPT}Dragon passed this to @researcher-1.`)] : []));
+      const row = el.querySelector(".working");
+      expect(row?.querySelector("span:not(.dots):not([class])")?.textContent, what).toBe(words);
+      expect([...el.querySelectorAll(".working .link")].map((b) => b.textContent), what).toEqual(buttons);
+      expect(el.querySelectorAll(".working"), what).toHaveLength(1);
+    }
+  } finally {
+    sent.at = at;
+    chat.stillAsking.delete("p");
+  }
+});
+
+it("offers Cancel on one that never went to the host alone", () => {
+  const never = { type: "delivery", id: "m1", at, attempt: 1, state: "refused" };
+  const cancels = () => [...draw(never).querySelectorAll(".working .link")].filter((b) => b.textContent === "Cancel").length;
+  expect(cancels()).toBe(1);
+  state.role = "guest";
+  expect(cancels()).toBe(0);
+});
+
+it("doesn't tell an invited person that a message the front line passed on is still to be picked up", () => {
+  const passedOn = reply("front-m1", false, "Passing it on.");
+  const roster = (state.status.get("p") as { agents: { state: string }[] }).agents;
+  roster[0].state = "idle";
+  // Without the host's own reading of the handoff, which stays on the host's Mac.
+  for (const [to, name] of [[{}, "Dragon"], [{ cook: "researcher-1", label: "researcher-1" }, "researcher-1"]] as const) {
+    Object.assign(sent, to);
+    try {
+      expect(lines(draw())[0]).toContain(`Waiting for ${name} to pick it up`);
+      expect(lines(draw(passedOn))[0]).toContain(`Waiting for ${name}`);
+      expect(lines(draw(passedOn))[0]).not.toContain("pick it up");
+    } finally {
+      Object.assign(sent, { cook: undefined, label: "Dragon" });
+    }
+  }
+});
+
+it("says Received on the project server only while a message waits on an agent", () => {
+  const to = (toAgent: object) => {
+    Object.assign(sent, { author: { id: "g1", name: "Sam", role: "guest" }, ...toAgent });
+    return draw().querySelectorAll(".received").length;
+  };
+  const joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [], channels: [] };
+  try {
+    Object.assign(state, { joined: [joined] });
+    expect(to({})).toBe(1);
+    Object.assign(state, { joined: [{ ...joined, server: { requests: {}, mine: false, people: [] } }] });
+    expect(to({})).toBe(0);
+    expect(to({ cook: "eng1", label: "eng1" })).toBe(1);
+  } finally {
+    Object.assign(state, { joined: null });
+    Object.assign(sent, { author: undefined, cook: undefined, label: "Dragon" });
+  }
+});

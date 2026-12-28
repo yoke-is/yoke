@@ -78,7 +78,7 @@ import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { beingWritten, handoffOf } from "../frontLine";
-import { handoffWords, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
+import { givenOn, handoffWords, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread } from "../threadLogic";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -1887,8 +1887,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   const replyNodes = (n: number, r: ReplyPart): Node[] => {
     // One span: the line is a flex row, which would set each pill apart from the words around it.
     if (r.note) {
-      let mentions: Mentionable[] | undefined;
-      return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
+      return [h("div", { class: "working note" }, h("span", {}, ...noteWords(p, r.text)))];
     }
     const out: Node[] = [];
     const who = r.from || name;
@@ -2002,7 +2001,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // The agent it was written to was interrupted, and is the one it still waits on.
   const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || waitsOn(standing) === t.cook);
   const handoff = interrupted ? undefined : standing;
-  if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped));
+  if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped, wait === "slow"));
   else if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
     const line = t.cook ? requestLine(read(() => onServer(p.id)?.requests[t.id]), name, t.answered) : null;
@@ -2212,6 +2211,8 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   // After this long, none of "to pick it up", "has it" and "working on it" is still known: an agent can take a
   // message and end its turn with no word, or be busy with another by now.
   const long = waitState(t, Date.now()) === "slow";
+  // The front line passed it on: who has it now isn't in the thread.
+  const passed = t.replies.some((r) => r.front);
   const prompt = chat.atPrompt.get(p.id)?.has(t.id) ? `Waiting for ${name}, who is stopped at a prompt` : null;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
@@ -2221,7 +2222,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // Idle after a word on it, it isn't working on it, but it did pick it up, or may have.
     const events = chat.threads.get(p.id) ?? [];
     const said = pickupConfirmed(events, t.id) || pickupUnsure(events, t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : prompt ? prompt : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : prompt ? prompt : cook.state === "busy" ? `Waiting for ${name}, who is busy` : said || passed || long ? `Waiting for ${name}` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, waitingSince(t), err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -2234,8 +2235,6 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   const confirmed = sous?.state === "busy" && picked;
   // Yoke cut the ticket short: the lead may have started on it.
   const unsure = !picked && pickupUnsure(chat.threads.get(p.id) ?? [], t.id);
-  // The front line passed it on: who has it now isn't in the thread, only that the lead answers.
-  const passed = t.replies.some((r) => r.front);
   // A guest sees what their message waits behind, when the thread shows it.
   const ahead = !picked && !unsure && isGuestIn(p.id) && mine && target ? queuedBehind(threadTurns(target.id), t, viewerIn(p.id), Date.now(), isReaction) : null;
   // The host's own message is a ticket in the lead's queue; a guest's may still wait for the host.
@@ -2267,22 +2266,32 @@ function writingNow(p: Project, t: Turn, name: string, text: string, agent: Agen
     h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
 }
 
+/** A note's words, with the people and agents it names drawn as mentions. */
+function noteWords(p: Project, text: string) {
+  let mentions: Mentionable[] | undefined;
+  return agentRuns(p, mentionRuns(p, [text], () => (mentions ??= knownMentions(p))));
+}
+
 /** The one line on how a message the front line took stands, changed in place as its handoff goes on. */
-function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mine: boolean, name: string, grouped: boolean): HTMLElement {
+function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mine: boolean, name: string, grouped: boolean, slow: boolean): HTMLElement {
   const roster = rosterOf(target);
   const has = roster.find((a) => a.name === line.to);
   const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
   const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
   // Kitchen can call an agent busy and say beside it that it is held.
-  const on = roster.find((a) => a.name === waitsOn(line));
+  const given = givenOn(t, line);
+  const on = given ? undefined : roster.find((a) => a.name === waitsOn(line));
   const blocked = on?.state === "blocked" || !!on?.blocked;
-  const words = handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time, blocked);
+  const active = roster.find((a) => a.role === "sous")?.active;
+  // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
+  const long = slow && !!waitsOn(line) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
+  const words = handoffWords(line, conciergeName(target), to, active, time, blocked) + (long ? " · no answer after 10 minutes" : "");
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
-  const ask = line.ask && own ? askAgainButton(p, t, name, grouped) : null;
+  const ask = (line.ask || long) && !given && own ? askAgainButton(p, t, name, grouped) : null;
   const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
-  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,
+  return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, ...(given ? noteWords(p, given) : [words])), ask,
     err ? h("span", { class: "poll-error" }, ` · can't check for a reply right now (${err})`) : null,
     t.cook && on?.name === t.cook && on.state === "busy" && !blocked ? interruptControl(p, t, name) : null);
 }
