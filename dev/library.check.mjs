@@ -42,7 +42,7 @@ try {
   await page.keyboard.press('Enter');
   await page.locator('.lib-item', { hasText: 'github.com' }).waitFor();
 
-  await page.locator('main.library input[type=file]').setInputFiles({ name: 'brief.md', mimeType: 'text/markdown', buffer: Buffer.from('# Brief\n\nThe Library keeps files on the host Mac.') });
+  await page.locator('main.library input[type=file]').setInputFiles({ name: 'brief.md', mimeType: 'text/markdown', buffer: Buffer.from('# Brief\n\nThe Library keeps files on the owner\'s Mac.') });
   await page.locator('.lib-item', { hasText: 'brief.md' }).waitFor();
 
   await page.getByRole('button', { name: 'Record audio' }).click();

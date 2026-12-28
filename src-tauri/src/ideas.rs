@@ -32,21 +32,37 @@ pub fn without(mut beads: Vec<Bead>) -> Vec<Bead> {
     beads
 }
 
-/// The Board's list, without ideas. With `known`, the list's version and, when that isn't
-/// `known`, the list; without it, the list itself.
+/// The Board's list, without ideas. With `known`, the list's version, when each blocked task's block
+/// began and, when the version isn't `known`, the list; without it, the list itself.
 pub fn board_list(
     b: &KitchenBridge,
     project: &Project,
     known: Option<&str>,
 ) -> Result<serde_json::Value> {
-    let json = |beads| serde_json::to_value(without(beads)).map_err(io::Error::other);
+    let json = |beads| serde_json::to_value(beads).map_err(io::Error::other);
     let Some(known) = known else {
-        return Ok(json(beads::recent(b, project, beads::READ_TIMEOUT)?)?);
+        return Ok(json(without(beads::recent(
+            b,
+            project,
+            beads::READ_TIMEOUT,
+        )?))?);
     };
     let (version, beads) = beads::list_since(b, project, Some(known))?;
+    let beads = beads.map(without);
+    let starts = crate::block_starts::look(
+        b.store().dir(),
+        &project.id,
+        beads.as_deref(),
+        crate::chat::now_ms(),
+    );
     let mut answer = serde_json::json!({ "version": version });
     if let Some(beads) = beads {
         answer["beads"] = json(beads)?;
+    }
+    // Without them the tasks still show, only not for how long each has been blocked.
+    match starts {
+        Ok(starts) => answer["blocked_since"] = serde_json::json!(starts),
+        Err(e) => crate::applog::write(&format!("when tasks were blocked: {e}")),
     }
     Ok(answer)
 }
@@ -406,6 +422,16 @@ mod tests {
     }
 
     #[test]
+    fn no_agent_claims_a_task_only_a_person_can_do() {
+        let Some(t) = real() else { return };
+        t.agent_runs("bd create 'Sign in on the iMac' -l human-only");
+        assert_eq!(
+            t.agent_runs(&crate::preamble::pull_order()),
+            "tt-1  P2  Water\n"
+        );
+    }
+
+    #[test]
     fn no_agent_is_offered_an_idea_by_this_version_or_a_released_one() {
         let Some(t) = real() else { return };
         let id = t.create("Pocket Yoke", "");
@@ -435,9 +461,8 @@ mod tests {
         );
         // With the task done, the project has nothing for an agent.
         t.agent_runs("bd close tt-1");
-        assert!(beads::is_idle(
-            &beads::list(&t.rig.bridge, &t.project).unwrap()
-        ));
+        let ready = beads::ready_work(&t.rig.bridge, &t.project).unwrap();
+        assert!(ready.is_empty(), "{}", ready.len());
     }
 
     #[test]
@@ -467,6 +492,17 @@ mod tests {
         set_aside(b, &t.project, &aside, "Pat").unwrap();
         assert_eq!(t.ideas().len(), 2);
         assert_eq!(lists(), before);
+    }
+
+    #[test]
+    fn the_board_says_when_blocks_began_for_tasks_and_never_for_an_idea() {
+        let Some(t) = real() else { return };
+        let id = t.create("Pocket Yoke", "");
+        t.agent_runs(&format!("bd update {id} --add-label needs-you"));
+        t.agent_runs("bd update tt-1 --add-label needs-you");
+        let answer = board_list(&t.rig.bridge, &t.project, Some("")).unwrap();
+        // First seen blocked, so when it began isn't known.
+        assert_eq!(answer["blocked_since"], serde_json::json!({ "tt-1": null }));
     }
 
     #[test]

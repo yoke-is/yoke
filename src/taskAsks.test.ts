@@ -1,0 +1,133 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { dropTaskAsks, forgetTaskAsks, noteNeeds, stillAsked, taskAsksVersion } from "./taskAsks";
+import type { ChatEvent } from "./thread";
+
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
+beforeEach(() => { store.clear(); forgetTaskAsks(); });
+
+const MIN = 60_000;
+const IDS = ["y-1", "y-2", "y-3"];
+const read = (min: number, ...needs: string[]) => noteNeeds("p", new Set(needs), IDS, min * MIN);
+const ask = (min: number, text: string, more: object = {}) => ({ type: "posted", id: "m", at: min * MIN, file: "m.md", text: `<!-- yoke:needs-answer -->\n${text}`, ...more }) as ChatEvent;
+/** The label seen off at `min`, and still off once that is final. */
+const off = (min: number) => { read(min); read(min + 2); };
+const over = (min: number, text: string, more: object = {}) => stillAsked("p", [ask(min, text, more)]).length === 0;
+
+it("is over only for a question asked while its task needed the person", () => {
+  read(100, "y-1");
+  read(200, "y-1");
+  expect(over(150, "**A decision (task-1):** A or B?")).toBe(false);
+  off(300);
+  expect(over(150, "**A decision (task-1):** A or B?")).toBe(true);
+  // Asked just before the label was read.
+  expect(over(99, "task-1 needs you")).toBe(true);
+  // From before it needed them, or after Yoke last saw it did: maybe about something else.
+  expect(over(90, "I started task-1. Which region?")).toBe(false);
+  expect(over(250, "task-1 is done. Ship it?")).toBe(false);
+  expect(over(150, "Which logo?")).toBe(false);
+});
+
+it("goes on waiting when the task is only named in passing, or beside another", () => {
+  read(100, "y-1");
+  off(200);
+  expect(over(100, "GitHub's sign-in stopped working. Please sign in.\n\nThis settles task-1 too.")).toBe(false);
+  expect(over(100, "task-1 and task-3: which first?")).toBe(false);
+  expect(over(100, "task-1 needs you", { type: "agent_chat", from: { project: "p", name: "a" }, to: { project: "p", name: "b" } })).toBe(false);
+});
+
+it("waits again when the task needs them again, and a tracker change settles nothing", () => {
+  read(100, "y-1");
+  off(200);
+  read(300, "y-1");
+  expect(over(100, "task-1 needs you")).toBe(false);
+  off(400);
+  // Both times are over, and so is what was asked in either.
+  expect(over(100, "task-1 needs you")).toBe(true);
+  expect(over(300, "task-1 needs you")).toBe(true);
+  expect(over(250, "task-1 needs you")).toBe(false);
+  read(450, "y-1");
+  dropTaskAsks("p");
+  off(500);
+  expect(over(450, "task-1 needs you")).toBe(false);
+});
+
+it("remembers across a restart, and counts nothing it wasn't open to see", () => {
+  read(100, "y-1");
+  forgetTaskAsks();
+  expect(over(100, "task-1 needs you")).toBe(false);
+  off(900);
+  expect(over(100, "task-1 needs you")).toBe(true);
+  expect(over(500, "task-1 needs you: ship it?")).toBe(false);
+});
+
+// Two real messages and the label between them: an agent asked for a go-ahead, took needs-you off ten
+// minutes later, and forty seconds after that asked again with pictures. The go-ahead came later still.
+it("keeps a question whose label went while the go-ahead was still owed", () => {
+  const first = ask(100, "**The blog's box is built and needs your go to switch on.** It's task-1.\n\nShall I switch it on?", { id: "first" });
+  const again = ask(110.65, "**Here's how the blog's box looks** (task-1, not live yet).\n\nPick A or B.", { id: "again" });
+  read(100, "y-1");
+  read(109.9, "y-1");
+  read(110);
+  expect(stillAsked("p", [first])).toEqual([first]);
+  read(111.9);
+  expect(stillAsked("p", [first])).toEqual([first]);
+  read(112);
+  expect(stillAsked("p", [again, first])).toEqual([again, first]);
+  // The second question is settled too.
+  expect(stillAsked("p", [first])).toEqual([]);
+  // What doesn't keep it: a question about another task that mentions this one, one asked long
+  // after, or one from before.
+  const passing = ask(111, "task-2: which logo?\n\ntask-1 shipped yesterday."), later = ask(500, "task-1: which color?"), before = ask(50, "task-1: which color?");
+  expect(stillAsked("p", [later, passing, first, before])).toEqual([later, passing, before]);
+});
+
+it("counts the time from when the label was first seen off, not last seen on", () => {
+  read(100, "y-1");
+  read(110);
+  expect(over(100, "task-1 needs you")).toBe(false);
+  read(111);
+  expect(over(100, "task-1 needs you")).toBe(false);
+  read(112);
+  expect(over(100, "task-1 needs you")).toBe(true);
+});
+
+it("a label that goes and comes back starts the time again", () => {
+  read(100, "y-1");
+  read(110);
+  read(111, "y-1");
+  read(112.5);
+  expect(over(105, "task-1 needs you")).toBe(false);
+  read(114.5);
+  expect(over(105, "task-1 needs you")).toBe(true);
+});
+
+it("has a new version whenever a question may be over or wait again, and only then", () => {
+  const news = (f: () => void) => { const was = taskAsksVersion("p"); f(); return taskAsksVersion("p") !== was; };
+  for (const [min, needs] of [[100, ["y-1"]], [200, []], [202, []]] as const) noteNeeds("p", new Set(needs), ["y-1"], min * MIN);
+  expect(over(100, "task-1 and task-2: which first?")).toBe(true);
+  // Another task the question names comes to light.
+  expect(news(() => read(203))).toBe(true);
+  expect(over(100, "task-1 and task-2: which first?")).toBe(false);
+  expect(news(() => read(204))).toBe(false);
+  expect(news(() => read(205, "y-1"))).toBe(true);
+  expect(news(() => read(206))).toBe(false);
+  expect(news(() => read(208))).toBe(true);
+});
+
+it("starts the time again after a restart too, when the label had come back", () => {
+  read(100, "y-1");
+  read(101.5);
+  read(101.7, "y-1");
+  forgetTaskAsks();
+  read(900);
+  expect(over(100, "task-1 needs you")).toBe(false);
+});
+
+it("remembers across a restart when the label went off", () => {
+  read(100, "y-1");
+  read(100.1);
+  forgetTaskAsks();
+  read(102.2);
+  expect(over(100, "task-1 needs you")).toBe(true);
+});

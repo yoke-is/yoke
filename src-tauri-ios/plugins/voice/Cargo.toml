@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-yoke-voice"
+version = "0.1.0"
+description = "Yoke for iPhone: speech to words and words to speech, on the phone itself"
+edition = "2021"
+license = "MIT"
+publish = false
+links = "tauri-plugin-yoke-voice"
+
+[dependencies]
+tauri = { version = "2" }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

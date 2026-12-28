@@ -213,7 +213,8 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
 
   it("names every missing moment without directing people to an organization manager", () => {
     const note = missingNote(["memory", "coding_rule", "gotcha"]);
-    for (const name of ["memory", "coding_rule", "gotcha"]) expect(note).toContain(`"${name}"`);
+    expect(note).toContain('has no "Memory", "Coding rule", or "Gotcha" finder switched on');
+    expect(missingNote(["memory"])).toContain('has no "Memory" finder switched on');
     expect(note).not.toContain("Whoever manages");
     expect(note).not.toContain("only decisions and actions");
     // Plain words: Sparkle's setup terms meant nothing to the person reading it.
@@ -262,4 +263,9 @@ describe("moment kinds", () => {
     const [it] = savedItems([{ key: "k", text: "Staging resets on Sunday", priority: null, said: null }], new Set(), "all");
     expect([it.kind, kindLabel(it.kind)]).toEqual(["memory", "Memory"]);
   });
+});
+
+it("spells who a memory is credited to as they do", () => {
+  expect(creditLine({ human: "drodio", via: null, source: "person" })).toBe("DROdio");
+  expect(creditLine({ human: "drodio", via: "ranker", source: "person" })).toBe("DROdio via ranker");
 });

@@ -9,8 +9,10 @@ function rig(saved:SketchDraft|null=null){
  let current=saved?.scene??scene("first");let change:((scene:CanvasScene)=>void)=()=>{};
  const destroy=vi.fn();const mount=vi.fn((_host:HTMLElement,initial:string|null,onChange:(scene:CanvasScene)=>void)=>{change=onChange;current=initial??current;return{destroy,toScene:()=>current,toPng:async()=>new Blob([current])};});
  const io:SketchIO={load:vi.fn(async()=>saved),save:vi.fn(async()=>{}),attach:vi.fn(async()=>{}),snapshot:vi.fn(),adapter:async()=>({mount,preview:vi.fn(async text=>new Blob([text]))}),changed:vi.fn(),running:()=>true};
- const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
- return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
+ const openFull=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
+ /** Opened, then put back above the message box. */
+ const open=async()=>{const root=await openFull();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();return root;};
+ return{io,open,openFull,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
 // happy-dom draws nothing: what shows at any point, for the expanded sketch to ask. An open <dialog> is
 // over everything.
@@ -98,10 +100,44 @@ it("while expanded, the snapshot button keeps its focus and hands over the drawi
  await png();expect(exportScene).toHaveBeenCalledWith(scene("first"));
  expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
 });
-it("Keep draft while expanded reopens the sketch inline",async()=>{
- const r=rig();let root=await r.open();root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+it("opens over the whole window, a kept draft too, and takes the keyboard from the message box behind it",async()=>{
+ const r=rig();const box=document.createElement("textarea");let root=await r.openFull();
+ expect(root.classList.contains("expanded")).toBe(true);expect(root.getAttribute("aria-modal")).toBe("true");
  [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
- root=await r.open();expect(root.classList.contains("expanded")).toBe(false);
+ expect(root.classList.contains("expanded")).toBe(false);
+ root.remove();document.body.append(box);box.focus();
+ r.io.changed=vi.fn();openInlineSketch("p1",r.io);root=inlineSketch("p1")!;document.body.append(root);
+ expect(root.classList.contains("expanded")).toBe(true);
+ await vi.waitFor(()=>expect(root.contains(document.activeElement)).toBe(true));
+});
+it("says which channel it is for, and nothing when nobody knows",async()=>{
+ const r=rig();let place:string|null="#launch";r.io.place=()=>place;const root=await r.openFull();
+ expect(root.querySelector("header")!.textContent).toContain("Sketch a changefor #launch");
+ // Renamed, then gone, while the sketch is open: the next draw says so.
+ place="#ship";inlineSketch("p1");expect(root.querySelector(".sketch-place")!.textContent).toBe("for #ship");
+ place=null;inlineSketch("p1");expect(root.querySelector(".sketch-place")!.textContent).toBe("");
+});
+it("hands the keyboard on when it closes, unless the person has moved it",async()=>{
+ const r=rig();const box=document.createElement("textarea");r.io.closed=vi.fn(()=>box.focus());
+ r.io.changed=vi.fn(()=>{if(!inlineSketch("p1"))document.querySelector(".inline-sketch")?.remove();});
+ const keep=(root:HTMLElement)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Keep draft")!;
+ let root=await r.openFull();document.body.append(box);r.edit("first");keep(root).click();expect(document.activeElement).toBe(box);
+ box.blur();root=await r.openFull();document.body.append(box);root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();
+ expect(inlineSketch("p1")).toBeNull();expect(document.activeElement).toBe(box);
+ box.blur();root=await r.openFull();document.body.append(box);discardX(root).click();await flush();
+ expect(inlineSketch("p1")).toBeNull();expect(document.activeElement).toBe(box);
+ root=await r.openFull();const other=document.createElement("input");document.body.append(other);root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();other.focus();
+ vi.mocked(r.io.closed).mockClear();keep(root).click();expect(r.io.closed).not.toHaveBeenCalled();expect(document.activeElement).toBe(other);
+});
+it("goes back to where it started once attached and closed, and not while later edits keep it open",async()=>{
+ const r=rig();r.io.attached=vi.fn();let finish:(png:Blob)=>void=()=>{};
+ r.io.adapter=async()=>({mount:r.mount,preview:()=>new Promise<Blob>(resolve=>{finish=resolve;})});
+ const root=await r.openFull();r.edit("first");const attach=root.querySelector<HTMLButtonElement>(".primary")!;
+ attach.click();await flush();r.edit("later");finish(new Blob(["picture"]));await flush();
+ expect(r.io.attach).toHaveBeenCalledTimes(1);expect(r.io.attached).not.toHaveBeenCalled();expect(root.classList.contains("expanded")).toBe(true);
+ // The attached copy's thumbnail is drawn next, then the later edits are attached.
+ finish(new Blob(["thumb"]));await flush();attach.click();await flush();finish(new Blob(["picture"]));await flush();
+ expect(r.io.attached).toHaveBeenCalledTimes(1);expect(inlineSketch("p1")).toBeNull();
 });
 it("expanding takes the focus and the caret out of the message box it covers, and leaves the note's focus alone",async()=>{
  const r=rig();const root=await r.open();const box=document.createElement("div");box.contentEditable="true";box.tabIndex=0;box.textContent="draft";document.body.append(box);
@@ -217,6 +253,21 @@ const three:SketchHistoryItem[]=[{id:"d3",name:"Header",kind:"draft",at:3,thumb:
 const bin=(root:HTMLElement,name:string)=>root.querySelector<HTMLButtonElement>(`[aria-label="Remove sketch ${name}"]`)!;
 const ids=(root:HTMLElement)=>[...root.querySelectorAll<HTMLElement>("[data-entry]")].map(row=>row.dataset.entry);
 const removedLine=(root:HTMLElement)=>root.querySelector<HTMLElement>(".sketch-history-removed")!;
+it("measures where the drawing ends on expanding, and no more once the sketch is discarded",async()=>{
+ const stop=vi.spyOn(ResizeObserver.prototype,"disconnect");const r=rig();const root=await r.open();
+ vi.spyOn(root.querySelector(".inline-sketch-editor")!,"getBoundingClientRect").mockReturnValue({bottom:innerHeight-291} as DOMRect);
+ root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ expect(document.body.style.getPropertyValue("--sketch-floor")).toBe("291px");
+ expect(stop).not.toHaveBeenCalled();dropSketches(new Set());expect(stop).toHaveBeenCalledTimes(1);stop.mockRestore();
+});
+it("cuts a long name short in the line about a removed sketch, keeping why a Remove failed and the Undo",async()=>{
+ const r=rig();const name="🎨"+"n".repeat(999);const history=withHistory(r,[{...three[0],name}]);const root=await r.open();
+ const cut="🎨nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…";
+ vi.mocked(history.remove).mockRejectedValueOnce({message:"The disk is full."});bin(root,name).click();await flush();
+ expect(removedLine(root).textContent).toBe(`Couldn't remove ${cut}: The disk is full.`);
+ bin(root,name).click();await flush();
+ expect(removedLine(root).textContent).toBe(`Removed ${cut}. You can undo this for a day. Undo`);
+});
 it("removes a past sketch, offers Undo for the last one removed, and Undo puts it back where it was",async()=>{
  const r=rig();const history=withHistory(r,[...three]);const root=await r.open();
  expect(removedLine(root).hidden).toBe(true);
@@ -327,7 +378,7 @@ it("opening another sketch right after the bin doesn't put the removed one back"
 it("a Remove during an attach leaves its message",async()=>{
  const r=rig({scene:scene("kept-d3"),note:"Header",entry:"d3"});withHistory(r,[...three]);const root=await r.open();
  let done:()=>void=()=>{};r.io.attach=vi.fn(()=>new Promise<void>(resolve=>{done=resolve;}));
- press(root,"Attach sketch");await flush();bin(root,"Header").click();await flush();
+ press(root,"Send to chat");await flush();bin(root,"Header").click();await flush();
  expect(root.querySelector('[role="status"]')!.textContent).toBe("Attaching this revision…");expect(ids(root)).toEqual(["a2","d1"]);
  done();await flush();const again=await r.open();expect(ids(again)).toEqual(["new-1","a2","d1"]);
 });
@@ -366,6 +417,19 @@ it("a removed sketch reopened from its saved draft isn't brought back either, un
   expect(root.querySelector("input")!.value).toBe("Red button");
   expect(vi.mocked(history.keep).mock.calls.map(([k])=>k.scene)).toEqual(later?[scene("later")]:[]);
   expect(ids(root)).toEqual([...(later?["new-1"]:[]),"a2","d1"]);
+  dropSketches(new Set());
+ }
+});
+it("an attached sketch opened and removed after a restart isn't brought back as a draft, unless its drawing or note changed",async()=>{
+ for(const changed of ["","drawing","note"]){
+  // Opened from its thumbnail before the restart: an attached sketch's draft names no entry.
+  const r=rig({scene:changed==="drawing"?scene("later"):scene("kept-a2"),note:changed==="note"?"Blue button":"Red button"});
+  const history=withHistory(r,[...three]);const root=await r.open();
+  bin(root,"Red button").click();await flush();
+  openIt(root,"Open draft sketch Header");await flush();
+  expect(root.querySelector("input")!.value).toBe("Header");
+  expect(vi.mocked(history.keep).mock.calls.map(([k])=>[k.scene,k.name])).toEqual({"":[],drawing:[[scene("later"),"Red button"]],note:[[scene("kept-a2"),"Blue button"]]}[changed]);
+  expect(ids(root)).toEqual([...(changed?["new-1"]:[]),"d3","d1"]);
   dropSketches(new Set());
  }
 });
@@ -518,4 +582,62 @@ it("a discard's question says any copy in the sketch history stays, whether or n
  const unread=rig({scene:scene("saved"),note:"Move the heading"});withHistory(unread,[]).list=vi.fn(async()=>{throw Error("disk busy");});const other=await unread.open();
  discardX(other).click();
  expect(detail()).toBe("Its drawing and note are deleted from this Mac. Any copy of it in your sketches stays.");
+});
+
+const ada={id:"m1",name:"Ada"},bo={id:"m2",name:"Bo"};
+/** A drawn-on sketch with its people picker open; `tick` picks them, `sendDm` presses Send DM. */
+async function dmRig(){
+ const r=rig();let answer:(error?:string)=>void=()=>{};
+ const send=vi.fn((_draft:SketchDraft,_png:Blob,_to:{id:string}[])=>new Promise<void>((yes,no)=>{answer=error=>error?no(new Error(error)):yes();}));
+ const dm={people:vi.fn(()=>[ada,bo]),send,sent:vi.fn()};r.io.dm=dm;r.io.attached=vi.fn();
+ const root=await r.openFull();r.edit("first");press(root,"or Send as a DM");
+ return{...r,dm,root,answer:async(error?:string)=>{answer(error);await flush();},tick:(id:string)=>root.querySelector<HTMLInputElement>(`[data-person="${id}"]`)!.click(),
+  sendDm:async()=>{press(root,"Send DM");await flush();},status:()=>root.querySelector('[role="status"]')!.textContent};
+}
+it("sends a sketch as a DM to several people at once, then clears it and closes",async()=>{
+ const r=await dmRig();const go=[...r.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Send DM")!;
+ expect(go.disabled).toBe(true);r.tick("m1");r.tick("m2");expect(go.disabled).toBe(false);await r.sendDm();
+ expect(r.dm.send).toHaveBeenCalledWith({scene:scene("first"),note:""},expect.any(Blob),[ada,bo]);
+ // Neither way to send works while it is on its way.
+ expect(go.disabled).toBe(true);r.tick("m2");expect(go.disabled).toBe(true);expect(r.root.querySelector<HTMLButtonElement>(".sketch-actions .primary")!.disabled).toBe(true);
+ await r.answer();
+ expect(r.dm.sent).toHaveBeenCalledWith([ada,bo]);expect(r.io.attach).not.toHaveBeenCalled();expect(r.io.attached).not.toHaveBeenCalled();
+ expect(r.io.save).toHaveBeenLastCalledWith(null);expect(inlineSketch("p1")).toBeNull();
+});
+it("keeps strokes drawn while a DM is on its way, whether it went or not",async()=>{
+ for(const error of [undefined,"Couldn't send to Ada: offline"]){
+  const r=await dmRig();r.tick("m1");await r.sendDm();r.edit("later");await r.answer(error);
+  expect(inlineSketch("p1")).toBe(r.root);expect(r.status()).toBe(error??"The revision you chose is on its way. Your later edits remain a draft.");
+  expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);expect(r.dm.sent).not.toHaveBeenCalled();
+  dropSketches(new Set());
+ }
+});
+it("says who a DM didn't reach and stays open with the same people picked, to press again",async()=>{
+ const r=await dmRig();r.tick("m1");r.tick("m2");await r.sendDm();await r.answer("On its way to Ada. Couldn't send to Bo: offline");
+ expect(r.status()).toBe("On its way to Ada. Couldn't send to Bo: offline");expect(inlineSketch("p1")).toBe(r.root);
+ await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(2);await r.answer();expect(r.dm.sent).toHaveBeenCalledWith([ada,bo]);
+});
+it("Stop before the picture is made sends no DM; one that went first isn't sent again after Resume",async()=>{
+ const r=await dmRig();let running=false;r.io.running=()=>running;r.tick("m1");await r.sendDm();
+ expect(r.dm.send).not.toHaveBeenCalled();expect(r.status()).toContain("Stopped");
+ running=true;await r.sendDm();running=false;stopped();await r.answer();
+ expect(r.status()).toBe("Stopped. Sketch on its way. Its saved draft remains here; Resume to finish.");
+ running=true;await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(1);expect(inlineSketch("p1")).toBeNull();
+});
+it("a sketch that went to one place still goes to another: only the same people are skipped",async()=>{
+ const r=await dmRig();let fail=true;r.io.save=vi.fn(async draft=>{if(draft===null&&fail)throw Error("disk busy");});
+ r.tick("m1");await r.sendDm();await r.answer();expect(r.status()).toContain("Sketch on its way. Couldn't clear its saved draft");
+ r.tick("m2");await r.sendDm();expect(r.dm.send).toHaveBeenCalledTimes(2);await r.answer();
+ fail=false;press(r.root,"Send to chat");await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);expect(r.io.attached).toHaveBeenCalled();
+});
+it("the picker takes in people as they are read, keeping who is picked, and says when there is no one",async()=>{
+ const r=await dmRig();r.tick("m1");r.dm.people.mockReturnValue([ada,bo,{id:"m3",name:"Cy"}]);inlineSketch("p1");
+ expect([...r.root.querySelectorAll<HTMLInputElement>("[data-person]")].map(b=>[b.dataset.person,b.checked])).toEqual([["m1",true],["m2",false],["m3",false]]);
+ r.dm.people.mockReturnValue([]);inlineSketch("p1");
+ expect(r.root.querySelector(".sketch-dm-people")!.textContent).toBe("There's no one to send it to yet. Invite people to this project from Share.");
+ expect([...r.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Send DM")!.disabled).toBe(true);
+});
+it("Send DM while everything is stopped says so in a sender's words",async()=>{
+ const r=await dmRig();r.tick("m1");r.io.running=()=>false;await r.sendDm();
+ expect(r.status()).toBe("Stopped. Resume before sending.");expect(r.dm.send).not.toHaveBeenCalled();
 });
