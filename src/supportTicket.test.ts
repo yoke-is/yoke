@@ -350,6 +350,15 @@ describe("support ticket", () => {
     waiting[0]();
     await settle();
     expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([0, stopped]);
+    // The same when the sign-in ends while everything is still stopped.
+    void t.sendSelection();
+    stop.running = false;
+    waiting[1]();
+    await settle();
+    expect(t.ticketError(t.openTicket()!)).toBe("Everything is stopped. Resume to send.");
+    stop.running = true;
+    expect([app.call.mock.calls.length, t.ticketError(t.openTicket()!)]).toEqual([0, stopped]);
+    waiting.pop();
     // While the picture is being made smaller.
     signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
     void t.sendSelection();

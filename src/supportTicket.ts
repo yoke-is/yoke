@@ -185,9 +185,10 @@ export async function refreshTicket() {
 const STOPPED = "Everything is stopped. Resume to send.";
 const STOPPED_FIRST = "Everything was stopped before this was sent. Try again.";
 
-/** What the panel says went wrong. That everything was stopped isn't said once it is running again. */
+/** What the panel says went wrong. That everything is stopped isn't said once it is running again, but
+ *  a selection's ticket then says it still wasn't sent: Resume doesn't send it. */
 export function ticketError(o: OpenTicket): string | null {
-  const send = o.error === STOPPED && connectionsRunning() ? null : o.error;
+  const send = o.error !== STOPPED || !connectionsRunning() ? o.error : o.selection && !o.ticket ? STOPPED_FIRST : null;
   return o.linkDead ?? send ?? o.readError;
 }
 
