@@ -17,7 +17,7 @@ try {
   const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
   await media.waitFor();
   await media.locator('img').hover();
-  await media.getByRole('button', { name: 'Annotate' }).click();
+  await media.getByRole('button', { name: 'Sketch' }).click();
   const sketch = page.locator('.inline-sketch');
   await sketch.locator('.excalidraw').waitFor({ timeout: 20000 });
   await page.waitForTimeout(1500);
