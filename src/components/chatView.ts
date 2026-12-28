@@ -18,12 +18,14 @@ import { drewAllAfterPress, earlierLabel, fillPage, laterLabel, listWindow, show
 import { beadIdsIn, beadLabel, pillDot, type Column } from "../boardLogic";
 import { workLine, type WorkState } from "../workStateLogic";
 import { beadChip } from "./beadChip";
+import { writtenBy } from "../addAgent";
 import { markIcon } from "./beadMark";
 import { agentGroupsFrom, ownerAgentsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isAskingAgain, isCancelling, projectCooks, stillSending, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
+import { openNewChat } from "./newChat";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
@@ -39,7 +41,7 @@ import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
 import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
-import { groupMentions, isGroupMention, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
+import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
 import { photoKey, rosterKey } from "../ownerRoster";
@@ -52,7 +54,7 @@ import { runAction, terminalDrawer } from "./terminalDrawer";
 import { sessionNames } from "./sessionMembers";
 import { agentFace, asFace, ownSpeaker, ownSpeakerKey } from "./messageFace";
 import { helpCard, helpFace, helpOffers, isGreeting, placeHelpEmails } from "./helpCard";
-import { HELP, isHelpTurn, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
+import { HELP, isHelpTurn, offeredTicket, pendingTicket, readyHelpOffers, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { parseMarkdown } from "../markdown";
 import { prText } from "./prPill";
@@ -75,9 +77,9 @@ import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
-import { imageTools } from "./imageFeedback";
+import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
-import { isReaction } from "../imageFeedbackLogic";
+import { isReaction, takenBack } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
@@ -233,11 +235,14 @@ export function showAnswerInChat(item: InboxItem) {
 export function knownMentions(p: Project, by: "host" | "guest" = isGuestIn(p.id) ? "guest" : "host"): Mentionable[] {
   // Agents' names first, then people's, then the groups in whatever names are left, then the
   // Owners' own agents, whose names their people picked: none is Help's, which a guest writes to too,
-  // nor one an agent here is shown by, which its pill answers to.
+  // nor one an agent here is shown by, which its pill answers to. A group someone made takes only a
+  // name none of these has, so making one never changes who a message goes to.
   const withPeople = (cooks: Mentionable[]) => {
     const people = peopleMentions(p, cooks.map((k) => k.handle));
-    const known = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
-    return [...known, ...(onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), [...known.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"]))];
+    const everyone = [...cooks, ...groupMentions(p.id, [...cooks, ...people].map((k) => k.handle)), ...people];
+    const taken = [...everyone.map((k) => k.handle), ...rosterOf(p).map((a) => agentName(p, a, agents.aliases[p.id])), "help"];
+    const owned = onServer(p.id) ? [] : ownerAgentMentions(listedOwnerAgents(p), taken);
+    return [...everyone, ...madeGroupMentions(p.id, groupsOf(p.id), [...taken, ...owned.map((k) => k.handle)]), ...owned];
   };
   if (by === "guest") return withPeople([...(onServer(p.id) ? [] : mentionables([p])), ...cookMentionables(p.id, projectCooks(p))]);
   const joined = isGuestIn(p.id);
@@ -302,9 +307,9 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
   const who = mentionAuthor(m.person, isGuestIn(p.id));
-  if (!who) return h("span", { class: look, title: m.label }, face, words);
+  if (!who) return h("span", { class: look, title: spelled(m.label) }, face, words);
   const pill = pressesPanel(button([face, words], () => togglePersonPanel(p, who), look), p, who);
-  pill.setAttribute("title", m.label);
+  pill.setAttribute("title", spelled(m.label));
   return pill;
 }
 
@@ -358,9 +363,10 @@ const inCardOnly = (t: Turn) => saidInCard(t)
 
 /** Questions asked about a selection, which stay in their Ask window: all but one the person may
  *  need to act on once the Ask window is closed (an answer waiting on them, one that couldn't be sent
- *  or no answer past the wait, which the chat offers to ask again). */
+ *  or no answer past the wait, which the chat offers to ask again), and one where Help offered a
+ *  ticket, whose card and link only the chat shows. */
 function askWindowOnly(p: Project, now = Date.now()): Set<string> {
-  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || !t.onceNotSent && now - t.at < SLOW_MS)).map((t) => t.id);
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && !offeredTicket(t) && (t.answered || t.cancelled || !t.onceNotSent && now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));
@@ -627,7 +633,9 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...asks.map((e) => e.id)]);
   const mentionIds = new Set(unopenedMentions(p, chatTurns(p), answerIds).map((t) => t.id));
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length);
+  // A Viewer can't write in a channel or start a direct message.
+  const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p));
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
@@ -1836,6 +1844,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           keepable ? (f) => (f.path ? keepAttachmentButton(p.id, t.id, f.path, f.name) : null) : undefined,
           (image, opener, step) => openChatScreenshot(p, t.id, image, opener, step), editFile,
         ) : null,
+        isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,
       ),
       reactionRow(p, t.id),
     );
@@ -1876,7 +1885,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           : agentFace(kindOf(agent?.backend)),
         h("b", {}, who),
         r.isFinal && !help ? answerRole(agent) : null,
-        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`),
+        h("span", { class: "who-at" }, `${where}${r.isFinal ? "" : " · progress"}`, r.model ? h("span", { class: "who-model", title: `Written by ${r.model}` }, ` · ${writtenBy(r.model)}`) : null),
         reviewBadge(r.review),
         h("div", { class: "who-tools" },
           r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
@@ -1932,7 +1941,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // hold an empty set, and `filedFor` nothing.
   const ids = chat.beadIds.get(t.to);
   const server = onServer(p.id);
-  if (!help && !server && mine && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !read(() => !!chat.beadsUnread.get(t.to)?.has(t.id)) && notFiled(t, ids, filed)) {
+  if (!help && !server && mine && !isReaction(t) && ids && chat.filedFor.has(t.to) && !chat.beadReadPending.has(t.to) && !read(() => !!chat.beadsUnread.get(t.to)?.has(t.id)) && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, grouped ? `${name}: not filed yet` : "Not filed yet"));
   }
   if (t.bot) {

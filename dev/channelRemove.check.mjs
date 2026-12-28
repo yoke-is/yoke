@@ -34,10 +34,12 @@ try {
   await side.locator('.channel-remove').waitFor();
   assert.equal(await side.locator('.channel-undo').count(), 0);
   await page.screenshot({ path: `${out}/channel-remove-offered.png` });
+  assert.equal(await side.locator('.channel-remove').textContent(), 'Remove group');
   await side.locator('.channel-remove').click();
   await side.waitFor({ state: 'detached' });
   assert.equal(await row('ideas').count(), 0);
   assert.equal(await page.locator('.channel-row.current .channel-name').textContent(), 'General');
+  assert.equal(await page.locator('.group-list .channel-removed').count(), 1);
   await page.screenshot({ path: `${out}/channel-removed.png` });
   await page.locator('.channel-removed').getByRole('button', { name: 'Undo' }).click();
   await row('ideas').waitFor();

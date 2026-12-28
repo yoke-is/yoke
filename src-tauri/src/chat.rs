@@ -39,6 +39,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod reaction;
+mod reply_model;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -112,6 +113,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
+            | Event::Model { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }
@@ -137,7 +139,8 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
-        | Event::Delivery { id, .. } => Some(id),
+        | Event::Delivery { id, .. }
+        | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
         Event::Posted { file, .. } => send_note_about(file),
         // `message|id`, `reply|id|file` or `posted|id`.
@@ -516,6 +519,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lead: Option<String>,
     },
+    /// The Concierge's reply `file` to message `id`, recorded at `at`, was written by `model`, as
+    /// its session log names it.
+    Model {
+        id: String,
+        at: u64,
+        file: String,
+        model: String,
+    },
 }
 
 /// Where a message is on its way to its agent (`chat/deliver.rs`).
@@ -569,7 +580,8 @@ impl Event {
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
-            | Event::Delivery { at, .. } => *at,
+            | Event::Delivery { at, .. }
+            | Event::Model { at, .. } => *at,
         }
     }
 }
@@ -715,7 +727,8 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     }
 }
 
@@ -816,7 +829,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -1052,6 +1066,8 @@ pub struct Threads {
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's Concierge as its activity was last read, until its replies' models are looked up.
+    leads: Mutex<HashMap<String, reply_model::Lead>>,
     /// When each project on this Mac may next have its agent activity read.
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
@@ -1100,6 +1116,7 @@ impl Threads {
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
@@ -1233,6 +1250,25 @@ impl Threads {
 
     fn path(&self, thread: &str) -> PathBuf {
         self.dir.join(format!("{thread}.jsonl"))
+    }
+
+    /// The events in the last `bytes` of the thread, oldest first.
+    pub(crate) fn latest(&self, thread: &str, bytes: u64) -> io::Result<Vec<Event>> {
+        check_name(thread)?;
+        let mut file = match fs::File::open(self.path(thread)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let from = file.metadata()?.len().saturating_sub(bytes);
+        file.seek(SeekFrom::Start(from))?;
+        let mut end = Vec::new();
+        file.read_to_end(&mut end)?;
+        // A line cut in two at the start isn't an event, so it is skipped like a torn last one.
+        Ok(end
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect())
     }
 
     /// The thread's events, oldest first. A torn last line is skipped.
@@ -1805,7 +1841,7 @@ impl Threads {
         crate::agents::check_cook(cook)?;
         if author.role == Role::Host && quotes_private(&self.load(thread)?, text, None) {
             return Err(BridgeError::Refused(
-                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Enter to send it as a message.".into(),
+                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Send to send it as a message.".into(),
             ));
         }
         let here = bridge.status(to)?;
@@ -1838,21 +1874,21 @@ impl Threads {
                 "With its Library items spelled out"
             };
             return Err(BridgeError::Invalid(format!(
-                "{added}, this steer is longer than one line of {} characters. Shorten it, or press Enter to queue the message.",
+                "{added}, this steer is longer than one line of {} characters. Shorten it, or press Send to queue the message.",
                 crate::agents::MAX_LINE
             )));
         }
         // A blocked agent isn't working to steer. type_line refuses a question on its screen.
         if blocked(agent) {
             return Err(BridgeError::Refused(format!(
-                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
+                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Send to queue the message."
             )));
         }
         let typed =
             crate::agents::type_line(bridge, to, cook, &line, crate::agents::Typing::Unseen)
                 .map_err(|e| match e {
                     BridgeError::Refused(d) => BridgeError::Refused(format!(
-                        "{d} You can also press Enter to queue the message."
+                        "{d} You can also press Send to queue the message."
                     )),
                     other => other,
                 })?;
@@ -3061,7 +3097,8 @@ fn own_words(text: &str) -> &str {
 /// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
 ///
 /// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
-/// question ("Yes") goes through while an earlier one still waits.
+/// question ("Yes") goes through while an earlier one still waits. So does a reaction to a picture
+/// pressed again once the host has taken it back, or changed it, in between.
 fn same_just_sent<'a>(
     events: &'a [Event],
     open: &HashSet<String>,
@@ -3078,7 +3115,25 @@ fn same_just_sent<'a>(
             _ => None,
         })
         .collect();
-    events.iter().rev().find_map(|e| match e {
+    let changed = events.iter().rposition(|e| match e {
+        Event::Sent {
+            id,
+            text: said,
+            context: about,
+            author,
+            ..
+        } => {
+            author.role == Role::Host
+                && image_reaction(text, Some(context))
+                && image_reaction(said, about.as_deref())
+                && about.as_deref().map(str::trim) == Some(context)
+                && said.trim() != text.trim()
+                && !cancelled.contains(id.as_str())
+        }
+        _ => false,
+    });
+    let since = changed.map_or(0, |i| i + 1);
+    events[since..].iter().rev().find_map(|e| match e {
         Event::Sent {
             id,
             text: said,
@@ -3154,10 +3209,13 @@ struct Asked {
     state: Option<Delivered>,
 }
 
-/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
-/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+/// Whether a message is a thumbs up or down quoting an image, or takes one back: feedback nobody
+/// waits on an answer to (`isReaction` in src/imageFeedbackLogic.ts).
 fn image_reaction(text: &str, context: Option<&str>) -> bool {
-    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+    matches!(
+        text.trim(),
+        "👍" | "👎" | "Took back my 👍" | "Took back my 👎"
+    ) && context.is_some_and(|c| c.contains("\"image\":"))
 }
 
 impl Asked {
@@ -3866,6 +3924,40 @@ mod tests {
         assert_eq!(send(Some(&design), "SECOND"), "SECOND");
         assert_eq!(send(Some(&design), "THIRD"), "SECOND");
         assert_eq!(send(None, "FOURTH"), "FIRST");
+    }
+
+    #[test]
+    fn a_reaction_pressed_again_after_it_was_taken_back_goes_but_a_double_press_goes_once() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let n = std::cell::Cell::new(0);
+        let press = |words: &str, image: u8| {
+            let about = format!(r#"{{"id":"m0","image":{image}}}"#);
+            let id = format!("R{}", n.get() + 1);
+            sent_id(
+                t.send_host_once("P", "P", None, words, Some(&about), None, None, || {
+                    n.set(n.get() + 1);
+                    let mut e = sent(&id, now_ms());
+                    if let Event::Sent { text, context, .. } = &mut e {
+                        *text = words.into();
+                        *context = Some(about.clone());
+                    }
+                    t.append("P", std::slice::from_ref(&e))?;
+                    Ok(e)
+                }),
+            )
+        };
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("👍", 1), "R1", "a double press");
+        // A reaction to another picture changes nothing about this one.
+        assert_eq!(press("👎", 2), "R2");
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("👍", 1), "R4");
+        assert_eq!(press("👎", 1), "R5");
+        assert_eq!(press("👍", 1), "R6");
+        assert_eq!(press("Took back my 👍", 1), "R7");
     }
 
     #[test]
@@ -4789,7 +4881,7 @@ mod tests {
             let e = t
                 .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
                 .unwrap_err();
-            assert!(e.to_string().contains("press Enter to queue"), "{e}");
+            assert!(e.to_string().contains("press Send to queue"), "{e}");
             assert_eq!(
                 rig.calls().iter().filter(|c| c[0] == "type").count(),
                 before
@@ -4857,7 +4949,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 e.to_string(),
-                "With the words that say it's from an invited person, this steer is longer than one line of 500 characters. Shorten it, or press Enter to queue the message."
+                "With the words that say it's from an invited person, this steer is longer than one line of 500 characters. Shorten it, or press Send to queue the message."
             );
             assert_eq!(
                 rig.calls().iter().filter(|c| c[0] == "type").count(),
