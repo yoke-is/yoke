@@ -19,12 +19,13 @@ let n = 0;
 /**
  * Runs the hook as the runner does (`bash -e FILE`, a child of the job's process), then a step marked
  * `if: always()`. `body` is the event file: an object, raw text, or null for no file. `cancel` sends
- * the hook those signals once it has started to refuse.
+ * the hook those signals once it has started to refuse. The outer shell stands in for the runner: it
+ * catches SIGINT, which Linux's sh would die of, and a caught signal is back to its default in the hook.
  */
 function job(event, body, { repo = "yoke-is/yoke", env = {}, cancel = [] } = {}) {
   const file = join(dir, `event-${n++}.json`);
   if (body !== null) writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
-  const child = spawn("/bin/sh", ["-c", `/bin/sh -c 'echo $$ >&3; exec /bin/bash -e ${HOOK}'; echo "hook $?"; echo always-step`], {
+  const child = spawn("/bin/sh", ["-c", `trap : INT; /bin/sh -c 'echo $$ >&3; exec /bin/bash -e ${HOOK}'; echo "hook $?"; echo always-step`], {
     stdio: ["ignore", "pipe", "inherit", "pipe"],
     detached: true, // A process group of its own, for SIGINT below.
     env: { PATH: "/usr/bin:/bin", GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: event, GITHUB_EVENT_PATH: file, ...env },
