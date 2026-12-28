@@ -15,8 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -39,8 +41,6 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod reaction;
-mod saved_handoff;
-pub use saved_handoff::NewMessage;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -2061,7 +2061,8 @@ impl Threads {
     ) -> Result<()> {
         let _turn = (self.take_turn(thread, message)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
-        let _route = front_desk::lock_route(bridge, message)?;
+        let route_lock = front_desk::lock_route(bridge, message)?;
+        let recorded = self.handoff_records().has(message);
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
@@ -2107,17 +2108,32 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            let why = if aged {
-                "that message is more than a day old"
-            } else {
-                "that message is already answered or cancelled"
-            };
-            return Err(BridgeError::Invalid(why.into()));
+            // One with a saved handoff can still be on its way.
+            if !(aged && recorded) {
+                let why = if aged {
+                    "that message is more than a day old"
+                } else {
+                    "that message is already answered or cancelled"
+                };
+                return Err(BridgeError::Invalid(why.into()));
+            }
         }
-        if self.handoff_records().has(message) {
+        if recorded {
+            // The record tells the agents it went to, not one the lead then gave it to.
+            if let Some(helper) = front_desk::queued_helper(bridge, message)? {
+                let project = bridge.store().get_project(to)?;
+                bridge.cancel_to_sous(&project, message, text, Some(&helper), None)?;
+            }
+            let e = Event::Cancelled {
+                id: message.to_string(),
+                at: now_ms(),
+                deleted: deleting.is_some(),
+            };
+            self.note(thread, &[e])?;
             // Taken after the record's lock everywhere else.
-            drop(_route);
-            return self.cancel_handoff(bridge, thread, message, deleting.is_some());
+            drop(route_lock);
+            self.cancel_handoff(bridge, thread, message);
+            return Ok(());
         }
         let route = ticket_of(&events, message)
             .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));

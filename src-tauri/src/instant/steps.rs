@@ -23,6 +23,9 @@ pub const TAKEN_QUIET: u64 = 15 * 60_000;
 /// Attempts at one message before a person is needed: an agent whose turns keep ending without
 /// an answer isn't asked for ever.
 pub const MAX_ATTEMPTS: u32 = 5;
+/// How long after a person last asked for it a message is still sent. Later, what it asks for may
+/// be done or no longer wanted, so the person says.
+pub const SEND_WITHIN: u64 = 24 * 60 * 60_000;
 
 /// How asking for a ticket went.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +156,7 @@ impl Record {
             last_turn: false,
             attention: false,
             asked_again_at: 0,
+            asked_at: None,
             leftovers: Vec::new(),
         }
     }
@@ -167,6 +171,7 @@ impl Record {
         h: &mut dyn Hands,
     ) -> io::Result<Record> {
         let mut r = Record::new(id, scope, target, settled);
+        r.asked_at = Some(h.now());
         h.save(&r)?;
         let to = r.target.name.clone();
         match h.authorize(&r, &to, Act::Infer) {
@@ -682,6 +687,7 @@ impl Record {
         if asked || self.attention {
             self.attention = false;
             self.asked_again_at = n;
+            self.asked_at = Some(h.now());
             h.save(self)?;
         }
         Ok(asked)
@@ -839,9 +845,25 @@ impl Record {
         }
     }
 
+    /// No copy is out, and it is too long since a person asked for it to send one.
+    fn is_too_late(&self, now: u64) -> bool {
+        let approved = self.approval.as_ref().map(|a| a.at);
+        let asked = self.asked_at.max(approved);
+        matches!(self.state(), Some(State::Saved | State::Withdrawn))
+            && !self.last_turn
+            && asked.is_some_and(|at| now.saturating_sub(at) >= SEND_WITHIN)
+    }
+
     /// The next step of the handoff.
     fn follow(&mut self, h: &mut dyn Hands) -> io::Result<()> {
         if self.state().is_none_or(State::is_final) {
+            return Ok(());
+        }
+        if self.is_too_late(h.now()) {
+            if !self.attention {
+                self.attention = true;
+                h.save(self)?;
+            }
             return Ok(());
         }
         let stands = self.stands(h)?;

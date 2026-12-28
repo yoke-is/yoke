@@ -98,7 +98,7 @@ pub(super) fn retry_due(retries: u8, asked: u64, now: u64) -> bool {
 
 /// The reminder's words, `now` being when it goes. Its ticket answers under the message's own id,
 /// so whatever the agent says lands on that message.
-fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
+pub(super) fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let quoted = match words.char_indices().nth(QUOTED) {
         Some((cut, _)) => format!("{}…", &words[..cut]),
@@ -114,7 +114,7 @@ fn reminder(id: &str, sent_at: u64, now: u64, text: &str) -> String {
 }
 
 /// Yoke's own word: a reminder, and the line for a retry Yoke made without being asked.
-fn yoke() -> Author {
+pub(super) fn yoke() -> Author {
     Author {
         role: Role::Notice,
         name: "Yoke".into(),

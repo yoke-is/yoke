@@ -14,7 +14,7 @@ use crate::bridge::{KitchenStatus, CHIEF_OF_STAFF};
 use crate::instant::files::{self, Files, Place};
 use crate::instant::notes::{self, Note};
 use crate::instant::record::{
-    reply_file, Choice, DecisionState, Locked, Record, Records, State, Target, Why,
+    reply_file, Choice, DecisionState, Handoff, Locked, Record, Records, State, Target, Why,
 };
 use crate::instant::scope::{
     self, Act, Ask, Counted, Desk, Epochs, Scope, Switches, Verdict, Writer, LEAD,
@@ -24,6 +24,8 @@ use crate::store::LOCAL;
 
 /// How often a handoff that waits on an agent is looked at.
 const LOOK_MS: u64 = 5_000;
+/// How often at most, once it has waited long.
+const LOOK_LATER_MS: u64 = 60_000;
 /// How long until one that couldn't be sent, or whose Mac didn't answer, is tried again.
 const AGAIN_MS: u64 = 30_000;
 /// How long after a message a session may still be at its decision or its reply. Whoever runs the
@@ -182,16 +184,18 @@ impl Threads {
         id: &str,
         word: impl FnOnce(&mut Record, &mut dyn Hands) -> io::Result<T>,
     ) -> Result<Option<T>> {
-        self.on_handoff(bridge, thread, id, now_ms(), word)
+        self.on_handoff(bridge, thread, id, now_ms(), false, word)
     }
 
-    /// Do `op` on message `id`'s record, and then what follows from it.
+    /// Do `op` on message `id`'s record, and then what follows from it. `asked`: a person is asking
+    /// again for it.
     fn on_handoff<T>(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         id: &str,
         now: u64,
+        asked: bool,
         op: impl FnOnce(&mut Record, &mut dyn Hands) -> io::Result<T>,
     ) -> Result<Option<T>> {
         let locked = self.handoff_records().lock(id)?;
@@ -204,6 +208,7 @@ impl Threads {
         let project = bridge.store().get_project(&r.scope.project)?;
         let mut reach = Reach::new(self, bridge, &project, thread, id, &locked, now);
         reach.last = Some(r.clone());
+        reach.asked = asked;
         let known = self.open_handoffs(|all| all.get(id).is_some_and(|o| o.known))?;
         if !known && !r.is_settled() {
             r.restart(&mut reach)?;
@@ -240,21 +245,27 @@ impl Threads {
         reach.take_in_findings(r)?;
         let had = r.state();
         r.tick(reach)?;
-        let taken = r
-            .handoff
-            .as_ref()
-            .filter(|a| a.to.name == LEAD && a.state == State::Taken && had != Some(State::Taken));
-        if let Some(at) = taken.and_then(|a| a.at) {
+        // The lead can take it and answer between two looks.
+        let had_by_agent = |state: Option<State>| {
+            matches!(
+                state,
+                Some(State::Taken | State::FindingsIn | State::Answered)
+            )
+        };
+        let read = (r.handoff.as_ref())
+            .filter(|a| a.to.name == LEAD && had_by_agent(Some(a.state)) && !had_by_agent(had));
+        if let Some(at) = read.and_then(|a| a.at) {
             notes::told(self.app_dir(), &r.scope.project, at)?;
         }
-        self.show_delivery(reach.thread, r)?;
+        self.show_delivery(r, reach)?;
         if r.is_settled() {
             self.open_handoffs(|all| all.remove(&id))?;
         } else {
             // Nothing takes a saved one meanwhile but Yoke, and each try asks its swarm.
             let gap = match r.state() {
                 Some(State::Saved) => AGAIN_MS,
-                _ => LOOK_MS,
+                // Less often the longer it has been out: an agent's Mac is asked each time.
+                _ => (waited / 20).clamp(LOOK_MS, LOOK_LATER_MS),
             };
             self.leave_handoff(&id, now + gap);
         }
@@ -262,11 +273,17 @@ impl Threads {
     }
 
     /// Say in the thread how sending `r`'s message stands, unless its last line says so.
-    fn show_delivery(&self, thread: &str, r: &Record) -> io::Result<()> {
+    fn show_delivery(&self, r: &Record, reach: &Reach) -> io::Result<()> {
         let Some(a) = &r.handoff else {
             return Ok(());
         };
+        // Whether an agent has had it, in this attempt or one before.
+        let had = a.n > 1 || a.taken_at.is_some();
         let state = match a.state {
+            // Nothing goes again until the person asks: it never went, or its agents had it and
+            // didn't answer, and the thread offers to ask again either way.
+            State::Saved | State::Withdrawn if r.attention && !had => Delivered::Refused,
+            State::Saved | State::Withdrawn if r.attention => Delivered::Queued,
             State::Saved | State::Held | State::Withdrawn => Delivered::Saved,
             State::Refused => Delivered::Refused,
             State::Sending => Delivered::Sending,
@@ -275,22 +292,49 @@ impl Threads {
             // It says how it ended by itself.
             State::Ended => return Ok(()),
         };
-        let events: Vec<Event> = (self.naming(thread, &r.id)?.into_iter())
-            .map(|(_, e)| e)
-            .collect();
+        let events = reach.events()?;
         let shown = deliver::handoff_of(&events, &r.id);
         if shown.is_some_and(|h| (h.state, h.attempt) == (state, a.n)) {
             return Ok(());
         }
-        if state == Delivered::Unconfirmed {
-            let label = match sent_with_id(&events, &r.id) {
-                Some(Event::Sent { label, .. }) => label.clone(),
-                _ => a.to.name.clone(),
-            };
-            return self.unconfirmed(thread, &events, &r.id, &label, a.n);
+        let label = reach.label(&a.to.name);
+        let named = matches!(
+            sent_with_id(&events, &r.id),
+            Some(Event::Sent { cook: Some(_), .. })
+        );
+        // The lead has one meant for an agent that left, and the thread then names the lead.
+        let lead = (a.to.name == LEAD && named).then(|| label.clone());
+        let line = |state: Delivered| Event::Delivery {
+            id: r.id.clone(),
+            at: now_ms(),
+            attempt: a.n,
+            state,
+            ticket: a.ticket.clone(),
+            lead: lead.clone(),
+        };
+        match state {
+            Delivered::Unconfirmed => {
+                if lead.is_some() {
+                    self.note(reach.thread, &[line(Delivered::Saved)])?;
+                }
+                self.unconfirmed(reach.thread, &events, &r.id, &label, a.n)
+            }
+            Delivered::Refused if a.state != State::Refused => {
+                let note = Event::Posted {
+                    id: crate::store::new_id(),
+                    at: now_ms(),
+                    file: refused_file(&r.id),
+                    text: format!(
+                        "{}Yoke couldn't send a message to {label} for a day, so it stopped trying. Ask again on that message, or send it again.",
+                        crate::reply_review::URGENT_MARKER,
+                    ),
+                    by_concierge: false,
+                    answers: None,
+                };
+                self.note(reach.thread, &[line(state), note])
+            }
+            _ => self.note(reach.thread, &[line(state)]),
         }
-        let line = deliver::delivery(&r.id, a.n, state, a.ticket.clone());
-        self.note(thread, &[line])
     }
 
     /// The handoffs that aren't settled, read from their records the first time.
@@ -361,7 +405,7 @@ impl Threads {
             Err(e) => return eprintln!("yoke: the saved handoffs can't be read: {e}"),
         };
         for id in due {
-            let gone = match self.on_handoff(bridge, thread, &id, now, |_, _| Ok(())) {
+            let gone = match self.on_handoff(bridge, thread, &id, now, false, |_, _| Ok(())) {
                 Ok(done) => done.is_none(),
                 Err(e) => {
                     eprintln!("yoke: the handoff of {id} in {thread} waits: {e}");
@@ -376,29 +420,17 @@ impl Threads {
         }
     }
 
-    /// Cancel message `id`, whose turn the caller holds. The thread says so first, and is what
-    /// counts: the record follows it, now or at a later look.
-    pub(super) fn cancel_handoff(
-        &self,
-        bridge: &KitchenBridge,
-        thread: &str,
-        id: &str,
-        deleted: bool,
-    ) -> Result<()> {
-        let e = Event::Cancelled {
-            id: id.into(),
-            at: now_ms(),
-            deleted,
-        };
-        self.note(thread, &[e])?;
-        if let Err(e) = self.on_handoff(bridge, thread, id, now_ms(), |r, h| r.cancel(h)) {
+    /// Message `id` is cancelled, and the thread says so, which is what counts: its record follows,
+    /// now or at a later look. The caller holds the message's turn.
+    pub(super) fn cancel_handoff(&self, bridge: &KitchenBridge, thread: &str, id: &str) {
+        let done = self.on_handoff(bridge, thread, id, now_ms(), false, |r, h| r.cancel(h));
+        if let Err(e) = done {
             eprintln!("yoke: cancelling the handoff of {id} in {thread} goes on later: {e}");
         }
-        Ok(())
     }
 
     /// The person asks again for message `id`, whose turn the caller holds. It goes again only once
-    /// the copy that is out is taken back.
+    /// the copy that is out is taken back; an agent that has it is reminded of it.
     pub(super) fn ask_handoff_again(
         &self,
         bridge: &KitchenBridge,
@@ -406,37 +438,93 @@ impl Threads {
         id: &str,
     ) -> Result<Event> {
         crate::remote_recovery::running(bridge)?;
-        let attempt = || -> io::Result<_> {
-            Ok((self.handoff_records().peek(id)?)
-                .and_then(|r| r.handoff)
-                .map(|a| (a.n, a.ticket)))
+        let no = |why: &str| Err(BridgeError::Invalid(why.into()));
+        let attempt =
+            || -> io::Result<_> { Ok((self.handoff_records().peek(id)?).and_then(|r| r.handoff)) };
+        let before = attempt()?;
+        let asked = self.on_handoff(bridge, thread, id, now_ms(), true, |r, h| {
+            let open = !r.last_turn && r.state().is_some_and(|s| !s.is_final());
+            if open {
+                r.ask_again(h)?;
+            }
+            Ok(open)
+        })?;
+        let Some(now) = attempt()?.filter(|_| asked == Some(true)) else {
+            return no("That message is over, so there is nothing to ask again.");
         };
-        let before = attempt()?.map(|(n, _)| n);
-        // One whose agent the person interrupted goes on only once they ask.
-        let interrupted = self.open_index(thread, |index| {
-            (index.asked.iter()).any(|m| m.id == id && m.interrupted)
-        })?;
-        let asked = self.on_handoff(bridge, thread, id, now_ms(), |r, h| {
-            let needed = r.attention || interrupted;
-            Ok(r.ask_again(h)? || needed)
-        })?;
-        if asked != Some(true) {
-            return Err(BridgeError::Invalid(
-                "An agent has that message, so Yoke didn't send it again.".into(),
-            ));
-        }
-        let (n, ticket) = attempt()?.unzip();
-        let resent = n != before;
+        let went = |a: &Handoff| (a.n, a.ticket.clone());
+        let again = before.as_ref().map(went) != Some(went(&now));
+        let (resent, ticket) = match now.state {
+            State::Queued | State::Unconfirmed | State::Taken if again => (true, now.ticket),
+            State::Taken => (false, self.remind(bridge, thread, id, &now)?),
+            // The lead was asked for the answer once more.
+            State::FindingsIn if now.lead_asked.is_some() => (false, None),
+            State::Queued | State::Unconfirmed => {
+                return no("Yoke can't tell yet whether an agent has that message. It sends it again once it can.");
+            }
+            State::Refused => return no("That agent's swarm didn't accept the message."),
+            State::Answered | State::Ended => {
+                return no("That message is over, so there is nothing to ask again.");
+            }
+            _ => return no("Yoke couldn't send that message just now. It sends it once it can."),
+        };
+        let me = bridge.host_author();
         let e = Event::AskedAgain {
             id: id.into(),
             at: now_ms(),
             resent,
-            ticket: ticket.flatten().filter(|_| resent),
+            ticket,
             retry: None,
-            author: bridge.host_author(),
+            author: Author {
+                name: display_name(&me.name),
+                ..me
+            },
         };
         self.note(thread, std::slice::from_ref(&e))?;
         Ok(e)
+    }
+
+    /// Remind the agent that has attempt `a` of message `id`. The attempt goes by the reminder's
+    /// turn from then on.
+    fn remind(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        id: &str,
+        a: &Handoff,
+    ) -> Result<Option<String>> {
+        let events = self.load(thread)?;
+        let Some(Event::Sent { at, text, to, .. }) = sent_with_id(&events, id) else {
+            return Err(BridgeError::Invalid(
+                "no such message in this thread".into(),
+            ));
+        };
+        let project = bridge.store().get_project(to)?;
+        let moved = (a.ticket.as_deref())
+            .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
+        let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
+        let words = ask_again::reminder(id, *at, now_ms(), text);
+        let ticket = match &a.slot {
+            Some(slot) => {
+                let words = format!("{words}\n\nWrite your findings where the message said: ~/.yoke/replies/{slot}.md.");
+                bridge.send_yoke_ask(&project, &agent, &words)?
+            }
+            None => {
+                let yoke = ask_again::yoke();
+                let sent = bridge.send_ticket_in_thread(
+                    &project, &agent, &words, None, &yoke, id, thread, self, false,
+                )?;
+                sent.ticket_id()
+            }
+        };
+        let locked = self.handoff_records().lock(id)?;
+        if let Some(mut r) = locked.read()? {
+            if let Some(now) = r.handoff.as_mut().filter(|now| now.n == a.n) {
+                now.ticket.clone_from(&ticket);
+                locked.save(&r)?;
+            }
+        }
+        Ok(ticket)
     }
 }
 
@@ -450,6 +538,8 @@ struct Reach<'a> {
     locked: &'a Locked,
     now: u64,
     session: bool,
+    /// A person is asking again for it, so what they or its agent did before holds nothing back.
+    asked: bool,
     /// The record as last saved.
     last: Option<Record>,
     /// The swarm's agents, read once; none when it can't be read.
@@ -475,6 +565,7 @@ impl<'a> Reach<'a> {
             locked,
             now,
             session: false,
+            asked: false,
             last: None,
             roster: None,
         }
@@ -609,7 +700,32 @@ impl<'a> Reach<'a> {
                 &original,
             );
         }
-        let (body, _) = self.bridge.message_body(
+        let hand_off =
+            to == CHIEF_OF_STAFF && front_desk::has_researcher(self.bridge, self.project);
+        Ok(self.own_words(record, to, hand_off)?.0)
+    }
+
+    /// The message as `to` reads it to answer it, as `KitchenBridge::message_body` gives it. The
+    /// lead's says what the person has been told.
+    fn own_words(
+        &self,
+        record: &Record,
+        to: &str,
+        hand_off: bool,
+    ) -> Result<(String, Option<u64>)> {
+        let events = self.events()?;
+        let Some(Event::Sent {
+            text,
+            context,
+            author,
+            ..
+        }) = sent_with_id(&events, self.id)
+        else {
+            return Err(BridgeError::Invalid(
+                "no such message in this thread".into(),
+            ));
+        };
+        let (body, read) = self.bridge.message_body(
             self.project,
             to,
             self.id,
@@ -618,20 +734,27 @@ impl<'a> Reach<'a> {
             author,
             self.thread,
             self.threads,
-            to == CHIEF_OF_STAFF && front_desk::has_researcher(self.bridge, self.project),
+            hand_off,
         )?;
         let said = record.reply.text.as_deref().filter(|_| to == LEAD);
-        Ok(match (said, body.split_once('\n')) {
-            (Some(said), Some((top, rest))) => format!(
-                "{top}\n(Note from Yoke: they have already been told this in your name: “{}”. Don't say it again.)\n{rest}",
-                said.split_whitespace().collect::<Vec<_>>().join(" ")
+        let body = match said {
+            Some(said) => under_top(
+                &body,
+                &format!(
+                    "(Note from Yoke: they have already been told this in your name: “{}”. Don't say it again.)",
+                    said.split_whitespace().collect::<Vec<_>>().join(" ")
+                ),
             ),
-            _ => body,
-        })
+            None => body,
+        };
+        Ok((body, read))
     }
 
     /// The label a person knows agent `name` by.
     fn label(&self, name: &str) -> String {
+        if name == LEAD {
+            return lead_label(self.project);
+        }
         crate::agents::cook_label(self.bridge, self.project, name).unwrap_or_else(|_| name.into())
     }
 
@@ -710,6 +833,9 @@ impl<'a> Reach<'a> {
 
     /// The person interrupted its agent since it was last asked for.
     fn interrupted(&self) -> bool {
+        if self.asked {
+            return false;
+        }
         let index = self.threads.open_index(self.thread, |index| {
             (index.asked.iter()).any(|m| m.id == self.id && m.interrupted)
         });
@@ -736,6 +862,14 @@ impl<'a> Reach<'a> {
                 Sent::NotDelivered
             }
         }
+    }
+}
+
+/// `body` with `line` after its first line, which names the message.
+fn under_top(body: &str, line: &str) -> String {
+    match body.split_once('\n') {
+        Some((top, rest)) => format!("{top}\n{line}\n{rest}"),
+        None => format!("{body}\n{line}"),
     }
 }
 
@@ -956,7 +1090,9 @@ impl Hands for Reach<'_> {
         let since = a.and_then(|a| a.taken_at.or(a.at)).unwrap_or(self.now);
         let last_turn = self.last.as_ref().is_some_and(|r| r.last_turn);
         // One that said how it was getting on may go on in a later turn.
-        if self.now.saturating_sub(since) < SETTLE_MS || (!last_turn && self.has_progress()) {
+        if self.now.saturating_sub(since) < SETTLE_MS
+            || (!last_turn && !self.asked && self.has_progress())
+        {
             return Turn::Unknown;
         }
         Turn::Over
@@ -993,9 +1129,22 @@ impl Hands for Reach<'_> {
         };
         let ask =
             front_desk::ask_to_answer(self.id, &self.label(&name), &format!("{slot}.md"), self.id);
+        // It went to the researcher alone, so the lead reads it here for the first time.
         let sent = self
-            .bridge
-            .send_yoke_ask(self.project, CHIEF_OF_STAFF, &ask);
+            .own_words(record, LEAD, false)
+            .and_then(|(body, read)| {
+                let body = under_top(&body, &format!("Yoke, not a person, asks: {ask}"));
+                let sent = (self.bridge).send_desk_prompt(self.project, LEAD, self.id, &body)?;
+                let ticket = sent.ticket_id();
+                if let Some(upto) = read.filter(|_| ticket.is_some()) {
+                    // It has gone: this may only make the lead read them twice.
+                    let told = notes::told(self.bridge.store().dir(), &self.project.id, upto);
+                    if let Err(e) = told {
+                        eprintln!("yoke: the lead read what the front line answered: {e}");
+                    }
+                }
+                Ok(ticket)
+            });
         self.asked(sent, "asking the lead to answer")
     }
 
@@ -1068,7 +1217,7 @@ mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::instant::record::Progress;
-    use crate::instant::steps::Line;
+    use crate::instant::steps::{Line, MAX_ATTEMPTS, SEND_WITHIN};
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     const WORDS: &str = "Why is the sidebar slow?";
@@ -1226,6 +1375,11 @@ mod tests {
                 .threads
                 .front_line(&self.rig.bridge, &self.project.id, &self.id, word);
             assert_eq!(done.unwrap(), Some(()));
+        }
+
+        fn ask_again(&self) -> Result<Event> {
+            let (b, thread) = (&self.rig.bridge, &self.project.id);
+            self.threads.ask_again(b, thread, &self.id, WORDS, None)
         }
 
         /// What the app's poll does for the thread's messages.
@@ -1471,17 +1625,148 @@ mod tests {
         w.flag("unsure", true);
         w.hand_to("sous");
         w.flag("unsure", false);
-        let ask =
-            |w: &World| (w.threads).ask_again(&w.rig.bridge, &w.project.id, &w.id, WORDS, None);
-        let asked = ask(&w).unwrap();
+        let asked = w.ask_again().unwrap();
         assert!(
             matches!(asked, Event::AskedAgain { resent: true, ticket: Some(t), .. } if t == "t2")
         );
         assert!(!w.run(0), "the first ticket's file is gone");
         assert!(w.run(1));
+        w.says(&["sous", "eng1"], &[("t2", "sous", "delivered")]);
+        w.later(LOOK_MS);
+        let asked = w.ask_again().unwrap();
+        assert!(
+            matches!(asked, Event::AskedAgain { resent: false, .. }),
+            "its agent has it"
+        );
+        assert_eq!(w.tickets().len(), 3);
+        assert!(w.tickets()[2].1.contains("Reminder: msg-"));
+        w.writes(&w.id, "It was the badge.");
         w.later(MINUTE);
-        assert!(ask(&w).is_err(), "its agent has it");
-        assert_eq!(w.tickets().len(), 2);
+        assert_eq!(w.progress(), Some(Progress::Answered));
+        assert!(w.ask_again().is_err());
+        assert_eq!(w.tickets().len(), 3);
+    }
+
+    #[test]
+    fn asking_again_reaches_an_agent_the_person_interrupted() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.writes(&format!("{}.1", w.id), "Looking into it.");
+        w.says(&["sous", "eng1"], &[("t1", "eng1", "interrupted")]);
+        w.later(2 * MINUTE);
+        assert_eq!(w.tickets().len(), 1, "it said it is on it");
+        let asked = w.ask_again().unwrap();
+        // Its agent took it just now by the real clock, so it can still be starting.
+        assert!(
+            matches!(asked, Event::AskedAgain { resent: false, ticket: Some(t), .. } if t == "t2")
+        );
+        let (agent, text) = w.tickets().pop().unwrap();
+        assert!(agent == "eng1" && text.contains("Reminder: msg-"), "{text}");
+        let ticket = w.record().unwrap().handoff.unwrap().ticket;
+        assert_eq!(
+            ticket.as_deref(),
+            Some("t2"),
+            "its turn is the one that counts"
+        );
+    }
+
+    #[test]
+    fn one_not_sent_for_a_day_waits_for_the_person_who_can_ask_again_or_cancel() {
+        for cancel in [false, true] {
+            let mut w = World::on(LOCAL);
+            w.flag("down", true);
+            w.message("sous", false);
+            assert_eq!(w.delivered(), Some(Delivered::Saved));
+            w.later(2 * SEND_WITHIN);
+            assert_eq!(w.delivered(), Some(Delivered::Refused));
+            w.flag("down", false);
+            w.later(MINUTE);
+            w.later(MINUTE);
+            assert!(w.tickets().is_empty());
+            let notes = (w.events().iter())
+                .filter(|e| matches!(e, Event::Posted { text, .. } if text.contains("for a day")))
+                .count();
+            assert_eq!(notes, 1);
+            if cancel {
+                // Two days old by its own date too.
+                let file = w.threads.dir.join(format!("{}.jsonl", w.project.id));
+                let at = sent_with_id(&w.events(), &w.id).unwrap().at();
+                let text = fs::read_to_string(&file).unwrap();
+                let old = format!("\"at\":{}", at - 2 * SEND_WITHIN);
+                fs::write(&file, text.replace(&format!("\"at\":{at}"), &old)).unwrap();
+                w.restart();
+                w.threads
+                    .cancel(&w.rig.bridge, &w.project.id, &w.id)
+                    .unwrap();
+                assert!(w.record().unwrap().is_settled());
+            } else {
+                let asked = w.ask_again().unwrap();
+                assert!(matches!(asked, Event::AskedAgain { resent: true, .. }));
+                assert_eq!(w.delivered(), Some(Delivered::Queued));
+            }
+            assert_eq!(w.tickets().len(), usize::from(!cancel));
+        }
+    }
+
+    #[test]
+    fn a_cancel_reaches_the_researcher_the_lead_gave_it_to() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("sous");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let desk = w.rig.bridge.store().dir().join("front-desk");
+        fs::create_dir_all(&desk).unwrap();
+        let given = serde_json::json!({"file": "x.md", "helper": "researcher-1", "label": "researcher-1", "outcome": {"queued": {"ticket": "t9"}}, "lead": true});
+        fs::write(
+            desk.join(format!("{}.handoff.json", w.id)),
+            given.to_string(),
+        )
+        .unwrap();
+        w.threads
+            .cancel(&w.rig.bridge, &w.project.id, &w.id)
+            .unwrap();
+        assert!(w.tickets().iter().any(|(_, t)| t.contains("researcher-1")));
+        assert_eq!(w.progress(), Some(Progress::Ended));
+    }
+
+    #[test]
+    fn answers_are_told_once_to_a_lead_that_took_and_answered_between_two_looks() {
+        let mut w = World::on(LOCAL);
+        w.answers_first(Line::Answer, "Three agents are busy.");
+        w.id = crate::store::new_id();
+        w.hand_to("sous");
+        w.agents_run();
+        assert!(w.read[0].contains("Three agents are busy."));
+        w.writes(&w.id, "It was the badge.");
+        w.later(LOOK_MS);
+        assert_eq!(w.progress(), Some(Progress::Answered));
+        let left = notes::brief(w.rig.bridge.store().dir(), &w.project.id).unwrap();
+        assert_eq!(left, None);
+    }
+
+    #[test]
+    fn turns_that_keep_ending_with_nothing_leave_it_to_the_person() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        for n in 1..=MAX_ATTEMPTS {
+            w.agents_run();
+            w.later(LOOK_LATER_MS);
+            let ticket = format!("t{n}");
+            w.says(&["sous", "eng1"], &[(ticket.as_str(), "eng1", "completed")]);
+            w.later(2 * MINUTE);
+            w.later(MINUTE);
+        }
+        assert_eq!(w.tickets().len(), MAX_ATTEMPTS as usize);
+        assert!(w.record().unwrap().attention);
+        // Not "sending": nothing more goes until the person asks.
+        assert_eq!(w.delivered(), Some(Delivered::Queued));
+        assert!(matches!(
+            w.ask_again(),
+            Ok(Event::AskedAgain { resent: true, .. })
+        ));
+        assert_eq!(w.tickets().len(), MAX_ATTEMPTS as usize + 1);
     }
 
     #[test]
@@ -1510,6 +1795,10 @@ mod tests {
         let (agent, ask) = w.tickets().pop().unwrap();
         assert_eq!(agent, "sous");
         assert!(ask.contains(&format!("{slot}.md")), "{ask}");
+        assert!(
+            ask.contains(WORDS) && ask.contains(PROMISE),
+            "the lead reads the message here first: {ask}"
+        );
         w.restart();
         w.later(LOOK_MS);
         assert_eq!(w.tickets().len(), 2, "the lead is asked once");
@@ -1632,6 +1921,31 @@ mod tests {
         let to: Vec<String> = w.tickets().into_iter().map(|t| t.0).collect();
         assert_eq!(to, ["eng1", "sous"]);
         assert!(!w.run(0) && w.run(1));
+    }
+
+    #[test]
+    fn one_meant_for_an_agent_that_left_names_the_lead() {
+        let mut w = World::on(LOCAL);
+        let m = NewMessage {
+            text: WORDS,
+            context: None,
+            channel: None,
+            target: target("eng1"),
+            settled: true,
+            id: Some(w.id.clone()),
+        };
+        (w.threads)
+            .send_to_front_line(&w.rig.bridge, &w.project.id, &w.project, m, false)
+            .unwrap();
+        let meant_for = |w: &World| match sent_with_id(&w.events(), &w.id) {
+            Some(Event::Sent { cook, .. }) => cook.clone(),
+            _ => panic!("no message"),
+        };
+        assert_eq!(meant_for(&w).as_deref(), Some("eng1"));
+        w.says(&["sous"], &[]);
+        w.later(LOOK_MS);
+        w.later(LOOK_MS);
+        assert_eq!(meant_for(&w), None);
     }
 
     #[test]

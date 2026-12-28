@@ -252,6 +252,9 @@ pub struct Record {
     /// The attempt a person last asked again at; `MAX_ATTEMPTS` counts from it.
     #[serde(default)]
     pub asked_again_at: u32,
+    /// When a person last asked for it, by sending it or asking again, in epoch ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<Leftover>,
 }
