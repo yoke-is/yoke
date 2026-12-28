@@ -641,3 +641,13 @@ it("Send DM while everything is stopped says so in a sender's words",async()=>{
  const r=await dmRig();r.tick("m1");r.io.running=()=>false;await r.sendDm();
  expect(r.status()).toBe("Stopped. Resume before sending.");expect(r.dm.send).not.toHaveBeenCalled();
 });
+
+
+it("keeps the working sketch before opening all past sketches", async () => {
+ const r=rig();const past=vi.fn();Object.assign(r.io,{past});
+ const root=await r.openFull();r.edit("layout");
+ const button=[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="View all past sketches");
+ expect(button).toBeDefined();button!.click();await flush();
+ expect(past).toHaveBeenCalledOnce();expect(inlineSketch("p1")).toBeNull();
+ expect(r.io.save).toHaveBeenCalledWith({scene:scene("layout"),note:""});
+});

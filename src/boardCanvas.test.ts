@@ -126,7 +126,7 @@ async function openCard(id: string, room = false) {
 }
 
 const canvasToggle = (el: HTMLElement, pressed = false) =>
-  el.querySelector<HTMLButtonElement>(`.drawer-head button[aria-label="Canvas"][aria-pressed="${pressed}"]`)!;
+  el.querySelector<HTMLButtonElement>(`.drawer-head button.task-canvas-toggle[aria-pressed="${pressed}"]`)!;
 const saves = () => call.mock.calls.filter((c) => c[0] === "canvas_save").map((c) => c[1] as Record<string, unknown>);
 const pictures = () => call.mock.calls.filter((c) => c[0] === "canvas_picture").map((c) => (c[1] as { png: string | null }).png);
 const addButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".canvas-panel .add-canvas")!;
@@ -141,7 +141,7 @@ async function openAdded(el: HTMLElement, canvas: string) {
   await vi.waitFor(() => expect(editor.mounts).toHaveLength(before + 1));
 }
 
-describe("a card's Canvas button", () => {
+describe("a card's Sketch button", () => {
   it("is on the host's epics and tasks, not on other kinds or a guest's cards", async () => {
     const task = await openCard("t-1");
     expect(canvasToggle(task)).not.toBeNull();
@@ -161,7 +161,7 @@ describe("a card's Canvas button", () => {
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(editor.mounts[0].initial).toBeNull();
     expect(call.mock.calls.some((c) => c[0] === "canvas_load" && (c[1] as { canvas: string }).canvas !== "old")).toBe(false);
-    expect(el.querySelector(".canvas-panel button[aria-pressed=true]")?.textContent).toBe("Canvas");
+    expect(el.querySelector(".canvas-panel button[aria-pressed=true]")?.textContent).toBe("Sketch");
     expect(el.querySelector(".canvas-panel .task-title")?.textContent).toBe("Bead t-1");
     expect(el.querySelector(".drawer")?.hasAttribute("hidden")).toBe(true);
     canvasToggle(el, true).click();
@@ -361,7 +361,7 @@ describe("a card's added canvases", () => {
     added("t-1", "c2", "scene two");
     const el = await openCard("t-1");
     await vi.waitFor(() => expect(el.querySelectorAll(".canvas-thumb img")).toHaveLength(2));
-    expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)");
+    expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Sketches (2)");
     expect(editor.previews.sort()).toEqual(["scene one", "scene two"]);
     const canvases = el.querySelector(".drawer .canvases")!;
     const discussion = el.querySelector('.drawer [data-task-section="discussion"]')!;
@@ -523,7 +523,7 @@ describe("a card's added canvases", () => {
     await vi.waitFor(() => expect(el.querySelector(".canvas-thumb img")).not.toBeNull());
     scenes["t-1/c1"] = new Error("permission denied");
     el.querySelector<HTMLElement>(".canvas-thumb")!.click();
-    await vi.waitFor(() => expect(el.querySelector(".canvas-panel")?.textContent).toContain("Couldn't open this canvas: something went wrong. Try again"));
+    await vi.waitFor(() => expect(el.querySelector(".canvas-panel")?.textContent).toContain("Couldn't open this sketch: something went wrong. Try again"));
     expect(editor.mounts).toHaveLength(0);
   });
 
@@ -777,7 +777,7 @@ describe("a card's canvases in a room", () => {
     };
     const el = await openCard("t-1", true);
     expect(canvasToggle(el)).toBeNull();
-    await vi.waitFor(() => expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)"));
+    await vi.waitFor(() => expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Sketches (2)"));
     el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c2"]')!.click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the project. The project owner's Mac keeps the file.");
@@ -956,5 +956,33 @@ describe("Share and Export on a canvas", () => {
     await vi.waitFor(() => expect(el.querySelector(".drawer .chip .pill-id")?.textContent).toBe("task-1"));
     await new Promise((r) => setTimeout(r, 10));
     expect(editor.mounts).toHaveLength(2);
+  });
+});
+
+
+describe("task and epic Sketch workspaces", () => {
+  it.each(["t-1", "e-1"])("opens %s in the shared full-window workspace", async (id) => {
+    const el = await openCard(id);
+    canvasToggle(el).click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    const workspace = el.querySelector('.canvas-panel')!;
+    expect(workspace.classList.contains("sketch-workspace")).toBe(true);
+    expect(workspace.getAttribute("aria-modal")).toBe("true");
+  });
+
+  it.each(["t-1", "e-1"])("opens %s as the full-window Sketch and returns to its card", async (id) => {
+    const el = await openCard(id);
+    const toggle = el.querySelector<HTMLButtonElement>('.task-canvas-toggle')!;
+    expect(toggle.textContent).toBe("Sketch");
+    expect(toggle.getAttribute("aria-label")).toBe("Sketch");
+    toggle.click();
+    await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
+    const workspace = el.querySelector('.canvas-panel')!;
+    expect(workspace.classList.contains("sketch-workspace")).toBe(true);
+    expect(workspace.getAttribute("aria-modal")).toBe("true");
+    expect(workspace.getAttribute("aria-label")).toBe(`Sketch for ${id}`);
+    canvasToggle(el, true).click();
+    await vi.waitFor(() => expect(el.querySelector('.canvas-panel')).toBeNull());
+    expect(el.querySelector('.drawer')?.hasAttribute('hidden')).toBe(false);
   });
 });

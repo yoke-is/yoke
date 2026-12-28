@@ -1,0 +1,9 @@
+/* The same drawing space from a message, task or epic. The border catches clicks while
+   letting a little of the app show around the workspace. */
+.inline-sketch.sketch-workspace, .canvas-panel.sketch-workspace {
+  position: fixed; inset: 0; z-index: 60; margin: 0; width: auto; height: auto;
+  box-sizing: border-box; min-height: 0;
+  border: min(30px, 4vw, max(6px, 25vh - 120px)) solid rgb(var(--shade) / 0.32);
+  border-radius: 0; background: var(--white); background-clip: padding-box;
+  padding: 14px 18px; display: flex; flex-direction: column;
+}

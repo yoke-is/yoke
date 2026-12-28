@@ -241,7 +241,7 @@ try {
     }
     await shot('task-long');
 
-    const canvasButton = header.getByRole('button', { name: 'Canvas', exact: true });
+    const canvasButton = header.getByRole('button', { name: 'Sketch', exact: true });
     if (check) assert.equal(await canvasButton.getAttribute('aria-pressed'), 'false');
     await canvasButton.click();
     const canvas = page.locator('.canvas-panel');
@@ -250,7 +250,7 @@ try {
     await canvas.locator('.excalidraw').waitFor({ timeout: 60000 });
     await shot('canvas');
     if (check) {
-      const active = canvasHeader.getByRole('button', { name: 'Canvas', exact: true });
+      const active = canvasHeader.getByRole('button', { name: 'Sketch', exact: true });
       assert.equal(await active.getAttribute('aria-pressed'), 'true', 'Canvas is highlighted while open');
       assert.equal(await canvasHeader.getByRole('tab', { name: 'Details', exact: true }).count(), 0);
       await checkHeaderButtons(canvasHeader);

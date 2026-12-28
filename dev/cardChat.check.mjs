@@ -237,7 +237,7 @@ async function saved(browser, engine) {
   await page.locator('.drawer .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
   await page.waitForFunction(() => window.__mic, null, { timeout: 20_000 });
   assert.doesNotMatch(await listening(), /Paused/, `${engine}: pressing Speak starts it`);
-  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Sketch', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.drawer:has(.task-compose)')?.hidden && window.__mic === false, null, { timeout: 20_000 });
   assert.deepEqual(errors, []);
   await context.close();
@@ -256,7 +256,7 @@ async function beside(browser, engine) {
   await page.locator('main.chat .vc-text').first().waitFor();
   await page.locator('.drawer .task-compose .vc-row button', { hasText: /^Speak$/ }).click();
   await page.waitForFunction(() => window.__mic && !/Paused/.test(document.querySelector('.drawer .task-compose .vc-listen').textContent), null, { timeout: 20_000 });
-  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Canvas', exact: true }).click();
+  await page.locator('.drawer .drawer-head').getByRole('button', { name: 'Sketch', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.drawer:has(.task-compose)')?.hidden && window.__mic === false, null, { timeout: 20_000 });
   await page.waitForTimeout(1000);
   assert.equal(await page.evaluate(() => window.__mic), false, `${engine}: the chat beside it doesn't take the mic`);
