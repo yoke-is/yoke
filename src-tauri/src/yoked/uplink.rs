@@ -162,7 +162,7 @@ impl Follow {
     }
 }
 
-pub(super) fn valid_project(p: &str) -> bool {
+fn valid_project(p: &str) -> bool {
     p.len() == 32
         && p.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
