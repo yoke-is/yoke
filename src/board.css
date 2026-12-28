@@ -118,14 +118,20 @@
   background: var(--white); border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgb(var(--shade) / 0.08);
   container: task-drawer / inline-size;
 }
-/* Only the card's chat scrolls: the title, what the card is about and who has it stay above it, and
-   the message box below. A long middle (an epic's tasks, an opened audit log) scrolls by itself
-   rather than push the chat or the box out of the panel. */
+/* The card's details and then its chat are one scroll, between the title and the message box, so the
+   chat has the panel's whole height. */
 .board-view .task-panel-content { height: 100%; display: flex; flex-direction: column; overflow: hidden; padding-top: 14px; }
-.board-view .task-top { flex: none; padding: 0 20px; }
-.board-view .task-meta { flex: 0 1 auto; min-height: 0; max-height: 55%; overflow-y: auto; padding: 0 20px 12px; }
-.board-view .task-meta:last-child { flex: 1; max-height: none; }
-.board-view .task-chat { flex: 1 1 96px; min-height: 96px; overflow-y: auto; border-top: 1px solid var(--b-rule); padding: 12px 20px; }
+.board-view .task-top { flex: none; padding: 0 20px 8px; }
+.board-view .task-top:has(> .task-places:not([hidden])) { border-bottom: 1px solid var(--b-rule); }
+.board-view .task-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.board-view .task-meta { padding: 0 20px 12px; }
+.board-view .task-top:has(> .task-places:not([hidden])) + .task-scroll > .task-meta { padding-top: 12px; }
+.board-view .task-chat { border-top: 1px solid var(--b-rule); padding: 12px 20px; }
+.board-view .task-places { display: flex; gap: 4px; margin-top: 8px; }
+.board-view .task-places[hidden] { display: none; }
+.board-view .task-places button { padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--b-muted); font-size: 12.5px; }
+.board-view .task-places button:hover { background: var(--wash); }
+.board-view .task-places button[aria-current] { background: var(--wash); color: var(--ink); font-weight: 600; }
 .board-view .task-compose { flex: none; padding: 8px 20px 14px; }
 @container task-drawer (max-width: 320px) {
   .board-view :is(.task-top, .task-meta, .task-chat, .task-compose) { padding-inline: 12px; }
@@ -197,16 +203,9 @@
 .board-view .drawer .unblock-actions .approve { background: var(--amber); color: var(--on-light); }
 .board-view .drawer .desc { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 13px; }
 .board-view .drawer .desc.clamped { max-height: 7.5em; overflow: hidden; }
-/* Fewer lines where room is short, so ARCI's heading is still in view under them. */
+/* Fewer lines where room is short, so ARCI's heading is in view under them. */
 @media (max-height: 620px) { .board-view .drawer .desc.clamped { max-height: 3em; } }
 @container task-drawer (max-width: 320px) { .board-view .drawer .desc.clamped { max-height: 3em; } }
-/* What is above the chat can be cut to its share already, as a card's Files are in most windows:
-   folding ARCI gives the chat room only if that share shrinks too, further where room is short.
-   ARCI's heading stays in view, to open it again. A card that needs the person keeps the larger
-   share: its answers stand above ARCI. */
-.board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 40%; }
-@media (max-height: 620px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) .desc { max-height: 1.5em; } }
-@container task-drawer (max-width: 320px) { .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) { max-height: 102px; } .board-view .drawer .task-meta:has(.arci-toggle[aria-expanded="false"]):not(:has(.desc:not(.clamped), .needs-you)) .desc { max-height: 1.5em; } }
 .board-view .drawer .desc-more { padding: 0; border: 0; background: none; color: var(--b-muted); font-size: 12.5px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .board-view .drawer .desc-more[hidden] { display: none; }
 .board-view .drawer .task-labels { margin: 8px 0 0; }

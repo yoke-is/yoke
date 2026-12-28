@@ -893,7 +893,7 @@ export const SCENES = {
     alt: 'A task’s page with its description, a High risk chip, and its chat',
     steps: [
       { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
-      { text: 'Its chat scrolls by itself, with the message box always under it.', at: '.drawer .task-chat' },
+      { text: 'Its chat fills the page, with the message box always under it.', at: '.drawer .task-chat' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');

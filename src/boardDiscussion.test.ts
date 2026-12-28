@@ -7,6 +7,7 @@ import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
 const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
 afterEach(() => {
+  vi.restoreAllMocks();
   stopBoard();
   forgetCardDrafts(room.id);
 });
@@ -112,7 +113,7 @@ it("never takes the box or the chat's scroller off the page while the card is re
   await ready;
   document.body.append(el);
   const box = cardBox(el)!;
-  const list = el.querySelector(".drawer .task-chat")!;
+  const list = el.querySelector(".drawer .task-scroll")!;
   typeInCard(el, "half a thought");
   box.focus();
   // Leaving the page, even to come straight back, ends a word being composed and a scroll under way.
@@ -128,6 +129,53 @@ it("never takes the box or the chat's scroller off the page while the card is re
   expect(cardBox(el)).toBe(box);
   expect(document.activeElement).toBe(box);
   expect(box.value).toBe("half a thought");
+  el.remove();
+});
+
+/** A panel 300 px high in a page that lays nothing out: its details are 400 px, each message 100. */
+async function measured(links: Partial<ChatLinks>, id?: string) {
+  const { el, ready } = open({ discuss: async () => null, ...links }, id);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".task-scroll") ? 300 : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".task-scroll") ? 400 + 100 * this.querySelectorAll(".discussion-line").length : 0; });
+  await ready;
+  document.body.append(el);
+  const redraw = () => boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
+  redraw();
+  const scroller = el.querySelector<HTMLElement>(".drawer .task-scroll")!;
+  const press = (name: string) => [...el.querySelectorAll<HTMLButtonElement>(".drawer .task-places button")].find((b) => b.textContent === name)!.click();
+  return { el, scroller, press, redraw };
+}
+
+it("opens a card at its newest message, and Details and Chat go between its two parts", async () => {
+  const shown = [...lines];
+  const { el, scroller, press, redraw } = await measured({ discussion: () => [...shown] });
+  expect(scroller.scrollTop).toBe(600);
+  expect(el.querySelector<HTMLElement>(".drawer .task-places")!.hidden).toBe(false);
+  press("Details");
+  expect(scroller.scrollTop).toBe(0);
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(0);
+  press("Chat");
+  expect(scroller.scrollTop).toBe(700);
+  shown.push({ ...lines[1], key: "later still" });
+  redraw();
+  expect(scroller.scrollTop).toBe(800);
+  // Pressing in the details, as on Show more, keeps them in view as they grow.
+  scroller.querySelector(".task-meta")!.dispatchEvent(new Event("pointerdown"));
+  shown.push({ ...lines[1], key: "last" });
+  redraw();
+  expect(scroller.scrollTop).toBe(800);
+  el.remove();
+});
+
+it("opens a card with no messages at its details, then goes to the first one", async () => {
+  const shown: DiscussionLine[] = [];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] });
+  expect(scroller.scrollTop).toBe(0);
+  shown.push(lines[0]);
+  redraw();
+  expect(scroller.scrollTop).toBe(500);
   el.remove();
 });
 
@@ -245,12 +293,12 @@ it.each([["epic", "demo-ep"], ["task", "demo-2"]])("shows the %s's description u
   const { el, ready } = open({ discussion: () => lines, discuss: async () => null }, id);
   await ready;
   const panel = el.querySelector(".drawer .task-panel-content")!;
-  expect([...panel.children].map((n) => n.className)).toEqual(["task-top", "task-meta", "task-chat", "task-compose"]);
+  expect([...panel.children].map((n) => n.className)).toEqual(["task-top", "task-scroll", "task-compose"]);
+  expect([...panel.querySelector(".task-scroll")!.children].map((n) => n.className)).toEqual(["task-meta", "task-chat"]);
   const meta = panel.querySelector(".task-meta")!;
   expect(meta.firstElementChild?.getAttribute("data-task-section")).toBe("description");
   expect(panel.querySelector(".arci-rows > h3")?.textContent).toBe("ARCI");
   expect(panel.querySelector('[data-task-section="details"], dl')).toBeNull();
-  // Only the chat's messages are in the part that scrolls.
   expect(panel.querySelector(".task-chat")!.children).toHaveLength(1);
   expect(panel.querySelectorAll(".task-chat .discussion-line")).toHaveLength(2);
   expect([...panel.querySelectorAll(".task-compose .vc-row button")].map((b) => b.textContent!.trim())).toEqual(expect.arrayContaining(["Send", "Speak"]));
