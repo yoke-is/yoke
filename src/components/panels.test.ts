@@ -1595,6 +1595,45 @@ describe("remote agents", () => {
     expect(panel.querySelectorAll(".agent.on-mac")).toHaveLength(4);
   });
 
+  it("lists the person and their Macs in the same places while a project's own agents can't be listed, their note under This Mac", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const { setFolded } = await import("../agentOpen");
+    const places = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>("ul.agents:not(.remote-cook-list) > li:not(.agent:not(.mac-head))")].map((li) =>
+      li.classList.contains("mac-head") ? `@ ${li.querySelector(".name")!.textContent}` : li.classList.contains("owner-head") ? "# person" : li.className);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] } as never);
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } }] } as never);
+    const running = places(agentsPanel(p as never));
+    expect(running).toEqual(["# person", "@ This Mac", "@ Pool House iMac", "remote-cooks"]);
+    const down = [
+      { st: { kind: "not_running", message: "ERR_KITCHEN" }, says: "This project's agents aren't running.", waits: false },
+      { st: { kind: "restart_failed", message: "exit 1" }, says: "Yoke couldn't start this project's agents again.", waits: false },
+      { st: { kind: "failed", message: "x", details: "exit 1" }, says: "Yoke couldn't read this project's agents.", waits: false },
+      { st: { kind: "restarting", message: "" }, says: "This project's agents are starting again.", waits: true },
+      { st: "loading", says: "Checking…", waits: true },
+    ];
+    for (const { st, says, waits } of down) {
+      app.state.status.set("p", st as never);
+      const panel = agentsPanel(p as never);
+      expect(places(panel).filter((x) => x !== "mac-note"), says).toEqual(running);
+      const note = panel.querySelector(".mac-note")!;
+      expect([note.previousElementSibling!.querySelector(".name")!.textContent, note.textContent!.startsWith(says)]).toEqual(["This Mac", true]);
+      // Folded, by the Mac or by the person, only a note that needs the person stays.
+      for (const group of ["mac:this", "person:you"]) {
+        setFolded("p", group, true);
+        const shut = places(agentsPanel(p as never));
+        expect(shut.includes("mac-note"), `${says} ${group}`).toBe(!waits);
+        expect(shut.includes("@ This Mac"), `${says} ${group}`).toBe(group === "mac:this" || !waits);
+        setFolded("p", group, false);
+      }
+    }
+    // With no other Mac, a running project lists its agents with no headings, so the note has none either.
+    app.state.projects = [p, repo];
+    app.state.status.set("p", { kind: "not_running", message: "ERR_KITCHEN" } as never);
+    const alone = agentsPanel(p as never);
+    expect([alone.querySelectorAll(".owner-head, .mac-head, .mac-note").length, !!alone.querySelector(".restart-off")]).toEqual([0, true]);
+    app.state.projects = [p, ph, repo];
+  });
+
   it("folds the person's row and each Mac's from its caret, keeping its counts, and the rows that need them under the person alone, and keeps the choice", async () => {
     app.state.status.set("p", { kitchen_id: "k", agents: [
       { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
