@@ -226,15 +226,15 @@ describe("the Yoke team panel", () => {
     app.call.mockResolvedValueOnce(page([conv(7, "Hey")]));
     await s.refreshSupport();
     s.openSupportConversation(7);
-    panel();
+    panel().querySelector("textarea")!.value = "Still there?";
     let answer!: (v: unknown) => void;
     app.call.mockReturnValueOnce(new Promise((r) => (answer = r))).mockResolvedValueOnce(page([conv(8, "Still there?")]));
-    const sending = s.sendSupport("Still there?");
+    panel().querySelector<HTMLButtonElement>(".support-dm-send")!.click();
     panel().querySelector("textarea")!.value = "one more thing";
     s.closeSupport();
     panel();
     answer({ ok: true, conversation: 8, message: 8 });
-    await sending;
+    await new Promise((r) => setTimeout(r));
     s.openSupportConversation(8);
     expect(panel().querySelector("textarea")!.value).toBe("one more thing");
   });
