@@ -132,7 +132,7 @@
 .board-view .task-places button { padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--b-muted); font-size: 12.5px; }
 .board-view .task-places button:hover { background: var(--wash); }
 .board-view .task-places button[aria-current] { background: var(--wash); color: var(--ink); font-weight: 600; }
-.board-view .task-compose { flex: none; padding: 8px 20px 14px; }
+.board-view .task-compose { flex: none; padding: 8px 20px 4px; }
 @container task-drawer (max-width: 320px) {
   .board-view :is(.task-top, .task-meta, .task-chat, .task-compose) { padding-inline: 12px; }
 }

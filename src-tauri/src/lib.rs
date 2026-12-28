@@ -285,6 +285,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_create",
     "stream_dismiss_ended",
     "stream_ended",
+    "stream_set_live",
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
@@ -703,6 +704,7 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -1454,16 +1456,38 @@ async fn support_ticket_create<Rt: tauri::Runtime>(
     .await
 }
 
-/// A ticket this Mac made, as yoke.is has it now.
+/// `expected_user`'s tickets on yoke.is, wherever they were made. Once someone else is signed in,
+/// nothing is asked: the window drew this for the person before.
 #[tauri::command]
-async fn support_ticket_read(number: u64) -> R<support_api::Ticket> {
-    on_support(move |dir| support_api::read(support_api::SITE, dir, number)).await
+async fn support_tickets_mine(expected_user: String) -> R<support_api::Mine> {
+    on_support(move |_| {
+        let token = match auth::token_of(&expected_user, support_api::SITE) {
+            Err(auth::AuthError::Account(_)) => None,
+            token => support_answer(token)?,
+        };
+        support_api::mine(support_api::SITE, token.as_deref())
+    })
+    .await
 }
 
-/// The person's reply on a ticket this Mac made; None when it went but couldn't be read back.
+/// A ticket as yoke.is has it now: one this Mac made, or by `link`, as the person's list gave it.
 #[tauri::command]
-async fn support_ticket_send(number: u64, message: String) -> R<Option<support_api::Ticket>> {
-    on_support(move |dir| support_api::send(support_api::SITE, dir, number, &message)).await
+async fn support_ticket_read(number: u64, link: Option<String>) -> R<support_api::Ticket> {
+    on_support(move |dir| support_api::read(support_api::SITE, dir, number, link.as_deref())).await
+}
+
+/// The person's reply on a ticket, found as [`support_ticket_read`] does; None when it went but
+/// couldn't be read back.
+#[tauri::command]
+async fn support_ticket_send(
+    number: u64,
+    link: Option<String>,
+    message: String,
+) -> R<Option<support_api::Ticket>> {
+    on_support(move |dir| {
+        support_api::send(support_api::SITE, dir, number, link.as_deref(), &message)
+    })
+    .await
 }
 
 /// The customer success group, by handle and name, for @mention and direct messages.
@@ -3889,7 +3913,7 @@ fn steer_refusal(
         return Some(STEER_ONE_AGENT);
     }
     if context.is_some_and(|c| !c.trim().is_empty()) {
-        return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
+        return Some("A quote can't be steered. Remove it, or press Send to queue the message.");
     }
     None
 }
@@ -8105,6 +8129,33 @@ async fn stream_set_visibility(
     .await
 }
 
+/// Set stream `stream`, which something newer than this Mac's last Stop holds paused, live again.
+/// Refused while everything is stopped; one whose answer is lost is set live by the retry.
+#[tauri::command]
+async fn stream_set_live(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    stream: String,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        if !guest.hosts(&id) {
+            return Err("Only the project's owner can manage its live streams.".into());
+        }
+        let api = stream_api(&streams, &id, &stream)?;
+        let set = streams.set_live(&id, &stream, &api, &|| stop.is_stopped());
+        if set.is_err() && streams.pause_pending(stop.is_stopped()) {
+            retry_stream_stops(streams, stop);
+        }
+        set
+    })
+    .await
+}
+
 /// Project `id`'s live streams, from this Mac's file, with how many watch each. Each room's server
 /// is asked that at most every 30 s while a stream runs, never while everything is stopped; a read
 /// that fails keeps the last count.
@@ -10773,8 +10824,8 @@ pub fn run() {
             ) {
                 Ok(reviews) => {
                     let reviews = Arc::new(reviews);
-                    app.manage(Arc::clone(&reviews));
-                    stop.govern(reviews);
+                    reviews.begin(&stop);
+                    app.manage(reviews);
                 }
                 Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
             }
@@ -11194,6 +11245,7 @@ pub fn run() {
             support_ticket_create,
             support_ticket_read,
             support_ticket_send,
+            support_tickets_mine,
             support_team,
             log_ui,
             updater::update_schedule,
@@ -11267,6 +11319,7 @@ pub fn run() {
             stream_create,
             stream_dismiss_ended,
             stream_ended,
+            stream_set_live,
             stream_set_visibility,
             stream_state,
             stream_stop,

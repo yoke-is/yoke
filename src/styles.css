@@ -754,6 +754,15 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .ticket-number:hover { background: var(--side-hover); }
 .ticket-created .ticket-copy { margin-left: auto; padding: 4px 10px; font-size: 12px; }
 .ticket-status { font-size: 12px; }
+.ticket-all { align-self: flex-start; font-size: 12px; }
+.ticket-list { display: flex; flex-direction: column; gap: 10px; outline: none; }
+.ticket-list-act { align-self: flex-start; }
+.ticket-rows { list-style: none; margin: 0; padding: 0; }
+.ticket-rows li + li { border-top: 1px solid var(--rule); }
+.ticket-row { display: block; width: 100%; padding: 10px 8px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.ticket-row:hover { background: var(--side-hover); }
+.ticket-row-name { display: block; margin-bottom: 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.ticket-row-state.answered { font-weight: 600; }
 .ticket-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .ticket-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
 .ticket-line.mine { align-self: flex-end; text-align: right; }
@@ -1901,6 +1910,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-list > li { padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
+.hands-todo { margin: 8px 0 0; font-weight: 600; }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
