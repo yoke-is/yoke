@@ -124,6 +124,7 @@ mod readings;
 pub mod redact;
 pub mod registry;
 pub mod relay;
+mod remote_limits;
 mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
@@ -3137,7 +3138,9 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
+        let limits = remote_limits::read(&project, &st);
         let mut st = owners::for_window(b.store(), &id, st, auth::last_known_person().as_ref())?;
+        remote_limits::stamp(&limits, &mut st);
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
         Ok(st)

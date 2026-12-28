@@ -1,6 +1,6 @@
 // Settings > Accounts > Agents: every agent in the projects this Mac hosts, with how much of its
-// account's limits is used and when they reset. A limit belongs to the account, so agents that
-// share one show the same numbers: the ones on that account's card.
+// account's limits is used and when they reset. This Mac's agents show the numbers on their account's
+// card; a Claude agent on another Mac, what it last reported itself.
 import { meterHint, meterSource, meterStale, showsMeter, spendLine, windowLine, type AccountView } from "./accounts";
 import { savedTwin } from "./addAgent";
 import { agentName, kindOf, type Kind } from "./agentLogic";
@@ -30,8 +30,14 @@ function limitsOf(p: Project, a: AgentState, accounts: AccountView[], nowSec: nu
   const kind = kindOf(a.backend);
   if (!kind) return none("Yoke doesn't know which provider runs it");
   if (kind.key !== "claude" && kind.key !== "codex") return none(`Yoke can't read ${kind.label} limits`);
-  // Another Mac's usual login isn't this Mac's, so nothing read here speaks for it.
-  if (isRemote(p.kitchen.host)) return none(`Not shown for agents on ${macName(p)}`);
+  // Another Mac's usual login isn't this Mac's, so only what the agent itself reported speaks for it.
+  if (isRemote(p.kitchen.host)) {
+    if (kind.key === "codex") return none(`Codex keeps its limits in a log on ${macName(p)}, which Yoke doesn't read`);
+    if (!a.limits?.length) return none(`No limits reported from ${macName(p)} yet`);
+    const lines = a.limits.map((w) => windowLine(w, nowSec));
+    const current = a.limits.filter((w) => w.resets_at > nowSec).map((w) => w.used_percent);
+    return current.length ? { account: null, lines: [...lines, "As of its last reply"], used: Math.max(...current) } : { account: null, lines, used: null };
+  }
   const own = accounts.find((x) => x.provider === kind.key && x.id === (a.account ?? `${kind.key}-default`));
   if (!own) return none(a.account ? `Its account, ${a.account}, isn't saved in Yoke` : "No data yet");
   const acc = savedTwin(own, accounts) ?? own;
