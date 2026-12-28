@@ -47,6 +47,9 @@ struct Job {
     dismissed: bool,
     parts: Vec<Attempt>,
     error: Option<String>,
+    /// Queued before the host's account name was known: it may be an agent's alone.
+    #[serde(default)]
+    host_unknown: bool,
 }
 impl Job {
     /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
@@ -378,7 +381,10 @@ impl Presence {
                         continue;
                     }
                 };
-                if s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
+                let again = crate::auth::standing() != crate::auth::Standing::NotYet
+                    && (s.jobs.iter())
+                        .any(|j| j.project == p.id && j.host_unknown && !j.finished());
+                if !again && s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
                     continue;
                 }
                 let events = match threads.load(&p.id) {
@@ -421,16 +427,21 @@ impl Presence {
                                     dismissed: false,
                                     parts: Vec::new(),
                                     error: None,
+                                    host_unknown: names.host_unknown(),
                                 });
                             }
                         }
                     }
-                    // What has been said since can settle a note: it's then no reason to text the
-                    // person, or to go Away.
+                    // What has been said since can settle a note, and the host's name can show a
+                    // message was an agent's alone: it's then no reason to text the person, or to
+                    // go Away.
                     let open = |j: &&mut Job| j.project == p.id && !j.finished();
                     for job in s.jobs.iter_mut().filter(open) {
-                        job.dismissed |= job.key.starts_with(NOTE_KEY)
+                        let known_now =
+                            job.host_unknown && !names.host_unknown() && job.parts.is_empty();
+                        job.dismissed |= (known_now || job.key.starts_with(NOTE_KEY))
                             && job.feedback(&events, &names).is_none();
+                        job.host_unknown &= names.host_unknown();
                     }
                 } else {
                     s.problem = Some(format!(
@@ -2134,6 +2145,29 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         // No account name is coming on a Mac that is signed out.
         assert_eq!(texted(Standing::SignedOut, agents_only), 0);
         assert_eq!(texted(Standing::SignedOut, text), 0);
+    }
+
+    #[test]
+    fn what_was_queued_before_the_hosts_account_name_was_known_is_judged_again_once_it_is() {
+        let later = |text: &str| {
+            let s = setup();
+            let store = s.rig.bridge.store();
+            let mut projects = store.load_projects().unwrap().unwrap();
+            projects[0].chief = "Dragon".into();
+            store.save_projects(&projects).unwrap();
+            crate::auth::tests::stand(Standing::NotYet);
+            post_as_written(&s, "o1", 2_000, text);
+            assert_eq!(tick(&s, 3_000, true).pending, 1);
+            // Nothing more is said in the thread before Away could turn itself on.
+            crate::auth::tests::stand(crate::auth::tests::someone("Quillon"));
+            let soon = tick(&s, 8_000, true).pending;
+            let snap = tick(&s, 2_000 + 10 * 60_000, true);
+            (soon, snap.mode, sends(&s.plow).len())
+        };
+        let for_agent = later("@Dragon: should I ship #12?");
+        assert_eq!(for_agent, (0, Mode::Here, 0));
+        let for_both = later("@Dragon, @Quillon: should I ship #12?");
+        assert_eq!(for_both, (1, Mode::Away, 1));
     }
 
     #[test]

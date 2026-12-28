@@ -3659,6 +3659,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_secs(3));
         });
         holding.recv().unwrap();
+        STANDING.set(None);
         let asked = Instant::now();
         last_known_person();
         // Nor does a caller that asks through `owners`.

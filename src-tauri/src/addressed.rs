@@ -102,6 +102,10 @@ impl Names {
         }
     }
 
+    pub fn host_unknown(&self) -> bool {
+        self.host_unknown
+    }
+
     fn lead(&self, name: &str) -> bool {
         self.leads.contains(&mention_key(name)) && !self.is_host(name)
     }
