@@ -38,7 +38,7 @@ export interface Banner {
 
 /** Whether an agent's message needs the person to see it: it asks them something, warns of
  *  something urgent, or holds two people's asks that need one reading. */
-const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
+export const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
 
 const NO_AGENTS: AgentNames = { leads: [], agents: [], viewer: [] };
 

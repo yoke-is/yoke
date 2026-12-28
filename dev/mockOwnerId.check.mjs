@@ -13,7 +13,7 @@ try {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     const { rooms: [view] } = await invoke('app_mode');
     const status = await invoke('kitchen_status', { id: view.room });
-    return { hostId: view.host_id, owners: status.agents.filter((a) => a.owner?.name === 'DROdio').map((a) => ({ agent: a.name, ...a.owner })) };
+    return { hostId: view.host_id, owners: status.agents.filter((a) => a.owner?.name === 'Marlow').map((a) => ({ agent: a.name, ...a.owner })) };
   });
   assert.equal(hostId, 'host-me');
   assert.deepEqual(owners.map((o) => o.agent), ['sous', 'app', 'mock'], "the owner's seeded agents are listed");
