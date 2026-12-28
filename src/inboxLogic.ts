@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, talkIn, waitingAsksAt, type Author, type ChatEvent, goneFrom, unconfirmedSend } from "./thread";
 import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
@@ -38,6 +38,8 @@ export interface InboxProject {
   concierge: string;
   /** The agents the viewer can write to there (see `waitingAsks`). */
   reachable: ReadonlySet<string>;
+  /** Of the questions waiting there, those still asked (see `stillAsked`). Absent: all of them. */
+  stillAsked?: (asks: ChatEvent[]) => ChatEvent[];
 }
 
 /** Where someone stopped reading a thread: the key of the last event they saw ("" when it was
@@ -178,8 +180,10 @@ export function inboxOf(
     // keeps the question's words, while a second copy of a file doesn't.
     const drawn = drawnPlaces(talk);
     const unseen = new Set(drawn.flatMap((d, i) => (places[i] >= from && (d.place === i || d.edit) ? [d.key] : [])));
-    for (const { ask: e, at } of waitingAsksAt(talk, viewer, p.reachable)) {
-      if (!("text" in e)) continue;
+    const asks = waitingAsksAt(talk, viewer, p.reachable);
+    const still = p.stillAsked && new Set(p.stillAsked(asks.map((a) => a.ask)));
+    for (const { ask: e, at } of asks) {
+      if (!("text" in e) || (still && !still.has(e))) continue;
       const by = asker(e);
       add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[at].key) ? { fresh: true as const } : {}) });
     }
@@ -201,8 +205,9 @@ export function inboxOf(
 }
 
 /** An agent's line it marked quiet, left for Hands: an urgent one, or one asking the viewer, isn't.
- *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts. */
-const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && isQuiet(e.text);
+ *  Only agents' lines can be quiet, so a person's message that starts with the marker still counts.
+ *  Yoke's note that a message may not have arrived is no news either. */
+const quiet = (e: ChatEvent) => (e.type === "reply" || e.type === "posted" || e.type === "agent_chat") && (isQuiet(e.text) || unconfirmedSend(e) !== undefined);
 
 /** Cursors for projects that have none yet: read up to their last event, so only what comes after
  *  shows. Returns the cursors to add, or null when every loaded project has one. */

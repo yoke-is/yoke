@@ -1,5 +1,5 @@
-// Release notes as What's new shows them: split into their `###` sections (each gets a banner),
-// with each bullet's demo, named by a comment at the end of the bullet that GitHub's release
+// Release notes as What's new shows them: split into their `###` sections with
+// each bullet's demo, named by a comment at the end of the bullet that GitHub's release
 // page doesn't show: `- **One line per agent:** … <!-- demo:agent-row -->`.
 
 export type NotesPart = {
@@ -50,12 +50,4 @@ export function notesParts(notes: string): NotesPart[] {
   }
   done();
   return parts;
-}
-
-/** A section title as a key for its banner: "Agents and chat" → "agents-and-chat". */
-export function sectionKey(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
 }

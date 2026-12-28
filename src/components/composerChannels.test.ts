@@ -1677,3 +1677,33 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
     expect(went()).toEqual([["Our secret", "c1"]]);
   });
 });
+
+describe("a channel's row", () => {
+  const row = (id: string) => document.querySelector<HTMLButtonElement>(`.channel-row[data-channel="${id}"]`)!;
+  const both = () => document.body.replaceChildren(panel.channelsPanel(p as never, [], new Set()), composer.composer(p as never));
+
+  it("opens the channel with the caret in the message box, which names it", async () => {
+    app.render.mockImplementation(both);
+    both();
+    expect(box().placeholder).toContain("in #secret");
+    row("general").click();
+    expect([document.activeElement === box(), box().placeholder.split(" — ")[0]]).toEqual([true, "Message AD in #General"]);
+    type("Hello all");
+    await enter();
+    expect(went()).toEqual([["Hello all", "general"]]);
+  });
+
+  it("leaves the caret alone on a touch screen, where it would bring up the keyboard", () => {
+    app.render.mockImplementation(both);
+    both();
+    const real = window.matchMedia;
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: coarse)" }));
+    try {
+      row("general").click();
+      expect(document.activeElement === box()).toBe(false);
+      expect(box().placeholder).toContain("in #General");
+    } finally {
+      vi.stubGlobal("matchMedia", real);
+    }
+  });
+});
