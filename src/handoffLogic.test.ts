@@ -54,6 +54,7 @@ describe("Received", () => {
 
   it("isn't said of what waits for no answer", () => {
     expect(isReceived({ ...turns([sent])[0], steered: true } as never, 2_000)).toBe(false);
+    expect(isReceived({ ...turns([sent])[0], toPeople: true }, 2_000)).toBe(false);
     expect(isReceived({ ...turns([sent])[0], bot: true } as never, 2_000)).toBe(false);
     expect(isReceived({ ...turns([sent])[0], posted: true } as never, 2_000)).toBe(false);
     expect(isReceived({ ...turns([sent])[0], interrupted: true } as never, 2_000)).toBe(false);

@@ -48,6 +48,6 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
 /** Whether "Received" shows under a person's own message: it is saved, and an answer to it is still
  *  to come. `server`: the project is on its server, where only a message to an agent waits. */
 export function isReceived(t: Turn, now: number, server = false): boolean {
-  return !t.answered && !t.cancelled && !t.deleted && !t.notSent && !t.posted && !t.steered && !t.interrupted && !t.bot
+  return !t.answered && !t.cancelled && !t.deleted && !t.notSent && !t.posted && !t.steered && !t.interrupted && !t.bot && !t.toPeople
     && (!server || !!t.cook) && !isReaction(t) && lookedFor(t, now);
 }

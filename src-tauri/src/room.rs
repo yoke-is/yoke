@@ -8054,7 +8054,7 @@ fn holds_address(name: &str) -> bool {
 
 /// The name and photo in the host's profile while they are signed in, else the name of the Mac's
 /// account (`mac`). What Yoke records stays under the Mac's: tasks and picks are matched by it.
-fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
+pub(crate) fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
     let (name, photo, user) = signed_in
         .map(|p| (crate::chat::display_name(&p.name), p.photo, Some(p.user_id)))
         .unwrap_or_default();
@@ -12540,6 +12540,29 @@ pub(crate) mod tests {
         assert_eq!(of(&other.id).has_agent("Dragon"), Some(false));
         crate::session_members::disconnect(rig.bridge.store(), &p.id, "Dragon", "Ana").unwrap();
         assert_eq!(of(&p.id).has_agent("Dragon"), Some(false));
+    }
+
+    #[test]
+    fn invited_people_never_get_an_agents_limits() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}}}]}"#,
+        );
+        let p = rig.project("box", "chef", "/work/chef");
+        let host = crate::remote_limits::read(&p, &rig.bridge.status(&p).unwrap());
+        assert_eq!(host["sous"][0].used_percent, 61.7319);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &crate::chat::Threads::new(rig.bridge.store().dir()),
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let sent = sous.agents(&BTreeSet::new()).unwrap();
+        assert_eq!(sent["agents"][0]["name"], "sous");
+        for held in ["limits", "61.7319", "1999888777"] {
+            assert!(!sent.to_string().contains(held), "{held} in {sent}");
+        }
     }
 
     #[test]

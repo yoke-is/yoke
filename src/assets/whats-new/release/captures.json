@@ -1,60 +1,111 @@
 {
-  "version": "0.1.49",
-  "source": "643a7d93755b223206f16de2410b9c297cffb989",
+  "version": "0.1.50",
+  "source": "5e7d22bb2fe1c28843a7eeb5b094721664d379ee",
   "images": [
     {
-      "id": "send-key",
-      "file": "send-key.png",
-      "alt": "Settings, with ⌘Return picked as the key that sends a message",
+      "id": "task-chat",
+      "file": "task-chat.png",
+      "alt": "A task open on the Board: its conversation fills the panel, with Details and Chat at the top and the message box at the bottom",
       "steps": [
         {
-          "text": "Pick this, and Return only adds a line.",
-          "x": 48.9,
-          "y": 53.6
+          "text": "It opens at the newest message, and the conversation fills the panel.",
+          "x": 70,
+          "y": 72.2
         },
         {
-          "text": "Or keep Return as the key that sends.",
-          "x": 43.5,
-          "y": 50.8
+          "text": "Press Details for what the task is about, and Chat to come back.",
+          "x": 54.3,
+          "y": 33.3
         }
       ]
     },
     {
-      "id": "ticket-list",
-      "file": "ticket-list.png",
-      "alt": "The list of your support tickets beside the chat, each with where it stands",
+      "id": "picture-take-back",
+      "file": "picture-take-back.png",
+      "alt": "A picture in a thread, with your thumbs up counted and the feedback buttons under the picture",
       "steps": [
         {
-          "text": "Each ticket says where it stands.",
-          "x": 71.7,
-          "y": 32.5
+          "text": "A click anywhere on the picture opens it, and does nothing else.",
+          "x": 65.5,
+          "y": 34.8
         },
         {
-          "text": "Click a ticket to read it and answer.",
-          "x": 78.6,
-          "y": 20.4
+          "text": "The buttons are under it now. Press your thumb again to take it back.",
+          "x": 66,
+          "y": 56
         }
       ]
     },
     {
-      "id": "inbox-recheck",
-      "file": "inbox-recheck.png",
-      "alt": "The Inbox’s Only you can do list, where Yoke marked an item handled and says why",
+      "id": "thread-new-replies",
+      "file": "thread-new-replies.png",
+      "alt": "An open thread, scrolled up, with a button at its foot that says 2 new replies came in below",
       "steps": [
         {
-          "text": "What still needs you says what to do.",
-          "x": 42,
-          "y": 55.9
+          "text": "Scrolled up, the thread stays where you’re reading.",
+          "x": 75,
+          "y": 58.8
         },
         {
-          "text": "Yoke took this one off your list, and says why.",
-          "x": 40.2,
-          "y": 85.7
+          "text": "Press this to go to the first new reply.",
+          "x": 75,
+          "y": 75.4
+        }
+      ]
+    },
+    {
+      "id": "groups",
+      "file": "groups.png",
+      "alt": "The Groups list with a group called Engineering, and its name offered after typing @ in the message box",
+      "steps": [
+        {
+          "text": "Groups sit above your channels. Press New group to make one.",
+          "x": 24,
+          "y": 38.2
         },
         {
-          "text": "Undo puts it back, and Yoke leaves it there.",
-          "x": 27.1,
-          "y": 95.9
+          "text": "Type @ and the group’s name to mention everyone in it.",
+          "x": 44.7,
+          "y": 59.2
+        }
+      ]
+    },
+    {
+      "id": "new-chat",
+      "file": "new-chat.png",
+      "alt": "New chat, with two people chosen and a message written to them",
+      "steps": [
+        {
+          "text": "Pick a channel, a group, or one or more people.",
+          "x": 36.5,
+          "y": 46.3
+        },
+        {
+          "text": "It says who gets it, and how, before you send.",
+          "x": 49.5,
+          "y": 57.8
+        }
+      ]
+    },
+    {
+      "id": "get-support",
+      "file": "get-support.png",
+      "alt": "A support ticket about a selected part of Yoke: a thank-you, the ticket’s number and the picture that was sent",
+      "steps": [
+        {
+          "text": "One press on Get support sent this ticket. Here is its number.",
+          "x": 76.4,
+          "y": 26.1
+        },
+        {
+          "text": "This is the picture that went with it.",
+          "x": 82.5,
+          "y": 50.1
+        },
+        {
+          "text": "Add anything else here, if you like.",
+          "x": 82.5,
+          "y": 82.3
         }
       ]
     }
