@@ -5,7 +5,7 @@ import { installControlKeys } from "./controlKeys";
 // The arrow keys are the app's shared handling of every menu.
 installControlKeys();
 
-const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host" } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", selected: null as string | null } }));
 vi.mock("../app", () => app);
 const signin = vi.hoisted(() => ({
   person: null as null | { user_id: string; name: string; email: string; org: string | null; org_name: string | null },
@@ -32,6 +32,8 @@ vi.mock("./versionLabel", () => ({
   updateReady: () => updates.ready,
 }));
 
+const dialogs = vi.hoisted(() => ({ openMyMacs: vi.fn() }));
+vi.mock("./dialogs", () => dialogs);
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 
@@ -52,6 +54,7 @@ describe("account menu", () => {
     resetAccountMenu();
     vi.clearAllMocks();
     app.state.role = "host";
+    app.state.selected = null;
     signin.person = null;
     profile.photo = null;
     updates.ready = false;
@@ -108,6 +111,21 @@ describe("account menu", () => {
     const open = draw();
     expect([...open.querySelectorAll(".avatar")].map((a) => [a.textContent, a.querySelector("img")!.getAttribute("src")])).toEqual([["", "data:me"], ["", "data:me"]]);
     expect(open.querySelector(".account-row")!.textContent).toBe("DROdio");
+  });
+
+  it("gives someone who only joined projects their Macs, which the host has in Settings and a browser has none of", () => {
+    app.state.role = "guest";
+    app.state.selected = "p";
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    press(draw(), "Your Macs");
+    expect(dialogs.openMyMacs).toHaveBeenCalledOnce();
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    platform.browserGuest = true;
+    expect(labels(draw())).not.toContain("Your Macs");
+    platform.browserGuest = false;
+    app.state.role = "host";
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    expect(labels(draw())).toEqual(["Settings"]);
   });
 
   it("the web app offers Turn on notifications until the browser has asked; the Mac app never does", async () => {

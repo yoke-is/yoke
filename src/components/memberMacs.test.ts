@@ -34,7 +34,7 @@ async function tree(): Promise<string[]> {
   await new Promise((r) => setTimeout(r));
   return draw();
 }
-const guest = () => { app.state.joined = [{ room: "p", member: "m1", name: "Sam", access: "viewer", admitted: true, host: { name: "Hana" } }]; };
+const guest = (host_online = true) => { app.state.joined = [{ room: "p", host_online, member: "m1", name: "Sam", access: "viewer", admitted: true, host: { name: "Hana" } }]; };
 
 it("shows the host each invited person's Macs under that person, one with no agents too", async () => {
   app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: hosts }]]);
@@ -69,6 +69,22 @@ it("reads the room again once a quiet person's counts stop holding", async () =>
   await vi.waitFor(() => expect(reads).toBe(2));
   expect(await tree()).toContain("Sam's Mac Agents unknown");
   expect(reads).toBe(2);
+});
+
+it("counts every project's agents on the Mac this one runs on, each once", async () => {
+  guest();
+  const busy = { working: 3, idle: 2, blocked: 2, other: 0 };
+  const ben = { ...agent, name: "ben", role: "eng", state: "busy", owner: { name: "Ben", this_mac: false } };
+  const held = { ...agent, name: "held", role: "eng", state: "blocked", blocked: { reason: "permission prompt" } };
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [agent, held, ben], macs: [{ name: "Studio", here: true, agents: busy }] }]]);
+  // Hana's own count leaves out Ben's agent, which is under Ben.
+  expect(await tree()).toEqual(["# You", "# Hana 2 working, 2 idle, 1 waiting, 1 needs you", "Studio 3 working, 2 idle, 1 waiting, 1 needs you", "# Ben 1 working, 0 idle"]);
+});
+
+it("shows an invited person no counts while the host's Yoke is away, but the Macs and their roles", async () => {
+  guest(false);
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: [{ ...hosts[0], role: "ci" }, ...others] }]]);
+  expect(await tree()).toEqual(["# You", "Sam's Mac Agents unknown", "# Hana", "Studio Runs CI Agents unknown", "# Priya", "Mini Agents unknown"]);
 });
 
 it("keeps the others' Macs in the host's panel while the project's agents can't be read", async () => {

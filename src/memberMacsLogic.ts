@@ -1,6 +1,6 @@
 // Everyone's Macs in a shared project, as the agents panel lists them under each person (the Rust
 // `member_macs`): each Mac's name, how many agents it has in each state, and what it is for.
-import type { MarkCounts } from "./agentCountsLogic";
+import { countMarks, type MarkCounts } from "./agentCountsLogic";
 
 /** One Mac and whose it is. */
 export interface SharedMac {
@@ -59,6 +59,15 @@ export const roleOf = (all: readonly SharedMac[], name: string): string | undefi
 export function sharedCounts(m: SharedMac): MarkCounts {
   const a = m.agents;
   return { green: a?.working ?? 0, gray: a?.idle ?? 0, amber: (a?.blocked ?? 0) + (a?.other ?? 0), red: 0, stopped: 0 };
+}
+
+/** The agents on the project's own Mac `m` that aren't among `project`'s, which are counted live: `m`'s
+ *  count is a few minutes old, so an agent that changed state since is never counted below zero. */
+export function otherAgentsOn(m: SharedMac | undefined, project: MarkCounts): MarkCounts {
+  if (!m?.agents) return countMarks([]);
+  const all = sharedCounts(m);
+  // A shared count has no red: an agent that needs its person is among those waiting.
+  return { green: Math.max(0, all.green - project.green), gray: Math.max(0, all.gray - project.gray), amber: Math.max(0, all.amber - project.amber - project.red), red: 0, stopped: 0 };
 }
 
 /** What a Mac's row says where its counts would be, when it has none to show. */

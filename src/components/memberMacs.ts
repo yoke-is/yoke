@@ -5,7 +5,7 @@ import { state } from "../app";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { noCounts, roleOf, roleWords, sharedCounts, type SharedMac } from "../memberMacsLogic";
-import { isGuestIn } from "../role";
+import { isGuestIn, joinedIn } from "../role";
 import { hostMemberMacs } from "../room";
 import { countsBadge } from "./agentCounts";
 import { icon } from "./icons";
@@ -15,7 +15,9 @@ import { icon } from "./icons";
 export function sharedMacs(p: Project): SharedMac[] {
   const st = state.status.get(p.id);
   const sent = st && typeof st === "object" && "agents" in st ? (st.macs ?? []) : [];
-  return isGuestIn(p.id) ? sent : [...sent, ...hostMemberMacs(p)];
+  if (!isGuestIn(p.id)) return [...sent, ...hostMemberMacs(p)];
+  // Only the host's Yoke takes counts back once they are old, so with it away none of them holds.
+  return joinedIn(p.id)?.host_online ? sent : sent.map(({ agents: _, ...m }) => m);
 }
 
 /** What a Mac is for, beside its name; null when nobody said. */

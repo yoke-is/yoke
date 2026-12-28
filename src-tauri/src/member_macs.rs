@@ -244,6 +244,13 @@ pub fn hear(told: &mut Vec<Told>, yoke: &str, macs: Vec<Mac>, now: u64) {
     told.truncate(YOKES_MAX);
 }
 
+/// Drop what a Yoke said too long ago to show; whether anything went.
+pub fn forget_old(told: &mut Vec<Told>, now: u64) -> bool {
+    let before = told.len();
+    told.retain(|t| now.saturating_sub(t.at) < KEPT_MS);
+    told.len() < before
+}
+
 /// When the next of the counts `told` still shows stop holding; none when it shows none.
 pub fn holds_until(told: &[Told], now: u64) -> Option<u64> {
     let counted = told
@@ -421,8 +428,12 @@ fn change(dir: &Path, name: &str, to: Option<Option<String>>) -> Result<Vec<List
     if before == after {
         return Ok(all);
     }
-    if after.is_some() && at.is_none() && all.len() >= MACS_MAX {
-        return Err(format!("You can list {MACS_MAX} Macs."));
+    if after.is_some() && at.is_none() {
+        // The host's app takes this many in all, those Yoke reaches included.
+        let (_, shown) = own(dir, None, 0);
+        if shown.len() >= MACS_MAX && !shown.iter().any(|m| same(&m.name, name)) {
+            return Err(format!("Your projects can see {MACS_MAX} of your Macs."));
+        }
     }
     match (at, after.clone()) {
         (Some(i), Some(l)) => all[i] = l,

@@ -11,13 +11,16 @@ interface Listed {
   role?: string;
 }
 
-export function listedMacsSection(call: Call): HTMLElement {
+/** `titled`: with its heading, which a dialog has of its own. */
+export function listedMacsSection(call: Call, titled = true): HTMLElement {
   const list = h("ul", { class: "listed-macs" });
   const failure = h("p", { class: "error", role: "alert" });
   failure.hidden = true;
   const name = h("input", { type: "text", maxlength: "60", "aria-label": "Mac's name", placeholder: "For example: Studio Mac mini", spellcheck: "false" });
   const ci = h("input", { type: "checkbox" });
   let busy = false;
+  /** A change was saved, so the first read, which may be from before it, no longer counts. */
+  let changed = false;
 
   const say = (e: unknown, failed: string) => {
     failure.textContent = (e as { message?: string } | null)?.message || failed;
@@ -39,7 +42,9 @@ export function listedMacsSection(call: Call): HTMLElement {
     busy = true;
     failure.hidden = true;
     try {
-      draw(await call<Listed[]>(cmd, args));
+      const now = await call<Listed[]>(cmd, args);
+      changed = true;
+      draw(now);
       return true;
     } catch (e) {
       say(e, "Yoke couldn't save your list of Macs. Try again.");
@@ -67,13 +72,13 @@ export function listedMacsSection(call: Call): HTMLElement {
   });
   list.hidden = true;
   call<Listed[]>("macs_listed").then((macs) => {
-    if (Array.isArray(macs)) draw(macs);
-  }, (e) => say(e, "Yoke couldn't read your list of Macs."));
+    if (Array.isArray(macs) && !changed) draw(macs);
+  }, (e) => { if (!changed) say(e, "Yoke couldn't read your list of Macs."); });
   return h(
     "div",
     { class: "listed-macs-section" },
-    h("h3", {}, "Macs your projects see"),
-    h("p", { class: "help" }, "Everyone in a project you share sees your Macs in its agents list. List one Yoke isn't connected to here."),
+    titled ? h("h3", {}, "Macs your projects see") : null,
+    h("p", { class: "help" }, "Everyone in a project with you sees your Macs in its agents list. List one Yoke isn't connected to here."),
     settingsHelp("Of each Mac they see its name, how many of its agents are working or idle, and whether it runs CI, never its address or what its agents work on. Type the name of a Mac Yoke already lists to say that it runs CI."),
     list,
     form,

@@ -455,7 +455,7 @@ if (params.has("members") && params.has("requests"))
   ];
 // `?membermacs`: the Macs of everyone in the project, as member_macs.rs shares them.
 const hostMacs = [
-  { name: "Studio", agents: { working: 3, idle: 2, blocked: 1, other: 0 }, here: true },
+  { name: "Studio", agents: { working: 4, idle: 3, blocked: 2, other: 0 }, here: true },
   { name: "Attic iMac", agents: { working: 1, idle: 1, blocked: 0, other: 0 } },
   { name: "Bravo", role: "ci", by_hand: true },
 ];

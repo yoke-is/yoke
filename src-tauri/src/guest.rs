@@ -5616,14 +5616,25 @@ pub(crate) mod tests {
         let later = soon + MACS_LOOK_MS + crate::member_macs::SAY_AGAIN_MS;
         assert!(g.say_macs(later).is_some());
 
+        // What a Yoke said a month ago leaves the saved room, and only that.
+        let mut old = h.room.member_macs["m1"][0].clone();
+        old.yoke = "zqxv".into();
+        old.at = 1;
+        h.room.member_macs.get_mut("m1").unwrap().push(old);
+        h.tick(&sous, false);
+        let saved = |word: &str| {
+            let rooms = std::fs::read_dir(d.path().join("host/rooms")).unwrap();
+            let mut files = rooms.map(|f| f.unwrap().path()).filter(|f| f.is_file());
+            files.any(|f| std::fs::read_to_string(f).unwrap().contains(word))
+        };
+        assert_eq!(h.room.member_macs["m1"].len(), 1);
+        assert!(saved("Attic") && !saved("zqxv"));
+
         // Someone removed takes their Macs with them.
         assert_eq!(h.shared_member_macs(now).len(), 1);
         h.revoke("m1", &members).unwrap();
         assert!(h.shared_member_macs(now).is_empty());
-        let kept = std::fs::read_dir(d.path().join("host/rooms")).unwrap();
-        for f in kept.map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
-            assert!(!std::fs::read_to_string(f).unwrap().contains("Attic"));
-        }
+        assert!(!saved("Attic"));
     }
 
     #[test]

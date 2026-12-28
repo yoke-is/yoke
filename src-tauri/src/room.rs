@@ -686,7 +686,7 @@ pub struct Room {
     ask_refusers: BTreeSet<String>,
     /// What each member's Yokes last said of that person's Macs (`dm::Sealed::Macs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    member_macs: BTreeMap<String, Vec<crate::member_macs::Told>>,
+    pub(crate) member_macs: BTreeMap<String, Vec<crate::member_macs::Told>>,
     /// The messages to Owners' own agents whose answers haven't come (`owner_asks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asked: Vec<owner_asks::Asked>,
@@ -7179,6 +7179,14 @@ impl HostRoom {
     pub fn apply(&mut self, g: Gathered) -> Vec<Frame> {
         if self.closed {
             return Vec::new();
+        }
+        let (now, mut gone) = (crate::chat::now_ms(), false);
+        for told in self.room.member_macs.values_mut() {
+            gone |= crate::member_macs::forget_old(told, now);
+        }
+        if gone {
+            self.room.member_macs.retain(|_, told| !told.is_empty());
+            self.persist();
         }
         // A thread read before a slow look at the tasks can be behind one already broadcast.
         let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);

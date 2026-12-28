@@ -35,7 +35,7 @@ import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
 import { ownRoleChip, sharedMacRow, sharedMacs } from "./memberMacs";
-import { macsByMember, otherHostMacs, sharedCounts, type SharedMac } from "../memberMacsLogic";
+import { macsByMember, otherAgentsOn, otherHostMacs, sharedCounts, type SharedMac } from "../memberMacsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -136,6 +136,9 @@ function swarmAgents(p: Project): HTMLElement {
       if (!groups.some((g) => g.key === key)) groups.push({ key, owner: { name: m.name, user_id: m.member, this_mac: false }, you: false, agents: [] });
       macsOf.set(key, m.macs);
     }
+    // Its other projects' agents, whoever's group of this one's is drawn under it.
+    const inProject = agentCounts(p, ordered);
+    const elsewhere = otherAgentsOn(here, inProject);
     for (const g of groups) {
       const person = groups.length > 1 || ownRow || !!macsOf.get(g.key)?.length ? personHead(p, g) : null;
       if (person) ul.append(person);
@@ -148,7 +151,7 @@ function swarmAgents(p: Project): HTMLElement {
       const onMacs = hostsHere || (g.key === hosts && !!here);
       const heads = g.agents.length > 0 || !!note;
       const alone = onMacs && !heads ? hereRow : [];
-      const theirMacs = [...alone, ...(macsOf.get(g.key) ?? [])];
+      const theirMacs = macsOf.get(g.key) ?? [];
       const mac = !onMacs || !heads ? null : hostsHere ? thisMacHead(p, here?.role) : sharedMacRow(here!, false);
       if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", hostsHere ? "the agents on this Mac" : `the agents on ${here!.name}`, person ? `person:${g.key}` : undefined));
       const macShut = !!mac && isFolded(p.id, "mac:this");
@@ -170,10 +173,11 @@ function swarmAgents(p: Project): HTMLElement {
       const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
       const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`), macRole) : [];
       ul.append(...others);
-      if (!personShut) ul.append(...theirMacs.map((m) => sharedMacRow(m)));
-      // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
-      const counts = agentCounts(p, g.agents);
-      const onIt = countsBadge(counts);
+      if (!personShut) ul.append(...[...alone, ...theirMacs].map((m) => sharedMacRow(m)));
+      // Each Mac's row counts its own agents, whatever project they are in; the person's row counts
+      // theirs across their Macs, and not another person's in this project.
+      const counts = onMacs ? addCounts(agentCounts(p, g.agents), elsewhere) : agentCounts(p, g.agents);
+      const onIt = countsBadge(here?.agents ? addCounts(inProject, elsewhere) : counts);
       if (mac && onIt) mac.append(onIt);
       // With one person listed, the header's total is theirs, so their row doesn't repeat it.
       const all = groups.length > 1 ? countsBadge([...macCount.values(), ...theirMacs.map(sharedCounts)].reduce(addCounts, counts)) : null;

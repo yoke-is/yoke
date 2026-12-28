@@ -325,3 +325,30 @@ fn a_persons_macs_from_two_yokes_show_once_each_and_an_old_word_loses_its_counts
     hear(&mut told, "laptop", vec![], NOW + 2 * min);
     assert_eq!(of_member(&told, NOW + 2 * min).len(), 1);
 }
+
+#[test]
+fn a_mac_past_the_most_a_project_shows_is_refused_not_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let r = Macs(vec![(LOCAL, Ok(vec![]))]);
+    read(d.path(), &r, &[], "Mini", Some(0), NOW).unwrap();
+    for i in 1..MACS_MAX {
+        list(d.path(), &format!("Mac {i}"), None).unwrap();
+    }
+    assert!(list(d.path(), "One more", None).is_err());
+    // One it already shows can still be said to run CI.
+    list(d.path(), "mini", Some("ci".into())).unwrap();
+    let own = own(d.path(), None, NOW).1;
+    assert_eq!(own.len(), MACS_MAX);
+    assert_eq!(clean(own.clone()), own);
+}
+
+#[test]
+fn a_yoke_silent_for_a_month_is_forgotten() {
+    let mut told = Vec::new();
+    hear(&mut told, "y1", vec![mac("Mini", None)], NOW);
+    hear(&mut told, "y2", vec![mac("Attic", None)], NOW + 1);
+    assert!(!forget_old(&mut told, NOW + KEPT_MS - 1));
+    assert!(forget_old(&mut told, NOW + KEPT_MS));
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].yoke, "y2");
+}
