@@ -6,7 +6,9 @@
 //! passes a guest's parts only to the host. It delivers each host reply only to its admitted
 //! requester as transient presence. A guest also checks the sealed recipient before using it.
 //! An admitted Owner reads the project's Memory finds the same way: the host's app answers
-//! with what its own Memory has found, to that Owner only. So do the agents' latest pictures.
+//! with what its own Memory has found, to that Owner only. So do the agents' latest pictures. A
+//! Viewer joins and leaves public channels this way too, as the relay carries no message of theirs
+//! to the host.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -77,6 +79,12 @@ pub enum Ask {
     },
     /// What the host's Memory has found in the project's chat: an admitted Owner's only.
     Memory {},
+    /// Put the asker in public channel `channel`, or take them out. A Viewer's window asks this
+    /// way; anyone else's sends `OwnerAsk::JoinChannel` or `LeaveChannel`, as older hosts know those.
+    Channel {
+        channel: String,
+        join: bool,
+    },
     /// The agents' latest pictures: an admitted Owner's only. `have` is the stamp of each one the
     /// asker's window holds, by agent.
     Pictures {
@@ -132,6 +140,11 @@ pub enum Reply {
     /// The host's Memory finds, as [`memory_for_guest`] gives them.
     Memory {
         moments: Vec<crate::sparkle::Moment>,
+    },
+    /// Whether the asker is in public channel `channel` now.
+    Channel {
+        channel: String,
+        joined: bool,
     },
     /// The agents' latest pictures follow as JSON: [`crate::progress_pictures::Picture`]s, which
     /// can take more than a header may.
@@ -243,10 +256,7 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
 /// What an Owner's window says when the host's app couldn't answer with the agents' pictures: the
 /// words the Library uses for the same trouble would name the wrong thing.
 pub fn pictures_refusal(error: String) -> String {
-    let old = error
-        .get(..NOT_AN_ASK.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK));
-    if old || error == crate::guest::LIBRARY_HOST_UPDATE {
+    if unread_ask(&error) || error == crate::guest::LIBRARY_HOST_UPDATE {
         PICTURES_HOST_UPDATE.into()
     } else if error == crate::guest::LIBRARY_OFFLINE {
         PICTURES_OFFLINE.into()
@@ -298,7 +308,8 @@ pub fn memory_refusal(error: String) -> String {
     error
 }
 
-fn unread_ask(error: &str) -> bool {
+/// Whether the host's app answered `error` because it can't read the ask: it predates it.
+pub fn unread_ask(error: &str) -> bool {
     error
         .get(..NOT_AN_ASK.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
@@ -545,6 +556,12 @@ const BURST_BYTES: f64 = 4.0 * crate::library::MAX_BYTES as f64;
 const REFILL_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
 /// What a list costs.
 pub const LIST_COST: u64 = 64 * 1024;
+/// What joining or leaving a channel costs, from a budget of its own: twenty at once, then one
+/// about every 2.5 seconds, as each asks the relay who is in the project and adds to two logs.
+pub const CHANNEL_COST: u64 = 4 * crate::library::MAX_BYTES as u64 / 20;
+/// Why a join or a leave is turned down while that budget refills.
+pub const TOO_MANY_JOINS: &str =
+    "That's a lot of joining and leaving at once; try again in a little while";
 /// Why a guest's ask is turned down while their budget refills.
 pub const TOO_MUCH: &str = "That's a lot from the Library at once; try again in a little while";
 
