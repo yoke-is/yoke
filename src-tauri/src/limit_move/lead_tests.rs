@@ -25,8 +25,8 @@ const STAND_IN: &[Wording] = &[Wording {
 }];
 
 /// Kitchen's lead, in files a test can change: `execution`, `session`, `account`, `phase`, `alive`,
-/// `ready`, `screen`. `on-status` runs at each look with its number in `$n`, and `on-press` after
-/// the key.
+/// `ready`, `screen`. `on-status` runs at each look with its number in `$n`, `before-press` as
+/// Kitchen gets the key, before it compares anything, and `on-press` after the key.
 const KITCHEN: &str = r#"  move|status|peek|press|open)
   cd "$(dirname "$0")/lead" || exit 1
   marks() { echo "../kitchens/i1/agents/$(cat execution)/mailbox"; }
@@ -39,7 +39,7 @@ const KITCHEN: &str = r#"  move|status|peek|press|open)
       [ -e refuses-move ] && { . ./refuses-move; echo "ERR_KITCHEN lead cutover refused: the sous already has a move pending" >&2; exit 1; }
       cp account old-account; case " $* " in *" --account "*) printf '"%s"' "$(cat registered)" ;; *) echo null ;; esac > account
       echo e2 > execution; echo awaiting_session > phase; echo false > ready
-      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || echo m1 > "$(marks)/dialog"
+      cp dialog screen; mkdir -p "$(marks)"; [ -e no-dialog ] || printf m1 > "$(marks)/dialog"
       [ -e slow-move ] && exec sleep 30
       [ -e garbled-reply ] && { echo "ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8" >&2; exit 1; } ;;
     status) n=$(($(cat looks) + 1)); echo $n > looks
@@ -49,7 +49,14 @@ const KITCHEN: &str = r#"  move|status|peek|press|open)
         "$([ -n "$(cat phase)" ] && printf '{"phase":"%s"}' "$(cat phase)" || echo null)" ;;
     peek) [ -e on-peek ] && . ./on-peek
       awk 'BEGIN { printf "{\"agent\":\"sous\",\"state\":\"busy\",\"lines\":[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 } END { print "]}" }' screen ;;
-    press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
+    press) of=; mark=; for a; do case "$a" in
+        --expect=*) want=${a#--expect=} ;;
+        --execution=* | --dialog=*) [ -e older ] && { echo "ERR_USAGE error: unexpected argument '$a' found" >&2; exit 1; }
+          case "$a" in --e*) of=${a#*=} ;; *) mark=${a#*=} ;; esac ;;
+      esac; key=$a; done
+      [ -e before-press ] && . ./before-press
+      [ -z "$of" ] || [ "$of" = "$(cat execution)" ] || { echo "ERR_KITCHEN STALE_SESSION: nothing was pressed" >&2; exit 1; }
+      [ -z "$mark" ] || [ "$mark" = "$(cat "$(marks)/dialog")" ] || { echo "ERR_KITCHEN STALE_DIALOG: nothing was pressed" >&2; exit 1; }
       grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
     open) [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
@@ -287,6 +294,35 @@ fn a_dialog_that_isnt_word_for_word_the_saved_one_is_never_answered() {
         assert_eq!(s.get("pressed"), "", "{case}");
         s.assert_went_back(out, "Claude Code asked something Yoke doesn't answer");
     }
+}
+
+#[test]
+fn a_session_or_dialog_that_takes_the_others_place_at_the_press_gets_no_key() {
+    for (case, change) in [
+        (
+            "another session, held by the same dialog",
+            "echo e9 > execution; mkdir -p \"$(marks)\"; printf m1 > \"$(marks)/dialog\"",
+        ),
+        (
+            "another dialog with the same words",
+            "printf m2 > \"$(marks)/dialog\"",
+        ),
+    ] {
+        let s = Stand::new();
+        s.set("before-press", change);
+        s.run(s.known()).unwrap_err();
+        assert_eq!(s.did()[..2], ["move", "press"], "{case}: pressed once");
+        assert_eq!(s.get("pressed"), "", "{case}");
+    }
+}
+
+#[test]
+fn a_kitchen_that_cant_name_the_session_presses_nothing() {
+    let s = Stand::new();
+    s.set("older", "");
+    let out = s.run(s.known());
+    assert_eq!(s.get("pressed"), "");
+    s.assert_went_back(out, "didn't start taking tickets on Other");
 }
 
 #[test]
