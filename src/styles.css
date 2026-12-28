@@ -677,6 +677,7 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .room-role, .domain-role, .share-link-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
+.room-hire-note { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .room-note { color: var(--faint); }
 /* A set height, so a redraw moves nothing while the picture is read again. */
 .room-held .message-image img, .inbox .inbox-request-text .message-image img { height: 120px; object-position: left; }
@@ -735,6 +736,9 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .dm-line.mine { align-self: flex-end; text-align: right; }
 .dm-who, .dm-status { font-size: 12px; }
 .dm-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; text-align: left; }
+.dm-picture { align-self: flex-start; padding: 0; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: var(--white); cursor: zoom-in; }
+.dm-picture img { display: block; max-width: 100%; max-height: 260px; }
+.dm-line.mine .dm-picture { align-self: flex-end; }
 .dm-line.mine .dm-text { background: rgb(var(--tint) / 0.04); }
 .dm-compose { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 0 14px; background: var(--white); }
 .dm-notice { margin: 0; }
@@ -750,6 +754,15 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .ticket-number:hover { background: var(--side-hover); }
 .ticket-created .ticket-copy { margin-left: auto; padding: 4px 10px; font-size: 12px; }
 .ticket-status { font-size: 12px; }
+.ticket-all { align-self: flex-start; font-size: 12px; }
+.ticket-list { display: flex; flex-direction: column; gap: 10px; outline: none; }
+.ticket-list-act { align-self: flex-start; }
+.ticket-rows { list-style: none; margin: 0; padding: 0; }
+.ticket-rows li + li { border-top: 1px solid var(--rule); }
+.ticket-row { display: block; width: 100%; padding: 10px 8px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.ticket-row:hover { background: var(--side-hover); }
+.ticket-row-name { display: block; margin-bottom: 2px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.ticket-row-state.answered { font-weight: 600; }
 .ticket-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .ticket-line { display: flex; flex-direction: column; gap: 3px; max-width: 85%; }
 .ticket-line.mine { align-self: flex-end; text-align: right; }
@@ -1371,11 +1384,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .attach-chip > .attach-action { padding: 2px; margin-left: 2px; box-shadow: none; background: none; }
 .attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
 .attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
-/* The composer's Canvas: a large dialog around the drawing, Cancel and Done below it. */
-.draw-dialog { width: min(960px, calc(100vw - 40px)); height: min(680px, calc(100vh - 80px)); max-height: none; }
-.draw-host { position: relative; flex: 1; min-height: 0; border-radius: 6px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--rule); }
-.draw-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-.draw-status { flex: 1; margin: 0; font-size: 12.5px; color: var(--muted); }
 .attach-image .attach-x { position: absolute; top: 2px; right: 2px; background: rgb(var(--paper-rgb) / 0.9); }
 .attach-note { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .attach-note.error { color: var(--danger); }
@@ -1540,9 +1548,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-step[hidden], .image-dialog:has(> .viewer-annotation) > .viewer-step { display: none; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
 .viewer-edit, .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
-.image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
-.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; }
-.viewer-actions, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.image-dialog:has(> .viewer-actions, > .viewer-action-groups) > img { max-height: calc(100vh - 168px); }
+.viewer-actions, .viewer-support { display: flex; flex-wrap: nowrap; align-self: center; }
+.viewer-actions, .viewer-support, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.viewer-action-groups { display: flex; flex-wrap: wrap; align-self: center; justify-content: center; gap: 8px; }
 .viewer-action, .viewer-zoom-step { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
 .viewer-action:hover:not([aria-disabled="true"]), .viewer-zoom-step:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
 .viewer-action:focus-visible, .viewer-zoom-step:focus-visible { outline-offset: -2px; }
@@ -1860,7 +1869,8 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-request-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
-.inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-request > .room-note, .inbox .inbox-request > .inbox-hire-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-hire-note { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */
@@ -1900,6 +1910,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .hands-list > li { padding: 12px; border: 1px solid var(--rule); border-radius: 6px; }
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
+.hands-todo { margin: 8px 0 0; font-weight: 600; }
 .hands-list .handled h3 { text-decoration: line-through; }
 .hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
