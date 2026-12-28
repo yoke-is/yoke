@@ -717,13 +717,18 @@ mod tests {
     }
 
     fn ask(s: &Swarm) -> Result<Event> {
-        s.threads.ask_again(
+        let from = now_ms();
+        let asked = s.threads.ask_again(
             &s.rig.bridge,
             &s.project.id,
             "m1",
             "Fix the login page",
             None,
-        )
+        );
+        if let Ok(Event::AskedAgain { at, .. }) = &asked {
+            assert!((from..=now_ms()).contains(at), "recorded when pressed");
+        }
+        asked
     }
 
     /// How long after the message was sent it was last asked for again, in ms. A press and a poll go
@@ -1196,7 +1201,10 @@ mod tests {
         // The poll will read the first one, and refuse it: there is no researcher.
         hand_on(1);
         assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        let from = now_ms();
         s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        // It made the first retry, which has been due for an hour.
+        assert!((from..=now_ms()).contains(&(s.sent + last_asked(&s))));
         assert!(!to.join(format!("{id}.1.md")).exists());
         // Written again, as if Yoke quit before its receipt reached the thread, it is still read.
         let thread = s.threads.path(&s.project.id);
