@@ -129,6 +129,7 @@ def delete_new(path):
         return delete(path)
     if stat.S_ISDIR(is_.st_mode):
         mine = ["/usr/bin/find", path, "-mindepth", "1", "-user", str(os.getuid())]
+        subprocess.run(["/bin/chmod", "u+rwx", path], stderr=subprocess.DEVNULL)
         # One at a time, so that each folder is opened up before find goes into it.
         undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
         subprocess.run([*mine, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)

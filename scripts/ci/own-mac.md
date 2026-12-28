@@ -5,6 +5,7 @@ GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. O
 ## When a job goes there
 
 `own-mac-leg.sh` decides, in `ci.yml`'s `changes` job. All of these must hold, and any doubt means GitHub's Macs:
+- It changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
 
 - the event is `merge_group`;
 - the repository variable `YOKE_OWN_MAC` is `on`;
@@ -28,7 +29,7 @@ A merge queue job runs the queued pull request's code on that Mac, so what is qu
 - **A sandbox lets it write nowhere else** but macOS's two shared temporary folders, which some tools use whatever `TMPDIR` says. What it adds there is deleted with the rest, and what was there it can't change. It also can't have macOS start something later or outside it, change settings, use the keychain or signal the runner, and it can't read the runner's sign-in.
 - **Every process it started is ended,** including ones that cut themselves loose.
 
-A few Rust tests can't run in a sandbox: they start a sandbox of their own, `top`, or an app. `own-mac-skip.txt` lists them, and the "default features" leg runs them on GitHub's Macs. A new test like that fails only on our Mac: add it to the list. `speech_render` is on it too, because macOS's speech engine doesn't work in a sandbox. Only this leg runs that one, so `own-mac-leg.sh` keeps an entry that changes the speech code, a Cargo file or `.github/` on GitHub's Macs.
+A few Rust tests can't run in a sandbox: they start a sandbox of their own, `top`, or an app. `own-mac-skip.txt` lists them, and the "default features" leg runs them on GitHub's Macs. A new test like that fails only on our Mac: add it to the list. `speech_render` is on it too, because macOS's speech engine doesn't work in a sandbox. Entries that could change its result stay on GitHub's Macs (above).
 
 A job doesn't start when its environment can't be made or the last one can't be cleared. What stays shared is the Mac itself: its network, what a job can read outside its own folder, which must hold no secrets, and macOS's own services for that user, of which the sandbox closes the ones known to start or keep things.
 

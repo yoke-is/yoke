@@ -79,7 +79,7 @@ class OwnMacWorker(unittest.TestCase):
         there, new = f"{self.shared[1]}/service", f"{self.shared[1]}/new-service"
         os.mkdir(there)
         subprocess.run(["/usr/bin/chflags", "hidden", there], check=True)
-        out = self.job(f'touch {there}/left 2>/dev/null || echo refused; mkdir {new}; chflags hidden {new}; mkdir {new}/d; touch {new}/d/left; chflags uchg {new}/d/left; mkdir -p {new}/e/f; chmod +a "everyone deny delete" {new}/e/f; chmod 000 {new}/e')[1]
+        out = self.job(f'touch {there}/left 2>/dev/null || echo refused; mkdir {new}; chflags hidden {new}; mkdir {new}/d; touch {new}/d/left; chflags uchg {new}/d/left; mkdir -p {new}/e/f; chmod +a "everyone deny delete" {new}/e/f; chmod 000 {new}/e {new}')[1]
         self.assertEqual(out, "refused\n")
         self.assertEqual((os.listdir(there), os.listdir(new)), ([], []))
 
