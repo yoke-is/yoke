@@ -54,11 +54,18 @@ describe("a reaction to an image is feedback, not a question", () => {
     expect([await taken(...second), await view(...second)]).toEqual([null, ""]);
   });
 
-  it("isn't marked Not filed yet once answered (notFiled skips one-word messages)", async () => {
-    expect(await view(
-      { type: "sent", id: "r1", at: 3, text: "👍", to: "p", label: "Concierge", context: image },
-      { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." },
-    )).not.toContain("Not filed yet");
+  it("isn't marked Not filed yet once answered, nor is one taken back", async () => {
+    // The mark comes after the agent's reply, so the whole thread is read.
+    const answered = async (text: string) => {
+      await view(
+        { type: "sent", id: "r1", at: 3, text, to: "p", label: "Concierge", context: image },
+        { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." },
+      );
+      const { threadMessages } = await import("./chatView");
+      return (threadMessages(p as never, "m1")!.replies as HTMLElement[]).map((n) => n.textContent).join(" | ");
+    };
+    for (const text of ["👍", "Took back my 👍"]) expect(await answered(text)).not.toContain("Not filed yet");
+    expect(await answered("Make the header darker")).toContain("Not filed yet");
   });
 
   it("shows an answer the agent sends to it, and says when it was cancelled", async () => {
