@@ -781,15 +781,33 @@ fn owed(
     None
 }
 
+/// `look` every `every`, on its own thread, while `hosting`. Stop doesn't end it: a start on another
+/// Mac can outlive Yoke and end after Stop found those agents down, and this then suspends them.
+pub fn watch(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<Stop>,
+    every: Duration,
+    hosting: impl Fn() -> bool + Send + Sync + 'static,
+) -> Arc<crate::presence::PresenceLoop> {
+    let (b, stop) = (Arc::clone(b), Arc::clone(stop));
+    let watch = crate::presence::PresenceLoop::new(every, move || {
+        if hosting() {
+            look(&b, &stop);
+        }
+    });
+    watch.start();
+    watch
+}
+
 /// Read the status of each kitchen Yoke may have to start or owes a release, as a window would: one
-/// that is hidden reads none.
-pub fn look(b: &Arc<KitchenBridge>, stop: &Arc<Stop>) {
+/// that is hidden reads none. While everything is stopped, only of those it owes a release.
+fn look(b: &Arc<KitchenBridge>, stop: &Arc<Stop>) {
     let projects = b.store().load_projects().ok().flatten().unwrap_or_default();
     let seen = load(b.store().dir());
-    for s in seen
-        .iter()
-        .filter(|s| s.release_due || matches!(s.phase, Phase::Running | Phase::Reopening { .. }))
-    {
+    let stopped = stop.is_stopped();
+    for s in seen.iter().filter(|s| {
+        s.release_due || (!stopped && matches!(s.phase, Phase::Running | Phase::Reopening { .. }))
+    }) {
         if let Some(p) = projects.iter().find(|p| s.is(&p.kitchen)) {
             let _ = status(b, stop, p);
         }
@@ -1952,7 +1970,11 @@ mod tests {
                 f.stop.stop_and_wait("key", Duration::from_secs(20));
                 f.set(back, "");
                 f.set("waiting", "");
-                let _ = read(&f, &k);
+                // The window is hidden, so only the app's own watch can notice.
+                let watch = watch(&f.b, &f.stop, Duration::from_millis(100), || true);
+                until("it is suspended", || !f.path(back).exists());
+                crate::stop::Halt::halt(watch.as_ref());
+                crate::stop::Halt::settle(watch.as_ref());
             } else {
                 f.set("block", "");
                 assert!(matches!(read(&f, &k), Err(Down::Starting)));
@@ -1966,7 +1988,7 @@ mod tests {
             assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
             assert_eq!(f.asked("start-delivery"), 0, "quit {quit}");
             // The work still waits for that release, so Resume's agents get it.
-            until("it is left", || f.seen().phase == Phase::Left);
+            assert!(f.seen().release_due);
             f.set("up", "");
             f.stop.resume(&[]).unwrap();
             f.stop.wait_for_reopens();
@@ -2034,6 +2056,18 @@ mod tests {
         assert_eq!(f.seen().phase, Phase::Running);
         // One that stays down isn't read each time.
         f.b.suspend_kitchen("local", "i1").unwrap();
+        let reads = f.asked("status");
+        look(&f.b, &f.stop);
+        assert_eq!(f.asked("status"), reads);
+        // Nor, while everything is stopped, is one that runs and waits for nothing.
+        f.set("lifecycle", "running");
+        f.set("up", "");
+        seen_running(&f.b, &kitchen("local"), "i1");
+        let mut seen = load(f.b.store().dir());
+        seen[0].release_due = false;
+        save(f.b.store().dir(), &seen);
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        seen_running(&f.b, &kitchen("local"), "i1");
         let reads = f.asked("status");
         look(&f.b, &f.stop);
         assert_eq!(f.asked("status"), reads);
