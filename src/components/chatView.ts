@@ -1993,8 +1993,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
-  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t);
-  const handoff = target && !server && !interrupted && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  const standing = target && !server && (wait === "working" || wait === "slow") ? handoffOf(p.id, t.id) : undefined;
+  // The agent it was written to was interrupted, and nobody else has it since.
+  const interrupted = (wait === "working" || wait === "slow") && !!t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t) && (!standing || standing.to === t.cook);
+  const handoff = interrupted ? undefined : standing;
   if (handoff) f.append(...again, handoffLine(p, t, handoff, target!, mine, name, grouped));
   else if (server) {
     // Only a message to an agent waits on anything; what people write to each other doesn't.
@@ -2266,7 +2268,8 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const has = roster.find((a) => a.name === line.to);
   const called = !line.to || line.to === "sous" ? conciergeName(target) : agentName(target, has ?? { name: line.to }, agents.aliases[target.id]);
   const to = has?.role === "researcher" ? called.replace(/^r/, "R") : called;
-  const words = chat.atPrompt.get(p.id)?.has(t.id) ? `Waiting for ${to}, who is stopped at a prompt` : handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time);
+  const blocked = (line.stage === "sent" || line.stage === "picked_up") && has?.state === "blocked";
+  const words = blocked ? `Waiting for ${to}, who is blocked` : handoffWords(line, conciergeName(target), to, roster.find((a) => a.role === "sous")?.active, time);
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
   const ask = line.ask && own ? askAgainButton(p, t, name, grouped) : null;

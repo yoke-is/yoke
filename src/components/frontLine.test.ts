@@ -91,18 +91,21 @@ it("keeps what a person has to act on in view of the handoff", () => {
   const line = (el: HTMLElement) => el.querySelector(".working")?.textContent;
   try {
     expect(line(draw())).toMatch(/^With eng1 · picked up .+ · Interrupt$/);
-    chat.atPrompt.set("p", new Set(["m1"]));
-    expect(line(draw())).toContain("Waiting for eng1, who is stopped at a prompt");
-    chat.atPrompt.delete("p");
+    const eng = roster.agents.at(-1) as { state: string };
+    eng.state = "blocked";
+    expect(line(draw())).toBe("Waiting for eng1, who is blocked");
+    eng.state = "busy";
     chat.pollError.set("m1", "the Mac didn't answer");
     expect(line(draw())).toContain("can't check for a reply right now (the Mac didn't answer)");
     chat.pollError.delete("m1");
     const el = draw({ type: "interrupted", id: "i1", at: at + 1, to: "p", label: "eng1", cook: "eng1" });
     expect(line(el)).toContain("eng1 was interrupted, so no answer will come until it's told to go on.");
     expect(el.textContent).not.toContain("With eng1");
+    // Interrupted before it took the message, which then went to the lead.
+    stands({ stage: "picked_up", to: "sous", at });
+    expect(line(draw({ type: "interrupted", id: "i1", at: at + 1, to: "p", label: "eng1", cook: "eng1" }))).toMatch(/^With Dragon · picked up /);
   } finally {
     Object.assign(sent, { cook: undefined, label: "Dragon" });
-    chat.atPrompt.delete("p");
     chat.pollError.delete("m1");
   }
 });

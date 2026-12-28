@@ -97,6 +97,15 @@ describe("the preview of a thread", () => {
     expect(document.getElementById(bar().getAttribute("aria-describedby")!)).toBe(card());
   });
 
+  it("leaves out the front line's reply, which the channel shows", async () => {
+    const t = await start();
+    t.chat.threads.set("p", [base[0], { type: "reply", id: "a", at: 2, file: "front-a", seq: null, is_final: true, text: "Passing it on." }, ...base.slice(1)] as never);
+    t.draw();
+    pointer("pointerenter", bar());
+    await wait(600);
+    expect(rows()).toEqual([["AD", "This one.\n\n[Image: Logo]"], ["Sam Lee", "Nice"], ["AD", "Thanks."]]);
+  });
+
   it("doesn't open for a pointer that left, a finger or a press being dragged across", async () => {
     await start();
     pointer("pointerenter", bar());
