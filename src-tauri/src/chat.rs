@@ -3097,7 +3097,8 @@ fn own_words(text: &str) -> &str {
 /// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
 ///
 /// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
-/// question ("Yes") goes through while an earlier one still waits.
+/// question ("Yes") goes through while an earlier one still waits. So does a reaction to a picture
+/// pressed again once the host has taken it back, or changed it, in between.
 fn same_just_sent<'a>(
     events: &'a [Event],
     open: &HashSet<String>,
@@ -3114,7 +3115,25 @@ fn same_just_sent<'a>(
             _ => None,
         })
         .collect();
-    events.iter().rev().find_map(|e| match e {
+    let changed = events.iter().rposition(|e| match e {
+        Event::Sent {
+            id,
+            text: said,
+            context: about,
+            author,
+            ..
+        } => {
+            author.role == Role::Host
+                && image_reaction(text, Some(context))
+                && image_reaction(said, about.as_deref())
+                && about.as_deref().map(str::trim) == Some(context)
+                && said.trim() != text.trim()
+                && !cancelled.contains(id.as_str())
+        }
+        _ => false,
+    });
+    let since = changed.map_or(0, |i| i + 1);
+    events[since..].iter().rev().find_map(|e| match e {
         Event::Sent {
             id,
             text: said,
@@ -3190,10 +3209,13 @@ struct Asked {
     state: Option<Delivered>,
 }
 
-/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
-/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+/// Whether a message is a thumbs up or down quoting an image, or takes one back: feedback nobody
+/// waits on an answer to (`isReaction` in src/imageFeedbackLogic.ts).
 fn image_reaction(text: &str, context: Option<&str>) -> bool {
-    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+    matches!(
+        text.trim(),
+        "👍" | "👎" | "Took back my 👍" | "Took back my 👎"
+    ) && context.is_some_and(|c| c.contains("\"image\":"))
 }
 
 impl Asked {
@@ -3902,6 +3924,40 @@ mod tests {
         assert_eq!(send(Some(&design), "SECOND"), "SECOND");
         assert_eq!(send(Some(&design), "THIRD"), "SECOND");
         assert_eq!(send(None, "FOURTH"), "FIRST");
+    }
+
+    #[test]
+    fn a_reaction_pressed_again_after_it_was_taken_back_goes_but_a_double_press_goes_once() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let n = std::cell::Cell::new(0);
+        let press = |words: &str, image: u8| {
+            let about = format!(r#"{{"id":"m0","image":{image}}}"#);
+            let id = format!("R{}", n.get() + 1);
+            sent_id(
+                t.send_host_once("P", "P", None, words, Some(&about), None, None, || {
+                    n.set(n.get() + 1);
+                    let mut e = sent(&id, now_ms());
+                    if let Event::Sent { text, context, .. } = &mut e {
+                        *text = words.into();
+                        *context = Some(about.clone());
+                    }
+                    t.append("P", std::slice::from_ref(&e))?;
+                    Ok(e)
+                }),
+            )
+        };
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("👍", 1), "R1", "a double press");
+        // A reaction to another picture changes nothing about this one.
+        assert_eq!(press("👎", 2), "R2");
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("👍", 1), "R4");
+        assert_eq!(press("👎", 1), "R5");
+        assert_eq!(press("👍", 1), "R6");
+        assert_eq!(press("Took back my 👍", 1), "R7");
     }
 
     #[test]

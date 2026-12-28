@@ -34,7 +34,7 @@ import { forgetList, keepList } from "./beadLists";
 import { dropTaskAsks, noteNeeds } from "./taskAsks";
 import { decodeReply } from "./replyLogic";
 import { listen } from "@tauri-apps/api/event";
-import { channelName, currentChannel, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
+import { channelName, currentChannel, haveChannels, limitedChannel, placeArrivals, placeSent, sendingIn } from "./components/channelsPanel";
 import { GENERAL, channelAgent } from "./channelsLogic";
 import { sentAttachments } from "./attachLogic";
 import type { OwnerAgentMention } from "./ownerAgentsLogic";
@@ -383,6 +383,7 @@ export async function loadThreads(projects: Project[]) {
     projects
       .filter((p) => !p.on_mac && !chat.threads.has(p.id))
       .map(async (p) => {
+        haveChannels(p.id);
         try {
           // With its cursor, so the first poll reads only what came after it, not the whole
           // thread again; a joined room's thread (and an older backend) comes without one.
@@ -490,9 +491,9 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
-function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn, inThread: boolean): Routes {
+function hostTargets(p: Project, text: string, recipientText: string, context: string | undefined, groups: readonly string[], inChannel: SaidIn, inThread: boolean, fresh = false): Routes {
   const reply = decodeReply(context);
-  let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
+  let answering = fresh ? undefined : answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
   const only = limitedChannel(p.id, saidIn(p, inChannel));
   // Where the Concierge is, it answers what follows a researcher's words, a chosen Reply too.
   if (!only && projectCooks(p).some((c) => c.researcher && c.name === answering)) answering = undefined;
@@ -515,7 +516,7 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
 /** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
  *  on with Help): the agent it starts by naming, else the Concierge. Said in a channel that holds
  *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
-function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn, inThread: boolean): { target: Target; text: string } {
+function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn, inThread: boolean, fresh = false): { target: Target; text: string } {
   const agents = cookMentionables(p.id, projectCooks(p));
   const lead = leadingName(recipientText, agents)?.key;
   const only = lead !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
@@ -525,7 +526,7 @@ function guestTarget(p: Project, text: string, recipientText: string, context: s
   const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
   if (authoredMentions(recipientText, (k) => concierge.has(k), agents).some((k) => concierge.has(k))) return { target, text };
   const reply = decodeReply(context);
-  const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
+  const answered = fresh ? undefined : answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now(), inThread);
   const cooks = projectCooks(p);
   const toThem = !!reply && !reply.source.startsWith("message|");
   const shared = agents.some((m) => m.shared && nameKey(m.handle) === lead);
@@ -600,9 +601,10 @@ function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget
  * `inChannel`: the channel it was said in (`true` for the one on screen), where it goes, and in a
  * channel holding only some agents to one of them when it names no one. A request from outside the
  * chat (`false`) stays the Concierge's, in General, which every agent is in. `inThread`: written in a
- * thread, so it stays with whoever `context`'s message was sent to.
+ * thread, so it stays with whoever `context`'s message was sent to. `fresh`: it starts something new,
+ * so it answers no agent's question.
  */
-export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false, messageId?: string, inThread = false): Promise<boolean> {
+export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false, messageId?: string, inThread = false, fresh = false): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
   // Now, before anything is waited for: the chat can show another channel by then.
   inChannel = saidIn(p, inChannel);
@@ -617,7 +619,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   if (isGuestIn(p.id)) {
-    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel, inThread);
+    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel, inThread, fresh);
     if (g.kind !== "cook") return send(p.id, words);
     if (saysSomething(g.body)) return send(p.id, words, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
@@ -627,7 +629,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const groups = agentGroups(p);
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
-  const select = () => hostTargets(p, text, recipientText, context, groups, inChannel, inThread);
+  const select = () => hostTargets(p, text, recipientText, context, groups, inChannel, inThread, fresh);
   let targets = select();
   if (isBotRoute(targets) && targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.

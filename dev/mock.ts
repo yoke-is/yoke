@@ -56,7 +56,8 @@
 //                       and one private without Sam
 //   deploy=1            mounts the deploy-tab mock instead of the app
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
-//                       haven't read; a message you send with OFFLINE in it stays not delivered.
+//                       haven't read; a message you send with OFFLINE in it stays not delivered,
+//                       and one with a picture and OLDER in it has it unconfirmed until it is sent again.
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   dup                 a second sign-in to the work account's login, flagged as a duplicate
@@ -216,6 +217,7 @@
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
+//   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -382,7 +384,7 @@ const peopleDemo = params.has("people");
 /** Notes to oneself (self_dm_*). */
 const mockSelf: { notes: { id: string; text: string; when: number }[]; deleted: { id: string; text: string; when: number }[] | null } = { notes: [], deleted: null };
 /** Direct messages: project → the other member → the messages, oldest first; and what was read. */
-type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string };
+type MockDm = { id: string; from: string; to: string; text: string; at: number; delivered: boolean; when: number; picture?: string; picture_unconfirmed?: boolean };
 const mockDms = new Map<string, Map<string, MockDm[]>>();
 const mockDmRead = new Map<string, number>();
 /** Conversations deleted from this Mac, kept for Undo: "project|with" → its messages. */
@@ -3121,7 +3123,7 @@ mockIPC(async (cmd, args) => {
       if (cmd === "dm_resend") {
         const m = list.find((x) => x.id === a.message && x.from === me);
         if (!m) throw { kind: "invalid", message: "That message isn't one you sent here" };
-        setTimeout(() => { m.delivered = true; }, 1200);
+        setTimeout(() => { m.delivered = true; m.picture_unconfirmed = false; }, 1200);
         return null;
       }
       const text = String(a.text ?? "").trim();
@@ -3131,7 +3133,7 @@ mockIPC(async (cmd, args) => {
       const now = Date.now();
       const m: MockDm = { id: `dm-${now}`, from: me, to: a.to, text, ...(a.picture ? { picture: a.picture } : {}), at: now, delivered: false, when: now };
       of.set(a.to, [...list, m]);
-      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; }, 1200);
+      if (!text.includes("OFFLINE")) setTimeout(() => { m.delivered = true; m.picture_unconfirmed = !!m.picture && text.includes("OLDER"); }, 1200);
       return null;
     }
     case "room_create": {
@@ -3167,9 +3169,10 @@ mockIPC(async (cmd, args) => {
       return old;
     }
     case "room_invite_email":
-      return { how: "emailed", invite: Math.random().toString(16).slice(2, 18).padEnd(16, "0") };
+      if (params.get("invitemail") === "down") throw { kind: "invite_not_emailed", message: "Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself." };
+      return Math.random().toString(16).slice(2, 18).padEnd(16, "0");
     case "room_invite":
-      return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
+      return { id: Math.random().toString(16).slice(2, 18).padEnd(16, "0"), link: `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}` };
     // Secret links: one live link per role per project, the same link until it is revoked or runs
     // out (`lasts` milliseconds after it was made).
     case "room_link": {
@@ -3364,10 +3367,12 @@ mockIPC(async (cmd, args) => {
       const r = rooms.get(a.id) as { requests?: { member: string; status: string }[] } | undefined;
       const x = r?.requests?.find((q) => q.member === a.member);
       if (!r || !x) throw { kind: "failed", message: "That request to join is gone: they may have joined already." };
+      if (a.act === "admit" && params.get("invitemail") === "down")
+        throw { kind: "invite_not_emailed", message: "Yoke couldn't email them the invite, so its link was turned off and their request is open again. You can send a new one yourself." };
       if (a.act === "admit") x.status = "invited";
       if (a.act === "reopen" || a.act === "uninvite") x.status = "open";
       if (a.act === "dismiss") x.status = "dismissed";
-      return a.act === "admit" ? { how: "emailed", invite: "inv-mock" } : null;
+      return null;
     }
     case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
