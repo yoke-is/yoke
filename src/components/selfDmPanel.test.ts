@@ -9,7 +9,10 @@ it("saves a note with the key the person picked, and leaves plain Return for a n
   const { openSelf } = await import("../selfDm");
   const { selfDmPanel } = await import("./selfDmPanel");
   openSelf("user_ada");
-  const box = selfDmPanel("user_ada")!.querySelector("textarea")!;
+  const panel = selfDmPanel("user_ada")!;
+  const box = panel.querySelector("textarea")!;
+  expect([...panel.querySelectorAll(".send-key-hint span")].map((s) => s.textContent)).toEqual([
+    "Return to save, Shift+Return for a new line", "⌘Return to save, Return for a new line"]);
   const press = (o: KeyboardEventInit = {}) => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true, ...o }));
   const saved = () => app.call.mock.calls.filter(([name]) => name === "self_dm_add").length;
 

@@ -34,10 +34,10 @@ export function sendsNow(e: KeyboardEvent): boolean {
 }
 
 /** The line under a message box that names the keys. It follows the choice without a redraw. */
-export function sendKeyHint(): HTMLElement {
+export function sendKeyHint(does = "send"): HTMLElement {
   return h("p", { class: "send-key-hint" },
-    h("span", { class: "return-sends" }, "Return to send, Shift+Return for a new line"),
-    h("span", { class: "cmd-return-sends" }, `${cmdReturn()} to send, Return for a new line`));
+    h("span", { class: "return-sends" }, `Return to ${does}, Shift+Return for a new line`),
+    h("span", { class: "cmd-return-sends" }, `${cmdReturn()} to ${does}, Return for a new line`));
 }
 
 /** The choice in Settings. */

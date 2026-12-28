@@ -27,13 +27,13 @@ for (const engine of [chromium, webkit]) {
     const words = (box) => box.evaluate((el) => el.value ?? el.textContent);
 
     /** Type two lines in `box`, look at the hint, then send. `sent` waits until the words are out. */
-    const write = async (cmd, name, box, hint, text) => {
+    const write = async (cmd, name, box, hint, text, does = 'send') => {
       await box.click();
       await page.keyboard.type(`${text} one`);
       await page.keyboard.press(cmd ? 'Enter' : 'Shift+Enter');
       await page.keyboard.type('two');
       assert.equal(await words(box), `${text} one\ntwo`, `${name}: the other key adds a line`);
-      assert.equal((await hint.innerText()).trim(), cmd ? CMD : RETURN, `${name}: the hint`);
+      assert.equal((await hint.innerText()).trim(), (cmd ? CMD : RETURN).replace('to send', `to ${does}`), `${name}: the hint`);
       await page.screenshot({ path: `${out}/${engine.name()}-${cmd ? 'cmd' : 'return'}-${name}.png` });
       await page.keyboard.press(cmd ? 'Meta+Enter' : 'Enter');
       await page.waitForFunction((el) => !(el.isConnected && (el.value ?? el.textContent)), await box.elementHandle(), { timeout: 5000 })
@@ -61,6 +61,12 @@ for (const engine of [chromium, webkit]) {
       await write(cmd, 'yoke-team', support.locator('textarea'), support.locator('.send-key-hint'), 'Team words');
       await support.locator('.dm-text', { hasText: 'Team words one' }).waitFor();
       await support.locator('.side-panel-close').click();
+
+      await page.evaluate(async () => { (await import('/src/supportDm.ts')).writeToSelf(); (await import('/src/app.ts')).render(); });
+      const self = page.locator('.self-dm-panel');
+      await write(cmd, 'yourself', self.locator('textarea'), self.locator('.send-key-hint'), 'Note words', 'save');
+      await self.locator('.dm-text', { hasText: 'Note words one' }).waitFor();
+      await self.locator('.side-panel-close').click();
 
       await page.evaluate(async () => {
         const { selectedProject } = await import('/src/app.ts');

@@ -1822,7 +1822,7 @@ impl Threads {
         crate::agents::check_cook(cook)?;
         if author.role == Role::Host && quotes_private(&self.load(thread)?, text, None) {
             return Err(BridgeError::Refused(
-                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Enter to send it as a message.".into(),
+                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Send to send it as a message.".into(),
             ));
         }
         let here = bridge.status(to)?;
