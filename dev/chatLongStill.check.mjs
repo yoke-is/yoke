@@ -121,6 +121,13 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
     return cut;
   };
   let was = null;
+  /** Take each frame as it is about to be drawn: a size observer is told of what it was just given
+   *  after everything the app does as the frame starts. Taken before that, the app's move would only
+   *  show in the next frame, mixed with what the reader scrolled meanwhile if the page then froze. */
+  const watch = () => requestAnimationFrame(() => {
+    const drawn = new ResizeObserver(() => { drawn.disconnect(); frame(); watch(); });
+    drawn.observe(thread());
+  });
   const frame = () => {
     const t = thread();
     const at = places(t);
@@ -146,7 +153,6 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
     if (scrollTop <= 0 || scrollTop >= t.scrollHeight - t.clientHeight - 1) clamped++;
     appMoved = 0;
     was = { at, scrollTop };
-    requestAnimationFrame(frame);
   };
 
   let app;
@@ -175,7 +181,7 @@ function inPage(ID, TURNS, WAITING_AFTER, SLOW) {
     },
     /** Watch every frame from here on. */
     start: () => {
-      setTimeout(() => requestAnimationFrame(frame), 500);
+      setTimeout(watch, 500);
       return document.visibilityState;
     },
     /** Everything a busy project sends, one kind after another, until `stop`. */
