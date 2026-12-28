@@ -253,7 +253,9 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
 /// tickets the improver with the list itself and still exits 0: kitchen pauses a command schedule
 /// after three failures in a row, so ready lessons must not count as one. A failing bd, jq or
 /// kitchen, or a kitchen without the improver, exits 2, so a broken check isn't silent.
-const IMPROVE_CHECK: &str = "out=$(bd ready --label retro --limit 0 --json) || exit 2; \
+/// `lesson_check` fills in SKIPS.
+const IMPROVE_CHECK: &str = "lessons() { bd ready --label retro --exclude-label SKIPS --limit 0 \"$@\"; }; \
+out=$(lessons --json) || exit 2; \
 n=$(printf %s \"$out\" | jq length) || exit 2; \
 [ \"$n\" = 0 ] && exit 0; \
 k=$(kitchen status) || exit 2; \
@@ -261,10 +263,17 @@ s=$(printf %s \"$k\" | jq -r 'first(.agents[] | select(.name == \"improver\") | 
 if .active == null and .queued == 0 then \"idle\" else \"busy\" end) // \"missing\"') || exit 2; \
 [ \"$s\" = busy ] && exit 0; \
 [ \"$s\" = idle ] || { echo \"No cook named improver in this kitchen.\"; exit 2; }; \
-list=$(bd ready --label retro --limit 0) || exit 2; \
+list=$(lessons) || exit 2; \
 kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads' \"$list\")\" || exit 2";
 
-/// The command that keeps one improver schedule, running IMPROVE_CHECK every 10 minutes, for the
+/// `IMPROVE_CHECK` without the lessons no agent takes by itself: those with a label in
+/// `PULL_SKIPS` other than retro, which every lesson has.
+fn lesson_check() -> String {
+    let skips: Vec<_> = PULL_SKIPS.split(',').filter(|l| *l != "retro").collect();
+    IMPROVE_CHECK.replacen("SKIPS", &skips.join(","), 1)
+}
+
+/// The command that keeps one improver schedule, running `lesson_check` every 10 minutes, for the
 /// project in `folder`. With that schedule in place it does nothing, so running it again never
 /// resets the timer; an older one (the hourly check, or an earlier check) is removed and the new
 /// one added.
@@ -276,7 +285,7 @@ fn improve_schedule(folder: &str) -> String {
         "10m",
         "improver",
         &sh_quote(folder),
-        &sh_quote(IMPROVE_CHECK),
+        &sh_quote(&lesson_check()),
     )
 }
 
@@ -2408,7 +2417,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(after("--cwd"), folder);
-        assert_eq!(after("--run"), IMPROVE_CHECK);
+        assert_eq!(*after("--run"), lesson_check());
         // The hourly schedule gives way to the new one; one already every 10m is left alone.
         let hourly = calls(
             r#"[{"name":"improve","when":"every 1h"},{"name":"main-ci","when":"every 10m"}]"#,
@@ -2417,7 +2426,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
         let current = serde_json::json!([
-            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": IMPROVE_CHECK}}
+            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": lesson_check()}}
         ]);
         assert!(calls(&current.to_string().replace('\'', "'\\''")).is_empty());
         // An older check every 10 minutes gives way too, so a changed check reaches kitchens.
@@ -2435,14 +2444,16 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert!(!off.contains("schedule add improve"));
     }
 
-    /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise, and a
-    /// stub kitchen answering status with `status` and printing each ticket's arguments.
+    /// Runs `lesson_check` with a stub bd that leaves out of `ready` what --exclude-label names and
+    /// prints the rest as JSON for --json, else their ids, and a stub kitchen answering status with
+    /// `status` and printing each ticket's arguments.
     fn improve_check(ready: &str, status: &str, broken: &str) -> (i32, String) {
         let bd = if broken == "bd" {
             "bd() { echo boom >&2; return 1; }".to_string()
         } else {
             format!(
-                "bd() {{ case \" $* \" in *\" --json \"*) printf '%s' '{ready}';; *) echo listed;; esac; }}"
+                "bd() {{ x=; o='.[].id'; while [ $# -gt 0 ]; do case $1 in --exclude-label) x=$2;; --json) o=.;; esac; shift; done; \
+printf '%s' '{ready}' | command jq -r --arg x \"$x\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not)) | '\"$o\"; }}"
             )
         };
         let jq = if broken == "jq" {
@@ -2460,7 +2471,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!("{bd}; {jq}; {kitchen}\n{IMPROVE_CHECK}"))
+            .arg(format!("{bd}; {jq}; {kitchen}\n{}", lesson_check()))
             .output()
             .unwrap();
         (
@@ -2481,7 +2492,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             improve_check(bead, idle, ""),
             (
                 0,
-                "<ticket><improver><Scheduled check: ready retro beads\nlisted>\n".into()
+                "<ticket><improver><Scheduled check: ready retro beads\nx-1>\n".into()
             )
         );
         assert_eq!(
@@ -2506,6 +2517,26 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             2,
             "unreadable output never wakes the improver"
         );
+    }
+
+    #[test]
+    fn the_improver_is_never_ticketed_a_lesson_agents_must_leave() {
+        let idle = r#"{"agents":[{"name":"improver","active":null,"queued":0}]}"#;
+        for label in PULL_SKIPS.split(',').filter(|l| *l != "retro") {
+            let held = format!(r#"{{"id":"x-1","labels":["retro","{label}"]}}"#);
+            assert_eq!(
+                improve_check(&format!("[{held}]"), idle, ""),
+                (0, String::new()),
+                "{label}"
+            );
+            let both = format!(r#"[{held},{{"id":"x-2","labels":["retro"]}}]"#);
+            let ticket = "<ticket><improver><Scheduled check: ready retro beads\nx-2>\n";
+            assert_eq!(
+                improve_check(&both, idle, ""),
+                (0, ticket.into()),
+                "{label}"
+            );
+        }
     }
 
     /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
