@@ -542,7 +542,7 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channel-row-actions { flex: 0 0 auto; padding: 0 4px 0 0; }
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box > .channels .channels-head { margin: 0; padding: 0 2px 0 4px; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
-.channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
+.channel-add { width: 100%; display: flex; align-items: center; gap: 6px; margin-top: 6px; padding: 5px 8px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
 .channels ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .dm-list { margin-bottom: 14px; }
@@ -553,10 +553,10 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
 .threads-row .icon { flex: none; color: var(--muted); }
 /* As wide as its words in the one line the channels run in, so they show beside it: in a small window
    while sketching, and in the host's with the terminal open. */
-main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threads-row,
-.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) .threads-row { width: auto; padding-block: 1px; }
+main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.threads-row, .channel-add),
+.window:not(.compact-guest) > main.chat.narrow:has(> .term-drawer) :is(.threads-row, .channel-add) { width: auto; padding-block: 1px; }
 .compact-guest .threads-row { margin-bottom: 4px; }
-@media (pointer: coarse) { .compact-guest :is(.threads-row, .threads-picks button) { min-height: 44px; } }
+@media (pointer: coarse) { .compact-guest :is(.threads-row, .threads-picks button, .threads-owed) { min-height: 44px; } }
 .threads-unread { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .threads-list { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 20px 28px 24px; }
 .threads-list > * { max-width: 720px; margin-inline: auto; }
@@ -576,7 +576,12 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .threads-new, .threads-needs-you { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
 /* Red, as its count is on the tabs. */
 .threads-needs-you { background: var(--bad, #a61b1b); }
-.threads-more { display: block; }
+.threads-asking { position: relative; }
+.threads-asking .threads-foot { padding-right: 84px; }
+button.threads-needs-you { position: absolute; right: 14px; bottom: 11px; border: 0; padding: 3px 8px; font-family: inherit; line-height: 1.3; cursor: pointer; }
+button.threads-needs-you:hover { text-decoration: underline; }
+.threads-more, .threads-owed { display: block; }
+.threads-list .threads-owed { width: 100%; margin-bottom: 12px; text-align: left; color: var(--bad, #a61b1b); }
 .window > main.chat:is(.narrow, .compact-guest > *) .threads-list { padding-inline: 12px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
@@ -680,6 +685,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .room-role, .domain-role, .share-link-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-held-since { color: var(--muted); }
+.room-hire-note { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .room-note { color: var(--faint); }
 /* A set height, so a redraw moves nothing while the picture is read again. */
 .room-held .message-image img, .inbox .inbox-request-text .message-image img { height: 120px; object-position: left; }
@@ -738,6 +744,9 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) .threa
 .dm-line.mine { align-self: flex-end; text-align: right; }
 .dm-who, .dm-status { font-size: 12px; }
 .dm-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; text-align: left; }
+.dm-picture { align-self: flex-start; padding: 0; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: var(--white); cursor: zoom-in; }
+.dm-picture img { display: block; max-width: 100%; max-height: 260px; }
+.dm-line.mine .dm-picture { align-self: flex-end; }
 .dm-line.mine .dm-text { background: rgb(var(--tint) / 0.04); }
 .dm-compose { position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 0 14px; background: var(--white); }
 .dm-notice { margin: 0; }
@@ -1374,11 +1383,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .attach-chip > .attach-action { padding: 2px; margin-left: 2px; box-shadow: none; background: none; }
 .attach-chip:not(.attach-image) .icon { flex: none; color: var(--muted); margin-right: 2px; }
 .attach-strip.sent .attach-chip:not(.attach-image) { padding-right: 8px; }
-/* The composer's Canvas: a large dialog around the drawing, Cancel and Done below it. */
-.draw-dialog { width: min(960px, calc(100vw - 40px)); height: min(680px, calc(100vh - 80px)); max-height: none; }
-.draw-host { position: relative; flex: 1; min-height: 0; border-radius: 6px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--rule); }
-.draw-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-.draw-status { flex: 1; margin: 0; font-size: 12.5px; color: var(--muted); }
 .attach-image .attach-x { position: absolute; top: 2px; right: 2px; background: rgb(var(--paper-rgb) / 0.9); }
 .attach-note { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
 .attach-note.error { color: var(--danger); }
@@ -1543,9 +1547,10 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-step[hidden], .image-dialog:has(> .viewer-annotation) > .viewer-step { display: none; }
 /* Outlined, so a black button has an edge on the dark backdrop. */
 .viewer-edit, .viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
-.image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
-.viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; }
-.viewer-actions, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.image-dialog:has(> .viewer-actions, > .viewer-action-groups) > img { max-height: calc(100vh - 168px); }
+.viewer-actions, .viewer-support { display: flex; flex-wrap: nowrap; align-self: center; }
+.viewer-actions, .viewer-support, .viewer-zoom { gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
+.viewer-action-groups { display: flex; flex-wrap: wrap; align-self: center; justify-content: center; gap: 8px; }
 .viewer-action, .viewer-zoom-step { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
 .viewer-action:hover:not([aria-disabled="true"]), .viewer-zoom-step:hover:not([aria-disabled="true"]) { background: var(--side-hover); }
 .viewer-action:focus-visible, .viewer-zoom-step:focus-visible { outline-offset: -2px; }
@@ -1863,7 +1868,8 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .inbox-request-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .inbox .inbox-request .inbox-who { max-width: 220px; }
 .inbox .inbox-request-actions { display: flex; gap: 6px; align-items: baseline; }
-.inbox .inbox-request > .room-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-request > .room-note, .inbox .inbox-request > .inbox-hire-note { grid-column: 1 / -1; margin: 0; }
+.inbox .inbox-hire-note { color: var(--muted); overflow-wrap: anywhere; }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
 /* Unread counts in the sidebar: a project's chat. */

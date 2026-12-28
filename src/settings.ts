@@ -37,6 +37,7 @@ import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
+import { conciergeModelSection } from "./components/conciergeModel";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -315,6 +316,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
+  const conciergeModel = conciergeModelSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call, undefined, (list, sequence) => {
@@ -775,6 +777,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       status ? h("p", { class: "notice" }, status) : null,
       keepImprovingSection(),
       autonomySection,
+      conciergeModel,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       readAloud.element,
