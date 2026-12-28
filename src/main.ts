@@ -15,10 +15,10 @@ import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWin
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus, mount } from "./dom";
+import { button, focusKeyed, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
-import { agentsPanel, agentsPanelOpener } from "./components/agentsPanel";
+import { agentsPanel, agentsPanelOpener, foldedRestarts } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
@@ -50,6 +50,7 @@ import { roomForTicket } from "./components/ticketRoom";
 import { provideTicket } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
@@ -58,6 +59,7 @@ import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
+import { markOnlyShown } from "./components/channelsPanel";
 import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
@@ -116,6 +118,7 @@ function guestPaneButton(pane: GuestPane, target: HTMLElement) {
       render();
     }, "guest-pane-toggle");
     toggle.setAttribute("aria-controls", target.id);
+    focusKeyed(toggle, `guest-${pane}`);
     guestPaneButtons.set(pane, toggle);
   }
   toggle.setAttribute("aria-expanded", String(guestPane === pane));
@@ -151,10 +154,17 @@ function settled<T extends HTMLElement | null>(parts: Map<string, HTMLElement>, 
   return part as T;
 }
 
+/** When the last draw had the window's parts ready and began putting them on the page. */
+let builtAt = 0;
+
 function render(came?: ReadonlySet<string>) {
   const began = performance.now();
+  let building = 0;
   keepingScroll(root, () => {
+    const start = performance.now();
+    builtAt = 0;
     renderWindow(came);
+    building = (builtAt || performance.now()) - start;
     const p = state.selected ?? "none";
     const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : inSetup() ? "setup" : ["settings", "add", "inbox", "people"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
@@ -169,7 +179,7 @@ function render(came?: ReadonlySet<string>) {
     }
   });
   announceRestarts(root);
-  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0);
+  noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0, building, document.hidden);
 }
 
 /** The setup checklist fills the window, but for Settings and Add project: an invite link opens the second. */
@@ -281,9 +291,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (p) keepAgentPanelFor(p.id);
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
   const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
+  markOnlyShown(main, side?.dataset.panel);
   // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
   const compact = guestWindow() && compactWidth?.matches === true;
-  // Folded away, the panel the chat would show gives its place to a button in the bar.
+  // Folded away, the panel the chat would show gives its place to a button in the chat's own bar.
   const folded = !side && !!p && main.classList.contains("chat") && !compact && agentsPanelCollapsed();
   const parts = new Map<string, HTMLElement>();
   const panel = settled(parts, "side", came, side) ?? settled(parts, "agents", came, p && main.classList.contains("chat") && !folded ? agentsPanel(p) : null);
@@ -310,14 +321,18 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   guestRoute = route;
   const nav = compact ? sidebar((go) => {
     dismissGuestProjects();
-    // Project and Library navigation render synchronously before focus returns to the header.
-    go();
+    // The drawer closes, so focus goes to the header's button; what `go` opens (a dialog) can take it from there.
     focusGuestPane("projects");
+    go();
   }, dismissGuestProjects, true) : settled(parts, "sidebar", came, sidebar());
-  // The fold's button is part of the bar before it is compared with the last draw's.
-  const freshBar = toolbar();
-  if (folded && p) (freshBar.querySelector(".bar-end") ?? freshBar).append(agentsPanelOpener(p));
-  const bar = compact ? freshBar : settled(parts, "toolbar", came, freshBar);
+  // On the row the panel's own title takes, one below the app bar, so folding moves the counts along
+  // it. It stays with a task or a thread open: those start below this row while it is here (--over-top).
+  const opener = settled(parts, "agents opener", stays ? came : undefined, folded && p ? agentsPanelOpener(p) : null);
+  const chatBar = main.querySelector<HTMLElement>(":scope > .build-bar");
+  const last = chatBar?.querySelector(":scope > .agents-panel-open");
+  if (last && last !== opener) last.remove();
+  if (chatBar && opener && opener.parentElement !== chatBar) chatBar.append(opener);
+  const bar = compact ? toolbar() : settled(parts, "toolbar", came, toolbar());
   if (compact) {
     const agents = side ? null : panel;
     // The log opens from the Agents pane, which comes back when it closes.
@@ -359,9 +374,13 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
   const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
   frame.className = className;
-  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  // Folded away, the panel draws no note of a failed restart, so `announceRestarts` reads these.
+  const unseen = folded && p ? foldedRestarts(p) : [];
+  builtAt = performance.now();
+  mount(frame, [...beforeDialog, dialog, ...afterDialog, ...unseen]);
   mount(root, [...top, frame]);
   drawn = { showing: showing(), main, parts };
+  redrawPersonCard();
   notePlace();
 }
 
@@ -369,6 +388,7 @@ if (!browserGuest) installCommandPalette(dismissGuestProjects);
 logUiErrors();
 onRender(render);
 installPressHold(document);
+installPersonCard();
 // A "Settings → …" link in one of Yoke's own messages opens that section.
 window.addEventListener(OPEN_SETTINGS_EVENT, (event) => {
   setMode({ kind: "settings" });
