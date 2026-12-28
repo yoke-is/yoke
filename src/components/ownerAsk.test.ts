@@ -21,7 +21,7 @@ beforeEach(() => {
   call.mockReset().mockResolvedValue(null);
   refreshProject.mockClear();
   state.role = "host";
-  state.projects = [{ id: "p", name: "Garden", chief: null }];
+  state.projects = [{ id: "p", name: "Garden", chief: null, kitchen: { host: "local" } }];
   state.status.clear();
   show(agent("eng1", "old"), agent("birch", "old"), agent("cy", "me", null));
 });
@@ -61,7 +61,7 @@ it("promises a move only for agents on Claude, and neither a move nor autonomy f
     [[claude], "Yoke can move it off a full Claude account, and you can change its autonomy.", true],
     [[codex("elm")], "You can change its autonomy.", true],
     [[codex("elm"), codex("fir")], "You can change their autonomy.", true],
-    [[claude, codex("elm")], "Yoke can move those on Claude off a full account, and you can change their autonomy.", true],
+    [[claude, codex("elm")], "Yoke can move the Claude agents on this Mac off a full account, and you can change their autonomy.", true],
     [[concierge, claude], "Yoke can move them off a full Claude account, and you can change their autonomy; the Concierge stays as it is.", true],
     [[concierge, codex("elm")], "You can change their autonomy; the Concierge stays as it is.", true],
     [[concierge, { ...concierge, name: "lead" }, claude], "Yoke can move them off a full Claude account, and you can change their autonomy; the Concierges stay as they are.", true],
@@ -77,6 +77,15 @@ it("promises a move only for agents on Claude, and neither a move nor autonomy f
     await settle();
     expect(text()!.includes("Any autonomy level you set meanwhile stays.")).toBe(then);
   }
+});
+
+it("promises no move for agents on another Mac, whose account stays", () => {
+  state.projects.push({ id: "p2", name: "Orchard", chief: null, kitchen: { host: "studio" } });
+  state.status.set("p2", { kitchen_id: "k2", agents: [agent("elm", "old")] });
+  show();
+  expect(text()).toContain("say yes. You can then change its autonomy. If not");
+  show(agent("birch", "old"));
+  expect(text()).toContain("Yoke can then move the Claude agents on this Mac off a full account, and you can change their autonomy. If not");
 });
 
 it("asks about agents added while nobody was signed in, apart from another account's", async () => {
@@ -127,7 +136,7 @@ it("asks about one account at a time and names at most three of its agents", asy
 });
 
 it("counts an agent once when two projects share its swarm, and same-named agents of two swarms apart", () => {
-  state.projects.push({ id: "p2", name: "Orchard", chief: null });
+  state.projects.push({ id: "p2", name: "Orchard", chief: null, kitchen: { host: "local" } });
   state.status.set("p2", { kitchen_id: "k", agents: [agent("eng1", "old"), agent("birch", "old")] });
   expect(text()).toBe(`${QUESTION}Yes, they're mineNo`);
   state.status.set("p2", { kitchen_id: "k2", agents: [agent("birch", "old")] });

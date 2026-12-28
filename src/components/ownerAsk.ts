@@ -7,16 +7,16 @@ import { call, refreshProject, render, state } from "../app";
 import { agentName } from "../agentLogic";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import type { UiError } from "../logic";
+import { isRemote, type UiError } from "../logic";
 
 interface Question {
   me: string;
   was: string;
   account: string;
   names: string[];
-  /** How many of them are Concierges, and how many others run on Claude. */
+  /** How many of them are Concierges, and how many others run on Claude on this Mac. */
   concierges: number;
-  claude: number;
+  movable: number;
 }
 
 const NAMED = 3;
@@ -45,10 +45,10 @@ function questions(): Question[] {
       const one = `${st.kitchen_id}/${a.name}`;
       if (seen.has(one)) continue;
       seen.add(one);
-      const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [], concierges: 0, claude: 0 };
+      const q = found.get(keyOf({ me, was })) ?? { me, was, account: name!.trim(), names: [], concierges: 0, movable: 0 };
       q.names.push(agentName(p, a, agents.aliases[p.id]));
       if (a.role === "sous") q.concierges++;
-      else if ((a.backend ?? "claude") === "claude") q.claude++;
+      else if ((a.backend ?? "claude") === "claude" && !isRemote(p.kitchen.host)) q.movable++;
       found.set(keyOf(q), q);
     }
   }
@@ -63,15 +63,15 @@ function listed(names: string[]): string {
 }
 
 /** What a yes lets happen, a sentence without its full stop; null when it is only Concierges, which
- *  never move and have no autonomy of their own. The mover leaves out agents not on Claude
- *  (`classify` in src-tauri/src/limit_move.rs). */
+ *  never move and have no autonomy of their own. The mover leaves out agents not on
+ *  Claude (`classify` in src-tauri/src/limit_move.rs) or on another Mac (limit_move/remote.rs). */
 function gains(q: Question, then = ""): string | null {
   const rest = q.names.length - q.concierges;
   if (!rest) return null;
   const it = q.names.length === 1;
-  const autonomy = `ou can${q.claude ? "" : then} change ${it ? "its" : "their"} autonomy`;
-  const who = q.claude < rest ? "those on Claude off a full account" : `${it ? "it" : "them"} off a full Claude account`;
-  const both = q.claude ? `Yoke can${then} move ${who}, and y${autonomy}` : `Y${autonomy}`;
+  const autonomy = `ou can${q.movable ? "" : then} change ${it ? "its" : "their"} autonomy`;
+  const who = q.movable < rest ? "the Claude agents on this Mac off a full account" : `${it ? "it" : "them"} off a full Claude account`;
+  const both = q.movable ? `Yoke can${then} move ${who}, and y${autonomy}` : `Y${autonomy}`;
   return both + (q.concierges ? `; the Concierge${q.concierges > 1 ? "s stay as they are" : " stays as it is"}` : "");
 }
 
