@@ -128,7 +128,7 @@ pub(crate) fn prepare(
         "Remote agent is waiting on a permission prompt. Checking the refusal option.",
     )?;
     let current = crate::agents::peek(b, p, cook, false)?;
-    if crate::asks::prompt(&current.lines).as_ref() != Some(&prompt) {
+    if !crate::asks::prompt(&current.lines).is_some_and(|now| prompt.is_still(&now)) {
         return Err(BridgeError::Invalid(
             "The remote prompt changed. Nothing was pressed or delivered.".into(),
         ));

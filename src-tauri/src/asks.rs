@@ -103,6 +103,17 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// Whether `later`, read from the same screen since, is this prompt still: only the excerpt,
+    /// which holds the screen as it was with any countdown, may differ.
+    pub fn is_still(&self, later: &Prompt) -> bool {
+        let excerpt = later.excerpt.clone();
+        *later
+            == Prompt {
+                excerpt,
+                ..self.clone()
+            }
+    }
+
     /// This prompt as it may be offered, with no options when what it asks about may start
     /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
     /// off; Codex draws none, so only its prompts keep their options then. `backend` (asked only
