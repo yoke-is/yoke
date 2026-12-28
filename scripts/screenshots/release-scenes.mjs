@@ -2612,7 +2612,7 @@ export const SCENES = {
     query: 'signedin=1&silent=1&update=none&relay=up&members=3&dms',
     steps: [
       { text: 'Groups sit above your channels. Press New group to make one.', at: 'nav.channels .group-list .group-add' },
-      { text: 'Type @ and the group’s name to mention everyone in it.', at: '.mention-menu, [role="listbox"]:has-text("Everyone in Engineering")' },
+      { text: 'Type @ and the group’s name to mention everyone in it.', at: '.mentions [role="option"]:has-text("Everyone in Engineering")' },
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
@@ -2651,7 +2651,7 @@ export const SCENES = {
     alt: 'A support ticket about a selected part of Yoke: a thank-you, the ticket’s number and the picture that was sent',
     query: 'silent&signedin=1&update=none',
     steps: [
-      { text: 'One press on Get support sent this ticket. Here is its number.', at: 'aside.ticket-panel .ticket-top' },
+      { text: 'One press on Get support sent this ticket. Here is its number.', at: 'aside.ticket-panel .ticket-number' },
       { text: 'This is the picture that went with it.', at: 'aside.ticket-panel img.ticket-picture' },
       { text: 'Add anything else here, if you like.', at: 'aside.ticket-panel textarea.ticket-box' },
     ],
