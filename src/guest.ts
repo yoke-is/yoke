@@ -39,6 +39,7 @@ import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
 import { firstRun } from "./components/firstRun";
+import { joinedList } from "./components/joinedList";
 import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
@@ -471,6 +472,7 @@ export function welcome(start: () => void): HTMLElement {
     );
   }
   const joins = state.relayUp || invited;
+  const person = signedInPerson();
   return firstRun("welcome", [
     img(logoUrl, "lockup", "Yoke"),
     h("h1", {}, "Good to have you here."),
@@ -479,6 +481,7 @@ export function welcome(start: () => void): HTMLElement {
     h("div", { class: "actions" }, hostButton(start, false, "btn first-run-main"),
       // Sign-in goes through Yoke's server, as joining does.
       joins ? firstLogIn() : null),
+    joins ? joinedList(person) : null,
     joins ? joinForm(start, true) : null,
   ], "How people and agents swarm together", ["handbook", "docs"]);
 }
