@@ -50,6 +50,7 @@ export const PALETTE_SETTINGS = [
   ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
+  ["Drag to capture", "screenshot picture selection"], ["Sending messages", "send key return enter"],
 ] as const;
 
 /** A chat message as ⌘K searches it: a turn (`key` its id) or a reply (`turn#n`), as chatView draws them. */

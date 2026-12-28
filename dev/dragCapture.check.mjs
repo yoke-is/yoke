@@ -170,13 +170,24 @@ try {
     await page.evaluate(() => localStorage.removeItem('yoke.drag-capture'));
     await open('&mode=guest&access=collaborator');
     await drag();
-    assert.match(await note.textContent(), /any time in the account menu\./);
+    assert.match(await note.textContent(), /any time with Drag to capture in the account menu\./);
     await note.getByRole('button', { name: 'Turn off' }).click();
     assert.equal(await drag(), 0);
     await page.locator('.account-row[aria-haspopup], .account-more').first().click();
-    await page.getByRole('menuitem', { name: 'Turn on drag to capture' }).waitFor();
+    const item = (checked) => page.getByRole('menuitemcheckbox', { name: 'Drag to capture', checked });
+    await item(false).waitFor();
+    await shot('guest-menu-off');
+    // By keyboard: the arrows reach it, Space and Return switch it, and the menu and focus stay.
+    const focused = () => page.evaluate(() => document.activeElement.textContent);
+    for (let n = 0; n < 12 && await focused() !== 'Drag to capture'; n++) await page.keyboard.press('ArrowDown');
+    for (const [key, on] of [['Space', true], ['Enter', false], ['Space', true]]) {
+      await page.keyboard.press(key);
+      await item(on).waitFor();
+      assert.equal(await focused(), 'Drag to capture', `focus after ${key}`);
+    }
     await shot('guest-menu');
-    await page.getByRole('menuitem', { name: 'Turn on drag to capture' }).click();
+    await page.keyboard.press('Escape');
+    await item(true).waitFor({ state: 'detached' });
     assert.equal(await drag(), 1);
     await viewer.waitFor();
 

@@ -71,6 +71,9 @@ it("routes project, agent, setting and action results through existing navigatio
   openCommandPalette(); search("autonomy"); key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" }); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Autonomy");
   openCommandPalette(); search("add agent"); key("Enter"); expect(routes.openDialog).toHaveBeenCalledWith("bots", "remote");
 });
+it.each(["Drag to capture", "Sending messages"])("finds the Settings section %s", (section) => {
+  openCommandPalette(); search(section.toLowerCase()); key("Enter"); expect(routes.focusSettingsSection).toHaveBeenCalledWith(section);
+});
 it("notifies the caller before opening a result, and leaves it alone on Escape", () => {
   const beforeActivate = vi.fn();
   openCommandPalette(beforeActivate);

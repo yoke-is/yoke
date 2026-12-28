@@ -2452,11 +2452,14 @@ export const SCENES = {
         const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
         ipc.invoke = async (cmd, ...rest) => (cmd === 'selection_capture' ? shot : mock(cmd, ...rest));
       }, picture);
+      // The note that comes with the first pictures would cover the chat.
+      await page.evaluate(() => localStorage.setItem('yoke.drag-capture', '{"known":true}'));
       await page.mouse.move(clip.x, clip.y);
       await page.mouse.down();
       await page.mouse.move(clip.x + clip.width, clip.y + clip.height, { steps: 6 });
       await page.mouse.up();
       await page.getByRole('dialog', { name: 'Selection' }).getByRole('button', { name: 'Help', exact: true }).waitFor();
+      if (await page.locator('.capture-note').count()) throw Error('The first-pictures note is in the picture');
       return { selector: '.window', pad: 0 };
     },
   },

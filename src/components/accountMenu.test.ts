@@ -111,7 +111,7 @@ describe("account menu", () => {
     const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
     vi.stubGlobal("Notification", browser);
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Turn off drag to capture"]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
     platform.browserGuest = true;
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     expect(labels(draw())).toEqual(["Send messages with Ctrl+Return", "Turn on notifications"]);
@@ -166,7 +166,7 @@ describe("account menu", () => {
   it("a guest gets no Settings, and picks the key that sends here", () => {
     app.state.role = "guest";
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
-    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Turn off drag to capture"]);
+    expect(labels(draw())).toEqual(["Send messages with ⌘Return", "Drag to capture"]);
     const tick = () => draw().querySelector<HTMLElement>("[role=menuitemcheckbox]")!;
     expect(tick().getAttribute("aria-checked")).toBe("false");
     tick().click();
@@ -356,18 +356,19 @@ describe("account menu", () => {
   it("a guest's window can turn drag to capture off and on, since it has no Settings; a host's and the web app's don't offer it", async () => {
     const { dragCaptureOn } = await import("../drag/capturePreference");
     const open = () => { resetAccountMenu(); draw().querySelector<HTMLElement>(".account-more, .account-row[aria-haspopup]")!.click(); return draw(); };
-    const drags = (el: ParentNode) => labels(el).filter((l) => l?.includes("drag to capture"));
+    const drags = (el: ParentNode) => [...el.querySelectorAll(".account-menu .item")].filter((b) => /drag to capture/i.test(b.textContent!));
+    const shown = () => drags(document).map((b) => [b.textContent, b.getAttribute("role"), b.getAttribute("aria-checked"), !!b.querySelector(".tick svg")]);
     signin.person = { user_id: "u", name: "Ana", email: "a@example.com", org: null, org_name: null };
     expect(drags(open())).toEqual([]);
     app.state.role = "guest";
-    let el = open();
-    expect(drags(el)).toEqual(["Turn off drag to capture"]);
-    press(el, "Turn off drag to capture");
-    expect(dragCaptureOn()).toBe(false);
-    el = open();
-    expect(drags(el)).toEqual(["Turn on drag to capture"]);
-    press(el, "Turn on drag to capture");
-    expect(dragCaptureOn()).toBe(true);
+    open();
+    // Each press leaves the menu open.
+    for (const on of [true, false, true]) {
+      expect(shown()).toEqual([["Drag to capture", "menuitemcheckbox", String(on), on]]);
+      expect(dragCaptureOn()).toBe(on);
+      press(document, "Drag to capture");
+      draw();
+    }
     platform.browserGuest = true;
     expect(drags(open())).toEqual([]);
   });
