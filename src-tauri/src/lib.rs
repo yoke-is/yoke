@@ -9416,10 +9416,11 @@ async fn agent_owner_claim(
 async fn agent_move_back(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
     project: String,
     cook: String,
 ) -> R<limit_move::Outcome> {
-    let s = Arc::clone(&s);
+    let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
         let last = limit_move::last_move(b.store())?
             .filter(|l| l.moved.project == project && l.moved.cook == cook)
@@ -9427,7 +9428,7 @@ async fn agent_move_back(
         let live = limit_move::Live {
             b,
             stop: &s,
-            threads: None,
+            threads: Some(&t),
         };
         Ok(limit_move::move_back(&live, &last.moved)?)
     })
