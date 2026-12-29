@@ -17,9 +17,10 @@ import { plainWords, type KitchenStatus, type Project, type UiError } from "./lo
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelGone, channelName, channelTurns } from "./components/channelsPanel";
-import { dropScrollers, knownMentions, sentWords, showInChat, time } from "./components/chatView";
+import { dropScrollers, knownMentions, showInChat, time } from "./components/chatView";
 import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
+import { sendingBubble } from "./components/sendingTurns";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
@@ -1022,6 +1023,7 @@ function forgetBrowserRoom(room: string) {
   }
   const active = !!joinedIn(room);
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
+  forgetCardDrafts(room);
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {
@@ -1093,7 +1095,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,
-      h("div", { class: "bubble" }, ...sentWords(p, m.text, known, `${p.id}:${m.id}`)),
+      sendingBubble(p, m, "guest"),
       h(
         "div",
         { class: "working note" },

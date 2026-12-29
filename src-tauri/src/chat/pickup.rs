@@ -84,6 +84,7 @@ impl OpenIndex {
                 (PICKUP_MS - LOOK_MS..POLL_FOR_MS).contains(&age)
                     && !self.answered.contains(&m.id)
                     && !self.settled.contains(&m.id)
+                    && !m.to_people
                     && !m.recorded
             })
             .map(|m| Waiting {
@@ -271,6 +272,9 @@ pub(super) enum Holding {
     /// The agent holding it has it now: queued, being delivered, or delivered or completed (taken
     /// up, answered or not).
     Has,
+    /// This read of the swarm failed, so what an earlier one said may still hold. Never given as
+    /// `Unknown`, which would end that; nothing goes on its own for either.
+    Unread,
     /// The swarm says its delivery failed, and its agent is there and neither blocked nor paused.
     Failed,
     /// The swarm says a pause cut off its turn, and its agent is there and neither blocked nor
@@ -288,7 +292,7 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
         Ok(record) => record,
         Err(e) => {
             eprintln!("yoke: reading ticket {ticket} in {}: {e}", project.id);
-            return Holding::Unknown;
+            return Holding::Unread;
         }
     };
     let pickup = record.pickup(ticket);
@@ -306,6 +310,48 @@ pub(super) fn holding(bridge: &KitchenBridge, project: &Project, ticket: &str) -
         Some("paused") => Holding::CutOff,
         _ => Holding::Unknown,
     }
+}
+
+/// An agent's turn on a ticket it took up.
+pub(super) struct Turn {
+    /// Which of the tickets asked about, by place.
+    pub(super) ticket: usize,
+    pub(super) busy: bool,
+    /// Its swarm says the turn is on that ticket. The lead agent's turns name none, so its being
+    /// busy may be with something later.
+    pub(super) named: bool,
+}
+
+/// The turn on the first of `tickets` that its agent took up and isn't known to have ended. `None`
+/// when there is none, or when that agent is blocked or paused.
+pub(super) fn turn(
+    bridge: &KitchenBridge,
+    project: &Project,
+    tickets: &[String],
+) -> Result<Option<Turn>> {
+    let record = record(bridge, project, tickets.to_vec())
+        .inspect_err(|e| eprintln!("yoke: reading who is at work in {}: {e}", project.id))?;
+    Ok(tickets.iter().enumerate().find_map(|(ticket, id)| {
+        let t = record.tickets.iter().find(|t| t.id == *id)?;
+        let agent = (record.agents.iter().map(|v| &v.agent)).find(|a| a.name == t.cook)?;
+        if agent.blocked.is_some() || agent.paused.is_some() {
+            return None;
+        }
+        let named = agent.active.as_deref() == Some(id);
+        // The lead agent's ticket completes when its turn starts, a cook's when its turn is over.
+        let taken = match t.status.as_str() {
+            "delivered" => named || t.cook == "sous",
+            "completed" => t.cook == "sous",
+            _ => false,
+        };
+        // The lead agent on another ticket by name isn't on this one.
+        let elsewhere = !named && agent.active.is_some();
+        (taken && !elsewhere).then_some(Turn {
+            ticket,
+            busy: agent.busy,
+            named,
+        })
+    }))
 }
 
 fn held(pickup: &Pickup) -> bool {
@@ -729,7 +775,7 @@ impl Threads {
                     let ticket = match bridge.resend_waiting(&project, e) {
                         Ok(ticket) => ticket,
                         // Not queued: kept as it was, to go again at the next look at its ticket.
-                        Err(BridgeError::NotDelivered(err)) => {
+                        Err(BridgeError::NotDelivered(err) | BridgeError::Unreachable(err)) => {
                             note(e, &format!("not sent again yet: {err}"));
                             restore();
                             back();
@@ -1232,7 +1278,7 @@ pub(crate) mod tests {
         }
 
         /// A look every 30 s from `from` through `to` seconds after the message was sent.
-        fn looks(&self, from: u64, to: u64) {
+        pub(crate) fn looks(&self, from: u64, to: u64) {
             (from..=to).step_by(30).for_each(|s| self.look(s));
         }
 
@@ -1241,7 +1287,7 @@ pub(crate) mod tests {
         }
 
         /// The text of each line Yoke itself added, oldest first.
-        fn notes(&self) -> Vec<String> {
+        pub(crate) fn notes(&self) -> Vec<String> {
             self.threads
                 .load(&self.project.id)
                 .unwrap()
@@ -2871,6 +2917,26 @@ pub(crate) mod tests {
         t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
         t.retry_unanswered(&s.rig.bridge, &s.project.id, &HashSet::new(), later);
         assert_eq!(tickets_sent(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_joined_message_goes_again_once_its_mac_is_back_but_not_after_one_that_may_have_gone() {
+        let s = Swarm::on("box");
+        let at = about_to_go_again(&s);
+        let wake = s.rig.unreachable_for_tickets();
+        settle(&s, at);
+        assert_eq!(tickets_sent(&s).len(), 1);
+        assert!(kept(&s).contains(&"m2".to_string()));
+        wake();
+        // This time the swarm takes it, and its answer can't be read.
+        s.rig
+            .kitchen_cases("  ticket) echo 'ERR_KITCHEN UNSUPPORTED: response' >&2; exit 1 ;;");
+        for later in [2, 4, 6] {
+            settle(&s, at + later * MINUTE);
+            let sent = tickets_sent(&s);
+            assert_eq!(sent.len(), 2);
+            assert!(sent[1].contains("second"), "{}", sent[1]);
+        }
     }
 
     #[test]

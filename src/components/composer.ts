@@ -29,14 +29,16 @@ import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor, swapReplies } from "../replyDrafts";
 import { dropThread, heldAt, openThread, parked, placeOf, places } from "../threadOpen";
 import { encodeReply, type ReplyReference } from "../replyLogic";
+import { threadTurns } from "../chat";
 import type { DraftAttachment } from "../attachLogic";
-import { sourceAnchor, sourceImage, sourceWords } from "../replySources";
+import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
+import { used } from "../called";
 import { kindIcon } from "./kindIcon";
 import { isPersonMention, type Person, type PersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
@@ -611,8 +613,18 @@ function withRef(id: string | undefined, text: string): string {
   return id ? afterPrefix(`re: ${id}`, text) : text;
 }
 
+/** What `answering` gives, from whoever gets the reply: a helper's answer has the helper's name on it,
+ *  but a reply goes to whoever was asked first. */
+function answeringWhom(p: Project): ReplyReference | null {
+  const ref = answering(p);
+  const asked = ref?.source.startsWith("reply|") && threadTurns(p.id).find((t) => t.id === ref.id)?.label;
+  return ref && asked ? { ...ref, from: asked } : ref;
+}
+
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
+  // Here, what the message answers goes by who gets it.
+  const answering = answeringWhom;
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
@@ -752,16 +764,26 @@ export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
 }
 
-/** Quote `selected`, from message `id`, at the end of what is drafted for it, then an empty line with
- *  the caret on it. */
-export function replyQuoting(p: Project, selected: string, id = "") {
-  draftFor(p, id, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
+/** Quote `selected`, from the message shown as `key`, at the end of what is drafted for it, then an
+ *  empty line with the caret on it. */
+export function replyQuoting(p: Project, selected: string, key = "") {
+  draftFor(p, key, (draft) => `${draft.trimEnd()}${draft.trim() ? "\n\n" : ""}${quoteLines(selected)}\n\n`);
 }
 
-/** Rewrite what is drafted in message `id`'s thread, or in the channel for one with no thread, and
- *  go there. */
-function draftFor(p: Project, id: string, edit: (draft: string) => string) {
+/** Rewrite what is drafted in the thread of the message shown as `key`, or in the channel for one with
+ *  no thread, and go there. A draft about an agent's own words answers that agent. */
+function draftFor(p: Project, key: string, edit: (draft: string) => string) {
+  const id = key.split("#")[0];
   const root = id && openThreadOf(p, id) ? openThread(p.id)!.root : "";
+  if (!root) toChannel(p);
+  if (key) {
+    const about = sourceAt(chat.threads.get(p.id) ?? [], key);
+    const held = root ? heldAt(p.id, root) : p.id;
+    if (about && !about.source.startsWith("message|")) chooseReply(held, about);
+    // As a press of Reply does, this replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
+  }
   if (root && placeOf(p.id) !== root) {
     // The box takes these words up as it moves there.
     drafts.set(parked(p.id, root), edit(drafts.get(parked(p.id, root)) ?? ""));
@@ -770,7 +792,6 @@ function draftFor(p: Project, id: string, edit: (draft: string) => string) {
     if (built) aimBox(built);
     return;
   }
-  if (!root) toChannel(p);
   const live = built && current?.id === p.id ? built : null;
   const text = edit(live ? live.text.value : drafts.get(p.id) ?? "");
   applyDraft(p, text, text.length);
@@ -789,7 +810,7 @@ export function editAgain(p: Project, text: string): string | null {
 
 /** Stage an editable correction; the person still chooses when to send it. */
 export function writeDecisionChange(p: Project, key: string, summary: string) {
-  draftFor(p, key.split("#")[0], (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
+  draftFor(p, key, (before) => `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `);
 }
 
 function applyDraft(p: Project, text: string, at = 0) {
@@ -810,16 +831,18 @@ function applyDraft(p: Project, text: string, at = 0) {
 }
 
 /** Open the thread `ref`'s message is in, to write there. One of a single picture is quoted, to say
- *  which, and so is a message picked in its open thread. A message with no thread is quoted in the channel,
- *  whose words already drafted stay. */
+ *  which, and so is a message picked in its open thread, and an agent's own words, which the message then
+ *  answers whoever else it names. A message with no thread is quoted in the channel, whose words already
+ *  drafted stay. */
 export function replyTo(p: Project, ref: ReplyReference, channel = currentChannel(p.id)) {
   const from = openThread(p.id)?.root;
   if (openThreadOf(p, ref.id)) {
     const root = openThread(p.id)!.root;
-    if (ref.image !== undefined || from === root) {
-      chooseReply(heldAt(p.id, root), ref);
-      if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
-    }
+    const held = heldAt(p.id, root);
+    if (ref.image !== undefined || from === root || !ref.source.startsWith("message|")) chooseReply(held, ref);
+    // The press replaces what an earlier one left chosen there.
+    else clearReply(held);
+    if (placeOf(p.id) === root && built && current?.id === p.id) showRef(built);
     aim = { project: p.id, at: Infinity };
     setView("chat");
     if (built) aimBox(built);
@@ -945,6 +968,7 @@ function build(): Built {
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => canSendEmpty(current?.id),
     waits: () => !!current && !!waitingWords(current.id),
+    onSendDropped: () => void (steerNext = false),
     place: () => (wordsOf ? currentChannel(wordsOf) : undefined),
     onWords: (channel) => {
       if (wordsOf) wroteIn(wordsOf, channel);
@@ -1088,6 +1112,7 @@ function build(): Built {
       if (ok) retries.delete(p.id);
       else retries.set(p.id, { same, at: Date.now(), id: messageId });
       if (ok) {
+        used("message_sent");
         settled();
         sentWith(p.id, outgoing);
         if (chosen) clearReply(p.id, chosen);
