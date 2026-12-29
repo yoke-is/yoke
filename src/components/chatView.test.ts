@@ -671,6 +671,8 @@ describe("a sent message's attachments", () => {
     app.call.mockClear();
     edits(`/store/sketches/Sketch-${id}.png`)!.click();
     expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    await vi.waitFor(async () => expect((await import("./inlineSketch")).inlineSketch("p")).not.toBeNull());
+    (await import("./attachments")).resetAttachments();
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
@@ -1014,6 +1016,23 @@ it("shows the project's ID with a copy button and opens Local web from project f
   expect(app.call).toHaveBeenCalledWith("open_local_web", { id: "01PROJECTID", plow: false });
 });
 
+it("shows the project's saved environment in project facts to its host", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const environment = (id: string, storage?: object) => {
+    const project = { ...p, id, storage };
+    app.state.projects = [project]; app.state.beads.set(id, true);
+    chat.threads.set(id, []);
+    const terms = [...chatView(project as never).querySelectorAll(".facts dt")];
+    return terms.find((dt) => dt.textContent === "Environment")?.nextElementSibling?.textContent;
+  };
+  const providers = { tasks: "beads", memories: "beads", chat: "jsonl" };
+  app.state.role = "host";
+  expect(environment("01STAGING", { ...providers, environment: "staging" })).toBe("Staging");
+  expect(environment("01PROD", { ...providers, environment: "prod" })).toBe("Prod");
+  expect(environment("01UNLABELED")).toBe("Local (dev)");
+});
+
 it("keeps missing task-database setup visible in project facts", async () => {
   const { chatView } = await import("./threadTestHelpers");
   const { chat } = await import("../chat");
@@ -1216,6 +1235,24 @@ describe("a question asked about a selection", () => {
       { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
     ]);
     expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
+  });
+
+  it("shows one where Help offered a ticket, to file it and then to keep its link", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Save is greyed out" }], "Settings");
+    const asked = [
+      { type: "sent", id: "m2", at: 2, text: "@help Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "That's a bug.\n\n<!-- yoke:ticket\nsubject: Save is grey\nsummary: It stays grey\n-->" },
+    ] as const;
+    chat.threads.set("p", [...asked] as never);
+    expect(chatView(p as never).querySelector(".help-card")?.textContent).toContain("Save is grey");
+    chat.threads.set("p", [...asked, { type: "reply", id: "m2", at: 4, file: "f.md", seq: null, is_final: true, from: "Help", text: "Filed. Your ticket is at https://yoke.is/support/7." }] as never);
+    const view = chatView(p as never);
+    expect(view.querySelector(".help-card")).toBeNull();
+    expect(view.textContent).toContain("Filed. Your ticket is at");
   });
 
   it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {

@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectLog } from "../src/projectLog";
 import type { Level } from "../src/redact";
-import { type Context, hidden, type Person, sipHash, StreamView } from "../src/streamView";
+import { type Context, hidden, type Person, sipHash, StreamView, WITHHELD } from "../src/streamView";
 import { call, mockClerk, named, person, project } from "./projectFixture";
 
 // Values of known shape (ids, a tracker's words), names the log learns, and markers, under Hide.
@@ -133,6 +133,108 @@ it("leaves out an inline picture's address however long its alt text", () => {
   const alt = "a picture of the plan ".repeat(60);
   expect(hidden(`See ![${alt}](data:text/plain,secret-words) and ![${alt}](yoke-image:abc123)`)).toBe(`See ![${alt}] [Image omitted] and ![${alt}] [Image omitted]`);
 });
+
+it("leaves out an inline picture's address however it is written, as the Mac does", () => {
+  for (const [text, want] of [
+    ["a ![two\nlines](data:text/plain,SECRET) b", "a ![two\nlines] [Image omitted] b"],
+    ["a ![x [y]](yoke-image:SECRET) b", "a ![x [y]] [Image omitted] b"],
+    ["a ![x](data:text/plain,one SECRET) b", "a [Image omitted] b"],
+    ['a ![x](data:text/plain,y "SECRET (1) :)") b', "a [Image omitted] b"],
+    ["a ![x](<data:text/plain,one SECRET>) b", "a [Image omitted] b"],
+    ["a ![x](< DATA:text/plain,SECRET> 'SECRET') b", "a [Image omitted] b"],
+    ['a ![x](data:image/svg+xml,<svg a="b" c="rotate(4)">SECRET</svg>) b', "a [Image omitted] b"],
+    ["a ![x](data:text/plain,f(1) SECRET) b (c)", "a [Image omitted] b (c)"],
+    ["a ![x](data:text/plain,Case\\)SECRET) b", "a [Image omitted] b"],
+    ["a ![x](data:image/png,Case\\)SECRET) b", "a [Image omitted] b"],
+    ['a ![x](data:text/plain,y "S\\")SECRET" (\\)SECRET)) b', "a [Image omitted] b"],
+    ["a ![x](<data:text/plain,y\\>\\)SECRET>) b", "a [Image omitted] b"],
+    ["a ![x](data:text/plain,((1)) SECRET\nb", "a [Image omitted]\nb"],
+    ["a [x](https://example.com/data:1) b", "a [x](https://example.com/data:1) b"],
+  ]) expect(hidden(text), text).toBe(want);
+});
+
+it("shows the ids of a prefix every imported id shares, whoever is named like it, and hides the name in text", () =>
+  withLog((log) => {
+    people(log);
+    imported(log, [{ id: "acme-app-1", title: "Acme app: one", created_by: "acme_app" }, { id: "acme-app-2", title: "Two, by wren", created_by: "acme", assignee: "wren" }], "wren");
+    log.createTask({ user: HOST }, { title: "Made here" });
+    const sent = new StreamView(log, "s1").tasks(ctx("full")).tasks;
+    expect(sent.slice(0, 2)).toMatchObject([
+      { id: "acme-app-1", title: "\uE000n8\uE001: one", created_by: "\uE000n8\uE001" },
+      { id: "acme-app-2", title: "Two, by \uE000n4\uE001", created_by: "\uE000n4\uE001", assignee: "\uE000n4\uE001" },
+    ]);
+  }));
+
+it("hides a person's name in text when every imported id starts with it, and in the rest of an id", () =>
+  withLog((log) => {
+    people(log);
+    imported(log, [{ id: "maria-lopez-1", title: "Ask @maria.lopez or María López", created_by: "maria.lopez" }, { id: "maria-lopez-2", title: "Two", parent: "maria-lopez-1" }, { id: "maria-lopez-maria-lopez", title: "Three" }]);
+    log.post({ user: HOST }, rid(), { text: "maria-lopez has maria-lopez-1" }, () => true);
+    log.changeTask({ user: HOST }, "maria-lopez-2", { priority: 1 });
+    const view = new StreamView(log, "s1");
+    const c = ctx("full");
+    expect(view.tasks(c).tasks.map((t) => [t.id, t.title, t.parent ?? null])).toEqual([
+      ["maria-lopez-1", "Ask @\uE000n12\uE001 or \uE000n12\uE001", null],
+      ["maria-lopez-2", "Two", "maria-lopez-1"],
+      [undefined, WITHHELD, null],
+    ]);
+    expect(view.messages(c, "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.text).toBe("\uE000n12\uE001 has \uE000n12\uE001-1");
+    expect(view.since(c, 0).events.at(-1)).toMatchObject({ ref: "maria-lopez-2", data: { priority: 1 } });
+  }));
+
+it("withholds an id with a handle in it that not every id shares, or that is a member's name", () =>
+  withLog((log) => {
+    people(log);
+    // One task and its children are one id, so nothing says what its prefix is.
+    imported(log, [{ id: "wren-1.1", title: "One", created_by: "wren" }, { id: "wren-1.2", title: "Two" }]);
+    const ids = () => new StreamView(log, "s1").tasks(ctx("full")).tasks.map((t) => t.id);
+    expect(ids()).toEqual([undefined, undefined]);
+  }).then(() => withLog((log) => {
+    people(log);
+    imported(log, [{ id: "wren-1", title: "One", created_by: "wren" }, { id: "wren-2", title: "Two" }, { id: "old-3", title: "Three" }]);
+    expect(new StreamView(log, "s1").tasks(ctx("full")).tasks.map((t) => t.id)).toEqual([undefined, undefined, "old-3"]);
+  })).then(() => withLog((log) => {
+    people(log);
+    imported(log, [{ id: "dana-1", title: "One" }, { id: "dana-2", title: "Two" }]);
+    expect(new StreamView(log, "s1").tasks(ctx("full")).tasks.map((t) => t.id)).toEqual([undefined, undefined]);
+  })));
+
+it("hides a person an import names by a plain handle or an address, and never an accented host", () =>
+  withLog((log) => {
+    const zoe = { ...host, name: "Zoë Quent" };
+    imported(log, [
+      { id: "old-1", title: "Ask José García", created_by: "jose.garcia" },
+      { id: "old-2", title: "Ask Priya Natarajan and Zoë", created_by: "priya.natarajan@example.com", assignee: "zoe" },
+      { id: "priya_natarajan.1", title: "Hers" },
+    ], "zoe");
+    const tasks = new StreamView(log, "s1").tasks(ctx("full", { host: zoe, members: [zoe] })).tasks;
+    expect(tasks.map((t) => [t.id, t.title])).toEqual([
+      ["old-1", "Ask \uE000n12\uE001"],
+      ["old-2", "Ask \uE000n16\uE001 and Zoë"],
+      [undefined, WITHHELD],
+    ]);
+  }));
+
+it("leaves the host's own first name in view when an import spells it plainly", () =>
+  withLog((log) => {
+    imported(log, [{ id: "old-1", title: "Ask Łukasz and Lukasz", created_by: "lukasz" }], "lukasz");
+    const lukasz = { ...host, name: "Łukasz Quent" };
+    expect(new StreamView(log, "s1").tasks(ctx("full", { host: lukasz, members: [lukasz] })).tasks[0].title).toBe("Ask Łukasz and Lukasz");
+  }));
+
+it("says at which level it answers, so a viewer knows when what it holds is from another", () =>
+  withLog((log) => {
+    people(log);
+    const id = rid();
+    log.post({ user: HOST }, id, { text: "First" }, () => true);
+    const view = new StreamView(log, "s1");
+    const read = (level: Level) => view.since(ctx(level), 0);
+    const first = (level: Level) => read(level).events.find((e) => e.data.text === "First")!.data.id;
+    expect([read("none").level, read("full").level]).toEqual(["none", "full"]);
+    // The same message, by an id that doesn't match across the change.
+    expect(first("none")).toBe(id);
+    expect(first("full")).toMatch(/^[0-9a-f]{16}$/);
+  }));
 
 it("keeps a member's earlier name in the log, so a stream started later goes on hiding it", () =>
   withLog((log) => {

@@ -10,26 +10,11 @@ import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { featureDemos } from '../changelog/release-copy.mjs';
 import { SCENES } from './release-scenes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = join(root, 'src/assets/whats-new/release');
-
-/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
-export function featureDemos(notes) {
-  const ids = [], missing = [];
-  let section = null;
-  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
-    if (/^## /.test(line)) break;
-    const heading = line.match(/^### (.+)/);
-    if (heading) section = heading[1].trim();
-    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
-      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
-      if (id) ids.push(id); else missing.push(line.trim());
-    }
-  }
-  return { ids, missing };
-}
 
 /** The middle of the part of `box` inside `clip`, in percent of the clip; null when none of it shows. */
 export function pointIn(box, clip) {
@@ -64,6 +49,20 @@ export async function ready(page, selector, steps = []) {
 }
 
 /**
+ * The mock page's code with the other Mac in its sample data called Sunroom iMac everywhere: a
+ * release picture shows made-up names only.
+ */
+export function madeUpMac(code) {
+  const name = code.match(/id:\s*"01SEEDREMOTE",\s*name:\s*"([^"]+)"/)?.[1];
+  if (!name) throw Error('The other Mac (01SEEDREMOTE) is not in dev/mock.ts, so its name could show in a picture');
+  const words = name.split(' ').map((w) => w.replace(/[^\w]/g, '\\$&')).join('([ -]?)');
+  return code.replace(RegExp(words, 'gi'), (found, gap) => {
+    const made = `Sunroom${gap}iMac`;
+    return found === found.toLowerCase() ? made.toLowerCase() : made;
+  });
+}
+
+/**
  * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
  * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
  */
@@ -74,8 +73,13 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      // Tries again only when the connection is reset.
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    await page.route('**/dev/mock.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: madeUpMac(await response.text()) });
     });
     // A maintainer's own local dumps (real accounts, beads) never show in a picture.
     await page.route('**/dev/*.local.*', (route) => route.abort());

@@ -10,6 +10,7 @@ import { stop } from "../stop";
 import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
 import { placeBefore } from "./personPanel";
+import { spelled } from "../spelledName";
 import { personPill } from "./personPill";
 
 const when = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -32,7 +33,7 @@ function side(p: Project, label: string, ask: Ask, show: (id: string) => void): 
 function holdLine(card: ReadingCard): string {
   if (!card.held) return "Agents aren't held from this task.";
   const held = "Agents won't claim it until one reading is agreed.";
-  return card.owner ? `${held} ${card.owner} has it; Yoke can't tell whether it has paused.` : held;
+  return card.owner ? `${held} ${spelled(card.owner)} has it; Yoke can't tell whether it has paused.` : held;
 }
 
 /** The card above a Concierge's word that flags two asks for one reading. `who` is the agent

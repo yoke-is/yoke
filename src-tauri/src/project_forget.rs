@@ -48,6 +48,10 @@ pub fn forget_records(b: &KitchenBridge, id: &str) {
             "model choices",
             crate::agent_models::forget_project(store, id),
         ),
+        (
+            "Concierge's model",
+            crate::concierge_model::forget_project(store, id),
+        ),
     ] {
         if let Err(e) = done {
             eprintln!("yoke: couldn't clear a forgotten project's {what}: {e}");
@@ -159,6 +163,8 @@ pub(crate) mod tests {
             ..Default::default()
         };
         crate::agent_models::remember(store, id, "claude", &opus).unwrap();
+        let project = store.get_project(id).unwrap();
+        crate::concierge_model::choose(store, &project, "opus").unwrap();
     }
 
     /// Which of the records [`seed_records`] made still name project `id`.
@@ -187,6 +193,7 @@ pub(crate) mod tests {
             ),
             ("ticket routes", names("limit-move-tickets.json", None)),
             ("model choices", names("agent-models.json", None)),
+            ("Concierge's model", names("concierge-models.json", None)),
         ]
         .into_iter()
         .filter_map(|(what, kept)| kept.then_some(what))
@@ -355,7 +362,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(items.len(), usize::from(held), "{id}'s Library");
         assert!(library(b, id).join("items.json").exists());
-        assert_eq!(records(b, id).len(), 10, "{id}: {:?}", records(b, id));
+        assert_eq!(records(b, id).len(), 11, "{id}: {:?}", records(b, id));
         assert_sketch_kept(b, id);
     }
 }
