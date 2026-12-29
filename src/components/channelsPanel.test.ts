@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { encodeReply } from "../replyLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const general = { id: "general", name: "General", at: 0 };
@@ -98,6 +99,19 @@ describe("the Channels panel", () => {
     expect(m.of("p", "m-new")).toBe(launch.id);
     await flush();
     expect(m.of("p", "m-new")).toBe(launch.id);
+    saved = was;
+    told({ payload: "p" });
+    await flush();
+  });
+
+  it("finds an answer the host's own window sent to a message moved meanwhile, and an agent's post there", async () => {
+    const was = saved;
+    const context = encodeReply({ id: "m2", source: "message|m2", from: "AD", text: "hi" });
+    for (const e of [{ type: "sent", id: "late", context }, { type: "posted", id: "post", answers: "m2" }]) {
+      saved = { ...saved, placed: { ...saved.placed, [e.id]: launch.id } };
+      await panel.placeArrivals("p", [e as never]);
+      expect(panel.channelsOf("p").placed[e.id]).toBe(launch.id);
+    }
     saved = was;
     told({ payload: "p" });
     await flush();

@@ -55,21 +55,21 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
-  // The channels take the items' place, which stay in the menu: a click on one that had left it would close it.
+  // The channels take the other items' place, which stay in the menu: a click on one that had left it would close it.
   const chooseChannel = () => {
     const channels = move!.to().map((c) => {
       const b = button(`#${c.name}`, () => { close(); move!.run(c.id); }, "item move-channel");
       b.setAttribute("role", "menuitem");
       return b;
     });
-    items.hidden = true;
-    menu.append(h("div", { class: "items move-channels", role: "menu", "aria-label": "Move to channel" }, h("p", { class: "draft-label", role: "none" }, "Move to…"), ...channels));
+    items.classList.add("choosing");
+    items.append(h("div", { class: "move-channels", role: "group", "aria-label": "Move to channel" }, h("p", { class: "draft-label", role: "none" }, "Move to…"), ...channels));
     channels[0]?.focus();
   };
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     menu.querySelector(".move-channels")?.remove();
-    items.hidden = false;
+    items.classList.remove("choosing");
     if (!menu.open) return;
     if (!items.querySelector(".draft-label")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
@@ -108,8 +108,6 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
       summary.focus();
     }
   });
-  // In a thread's panel it focuses the list around the menu instead: a press on an item moves no focus.
-  menu.addEventListener("mousedown", (e) => { if (!summary.contains(e.target as Node)) e.preventDefault(); });
   // Tabbing to something outside closes it. A null target isn't that: WebKit doesn't focus a
   // clicked button, so pressing an item blurs to nothing before its click lands.
   menu.addEventListener("focusout", (e) => {
