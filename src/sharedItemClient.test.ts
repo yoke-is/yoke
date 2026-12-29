@@ -1132,6 +1132,27 @@ it("names who is signed in on the banner once sign-in comes back", async () => {
   expect(account.title).toBe("Signed in as Marlow");
 });
 
+it.each([
+  ["another account with no name hides", "user_2", true],
+  ["the same account keeps", "user_1", false],
+])("when the sign-in runs out after a name is saved, %s it on the banner", async (_who, next, hidden) => {
+  answers = [membersOnly, notMemberOf, json({ status: "none" }), nameless, json({ name: "Nora Quill" }), json({ error: "unauthorized" }, 401)];
+  await open();
+  await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
+  signIn(link("Sign up or log in")!, "", sessionToken(60));
+  await vi.waitFor(() => expect(button("Request to join")).toBeDefined());
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  saveAs("Nora Quill");
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const account = document.querySelector<HTMLElement>(".banner .account")!;
+  expect([account.hidden, account.title]).toEqual([false, "Signed in as Nora Quill"]);
+  answers = [notMemberOf, json({ status: "requested" })];
+  signIn(again()[0], "", sessionToken(60, next));
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(account.hidden).toBe(hidden);
+});
+
 it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {
   snapshot = { ...task, text: "" };
   answers = [() => new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 })];
