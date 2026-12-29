@@ -48,8 +48,6 @@ const REFIT_WAIT = 5_000;
 export class StreamApi extends ProjectApi {
   /** Whether the server asked for a sign-in: until it does, it isn't told who is watching. */
   signedIn = false;
-  /** How many tasks the board last read left out: to fit, or because the server couldn't hide what they hold. */
-  omitted = 0;
   constructor(env: Pick<GuestEnv, 'fetch' | 'token'>, relay: string, private link: { room: string; stream: string; token: string }) { super(env, relay); }
   override socketAt() { return `/api/projects/${this.link.room}/streams/${this.link.stream}/ws`; }
   override async greeting(): Promise<Json> {
@@ -77,7 +75,7 @@ export class StreamApi extends ProjectApi {
     if (part === 'tasks') {
       const all: Json[] = said.tasks;
       said.tasks = all.filter((t) => !t.withheld);
-      this.omitted = (said.omitted ?? 0) + all.length - said.tasks.length;
+      said.omitted = (said.omitted ?? 0) + all.length - said.tasks.length;
     }
     if (said.task?.withheld) throw new ApiError('not_found', true);
     return said as T;
@@ -96,6 +94,8 @@ export class StreamProject extends ServerProject {
   private level = '';
   /** Counts what was forgotten: an answer asked for before that is of another level, or of before a pause. */
   private era = 0;
+  /** How many tasks the board last read left out: to fit, or because the server couldn't hide what they hold. */
+  private omitted = 0;
   private refit?: ReturnType<typeof setTimeout>;
   /** The tasks held may lack a change until they are read again. */
   private owed = false;
@@ -121,6 +121,11 @@ export class StreamProject extends ServerProject {
     this.env.changed();
   }
   private set(state: StreamState) { this.state = state; }
+  override async call<T = Json>(method: string, path: string, body?: Json): Promise<T> {
+    const era = this.era, answer = await super.call<T>(method, path, body);
+    if (path === '/tasks' && era === this.era) this.omitted = (answer as Json).omitted;
+    return answer;
+  }
 
   // Without a number the server starts from now, and everything before that is read once it says hello.
   protected override since() { return this.loaded ? this.seq : undefined; }
@@ -219,7 +224,7 @@ export class StreamProject extends ServerProject {
     if (e.kind === 'member') return this.readPeople();
     if (e.kind === 'task' && !this.tasks.has(e.ref)) {
       // One the board had no room for, unless all of it is here because it is new.
-      if (this.stream.omitted || !e.data.title || !e.data.status) return this.fitAgain();
+      if (this.omitted || !e.data.title || !e.data.status) return this.fitAgain();
     }
     if (e.kind === 'task') this.taskChanges++;
     return super.apply(e);
@@ -232,12 +237,13 @@ export class StreamProject extends ServerProject {
       this.refit = undefined;
       if (this.state !== 'live' || !this.owed) return;
       const era = this.era;
+      // A change from here on may come after what is read, and is owed again.
+      this.owed = false;
       void this.call('GET', '/tasks').then((t) => {
         if (this.stopped || era !== this.era) return;
         // What came by itself since that was read is newer than it.
         const newer = [...this.tasks].filter(([, task]) => task.seq > t.seq);
         this.tasks = new Map([...t.tasks.map((task: { id: string }) => [task.id, task] as const), ...newer]);
-        this.owed = false;
         this.taskChanges++;
         this.env.changed();
       }).catch(() => { if (!this.stopped && era === this.era) this.fitAgain(); });
@@ -248,12 +254,15 @@ export class StreamProject extends ServerProject {
   protected override unsigned(error: unknown) {
     // Only a sign-in that is over needs its person. A service out of reach is asked again.
     if ((error as { kind?: string })?.kind === 'auth') { this.over('sign-in'); this.env.changed(); }
-    else this.retry();
+    else { this.lost(); this.retry(); this.env.changed(); }
   }
+  /** The project on screen gets nothing new for now. */
+  private lost() { if (this.loaded && this.state !== 'paused') this.set('reconnecting'); }
 
   protected override closed(code: number) {
     this.socket = null; this.connected = false; clearInterval(this.heartbeat);
     if (this.stopped) return;
+    this.lost();
     const over: Record<number, StreamState> = { 4003: 'removed', 4010: 'ended', 4014: 'members-only' };
     if (code === 4012 && this.hasSignIn() && !this.stream.signedIn) { this.stream.signedIn = true; this.connect(); }
     else if ((code === 4012 || code === 4002) && this.stream.signedIn && !this.renewed) {
@@ -265,10 +274,7 @@ export class StreamProject extends ServerProject {
       this.set(code === 4017 ? 'paused' : 'full');
       // Someone who came to a full stream tries again themselves; one with the project here gets back by itself.
       if (code === 4017 || this.loaded) this.timer = setTimeout(() => this.connect(), PAUSED_RETRY);
-    } else {
-      if (this.loaded && this.state !== 'paused') this.set('reconnecting');
-      this.retry();
-    }
+    } else this.retry();
     this.env.changed();
   }
   private over(state: StreamState) { this.set(state); this.stop(); }
@@ -288,6 +294,6 @@ export class StreamProject extends ServerProject {
 
   override view(): GuestView {
     const v = super.view();
-    return { ...v, stream: true, server: { ...v.server!, mine: false }, omitted_beads: this.stream.omitted };
+    return { ...v, stream: true, server: { ...v.server!, mine: false }, omitted_beads: this.omitted };
   }
 }

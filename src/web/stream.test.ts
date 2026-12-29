@@ -264,7 +264,7 @@ it.each([[{ kind: 'auth' }, 'sign-in', 1], [{ kind: 'unreachable' }, 'opening', 
   expect(f.sockets).toHaveLength(sockets);
 });
 
-it.each([[{ kind: 'auth' }, 'sign-in', 0], [{ kind: 'unreachable' }, 'live', 1]])('when a sign-in ran out and a new one answers %j: %s', async (error, state, tasks) => {
+it.each([[{ kind: 'auth' }, 'sign-in', 0], [{ kind: 'unreachable' }, 'reconnecting', 1]])('when a sign-in ran out and a new one answers %j: %s', async (error, state, tasks) => {
   const f = fixture({ signIn: true }); await f.start();
   f.p.stream.signedIn = true;
   f.token.mockRejectedValueOnce(error);
@@ -273,7 +273,7 @@ it.each([[{ kind: 'auth' }, 'sign-in', 0], [{ kind: 'unreachable' }, 'live', 1]]
   await vi.advanceTimersByTimeAsync(2000);
   expect(f.p.beads()).toHaveLength(tasks);
   expect(f.sockets).toHaveLength(1 + tasks);
-  if (!tasks) expect(f.p.state).toBe(state);
+  expect(f.p.state).toBe(state);
 });
 
 it('tries a full stream once however often its button is pressed', async () => {
@@ -323,4 +323,36 @@ it('reads again at the next hello when the read after a change of level failed',
   await vi.waitFor(() => expect(f.sockets).toHaveLength(3), { timeout: 4000 });
   f.hello({ level: 'floor' });
   await vi.waitFor(() => expect(f.p.beads()).toHaveLength(1));
+});
+
+it('reads the board once more for a change that came while it was being read', async () => {
+  const f = fixture(); f.answers['/tasks'].omitted = 1; await f.start();
+  let answer!: (a: object) => void;
+  f.answers['/tasks'] = () => new Promise((done) => { answer = done; });
+  const event = (seq: number) => f.say({ type: 'event', seq, at: seq, kind: 'task', ref: `t${seq}`, withheld: true, data: {} });
+  vi.useFakeTimers();
+  event(9);
+  await vi.advanceTimersByTimeAsync(5000);
+  event(10);
+  await vi.advanceTimersByTimeAsync(0);
+  f.answers['/tasks'] = { tasks: [], omitted: 3, seq: 10 };
+  answer({ tasks: [], omitted: 2, seq: 9 });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.p.view().omitted_beads).toBe(3);
+});
+
+it('keeps the count of tasks left out at the level it was read at', async () => {
+  const f = fixture(); f.answers['/tasks'].omitted = 1; await f.start();
+  let answer!: (a: object) => void;
+  f.answers['/tasks'] = () => new Promise((done) => { answer = done; });
+  vi.useFakeTimers();
+  f.say({ type: 'event', seq: 9, at: 9, kind: 'task', ref: 't9', data: {} });
+  await vi.advanceTimersByTimeAsync(5000);
+  f.answers['/tasks'] = { tasks: [], omitted: 7, seq: 9 };
+  f.say({ type: 'state', state: 'live', visibility: 'members', level: 'floor' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.p.view().omitted_beads).toBe(7);
+  answer({ tasks: [], omitted: 2, seq: 9 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.p.view().omitted_beads).toBe(7);
 });
