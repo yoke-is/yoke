@@ -181,6 +181,12 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertIn("SENT as issue 8", self.ask("Which one?", gh="")[1])
         self.assertEqual(len(self.world["issues"]), 1)
 
+    def test_a_reference_cut_short_while_saved_matches_no_other_question(self):
+        self.ask("Which one?", gh="error connecting to github.com")
+        next((self.dir / "state.asked").glob("pending-*")).write_text("")
+        others = [{"number": 3, "title": "Question from the lead on: Other Mac", "body": "Something else"}]
+        self.assertIn("SENT as issue 7", self.ask("Which one?", gh="", issues=others)[1])
+
     def test_one_question_that_cant_be_read_doesnt_hold_up_the_next(self):
         self.ask("Which one?")
         (self.dir / "state.asked/3").write_text("An older one?")

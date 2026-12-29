@@ -187,8 +187,8 @@ def ask(beads, mac, question, asked):
     asked.mkdir(parents=True, exist_ok=True)
     pending = asked / ("pending-" + hashlib.sha256(question.encode()).hexdigest()[:16])
     number = None
-    if pending.exists():
-        ref = pending.read_text()
+    ref = pending.read_text() if pending.exists() else ""
+    if ref.endswith(")"):  # one cut short while being written would match other questions
         repo = tracker_repo(beads)
         number = next((str(i["number"]) for i in open_issues(repo, QUESTION, "all") if ref in i["body"]), None)
     else:
