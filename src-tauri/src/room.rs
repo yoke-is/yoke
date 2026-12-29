@@ -7242,11 +7242,10 @@ impl HostRoom {
             let sent = sent_threads(&events[since..], &view.threads);
             view.threads.retain(|root, _| sent.contains(root));
         }
-        // Which of the lines to go were written in private, or are for a message that was, and for
+        // Which of the new events were written in private, or are for a message that was, and for
         // whom.
-        let any = from < events.len() || !self.room.missed.is_empty() || !view.threads.is_empty();
         let written = match crate::channels::written(&self.store_dir, &self.room.project) {
-            Ok(w) if any => w.through(&view, events),
+            Ok(w) if from < events.len() || !view.threads.is_empty() => w.through(&view, events),
             Ok(w) => w,
             Err(e) => {
                 eprintln!("yoke: the room waits to share the thread: what was private in its channels can't be read: {e}");
@@ -7255,9 +7254,14 @@ impl HostRoom {
         };
         // Whose keys are needed: each private channel's, and those of each earlier time a line still
         // to go belongs to.
+        let mut spells: BTreeMap<(String, usize), SpellReaders> = BTreeMap::new();
+        // Lines to go again are looked up the same way, with nothing new in the thread too.
+        let written = match from == events.len() && !self.room.missed.is_empty() {
+            true => written.through(&view, events),
+            false => written,
+        };
         let mut again = self.missed_now(events, &view, &written);
         again.retain(|at| ready.is_none_or(|r| r.contains(at)));
-        let mut spells: BTreeMap<(String, usize), SpellReaders> = BTreeMap::new();
         for s in view.channels.iter().filter_map(|c| written.now(c)) {
             let people = s.people.to_vec();
             let readers = BTreeSet::new();
