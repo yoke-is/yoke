@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { fitRoomImages, ROOM_IMAGE_LIMIT, ROOM_PICTURES, roomTextSize, TOO_MANY_PICTURES } from "./roomImage";
+import { fitRoomImages, ROOM_IMAGE_LIMIT, ROOM_PICTURES, roomRefusal, roomTextSize, TOO_MANY_PICTURES } from "./roomImage";
 
 it("fits each of a message's pictures to an equal share of the room, so together they fit", async () => {
   const asked: number[] = [];
@@ -21,4 +21,20 @@ it("refuses more pictures than keep 32 KiB each, rather than shrinking them past
 it("leaves the pictures what a message's text files don't take, counted as the message escapes them", async () => {
   expect(roomTextSize('a"\n')).toBe(7);
   expect(await fitRoomImages(["x".repeat(ROOM_IMAGE_LIMIT)], async (picture, limit) => picture.slice(0, limit), 1000)).toEqual(["x".repeat(ROOM_IMAGE_LIMIT - 1000)]);
+});
+
+it("takes a text file up to the limit the Mac reads one to, whatever it escapes to, and keeps 32 KB for each picture", () => {
+  const md = (text: string) => ({ name: "plan.md", text });
+  const full = ("- a line of the plan\n").repeat(5000).slice(0, 96 * 1024);
+  expect(roomTextSize(full)).toBeGreaterThan(96 * 1024);
+  expect(roomRefusal([], 0, md(full))).toBe("");
+  // Two pictures still have their share beside it, a third wouldn't.
+  const shot = { name: "shot.png" };
+  expect(roomRefusal(["x".repeat(90 * 1024)], 1, shot)).toBe("");
+  expect(roomRefusal(["x".repeat(90 * 1024)], 2, shot)).toBe("shot.png doesn't fit beside what's attached. Send it in another message.");
+  expect(roomRefusal([], 5, md("hi"))).toBe("plan.md doesn't fit beside what's attached. Send it in another message.");
+  expect(roomRefusal([], 4, shot)).toBe("");
+  expect(roomRefusal([], 5, shot)).toBe(TOO_MANY_PICTURES);
+  // One that can't go even alone isn't sent to another message.
+  for (const text of [`${full}x`, '"'.repeat(90 * 1024)]) expect(roomRefusal([], 0, md(text))).toBe("plan.md is too big: a message can carry about 96 KB of text files.");
 });

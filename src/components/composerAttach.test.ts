@@ -439,7 +439,7 @@ it("attaches an invited person's Markdown file inside the message, and shows it 
   // Text files share the message with its pictures, so what doesn't fit is refused by name.
   open.mockResolvedValue(["/a.txt","/b.csv"]);await at.attachFile(p as never);
   expect(at.messageFor(p.id,"").sent.map(f=>f.name)).toEqual(["shot.png","launch plan.md","shot.png","a.txt"]);
-  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: b.csv doesn't fit: a message can carry about 96 KB of text files. Send it in another message.");
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: b.csv doesn't fit beside what's attached. Send it in another message.");
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 

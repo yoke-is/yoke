@@ -27,16 +27,31 @@ export async function fitRoomImage(picture: string, limit = ROOM_IMAGE_LIMIT): P
   throw new Error("Couldn't fit the image in the message.");
 }
 
-/** The most a room message's text files may take of `ROOM_IMAGE_LIMIT`, as `roomTextSize` counts:
- *  the pictures beside them keep the rest, and an agent's Mac takes the whole message as one
- *  command argument, which Linux limits to 128 KiB. */
-export const ROOM_TEXT_LIMIT = 96 * 1024;
-/** What `text` adds to a room message: its bytes, with the line breaks and quotes escaped. */
-export const roomTextSize = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).length;
-
-/** The most pictures one room message carries: each still has 32 KiB, enough for a readable screenshot. */
+/** The most pictures one room message carries, and what each still has beside the others and the
+ *  text files: 32 KiB, enough for a readable screenshot. */
 export const ROOM_PICTURES = 5;
+const PICTURE_ROOM = ROOM_IMAGE_LIMIT / ROOM_PICTURES;
 export const TOO_MANY_PICTURES = `A message can carry ${ROOM_PICTURES} pictures. Send the rest in another message.`;
+
+/** The most bytes a room message's text files may hold, as `MAX_MESSAGE_TEXT` in capture.rs: an
+ *  agent's Mac takes the whole message as one command argument, which Linux limits to 128 KiB. */
+const ROOM_TEXT_LIMIT = 96 * 1024;
+const bytes = (text: string): number => new TextEncoder().encode(text).length;
+/** What `text` adds to a room message, its line breaks and quotes escaped. */
+export const roomTextSize = (text: string): number => bytes(JSON.stringify(text));
+const total = (sizes: number[]) => sizes.reduce((a, b) => a + b, 0);
+
+/** Why a room message that carries `texts` and `pictures` pictures can't also take `added`, a text
+ *  file or (without `text`) a picture; "" when it can. */
+export function roomRefusal(texts: string[], pictures: number, added: { name: string; text?: string }): string {
+  const all = added.text === undefined ? texts : [...texts, added.text];
+  const count = added.text === undefined ? pictures + 1 : pictures;
+  if (count > ROOM_PICTURES) return TOO_MANY_PICTURES;
+  if (total(all.map(bytes)) <= ROOM_TEXT_LIMIT && total(all.map(roomTextSize)) + count * PICTURE_ROOM <= ROOM_IMAGE_LIMIT) return "";
+  return texts.length || pictures
+    ? `${added.name} doesn't fit beside what's attached. Send it in another message.`
+    : `${added.name} is too big: a message can carry about ${ROOM_TEXT_LIMIT >> 10} KB of text files.`;
+}
 
 /** Several pictures for one room message: each fitted to an equal share of the message's room, less
  *  what its text files take. */

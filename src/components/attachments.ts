@@ -22,7 +22,7 @@ import { attachmentTile } from "./attachmentTile";
 import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
-import { fitRoomImages, ROOM_PICTURES, ROOM_TEXT_LIMIT, roomTextSize, TOO_MANY_PICTURES } from "../roomImage";
+import { fitRoomImages, roomRefusal, roomTextSize } from "../roomImage";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -187,28 +187,24 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
 }
 
 /** Every file goes in the one room message, so all of an invited member's pictures, kept and `added`,
- *  are fitted again to their share of what its text files leave, once per paste. Past ROOM_PICTURES
- *  or ROOM_TEXT_LIMIT the rest are refused. */
+ *  are fitted again to their share of what its text files leave, once per paste. What doesn't
+ *  fit is refused (`roomRefusal`). */
 async function keepRoomFiles(p: Project, added: (RoomPicture | RoomText)[], stillInProject: () => boolean, to: Spot) {
   const kept = attached(heldAt(p.id, to.thread)).filter((f) => f.path === undefined);
   const pictures = kept.filter((f) => f.text === undefined);
-  let texts = kept.reduce((size, f) => size + (f.text === undefined ? 0 : roomTextSize(f.text)), 0);
+  const texts = kept.flatMap((f) => f.text ?? []);
   let refused = "";
   const taken = added.filter((f) => {
-    if (f.text === undefined) {
-      if (pictures.length < ROOM_PICTURES) return pictures.push(f);
-      refused = TOO_MANY_PICTURES;
-      return false;
-    }
-    // Picked again, it is attached already.
-    if (kept.some((k) => k.name === f.name && k.text === f.text)) return false;
-    const size = roomTextSize(f.text);
-    if (texts + size <= ROOM_TEXT_LIMIT) return (texts += size);
-    refused = `${f.name} doesn't fit: a message can carry about ${ROOM_TEXT_LIMIT >> 10} KB of text files. Send it in another message.`;
-    return false;
+    // A text file picked again is attached already.
+    if (f.text !== undefined && kept.some((k) => k.name === f.name && k.text === f.text)) return false;
+    const why = roomRefusal(texts, pictures.length, f);
+    if (why) refused = why;
+    else if (f.text === undefined) pictures.push(f);
+    else texts.push(f.text);
+    return !why;
   });
   if (taken.length) {
-    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image), undefined, texts);
+    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image), undefined, texts.reduce((size, text) => size + roomTextSize(text), 0));
     if (!stillInProject()) return;
     const refit = new Map(pictures.map((f, i) => {
       const again = { ...f, thumb: fitted[i], image: fitted[i] };
