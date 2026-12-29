@@ -46,3 +46,47 @@ it("reads a damaged or older entry as open", () => {
   panes.loadPanes();
   expect(panes.agentsPanelCollapsed()).toBe(false);
 });
+
+it("narrows the sidebar for a side panel in a small window, and gives its width back after", () => {
+  const sidebar = () => document.documentElement.style.getPropertyValue("--side-w");
+  const was = window.innerWidth;
+  try {
+    window.innerWidth = 760;
+    panes.showPanel(false, true);
+    // 320px for the view and 280px for the panel stay.
+    expect(sidebar()).toBe("160px");
+    panes.showPanel(false);
+    expect(sidebar()).toBe("232px");
+    window.innerWidth = 1280;
+    panes.showPanel(false, true);
+    expect(sidebar()).toBe("232px");
+    expect(saved()).toEqual({ side: 232, panel: 264 });
+  } finally {
+    window.innerWidth = was;
+    panes.showPanel(true);
+  }
+});
+
+it("keeps the sidebar's chosen width when a small window has no room to widen it beside a side panel", () => {
+  const was = window.innerWidth;
+  const handle = panes.paneHandle("side");
+  document.body.append(handle);
+  const press = (key: string) => handle.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  const sidebar = () => document.documentElement.style.getPropertyValue("--side-w");
+  try {
+    window.innerWidth = 800;
+    panes.showPanel(false, true);
+    expect(sidebar()).toBe("200px");
+    press("ArrowRight");
+    expect(sidebar()).toBe("200px");
+    expect(saved()).toEqual({ side: 232, panel: 264 });
+    // Narrower fits, so it is kept.
+    press("ArrowLeft");
+    expect(sidebar()).toBe("184px");
+    expect(saved()).toEqual({ side: 184, panel: 264 });
+  } finally {
+    window.innerWidth = was;
+    panes.showPanel(true);
+    handle.remove();
+  }
+});
