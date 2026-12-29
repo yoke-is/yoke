@@ -680,7 +680,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: crate::secrets::redact(&crate::chat::text_only(&text))
+                text: crate::secrets::redact_for_memory(&crate::chat::text_only(&text))
                     .chars()
                     .take(MAX_TEXT)
                     .collect(),
@@ -809,7 +809,7 @@ pub struct LibraryInput {
 
 impl LibraryInput {
     pub fn new(item: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
-        let text = crate::secrets::redact(&crate::chat::text_only(text));
+        let text = crate::secrets::redact_for_memory(&crate::chat::text_only(text));
         let text = text.trim();
         if text.is_empty() {
             return Err("There is no readable text to find memories in.".into());
@@ -1652,9 +1652,9 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
         .iter()
         .map(|t| Turn {
-            name: crate::secrets::redact(&t.name),
-            speaker: crate::secrets::redact(&t.speaker),
-            text: crate::secrets::redact(&crate::chat::text_only(&t.text)),
+            name: crate::secrets::redact_for_memory(&t.name),
+            speaker: crate::secrets::redact_for_memory(&t.speaker),
+            text: crate::secrets::redact_for_memory(&crate::chat::text_only(&t.text)),
             ..t.clone()
         })
         .collect()
@@ -1665,7 +1665,10 @@ impl Api for Http {
         true
     }
     fn open(&self, title: &str) -> Result<String, String> {
-        Ok(self.live.open(&crate::secrets::redact(title))?.id)
+        Ok(self
+            .live
+            .open(&crate::secrets::redact_for_memory(title))?
+            .id)
     }
 
     fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
@@ -2257,14 +2260,24 @@ mod tests {
         let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
             "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
         .unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"posted","id":format!("u-{id}"),
+                "at":2500,"file":format!("send-unconfirmed-{id}.md"),
+                "text":format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
         let events = vec![
             sent("i", 1000, &private, Author::default(), None),
             answer,
+            unsure("i", "Ada"),
             sent("m2", 3000, "Public ask", Author::default(), None),
+            unsure("m2", "Bo"),
         ];
         let (out, _) = turns(&events, "You");
         let all = serde_json::to_string(&out).unwrap();
         assert!(!all.contains("private"), "{all}");
+        assert!(!all.contains("confirm that Ada"), "{all}");
+        assert!(all.contains("confirm that Bo"), "{all}");
         assert!(all.contains("Public ask"), "{all}");
     }
 
@@ -2355,6 +2368,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let events = [
             answer("A.md", "_Shown before review._\n\nTests pass; merged."),
@@ -2731,6 +2745,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let answer = |file: &str, text: &str| Event::Reply {
             id: "m1".into(),
@@ -2780,6 +2795,7 @@ mod tests {
                 file: "o1.md".into(),
                 text: "Research finished".into(),
                 by_concierge: false,
+                answers: None,
             },
             Event::Cancelled {
                 id: "m2".into(),
@@ -2909,6 +2925,7 @@ mod tests {
                 file: "o1.md".into(),
                 text: "Research finished".into(),
                 by_concierge: false,
+                answers: None,
             },
             sent("m2", 4_000, "Cap it", Author::default(), None),
         ];

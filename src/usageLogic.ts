@@ -43,6 +43,8 @@ const HAPPENED: Readonly<Record<string, (result: unknown) => boolean>> = {
   guest_hire: (r) => field(r, "state") === "added",
   site_deploy: (r) => field(r, "ok") === true,
   accountable_set: (r) => field(r, "changed") !== false,
+  // A role that has a live link gets the same one again, with no count of who joined.
+  room_link: (r) => field(r, "joined") !== null,
   // The link's address comes first, and the same command then sends the item behind it.
   item_share_create: (r) => field(r, "sending") !== true,
 };

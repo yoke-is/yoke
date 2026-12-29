@@ -12,6 +12,8 @@ function block(b: Block): HTMLElement {
   switch (b.kind) {
     case "p":
       return h("p", {}, ...inline(b.inline));
+    case "heading":
+      return h("p", {}, h("strong", {}, ...inline(b.inline)));
     case "ul":
       return h("ul", {}, ...b.items.map((i) => h("li", {}, ...inline(i))));
     case "ol":
