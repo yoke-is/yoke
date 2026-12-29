@@ -453,6 +453,7 @@ fn reached(events: &[Event], id: &str) -> Option<bool> {
     match state {
         Some(Delivered::Queued) => Some(true),
         Some(Delivered::Unconfirmed | Delivered::Refused) => Some(false),
+        Some(Delivered::Saved | Delivered::Sending) => None,
         None => crate::chat::ticket_of(events, id).map(|_| true),
     }
 }
@@ -812,7 +813,7 @@ mod tests {
                     member_names: &NONE,
                     view: &self.view,
                     written: &self.written,
-                    reachable: &HashSet::new(),
+                    reachable: &std::collections::HashSet::new(),
                 },
                 tasks: match self.read {
                     true => Tasks::Read(&self.beads),

@@ -467,9 +467,7 @@ pub(crate) fn settled(events: &[Event], at: usize) -> bool {
         _ => return false,
     };
     let edit = shown_before_review(text)
-        .then(|| {
-            (events.iter()).position(|e| crate::sparkle::superseded(e).as_ref() == Some(&key))
-        })
+        .then(|| (events.iter()).position(|e| crate::sparkle::superseded(e).as_ref() == Some(&key)))
         .flatten();
     let recipients = recipients(events);
     let settles = settles(events, at, edit, &recipients);

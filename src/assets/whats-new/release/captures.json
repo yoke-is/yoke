@@ -1,5 +1,23 @@
 {
-  "version": "0.1.40",
-  "source": "32d74951e7deb29b0adb3d1dbafe835c79fce9d1",
-  "images": []
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
+  "images": [
+    {
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
+      "steps": [
+        {
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
+        },
+        {
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
+        }
+      ]
+    }
+  ]
 }

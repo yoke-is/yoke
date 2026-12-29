@@ -293,7 +293,7 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("puts People, Library and Memory indented under the current project's name, following it", async () => {
+  it("puts Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
     const { sidebar } = await import("./sidebar");
     const other = { ...p, id: "q", name: "Site" };
     const saved = app.selectedProject;
@@ -302,15 +302,15 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Catch up", "People", "Library", "Memory"]);
       // Invite people is the add-person icon beside People.
       expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
-      expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
+      expect(group.getAttribute("aria-label")).toBe("Yoke: Catch up, People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
       app.state.selected = "q";
       app.selectedProject = () => other;
-      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: People, Library, Memory");
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Catch up, People, Library, Memory");
       // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
       const { setSideCollapsed } = await import("./panes");
       setSideCollapsed(true);
@@ -363,10 +363,10 @@ describe("toolbar", () => {
 
   it.each([
     ["settings", "board", "Settings", ""],
-    ["inbox", "chat", "Inbox", ""],
     ["people", "chat", "People", "Yoke › "],
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
+    ["view", "catchup", "Catch up", "Yoke › "],
     ["view", "memory", "Memory", "Yoke › "],
   ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and no Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
@@ -390,6 +390,34 @@ describe("toolbar", () => {
       } else expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
       if (mode === "people") expect(app.setView).toHaveBeenCalledWith("chat");
     } finally { stop.state = null; app.state.view = "chat"; }
+  });
+
+  it("names the person's own Inbox, not Yoke, and pressing it shows the whole Inbox again", async () => {
+    const { rereadPerson, resetSignIn } = await import("../signin");
+    const { searchInbox } = await import("./inboxView");
+    const nav = async () => (await import("./toolbar")).toolbar().querySelector('nav[aria-label="Breadcrumb"]')!;
+    app.state.mode = { kind: "inbox" };
+    try {
+      resetSignIn();
+      expect((await nav()).textContent).toBe("Your Inbox");
+      app.call.mockResolvedValueOnce({ user_id: "u1", name: "DROdio", email: "d@example.com", org: null, org_name: null } as never);
+      await rereadPerson();
+      const crumb = await nav();
+      expect(crumb.textContent).toBe("DROdio's Inbox");
+      const buttons = [...crumb.querySelectorAll("button")];
+      expect(buttons.map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["DROdio's Inbox", "page"]]);
+      expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("DROdio's Inbox");
+      app.call.mockResolvedValueOnce({ user_id: "u1", name: "drodio", email: "d@example.com", org: null, org_name: null } as never);
+      await rereadPerson();
+      expect((await nav()).textContent).toBe("DROdio's Inbox");
+      searchInbox("signing");
+      const { inboxView } = await import("./inboxView");
+      expect(inboxView().querySelector<HTMLInputElement>(".inbox-search")!.value).toBe("signing");
+      app.setMode.mockClear();
+      buttons[0].click();
+      expect(app.setMode.mock.calls).toEqual([[{ kind: "inbox" }]]);
+      expect(inboxView().querySelector<HTMLInputElement>(".inbox-search")!.value).toBe("");
+    } finally { resetSignIn(); app.state.mode = { kind: "view" }; }
   });
 
   it("names the person on their page after People, which goes back to everyone", async () => {

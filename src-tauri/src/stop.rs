@@ -1236,12 +1236,15 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
-    ("set_environment", "change the project environment"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("stream_set_live", "set a live stream live"),
     ("support_dm_block", "change who can message you"),
     ("support_dm_list", "read your messages with the Yoke team"),
     ("support_dm_send", "send a message to the Yoke team"),
@@ -1271,6 +1274,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("worker_folders", "browse a worker Mac's folders"),
     ("worker_trust", "connect a worker Mac"),
+    // Claude logins on the person's other Macs.
+    ("remote_login_remove", "remove an account"),
+    ("remote_signin_code", "sign in an account"),
+    ("remote_signin_start", "sign in an account"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -1312,6 +1319,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_unforget",
     "hands_list",
     "hands_set_done",
+    // Notes to oneself are a file on this Mac and go nowhere.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
@@ -1406,7 +1418,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "machine_state",
     "machine_unpair",
     "notify",
-    "project_registry",
     "remove_project",
     "rename_project",
     "set_badge",
@@ -1439,6 +1450,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",
@@ -1459,6 +1471,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable_set",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
@@ -1496,6 +1509,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "app_version",
     "bot_poll",
     "choose_host",
+    "codex_limits",
     "env_list",
     "env_undo_backup",
     "get_settings",
@@ -1503,7 +1517,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_send",
     "guest_canvas_take",
     "help_tickets",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -1511,6 +1524,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "knightwatch_settings",
     "list_plow_chats",
     "log_copy_text",
+    "progress_pictures",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",
@@ -1567,6 +1581,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "update_schedule",
     "voices_get",
     "voices_set",
+    // Sharing usage is the person's choice; nothing is counted or sent while stopped.
+    "usage_count",
+    "usage_day",
+    "usage_noted",
+    "usage_sent_show",
+    "usage_set",
+    "usage_view",
     "whats_new",
     "whats_new_seen",
     // The person's own support ticket and reply, as with report_send; reads only when asked.
@@ -1574,6 +1595,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
@@ -1624,6 +1646,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
+    // Claude logins on the person's other Macs: while stopped the list asks none of them.
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_poll",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
@@ -3269,6 +3295,7 @@ mod tests {
             s.state().left_suspended.is_empty(),
             "a new stop starts over"
         );
+        until("every kitchen answered", || s.state().settled);
     }
 
     #[test]
