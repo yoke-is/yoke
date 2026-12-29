@@ -6985,8 +6985,10 @@ impl HostRoom {
                 }
             }
             let mut shared = self.shared_channels(view, &member);
-            let hidden = hidden_messages(view, written, events, &member);
-            shared.threads.retain(|root, _| !hidden.contains(root));
+            if !shared.threads.is_empty() {
+                let hidden = hidden_messages(view, written, events, &member);
+                shared.threads.retain(|root, _| !hidden.contains(root));
+            }
             let handed = crate::dm::Sealed::Channels {
                 from: me.clone(),
                 to: member.clone(),
