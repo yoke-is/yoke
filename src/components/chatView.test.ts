@@ -394,6 +394,41 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     expect(text(said(11 * 60_000), note, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
   });
 
+  it("brings an Inbox card's message that couldn't be sent to the chat at once, until it is answered", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeCardChat } = await import("../cardChatLogic");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now() - 60_000;
+    const said = { type: "sent", id: "m1", at, text: "Why now?", to: "p", label: "Concierge", context: encodeCardChat({ card: "ask:p:q", about: "A question" }) };
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const text = (...events: unknown[]) => { chat.threads.set("p", events as never); return chatView(p as never).textContent; };
+    expect(text(said, step("saved"))).not.toContain("Why now?");
+    expect(text(said, step("saved"), step("refused"))).toContain("Not sent to Concierge.Ask again");
+    // While it goes again, and when that may or may not have worked.
+    expect(text(said, step("saved"), step("refused"), step("sending", 2))).toContain("Why now?Sending to Concierge");
+    expect(text(said, step("saved"), step("refused"), step("unconfirmed", 2))).toContain("Why now?");
+    const again = [step("queued", 2), { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" }];
+    expect(text(said, step("saved"), step("refused"), ...again)).toContain("Why now?");
+    expect(text(said, step("saved"), step("refused"), ...again, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
+  });
+
+  it("keeps a question asked in the Ask window in the chat once it couldn't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now() - 60_000;
+    const asked = { type: "sent", id: "m1", at, text: "What is this?", to: "p", label: "Concierge", context: "[Selected in Yoke]\n- Button" };
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const text = (...events: unknown[]) => { chat.threads.set("p", events as never); return chatView(p as never).textContent; };
+    expect(text(asked, step("saved"), step("queued"))).not.toContain("What is this?");
+    expect(text(asked, step("saved"), step("refused"))).toContain("Not sent to Concierge.");
+    expect(text(asked, step("saved"), step("refused"), step("sending", 2))).toContain("What is this?");
+    expect(text(asked, step("saved"), step("refused"), step("queued", 2))).toContain("What is this?");
+  });
+
   it("doesn't quote the note above a reply whose message isn't there", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
@@ -403,6 +438,33 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     const text = chatView(p as never).textContent;
     expect(text).toContain("Did it get there?");
     expect(text).not.toContain("couldn't confirm");
+  });
+});
+
+describe("a message that is saved before it is sent", () => {
+  afterEach(() => {
+    app.state.status = new Map();
+  });
+
+  it("isn't said to be with its agent until it went, and says when it couldn't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] }]]);
+    const at = Date.now() - 1_000;
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const line = (...steps: object[]) => {
+      chat.threads.set("p", [{ type: "sent", id: "m1", at, text: "Is the relay up?", to: "p", label: "Concierge" }, ...steps] as never);
+      return [...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent!.replace(/, \d+ s$/, "")).at(-1);
+    };
+    expect(line(step("saved"))).toBe("Sending to Concierge");
+    expect(line(step("saved"), step("sending"))).toBe("Sending to Concierge");
+    expect(line(step("saved"), step("sending"), step("queued"))).toBe("Concierge has it and is busy");
+    expect(line(step("saved"), step("refused"))).toBe("Not sent to Concierge.Ask again");
+    expect(line(step("saved"), step("refused"), step("queued", 2))).toBe("Concierge has it and is busy");
+    // One sent before steps were kept.
+    expect(line()).toBe("Concierge has it and is busy");
   });
 });
 
@@ -609,6 +671,8 @@ describe("a sent message's attachments", () => {
     app.call.mockClear();
     edits(`/store/sketches/Sketch-${id}.png`)!.click();
     expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    await vi.waitFor(async () => expect((await import("./inlineSketch")).inlineSketch("p")).not.toBeNull());
+    (await import("./attachments")).resetAttachments();
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
@@ -1099,6 +1163,24 @@ describe("a question asked about a selection", () => {
       { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
     ]);
     expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
+  });
+
+  it("shows one where Help offered a ticket, to file it and then to keep its link", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Save is greyed out" }], "Settings");
+    const asked = [
+      { type: "sent", id: "m2", at: 2, text: "@help Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "That's a bug.\n\n<!-- yoke:ticket\nsubject: Save is grey\nsummary: It stays grey\n-->" },
+    ] as const;
+    chat.threads.set("p", [...asked] as never);
+    expect(chatView(p as never).querySelector(".help-card")?.textContent).toContain("Save is grey");
+    chat.threads.set("p", [...asked, { type: "reply", id: "m2", at: 4, file: "f.md", seq: null, is_final: true, from: "Help", text: "Filed. Your ticket is at https://yoke.is/support/7." }] as never);
+    const view = chatView(p as never);
+    expect(view.querySelector(".help-card")).toBeNull();
+    expect(view.textContent).toContain("Filed. Your ticket is at");
   });
 
   it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {

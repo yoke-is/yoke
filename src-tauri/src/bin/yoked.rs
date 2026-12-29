@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use yoke_lib::store::Store;
 use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
 const USAGE: &str = "Usage: yoked [run | call | install --from BIN | uninstall | --version]";
@@ -114,6 +115,13 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let front = match yoked::front::Front::open(dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("yoked: can't open its files in {}: {e}", dir.display());
+            return ExitCode::from(1);
+        }
+    };
     let shared = Arc::new(Shared {
         server: Mutex::new(server),
         kitchen,
@@ -123,6 +131,8 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
         talks: Mutex::default(),
+        front: Mutex::new(front),
+        accounts: Store::new(Store::app_dir()),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.
@@ -162,6 +172,9 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let s = shared.clone();
+    // one-shot: ends the front-line sessions an earlier node left.
+    std::thread::spawn(move || yoked::front::clear(&s));
     let s = shared.clone();
     // process-lifetime: yoked's folder watch.
     std::thread::spawn(move || yoked::watch_loop(&s, yoked::SCAN_EVERY, &QUIT));

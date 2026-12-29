@@ -1741,6 +1741,23 @@ describe("sockets", () => {
     expect(await c.closed).toBe(4001);
   });
 
+  it("takes a sign-in of up to 16 KB, and closes on a longer one", async () => {
+    const { room, hostToken } = await createRoom();
+    const auth = (length: number) => {
+      const m = { type: "auth", token: hostToken, pad: "" };
+      return { ...m, pad: "x".repeat(length - JSON.stringify(m).length) };
+    };
+    const fits = await connect(room);
+    fits.send(auth(16_384));
+    expect((await fits.next()).type).toBe("hello");
+    const long = await connect(room);
+    long.send(auth(16_385));
+    expect(await long.closed).toBe(1009);
+    // Signed in, a frame may be longer.
+    fits.send({ type: "event", body: "x".repeat(20_000) });
+    await stored(room, 1);
+  });
+
   it("a frame before auth closes the socket", async () => {
     const { room } = await createRoom();
     const c = await connect(room);
@@ -3586,7 +3603,7 @@ describe("invite email", () => {
     expect(res.status).toBe(409);
   });
 
-  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+  it("says Resend failed without saying why, so the app can offer a link", async () => {
     resend.status = 500;
     const r = await createRoom();
     const res = await send(r, { to: "ada@example.com", link: await link(r) });
