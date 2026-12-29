@@ -17,7 +17,7 @@ fn sam() -> Writer {
     }
 }
 
-fn scope(channel: &str, author: Writer) -> Scope {
+pub(crate) fn scope(channel: &str, author: Writer) -> Scope {
     Scope {
         project: "p1".into(),
         channel: channel.into(),
@@ -406,6 +406,10 @@ impl Fake {
     pub(crate) fn given(&self) -> Vec<String> {
         let said = self.said.lock().unwrap();
         said.iter().map(|(id, _, _)| self.account(id)).collect()
+    }
+
+    pub(crate) fn runs(&self, session: &str) -> bool {
+        self.runs.lock().unwrap().contains(session)
     }
 
     /// Whether every session that was given a message on `account` was ended.

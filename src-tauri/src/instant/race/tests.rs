@@ -303,3 +303,30 @@ fn a_reply_that_isn_t_whole_in_time_ends_with_its_session() {
     );
     assert!(race.over);
 }
+
+#[test]
+fn a_session_that_comes_too_late_is_ended_unless_it_is_the_conversation_s_own() {
+    use crate::instant::pool::tests::{open_on, scope, wait_for, HANG};
+    use crate::instant::scope::Writer;
+    let (pool, _set, node) = open_on(&["a", "b"]);
+    let general = scope("general", Writer::Host);
+    let gate = Mutex::new(Gate {
+        closed: true,
+        on: Vec::new(),
+    });
+    let (tell, events) = mpsc::channel();
+    let late = || {
+        let taken = pool.take(&general, HANG).unwrap();
+        let id = taken.session().session.clone();
+        give(&pool, taken, &Paper::default(), &gate, &tell, true);
+        id
+    };
+    let unused = late();
+    wait_for("its end", || !node.runs(&unused));
+    let taken = pool.take(&general, HANG).unwrap();
+    let own = taken.session().session.clone();
+    taken.send("Hello?", |_| {}).unwrap();
+    assert_eq!(late(), own);
+    assert_eq!(pool.take(&general, HANG).unwrap().session().session, own);
+    assert!(events.try_recv().is_err());
+}

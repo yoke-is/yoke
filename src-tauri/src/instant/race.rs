@@ -58,7 +58,8 @@ pub trait Side: Send + Sync {
     fn turn(&self, first: bool) -> Result<String, String>;
     /// `Roster::line`.
     fn line(&self, heard: &Heard) -> Option<Line>;
-    /// `Record::line`.
+    /// `Record::line`. False too when it was taken but none of the session's words may show, as
+    /// when Yoke gave the message to another agent than it chose.
     fn decide(&self, session: &str, line: Line) -> io::Result<bool>;
     /// Show `text`, all of the reply so far, if `Record::publish` lets it. False: no more of it
     /// may show.
@@ -296,7 +297,7 @@ impl<'a> Race<'a> {
                 self.running.retain(|s| s.session == id);
                 self.lanes.close(Some(id));
             }
-            // Yoke made it, or the message was cancelled or refused meanwhile.
+            // The thread has Yoke's words, or the message was cancelled or refused meanwhile.
             _ => {
                 self.lanes.close(None);
                 self.finished(false);
@@ -388,12 +389,23 @@ fn lock(gate: &Mutex<Gate>) -> MutexGuard<'_, Gate> {
 }
 
 /// Give `taken` the message and tell `tell` what comes of it, unless the race is over by now.
-fn give(taken: Taken, side: &dyn Side, gate: &Mutex<Gate>, tell: &Sender<Event>, began: bool) {
+fn give(
+    pool: &Pool,
+    taken: Taken,
+    side: &dyn Side,
+    gate: &Mutex<Gate>,
+    tell: &Sender<Event>,
+    began: bool,
+) {
     let session = taken.session().clone();
     let id = session.session.clone();
     {
         let mut gate = lock(gate);
         if gate.closed {
+            // One nobody has written to would only take up a place in the pool.
+            if taken.first() {
+                pool.end(&id);
+            }
             return;
         }
         gate.on.push(id.clone());
@@ -431,7 +443,7 @@ impl InPool {
         let (gate, tell) = (self.gate.clone(), self.tell.clone());
         // one-shot: gives one session one message. It ends with the session.
         std::thread::spawn(move || match taken(&pool, &scope) {
-            Ok(taken) => give(taken, &*side, &gate, &tell, began),
+            Ok(taken) => give(&pool, taken, &*side, &gate, &tell, began),
             Err(why) => drop(tell.send(Event::NoSession(why))),
         });
     }
@@ -544,7 +556,7 @@ impl Side for InApp {
     }
 
     fn decide(&self, session: &str, line: Line) -> io::Result<bool> {
-        self.record(|r, h| r.line(session, line, h))
+        self.record(|r, h| Ok(r.line(session, line, h)? && r.waits_on_session()))
     }
 
     fn write(&self, session: &str, text: &str) -> io::Result<bool> {

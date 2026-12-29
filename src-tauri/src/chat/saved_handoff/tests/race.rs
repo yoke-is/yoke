@@ -25,6 +25,15 @@ struct Raced {
 
 /// One message with sessions that do as `plays` says for their account; the first is on `a`.
 fn race(times: Times, accounts: &[&str], plays: &[(&'static str, Play)]) -> Raced {
+    race_with(Some(target("researcher-1")), times, accounts, plays)
+}
+
+fn race_with(
+    researcher: Option<Target>,
+    times: Times,
+    accounts: &[&str],
+    plays: &[(&'static str, Play)],
+) -> Raced {
     let (pool, set, node) = open_on(accounts);
     let pool: Arc<Pool> = Arc::new(pool);
     node.plays.lock().unwrap().extend(plays.iter().cloned());
@@ -66,7 +75,7 @@ fn race(times: Times, accounts: &[&str], plays: &[(&'static str, Play)]) -> Race
             lead: target("sous"),
             concierge: "Dragon".into(),
             agents: vec![target("researcher-1")],
-            researcher: Some(target("researcher-1")),
+            researcher,
         },
         turn: Box::new(|_| Ok(WORDS.into())),
         write: Box::new(move |session, text| {
@@ -114,12 +123,12 @@ fn words(shown: &Shown) -> Vec<Option<&str>> {
     shown.iter().map(|(_, text)| text.as_deref()).collect()
 }
 
-/// `TIMES`, but nobody waits long.
-const QUICK: Times = Times {
-    race: Duration::from_millis(100),
-    reading: Duration::from_millis(200),
-    decide: Duration::from_millis(1_500),
-    finish: Duration::from_millis(2_500),
+/// None of it comes in a test that doesn't set it.
+const NEVER: Times = Times {
+    race: HANG,
+    reading: HANG,
+    decide: HANG,
+    finish: HANG,
 };
 
 #[test]
@@ -162,7 +171,11 @@ fn two_sessions_that_decide_together_give_one_decision_and_one_reply() {
     ] {
         for _ in 0..3 {
             let both = Play::Together(Arc::new(Barrier::new(2)), text);
-            let r = race(QUICK, &["a", "b"], &[("a", both.clone()), ("b", both)]);
+            let times = Times {
+                race: Duration::from_millis(100),
+                ..NEVER
+            };
+            let r = race(times, &["a", "b"], &[("a", both.clone()), ("b", both)]);
             assert_eq!(r.node.given(), ["a", "b"]);
             assert_eq!(r.replies, [reply]);
             assert_eq!(r.tickets, tickets);
@@ -173,18 +186,14 @@ fn two_sessions_that_decide_together_give_one_decision_and_one_reply() {
 
 #[test]
 fn an_account_at_its_limit_before_its_decision_hands_the_message_to_the_other_at_once() {
-    let times = Times {
-        race: HANG,
-        ..QUICK
-    };
     let plays = [
         ("a", Play::Limit(&["ANS"])),
         ("b", Play::Says(&["ANSWER\n", "It is", " in review."])),
     ];
-    let r = race(times, &["a", "b"], &plays);
+    let r = race(NEVER, &["a", "b"], &plays);
     assert_eq!(r.node.given(), ["a", "b"]);
     assert_eq!((r.replies, r.tickets), (vec!["It is in review.".into()], 0));
-    assert!(r.took < QUICK.decide);
+    assert!(r.took < HANG);
 }
 
 #[test]
@@ -193,7 +202,7 @@ fn an_account_at_its_limit_during_its_answer_sends_the_message_to_the_lead() {
         ("a", Play::Limit(&["ANSWER\n", "It is"])),
         ("b", Play::Says(&["ANSWER\nzqxv"])),
     ];
-    let r = race(QUICK, &["a", "b"], &plays);
+    let r = race(NEVER, &["a", "b"], &plays);
     assert_eq!(r.node.given(), ["a"], "no second race");
     assert_eq!(r.tickets, 1);
     assert_eq!(r.replies.len(), 1);
@@ -205,8 +214,26 @@ fn an_account_at_its_limit_during_its_answer_sends_the_message_to_the_lead() {
 #[test]
 fn a_reply_that_never_ends_is_finished_by_yoke() {
     let slow = Play::Slow(&["ANSWER\n", "It is"]);
-    let r = race(QUICK, &["a", "b"], &[("a", slow)]);
+    let times = Times {
+        finish: Duration::from_secs(2),
+        ..NEVER
+    };
+    let r = race(times, &["a", "b"], &[("a", slow)]);
     assert_eq!(words(&r.shown), [Some("It is"), None]);
     assert_eq!((r.replies.len(), r.tickets), (1, 1));
+    wait_for("its end", || r.node.ended_on("a"));
+}
+
+#[test]
+fn words_about_an_agent_that_doesn_t_get_the_message_are_not_waited_for() {
+    let times = Times {
+        reading: Duration::from_secs(2),
+        ..NEVER
+    };
+    let slow = Play::Slow(&["HANDOFF researcher\n", "The researcher"]);
+    let r = race_with(None, times, &["a", "b"], &[("a", slow)]);
+    assert!(r.replies[0].starts_with("I'm passing this to the lead"));
+    assert_eq!((r.replies.len(), r.tickets), (1, 1));
+    assert_eq!(words(&r.shown), [], "nor Yoke's other line shown");
     wait_for("its end", || r.node.ended_on("a"));
 }
