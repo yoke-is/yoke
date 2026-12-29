@@ -2563,6 +2563,8 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
       return new Response(null, { status: 204 });
     }
+    // An admitted member stays one until the host removes them, but no longer wants a way back in.
+    this.sql.exec("DELETE FROM join_requests WHERE id = ? AND share = ?", member, BACK_IN);
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     this.openLog()?.forget(member);

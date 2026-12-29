@@ -4374,6 +4374,14 @@ describe("a member asking to get back in", () => {
     expect(await requests(r)).toEqual([]);
   });
 
+  it("goes when they leave", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await back(r, ada.token)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/leave`, { token: ada.token })).status).toBe(204);
+    expect(await requests(r)).toEqual([]);
+  });
+
   it("goes once they use an invite in the role they had, which leaves them let in", async () => {
     const r = await createRoom();
     const ada = await guest(r, { access: "collaborator" });
