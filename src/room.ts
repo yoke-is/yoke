@@ -321,11 +321,19 @@ const dismissed = new Map<string, JoinRequest>();
 const requestRole = (p: Project, x: JoinRequest): RoomRole =>
   (x.back && rooms.get(p.id)?.members.find((m) => m.id === x.member)?.role) || "viewer";
 
-/** Admit's invite, as the host reads it: "a Viewer invite". */
-function requestInvite(p: Project, x: JoinRequest): string {
+/** That role as the host reads it: "a Viewer". */
+function requestAs(p: Project, x: JoinRequest): string {
   const role = roleLabel(requestRole(p, x));
-  return `${/^[AEIOU]/.test(role) ? "an" : "a"} ${role} invite`;
+  return `${/^[AEIOU]/.test(role) ? "an" : "a"} ${role}`;
 }
+
+/** Admit's invite: "a Viewer invite". */
+const requestInvite = (p: Project, x: JoinRequest) => `${requestAs(p, x)} invite`;
+
+/** What using that invite does: only a Viewer's lets someone in by itself (`admit_requester` in
+ *  src-tauri/src/room.rs). */
+const lettingIn = (p: Project, x: JoinRequest) =>
+  x.returning || requestRole(p, x) !== "viewer" ? "once they use it they wait for your Admit again" : "they're let in when they use it";
 
 /** What someone asked for: "asked to join". */
 const requestAsk = (x: JoinRequest) => (x.back ? "asked to get back in" : "asked to join");
@@ -353,7 +361,7 @@ function requestRows(p: Project, r: RoomView): HTMLElement[] {
       x.returning ? h("span", { class: "share-person-role", title: "You removed them before" }, "Removed before") : null,
       ...(x.status === "open"
         ? [
-            tag(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "link"), `Send ${spelled(x.name)} ${requestInvite(p, x)}; they're let in when they use it`),
+            tag(button(`Admit ${spelled(x.name)}`, () => answer(p, x, "admit"), "link"), `Send ${spelled(x.name)} ${requestInvite(p, x)}; ${lettingIn(p, x)}`),
             tag(button("Dismiss", () => answer(p, x, "dismiss"), "link"), `Dismiss ${spelled(x.name)}'s ${requestName(x)}`),
           ]
         : [
@@ -1244,7 +1252,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       "section",
       { class: "agent-prompt", "aria-label": `${spelled(x.name)} ${requestAsk(x)}` },
       h("h3", {}, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null), `${spelled(x.name)} ${requestAsk(x)}`),
-      h("p", { class: "question" }, `${x.email}. ${x.back ? "They're in this project already, but the Mac they're on can't open it" : requestFrom(x)}. Admit sends them ${requestInvite(p, x)}. ${x.returning ? "You removed them before, so once they use it they wait for your Admit again." : "They're let in when they use it."}`),
+      h("p", { class: "question" }, `${x.email}. ${x.back ? "They're in this project already, but the Mac they're on can't open it" : requestFrom(x)}. Admit sends them ${requestInvite(p, x)}. ${x.returning ? `You removed them before, so ${lettingIn(p, x)}.` : requestRole(p, x) === "viewer" ? "They're let in when they use it." : `They're ${requestAs(p, x)}, so ${lettingIn(p, x)}.`}`),
       h(
         "div",
         { class: "options" },

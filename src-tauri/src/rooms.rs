@@ -1423,8 +1423,9 @@ impl Rooms {
     }
 
     /// Admit on `member`'s request to join: a single-use invite (a Viewer's, or in the role they
-    /// have for a member asking to get back in), emailed to them by the relay when it says it can and nothing was `stopped` by then. Their ask for the room key
-    /// under it admits them. An invite the relay didn't say it sent is withdrawn and the request
+    /// have for a member asking to get back in), emailed to them by the relay when it says it can
+    /// and nothing was `stopped` by then. Their ask for the room key under a Viewer's admits them;
+    /// under any other they wait for the host's Admit. An invite the relay didn't say it sent is withdrawn and the request
     /// opened again, while everything is stopped too.
     pub fn admit_request(
         &self,

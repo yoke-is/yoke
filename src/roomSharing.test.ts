@@ -745,9 +745,10 @@ it("says an Admit's invite couldn't be emailed, keeps the request, and copies a 
 });
 
 it.each([
-  ["collaborator", "a Collaborator invite"],
-  ["owner", "an Admin invite"],
-])("shows a member asking to get back in, and invites them as the %s they are", async (role, invite) => {
+  ["viewer", "a Viewer invite", "They're let in when they use it.", "they're let in when they use it"],
+  ["collaborator", "a Collaborator invite", "They're a Collaborator, so once they use it they wait for your Admit again.", "once they use it they wait for your Admit again"],
+  ["owner", "an Admin invite", "They're an Admin, so once they use it they wait for your Admit again.", "once they use it they wait for your Admit again"],
+])("shows a member asking to get back in, and invites them as the %s they are", async (role, invite, then, tip) => {
   const copy = vi.fn(async () => {});
   vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
   const asking = {
@@ -769,8 +770,9 @@ it.each([
   const [card] = waitingCards(p);
   expect(card!.querySelector("h3")!.textContent).toContain("Cy asked to get back in");
   expect(card!.querySelector(".question")!.textContent).toBe(
-    `cy@example.com. They're in this project already, but the Mac they're on can't open it. Admit sends them ${invite}. They're let in when they use it.`,
+    `cy@example.com. They're in this project already, but the Mac they're on can't open it. Admit sends them ${invite}. ${then}`,
   );
+  expect(controlContext).toHaveBeenCalledWith(`Send Cy ${invite}; ${tip}`, p);
   // An invite that can't be emailed is offered as a link in that role too, never a lower one.
   press("Admit Cy");
   await vi.waitFor(() => expect(copyInvite()).toBeDefined());

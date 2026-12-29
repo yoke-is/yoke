@@ -24,7 +24,7 @@ try {
   await page.screenshot({ path: `${out}/${tag}-request-card.png`, clip: await card.boundingBox() });
 
   const back = page.locator('[aria-label="Priya Nair asked to get back in"]');
-  assert.match(await back.textContent(), /They're in this project already, but the Mac they're on can't open it\. Admit sends them an Admin invite\./);
+  assert.match(await back.textContent(), /They're in this project already, but the Mac they're on can't open it\. Admit sends them an Admin invite\. They're an Admin, so once they use it they wait for your Admit again\./);
   await page.screenshot({ path: `${out}/${tag}-back-in-card.png`, clip: await back.boundingBox() });
 
   await page.locator('.side button.people-invite').click();
