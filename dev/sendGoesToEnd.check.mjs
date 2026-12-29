@@ -88,6 +88,8 @@ async function run(engine, where) {
       const from = (await look()).top;
       await page.evaluate((list) => document.querySelector(list).scrollBy({ top: -600, behavior: 'smooth' }), list);
       await page.waitForFunction(([list, top]) => document.querySelector(list).scrollTop < top, [list, from - into], { polling: 'raf' });
+      // As from a wheel or trackpad: the list has just had a step of theirs.
+      await page.evaluate((list) => document.querySelector(list).dispatchEvent(new WheelEvent('wheel', { deltaY: -30, bubbles: true })), list);
       await box.press('Enter');
       await page.locator(list, { hasText: text }).waitFor();
       await page.waitForTimeout(1000);

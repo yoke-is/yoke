@@ -19,7 +19,7 @@ import { threadName, type ThreadName } from "./threadName";
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
  *  person has scrolled to, which `more` offers to go to. `callOff` drops a
  *  move to the end that waits for the person's scroll to be over. */
-interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; name: ThreadName; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: (since?: number) => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; name: ThreadName; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -71,11 +71,12 @@ function follow(d: Drawn, end: number) {
   });
 }
 
-/** Whether the person is scrolling `list` now, when a write to its position would stop their scroll. */
-function scrollingOf(list: HTMLElement): () => boolean {
+/** Whether the person is scrolling `list` now, when a write to its position would stop their scroll,
+ *  or has scrolled it after `since`. */
+function scrollingOf(list: HTMLElement): (since?: number) => boolean {
   let inputAt = -Infinity;
   onReaderScroll(list, () => { inputAt = performance.now(); });
-  return () => performance.now() - inputAt < READER_MS;
+  return (since = performance.now() - READER_MS) => inputAt > since;
 }
 
 /** Keep a list at its end there as the message box under it grows and takes its room. */
@@ -201,10 +202,10 @@ export function threadToEnd(project: string) {
   const d = drawn;
   if (!d?.key.startsWith(`${project}|`)) return;
   goTo(d);
-  const top = d.list.scrollTop;
+  const pressed = performance.now();
   // Words a refused send hands back are in the box again before `followBox` has seen it without them,
   // and Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
-  requestAnimationFrame(() => { if (d.list.scrollTop === top || !d.reading()) goTo(d); });
+  requestAnimationFrame(() => { if (!d.reading(pressed)) goTo(d); });
 }
 
 /** Scroll to the message `show`, or to the end. */
