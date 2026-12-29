@@ -41,7 +41,7 @@ const attached = (id: string) => files.get(id) ?? [];
 const firstAttached = new WeakMap<DraftAttachment, DraftAttachment>();
 const first = (f: DraftAttachment) => firstAttached.get(f) ?? f;
 /** The channel each attached sketch was drawn in, or the one chosen for it since; `UNPLACED` when
- *  nobody knows: an older kept draft, or one from the history. */
+ *  nobody knows: a draft or a past sketch kept before its channel was. */
 const sketchChannels = new WeakMap<DraftAttachment, string>();
 /** Whether `f` is a sketch nobody knows the channel of, written in none until the person chooses where it goes. */
 export const isUnplaced = (f: DraftAttachment) => sketchChannels.get(first(f)) === UNPLACED;

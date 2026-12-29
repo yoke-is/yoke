@@ -401,7 +401,7 @@ class Sketch {
     this.mount(scene);
     this.empty = !hasDrawing({ scene, note: item.name });
     this.canSend(!this.empty);
-      this.snapshot.disabled = this.empty;
+    this.snapshot.disabled = this.empty;
     this.revision++;
     this.io.reopened?.(item);
     this.refresh();

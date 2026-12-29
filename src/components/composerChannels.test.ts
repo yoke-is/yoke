@@ -1579,7 +1579,7 @@ describe("a sketch kept on this Mac, after Yoke quits and opens again", () => {
       await flush();
       document.querySelector<HTMLButtonElement>(".inline-sketch .primary")!.click();
       await vi.waitFor(() => expect(pictures()).toEqual([saved[1]]));
-      // Kept with the first one's channel, not the one on screen, so reopening it later asks too.
+      // Kept with the first one's channel, or none, not the one on screen.
       await vi.waitFor(() => expect(kept()).toEqual([channel]));
       expect(asks()).toBe(question);
       await enter();
