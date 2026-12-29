@@ -584,6 +584,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-last b { font-weight: 500; }
 .threads-item.unread .threads-about { font-weight: 700; }
 .threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.threads-count { display: flex; flex-wrap: wrap; align-items: center; gap: inherit; }
 .threads-new, .threads-needs-you { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
 /* Red, as its count is on the tabs. */
 .threads-needs-you { background: var(--bad, #a61b1b); }

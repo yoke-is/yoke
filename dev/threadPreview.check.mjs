@@ -2,7 +2,7 @@
 // Resting on a message's reply count shows the newest of its thread, in Chromium and WebKit: it scrolls to
 // the rest of them and of a long one, draws ids as the chat's pills, fits
 // the window beside the line, stays while the pointer moves onto it, never moves the chat, leaves the
-// thread unread, and a press on it opens the thread.
+// thread unread, and a press on it opens the thread. A thread's count in the Threads list does the same.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { chromium, webkit } from 'playwright-core';
@@ -60,21 +60,21 @@ async function run(engine) {
       await page.waitForTimeout(500);
     };
     // What is wrong with the way the preview lies.
-    const lies = (root) => page.evaluate((root) => {
+    const lies = (root, at = `.thread .thread-bar[data-thread="${root}"]`, view = '.thread') => page.evaluate(([at, view]) => {
       const c = document.querySelector('.thread-preview');
-      const [r, l] = [c.getBoundingClientRect(), document.querySelector(`.thread .thread-bar[data-thread="${root}"]`).getBoundingClientRect()];
+      const [r, l] = [c.getBoundingClientRect(), document.querySelector(at).getBoundingClientRect()];
       const list = c.querySelector('.thread-preview-list');
       const box = list.getBoundingClientRect();
       const off = [];
       if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) off.push('outside the window');
-      if (innerWidth > 1000 && r.right > document.querySelector('.thread').getBoundingClientRect().right) off.push('over what is beside the chat');
+      if (innerWidth > 1000 && r.right > document.querySelector(view).getBoundingClientRect().right) off.push('over what is beside the chat');
       if (r.bottom > l.top && r.top < l.bottom) off.push('over its line');
       if (Math.min(Math.abs(r.top - l.bottom), Math.abs(l.top - r.bottom)) > 6) off.push('away from its line');
       if (c.scrollWidth > c.clientWidth || list.scrollWidth > list.clientWidth) off.push('wider than it shows');
       if (box.bottom > r.bottom + 0.5) off.push('its replies run out of it');
       if (!list.classList.contains('more-below') && list.lastElementChild.getBoundingClientRect().bottom > box.bottom + 1) off.push('its newest reply is cut without a sign');
       return off;
-    }, root);
+    }, [at, view]);
 
     for (const [root, at] of [['few', 0.8], ['few', 0.1], ['many', 0.5], ['many', 0.9], ['long', 0.15], ['long', 0.7]]) {
       await put(root, at);
@@ -274,6 +274,30 @@ async function run(engine) {
     await card.waitFor({ state: 'detached' });
     await page.waitForFunction(() => !document.querySelector('.thread .thread-bar[data-thread="few"]').classList.contains('unread'));
     await shot('opened');
+
+    // In the Threads list, from the count and its New badge: the first row, and the last at the window's edge.
+    await page.locator('.thread-panel .side-panel-close').click();
+    await page.evaluate(async ([id, more]) => {
+      const { chat, replaceThread } = await import('/src/chat.ts');
+      replaceThread(id, [...chat.threads.get(id), ...more]);
+      (await import('/src/app.ts')).render();
+    }, [ID, [answer('few2', soon + 20, 'And in the app.'), ...Array.from({ length: 12 }, (_, i) => answer(`late${i}`, soon + 21 + i, `Answer ${i}.`))]]);
+    await page.locator('.threads-row').click();
+    const count = (root) => `.threads-item[data-thread="${root}"] .threads-count`;
+    for (const [root, badge] of [['late11', false], ['few', true]]) {
+      const at = page.locator(count(root));
+      await at.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      await (badge ? at.locator('.threads-new') : at).hover();
+      await card.waitFor();
+      assert.match(await card.innerText(), badge ? /And in the app\.$/ : /^1 reply[\s\S]*Answer 11\.$/);
+      assert.deepEqual(await lies(root, count(root), '.threads-list'), [], `${root} in the Threads list`);
+      await shot(`list-${root}`);
+      assert.equal(await at.locator('.threads-new').count(), 1, 'looking left it unread');
+      await page.evaluate(() => { const list = document.querySelector('.threads-list'); list.scrollTop += list.scrollTop ? -300 : 300; });
+      await card.waitFor({ state: 'detached' });
+      await page.mouse.move(4, 4);
+    }
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {
