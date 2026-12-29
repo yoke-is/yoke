@@ -24,6 +24,7 @@ import { sendingBubble } from "./components/sendingTurns";
 import { openJobs } from "./components/dialogs";
 import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { spelled } from "./spelledName";
@@ -39,6 +40,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { followDms } from "./components/dmPanel";
 import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
@@ -711,6 +713,11 @@ async function rereadRooms() {
   const came = m.rooms.filter((v) => !joinedIn(v.room));
   if (!gone.length && !came.length) return;
   const from = gone.find((v) => v.room === state.selected)?.room;
+  for (const { room } of gone) {
+    // Only when it can't be another project's: direct messages are for one person there.
+    const to = m.rooms.find((v) => v.moved_from?.includes(room)) ?? (gone.length === 1 && came.length === 1 ? came[0] : undefined);
+    if (to) followDms(room, to.room);
+  }
   for (const v of gone) forgetGuestRoom(v.room);
   for (const v of came) becomeGuest(v);
   // It moved to a room this Mac was already in, or to a new one.
@@ -887,6 +894,8 @@ const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked 
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
+/** Ends the keeping once the toast is over. */
+let toldTimer: ReturnType<typeof setTimeout> | undefined;
 /** Why leaves of that kind failed, told with the notes but not kept: each is tried again. */
 let leaveFailures: { project: string; why: string }[] = [];
 /** The rooms this window is leaving on its own now, so refreshes meanwhile don't start another
@@ -954,7 +963,9 @@ function tellNotes() {
   leaveFailures = [];
   if (!text) return;
   toast(text, { lines: true });
-  setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
+  // This toast took the place of the last one, and shows its lines again: they stay kept as long.
+  clearTimeout(toldTimer);
+  toldTimer = setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
 }
 
 /** At the window's start, show the notes kept from before it reloaded, once. A project still joined
@@ -979,6 +990,7 @@ async function leaveRoom(room: string, sayFailed: (why: string) => void = toast)
   try {
     await call("guest_leave", { id: room });
     forgetCardDrafts(room);
+    forgetProjectDrafts(room);
     if (browserGuest || (state.role === "guest" && state.joined.length === 1)) {
       location.reload();
       return "reloading";
@@ -1024,6 +1036,7 @@ function forgetBrowserRoom(room: string) {
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetCardDrafts(room);
   forgetGuestRoom(room);
+  forgetProjectDrafts(room);
   if (state.selected === room) state.selected = null;
   if (active) {
     state.role = "fresh";

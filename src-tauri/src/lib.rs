@@ -1,4 +1,5 @@
 pub mod log_link;
+pub mod usage;
 
 pub mod account_launch;
 pub mod account_signin;
@@ -12,6 +13,7 @@ pub mod agent_models;
 pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
+pub mod agents_start;
 pub mod ai;
 pub mod applog;
 pub mod arci_lists;
@@ -28,6 +30,7 @@ mod block_starts;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
+pub mod build_cleanup;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
@@ -119,6 +122,7 @@ mod project_forget;
 pub mod project_tasks;
 mod prompt_route;
 pub mod pull_requests;
+pub mod question_count;
 pub mod quote;
 mod readings;
 pub mod redact;
@@ -128,6 +132,7 @@ mod remote_limits;
 mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
+pub mod remote_signin;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
@@ -208,6 +213,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "agent_sessions",
+    "agents_can_start",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -215,6 +221,7 @@ const HOST_ONLY: &[&str] = &[
     "bd_mirror_now",
     "bd_mirror_seen",
     "bead_field_changes",
+    "build_cleanup_state",
     "capacity_estimate",
     "channel_add",
     "channel_agents",
@@ -226,6 +233,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_note_read",
     "deploy_note_save",
     "fleet_read",
+    "hand_out_work",
     "hands_list",
     "hands_refresh",
     "hands_set_done",
@@ -280,6 +288,7 @@ const HOST_ONLY: &[&str] = &[
     "site_product_plan",
     "site_roll_back",
     "site_take_down",
+    "start_agents",
     "starter_ci_close",
     "starter_ci_open",
     "starter_ci_state",
@@ -291,6 +300,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "thread_rename",
     "worker_authorize",
     "worker_contact",
     "worker_contact_undo",
@@ -419,7 +429,6 @@ const HOST_ONLY: &[&str] = &[
     "phone_unpair",
     "point_claude_md",
     "progress_pictures",
-    "project_registry",
     "reading_answer",
     "reading_retry",
     "reading_undo",
@@ -459,7 +468,6 @@ const HOST_ONLY: &[&str] = &[
     "set_chief",
     "set_concierge_model",
     "set_default_instructions",
-    "set_environment",
     "set_front_desk",
     "set_improving",
     "set_plow_home",
@@ -516,6 +524,14 @@ const HOST_ONLY: &[&str] = &[
     "voices_set",
     // Opens the host Mac's own System Settings.
     "open_spoken_content",
+    "open_storage",
+    // Claude logins on the person's other Macs.
+    "remote_login_remove",
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_code",
+    "remote_signin_poll",
+    "remote_signin_start",
     // 1Password is the host's own account and vaults.
     "op_choose",
     "op_status",
@@ -691,6 +707,12 @@ const GUEST_SAFE: &[&str] = &[
     "update_check",
     "update_restart",
     "update_schedule",
+    "usage_count",
+    "usage_day",
+    "usage_noted",
+    "usage_sent_show",
+    "usage_set",
+    "usage_view",
     "voice_enroll",
     "voice_forget",
     "voice_log",
@@ -865,27 +887,6 @@ async fn change_memory_provider(
 }
 
 #[tauri::command]
-async fn set_environment(
-    b: State<'_, Bridge>,
-    id: String,
-    environment: storage::Environment,
-) -> R<()> {
-    blocking(&b, move |b| {
-        Ok(b.store().change_storage(
-            &id,
-            |plan| {
-                Ok(storage::Plan {
-                    environment,
-                    ..plan
-                })
-            },
-            |_, save| Ok(save()?),
-        )?)
-    })
-    .await
-}
-
-#[tauri::command]
 async fn open_local_web(b: State<'_, Bridge>, id: String, plow: bool) -> R<()> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
@@ -1021,6 +1022,13 @@ fn bring_forward<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_focus();
+}
+
+fn bring_main_forward<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        bring_forward(&window);
+    }
 }
 
 /// ⌘⇧2 from any app: the window takes a screenshot into the message box on screen. While
@@ -1217,9 +1225,11 @@ async fn auth_available() -> bool {
     on_auth(auth::configured).await.is_ok()
 }
 
-/// Sign in through the system browser; returns once the person is back, or fails.
+/// Sign in through the system browser; returns once the person is signed in, with Yoke in front
+/// again whether or not the browser lets its page open Yoke, or fails.
 #[tauri::command]
 async fn auth_sign_in(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
@@ -1227,11 +1237,17 @@ async fn auth_sign_in(
 ) -> R<auth::Person> {
     let g = Arc::clone(g.inner());
     let person = on_auth(move || {
-        let person = auth::sign_in(log_in.unwrap_or(false))?;
+        // The window says only that it didn't finish; an AuthError never carries a token.
+        let person = auth::sign_in(log_in.unwrap_or(false)).inspect_err(|e| {
+            if *e != auth::AuthError::Cancelled {
+                eprintln!("yoke: sign-in didn't finish: {e}");
+            }
+        })?;
         g.signed_in();
         Ok(person)
     })
     .await?;
+    bring_main_forward(&app);
     preview_cleanup::start(Arc::clone(b.inner()), Arc::clone(s.inner()));
     Ok(person)
 }
@@ -1700,11 +1716,8 @@ fn same_kind(saved: item_shares::Kind, asked: shared_item_link::ItemKind) -> boo
 
 fn keep_opened_links(app: &tauri::AppHandle, urls: &[tauri::Url]) {
     use tauri::{Emitter, Manager};
-    if let (true, Some(window)) = (
-        urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL),
-        app.get_webview_window("main"),
-    ) {
-        bring_forward(&window);
+    if urls.iter().any(|url| url.as_str() == auth::OPEN_YOKE_URL) {
+        bring_main_forward(app);
     }
     keep_join_link(app, urls);
     if let Some(link) = urls.iter().find_map(shared_item_link::Opened::parse) {
@@ -1987,28 +2000,6 @@ async fn add_project(
             &name,
             storage.unwrap_or_default(),
         )?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn project_registry(
-    b: State<'_, Bridge>,
-    r: RoomsState<'_>,
-    id: String,
-    edit: Option<registry::Edit>,
-) -> R<registry::View> {
-    let rooms = Arc::clone(r.inner());
-    blocking(&b, move |b| {
-        let (registry, previous) = b.store().registry(&id, edit)?;
-        let (room, online, supported) = rooms.registry_status(&id);
-        Ok(registry::View {
-            registry,
-            previous,
-            room,
-            online,
-            supported,
-        })
     })
     .await
 }
@@ -3168,6 +3159,30 @@ async fn kitchen_status(
     .await
 }
 
+/// Whether Start agents can be offered for a project whose agents are down.
+#[tauri::command]
+async fn agents_can_start(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(agents_start::offered(b, &id)?)).await
+}
+
+/// Start a project's agents again with their conversations, or say why not and change nothing.
+#[tauri::command]
+async fn start_agents(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<agents_start::Started> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| Ok(agents_start::press(b, &stop, &id))).await
+}
+
+/// Hand a project's running agents the work that waits for a release; false when it still waits.
+#[tauri::command]
+async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: String) -> R<bool> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| Ok(agents_start::hand_out(b, &stop, &id)?)).await
+}
+
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
 /// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
@@ -3877,6 +3892,24 @@ async fn channel_agents(
     .await
 }
 
+/// Name the thread under message `message` of project `id` (blank: as its answers name it). Logged;
+/// its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn thread_rename(
+    b: State<'_, Bridge>,
+    id: String,
+    message: String,
+    name: String,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::name_thread(b.store().dir(), &id, &message, &name, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 /// The channels after it, with the one `removed` as it was.
 #[tauri::command]
@@ -4488,6 +4521,18 @@ async fn open_url(url: String) -> R<()> {
 async fn open_spoken_content() -> R<()> {
     // one-shot: opens System Settings at a fixed pane
     tauri::async_runtime::spawn_blocking(links::open_spoken_content)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn open_storage() -> R<()> {
+    // one-shot: opens System Settings at a fixed pane
+    tauri::async_runtime::spawn_blocking(links::open_storage)
         .await
         .map_err(|e| UiError {
             kind: "failed".into(),
@@ -5400,6 +5445,29 @@ async fn autoscale_undo(
     .await
 }
 
+/// Whether finished worktrees' build output is cleaned up now, and each folder's latest run.
+#[tauri::command]
+async fn build_cleanup_state(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<build_cleanup::Shown> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        use build_cleanup::World;
+        let saved = build_cleanup::Live(b)
+            .projects()
+            .map_err(BridgeError::Failed)?;
+        build_cleanup::shown(
+            &build_cleanup::BUSY,
+            s.is_stopped(),
+            b.store().dir(),
+            &saved,
+        )
+        .map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
     blocking(&b, |b| Ok(capacity::read(b)?)).await
@@ -5678,6 +5746,94 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
         Ok(enabled)
     })
     .await
+}
+
+/// Whether this Mac shares anonymous usage, and whether the person has still to choose.
+#[tauri::command]
+async fn usage_view(u: State<'_, Arc<usage::Usage>>) -> R<usage::View> {
+    Ok(u.view())
+}
+
+/// The note about anonymous usage is on screen; `readable` once it was there long enough to read.
+#[tauri::command]
+async fn usage_noted(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    readable: bool,
+) -> Result<(), String> {
+    u.noted(readable, &usage::Now::read(), s.is_stopped())
+}
+
+#[tauri::command]
+async fn usage_set(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    on: bool,
+) -> Result<bool, String> {
+    let set = u.set(on, &usage::Now::read(), s.is_stopped());
+    if set.is_ok() {
+        applog::write(if on {
+            "Anonymous usage turned on"
+        } else {
+            "Anonymous usage turned off"
+        });
+    }
+    set
+}
+
+#[tauri::command]
+async fn usage_count(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    feature: usage::Feature,
+) -> R<()> {
+    u.count(feature, &usage::Now::read(), s.is_stopped());
+    Ok(())
+}
+
+/// The window is in use. It says which agents it lists and whether someone is signed in; the
+/// rest is read here.
+#[tauri::command]
+async fn usage_day(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    agents: usize,
+    agent_kinds: std::collections::BTreeSet<usage::AgentKind>,
+    signed_in: bool,
+) -> R<()> {
+    let (rooms, usage, stop) = (
+        Arc::clone(r.inner()),
+        Arc::clone(u.inner()),
+        Arc::clone(s.inner()),
+    );
+    blocking(&b, move |b| {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        let people: std::collections::BTreeSet<String> = projects
+            .iter()
+            .flat_map(|p| rooms.members(&p.id))
+            .filter(|m| m.admitted)
+            .map(|m| m.id)
+            .collect();
+        let setup = usage::Setup {
+            projects: projects.len().into(),
+            agents: agents.into(),
+            people: people.len().into(),
+            agent_kinds: agent_kinds.into_iter().collect(),
+            signed_in,
+            ai: !b.config().no_ai_enabled,
+        };
+        usage.used(setup, &usage::Now::read(), stop.is_stopped());
+        Ok(())
+    })
+    .await
+}
+
+/// Show the file of every event sent, in Finder.
+#[tauri::command]
+async fn usage_sent_show(u: State<'_, Arc<usage::Usage>>) -> R<()> {
+    links::reveal(&u.sent_file()).map_err(Into::into)
 }
 
 #[tauri::command]
@@ -7113,6 +7269,69 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Settings → Accounts: the person's other Macs, and how many Claude logins each has.
+#[tauri::command]
+async fn remote_logins(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<remote_signin::MacLogins>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| Ok(remote_signin::list(b, &s)?)).await
+}
+
+/// Settings → Accounts: sign in to another Claude login on one of the person's other Macs.
+#[tauri::command]
+async fn remote_signin_start(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+    host: String,
+) -> R<remote_signin::Signin> {
+    let (own, s, r) = (Arc::clone(b.inner()), Arc::clone(&s), Arc::clone(&r));
+    blocking(&b, move |b| {
+        Ok(r.start(own, s, owners::current(b), &host)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_signin_poll(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+) -> R<remote_signin::Signin> {
+    let r = Arc::clone(&r);
+    blocking(&b, move |_| Ok(r.poll())).await
+}
+
+/// The code the sign-in page showed, for Claude on that Mac to finish.
+#[tauri::command]
+async fn remote_signin_code(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+    code: String,
+) -> R<()> {
+    let r = Arc::clone(&r);
+    blocking(&b, move |_| Ok(r.code(&code)?)).await
+}
+
+#[tauri::command]
+async fn remote_signin_cancel(r: State<'_, Arc<remote_signin::RemoteSignins>>) -> R<()> {
+    r.cancel();
+    Ok(())
+}
+
+/// Take away a Claude login Yoke signed in on another Mac, unless an agent there is on it.
+#[tauri::command]
+async fn remote_login_remove(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    id: String,
+) -> R<()> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| Ok(remote_signin::remove(b, &s, &host, &id)?)).await
+}
+
 /// Give an account a new name.
 #[tauri::command]
 async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
@@ -7625,7 +7844,10 @@ async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> 
 #[tauri::command]
 async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
     on_rooms(r, move |r| {
-        r.with(&id, |h, _, _| (Ok(h.take_canvas()), Vec::new()))
+        r.with(&id, |h, sous, _| {
+            let (take, settled) = h.offer_canvas(sous);
+            (Ok(take), settled)
+        })
     })
     .await
 }
@@ -9456,6 +9678,7 @@ async fn agent_instructions(
 fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
     let me = owners::current(b);
     let mut st = bridge::KitchenStatus {
+        awaiting_release: None,
         kitchen_id: String::new(),
         agents: vec![bridge::AgentState {
             name: cook.into(),
@@ -10353,6 +10576,12 @@ pub fn run() {
     applog::start();
     report::capture_stderr();
     let store = Store::new(Store::default_dir());
+    // Before anything writes there: a folder with no Yoke data in it is a new install.
+    let usage = Arc::new(usage::Usage::open(
+        store.dir(),
+        &store::home(),
+        env!("CARGO_PKG_VERSION"),
+    ));
     let threads = Arc::new(Threads::new(store.dir()));
     threads.ask_again_on_its_own();
     let store_dir = store.dir().to_path_buf();
@@ -10413,6 +10642,8 @@ pub fn run() {
             });
         });
     }
+    // Counts and sends only while the person shares usage; each step checks.
+    usage::start(Arc::clone(&usage), Arc::clone(&stop));
     // Reports only while the person has it on in Settings → Integrations; each cycle checks.
     builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
@@ -10476,6 +10707,23 @@ pub fn run() {
                 limit_move::now_secs(),
             ) {
                 applog::write(&format!("Automatic staffing: {e}"));
+            }
+        })
+    };
+    let build_cleanup_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(build_cleanup::EVERY, move || {
+            let dir = b.store().dir();
+            let paused =
+                || host_work_paused(&s, &g) || build_cleanup::pause(s.is_stopped(), dir).is_some();
+            if let Err(e) = build_cleanup::tick(
+                &build_cleanup::BUSY,
+                &build_cleanup::Live(&b),
+                dir,
+                limit_move::now_secs(),
+                &paused,
+            ) {
+                applog::write(&format!("Clearing finished build output: {e}"));
             }
         })
     };
@@ -10818,6 +11066,7 @@ pub fn run() {
     });
     let builder = tauri::Builder::default()
         .manage(autoscaler)
+        .manage(usage)
         .manage(previews)
         .register_uri_scheme_protocol("yoke-preview", |context, request| {
             use tauri::Manager;
@@ -10831,6 +11080,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(Arc::new(remote_signin::RemoteSignins::default()))
         .manage(Arc::new(screen_video::Videos::default()))
         .manage(SharedItemLink::default())
         .manage(bridge)
@@ -10951,6 +11201,21 @@ pub fn run() {
             imessage_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
+            stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
+            // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
+            let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
+                Ok(left) if !left.is_empty() => {
+                    // one-shot: ends once each is told, or an hour on
+                    std::thread::spawn(move || {
+                        let live = build_cleanup::Live(&cleaned);
+                        build_cleanup::end(left, &live, cleaned.store().dir())
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => applog::write(&format!("Clearing finished build output: {e}")),
+            }
+            build_cleanup_watch.start();
             let review = Arc::clone(&knightwatch_runner);
             stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
@@ -11090,12 +11355,10 @@ pub fn run() {
             list_projects,
             add_project,
             change_memory_provider,
-            set_environment,
             open_local_web,
             sync_project_tasks,
             change_task_tracker,
             ensure_project_swarms,
-            project_registry,
             rename_project,
             set_chief,
             front_desks,
@@ -11106,6 +11369,9 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
+            agents_can_start,
+            start_agents,
+            hand_out_work,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -11180,6 +11446,7 @@ pub fn run() {
             channel_agents,
             channel_people,
             channel_remove,
+            thread_rename,
             jobs_start_over,
             jobs_status,
             jobs_accept,
@@ -11204,10 +11471,12 @@ pub fn run() {
             pull_request_stage,
             ship_board,
             open_spoken_content,
+            open_storage,
             open_in_app,
             get_settings,
             capacity_estimate,
             autoscale_state,
+            build_cleanup_state,
             autoscale_set,
             autoscale_kept,
             autoscale_undo,
@@ -11287,6 +11556,12 @@ pub fn run() {
             account_signin_code,
             account_signin_name,
             account_signin_cancel,
+            remote_login_remove,
+            remote_logins,
+            remote_signin_start,
+            remote_signin_poll,
+            remote_signin_code,
+            remote_signin_cancel,
             set_auto_update,
             set_switch_at,
             set_move_paused,
@@ -11311,6 +11586,12 @@ pub fn run() {
             updater::update_schedule,
             updater::update_check,
             updater::update_restart,
+            usage_count,
+            usage_day,
+            usage_noted,
+            usage_sent_show,
+            usage_set,
+            usage_view,
             whatsnew::whats_new,
             whatsnew::whats_new_seen,
             bot_send,
@@ -12521,6 +12802,80 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["(terminal session)\nin the new swarm"]);
+    }
+
+    #[test]
+    fn a_project_back_in_a_swarm_it_left_sends_none_of_its_sessions_again() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let api = RecordingSparkle::default();
+        let look = |swarm: &str, screen: Option<&[&str]>, now| {
+            if let Some(lines) = screen {
+                let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+                let read = vec![("eng1".to_string(), lines)];
+                crate::transcripts::capture(d.path(), "p1", swarm, read, now).unwrap();
+            }
+            let (events, _) = super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|change| change(),
+                &|| config.clone(),
+                swarm,
+                || Err("just read".into()),
+            );
+            super::memory_read_in(
+                &api,
+                &Vec::new,
+                None,
+                d.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|| true,
+                &|change| change(),
+            );
+            std::mem::take(&mut *api.0.lock().unwrap())
+        };
+        assert_eq!(
+            look("i1", Some(&["one"]), 1_000),
+            ["(terminal session)\none"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two"]), 61_000),
+            ["(terminal session)\ntwo"]
+        );
+        assert_eq!(
+            look("i1", Some(&["one", "three"]), 121_000),
+            ["(terminal session)\nthree"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two", "four"]), 181_000),
+            ["(terminal session)\nfour"]
+        );
+        // A read while the log can't be read forgets nothing either.
+        let log = d.path().join("memory/transcripts-p1.json");
+        let aside = d.path().join("aside.json");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert_eq!(look("i1", None, 182_000), [] as [&str; 0]);
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        assert_eq!(look("i1", None, 183_000), [] as [&str; 0]);
+        assert_eq!(look("i2", None, 184_000), [] as [&str; 0]);
+        // A piece the log no longer holds is forgotten here too.
+        std::fs::write(&log, "{}").unwrap();
+        look("i1", None, 300_000);
+        let kept = std::fs::read_to_string(d.path().join("memory/p1.json")).unwrap();
+        assert!(
+            kept.contains(r#""turn_ids":[]"#) || kept.contains(r#""turn_ids": []"#),
+            "{kept}"
+        );
     }
 
     #[test]
@@ -14931,6 +15286,7 @@ mod tests {
         "lib.rs autoscale_undo host_work_paused",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
+        "lib.rs run/build_cleanup_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
         "lib.rs run/knightwatch_loop host_work_paused",
@@ -15098,6 +15454,7 @@ mod tests {
             "memory_",
             "presence_",
             "autoscale_",
+            "build_cleanup_",
             "account_",
             "bead_",
             "session_",

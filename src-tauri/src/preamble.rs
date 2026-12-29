@@ -43,9 +43,14 @@ pub struct Scope {
     pub asked: Vec<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
+    /// The message is a person's, so its answer goes in a thread, which the answer names.
+    pub names_thread: bool,
     /// The message is the host's, to a project lead with researchers it can hand slow
     /// questions to.
     pub hand_off: bool,
+    /// The person's message was posted in a card's Discussion ([`in_card_discussion`] of what
+    /// they wrote, before Yoke wraps it in a hand-off or a quoted context).
+    pub card_discussion: bool,
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
@@ -206,7 +211,10 @@ const CONVERSATION_MOMENTS: &str = r#"- Quietly keep lasting decisions, ideas an
 const CARD_DISCUSSION: &str =
     "- This message was posted in a card's Discussion: the \"re: epic-…\" or
   \"re: task-…\" at its start names the card. Your reply shows there under it, and
-  the person's answer comes back as another message from that Discussion.
+  the person's answer comes back as another message from that Discussion. An
+  answer that names no agent may go to another agent, so when a reply asks the
+  person something, ask them to start their answer with @ and your name, before
+  your questions, and still end the reply with a question.
   When it asks you to grill an idea or a plan, or to brainstorm it, use your own
   grilling or brainstorming skill if you have one; otherwise:
   Grill: walk the decisions the card leaves open, one round at a time. Ask a few
@@ -221,9 +229,17 @@ const CARD_DISCUSSION: &str =
   outcome, and keep each reply short enough to read on the card.
 ";
 
+/// How the answer to a person's message names the thread it goes in.
+const NAME_THREAD: &str = "- End with a hidden title (2-6 plain words):
+  <!-- yoke:thread-name Checkout page crash -->
+";
+
+/// The same, for an ask to the lead for an answer it still owes.
+pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows, naming in 2 to 6 plain words what the conversation is about: <!-- yoke:thread-name Checkout page crash -->";
+
 /// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
 /// "re: task-…", after any leading @mention.
-fn in_card_discussion(text: &str) -> bool {
+pub(crate) fn in_card_discussion(text: &str) -> bool {
     let t = text.trim_start();
     let t = match t.strip_prefix('@') {
         Some(rest) => rest
@@ -824,7 +840,9 @@ fn scope(id: &str) -> Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
+        card_discussion: false,
         owner: false,
         next_task_script: true,
         capture_moments: true,
@@ -1128,8 +1146,16 @@ pub fn render_with_risks(
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
             ("asked", &asked_brief(&project.asked)),
             (
+                "name_thread",
+                if project.names_thread {
+                    NAME_THREAD
+                } else {
+                    ""
+                },
+            ),
+            (
                 "card_discussion",
-                if in_card_discussion(text) {
+                if project.card_discussion {
                     CARD_DISCUSSION
                 } else {
                     ""
@@ -1399,8 +1425,11 @@ mod tests {
 
     #[test]
     fn a_cards_discussion_can_ask_for_a_grilling_or_a_brainstorm() {
+        // As the bridge does: whether it was posted there is read from what the person wrote.
         let brief = |text: &str| {
-            let t = render("01JTEST", "01JPROJ", &host("Pat"), text);
+            let mut project = scope("01JPROJ");
+            project.card_discussion = in_card_discussion(text);
+            let t = render_with("01JTEST", &project, &host("Pat"), "", text, 0);
             let head = t.split_once("[End of Yoke preamble").unwrap().0;
             head.split_whitespace().collect::<Vec<_>>().join(" ")
         };
@@ -1427,6 +1456,11 @@ mod tests {
                 t.contains("file or change no task from it until the person confirms"),
                 "{text}"
             );
+            // An answer that names no agent goes to the card's holder, not necessarily this agent.
+            assert!(
+                t.contains("ask them to start their answer with @ and your name, before your questions, and still end the reply with a question"),
+                "{text}"
+            );
         }
         for text in [
             "grill this plan",
@@ -1442,6 +1476,7 @@ mod tests {
     fn a_card_discussion_post_keeps_its_waiting_note() {
         let mut project = scope("P");
         project.waiting = Some("- WAITING NOTE\n".into());
+        project.card_discussion = in_card_discussion("re: epic-x1 grill it");
         let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
         let waiting = t.find("- WAITING NOTE").expect("waiting note");
         let card = t.find("posted in a card's Discussion").expect("card brief");
@@ -1452,6 +1487,7 @@ mod tests {
     fn a_card_discussion_brief_does_not_need_beads() {
         let mut project = scope("P");
         project.storage.tasks = Some("Use Linear.".into());
+        project.card_discussion = in_card_discussion("re: epic-x1 grill it");
         let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
         assert!(!t.contains("bd create"), "{t}");
         assert!(t.contains("posted in a card's Discussion"), "{t}");
@@ -3654,6 +3690,17 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     }
 
     #[test]
+    fn a_persons_message_asks_for_its_threads_name_and_others_dont() {
+        let ask = "  <!-- yoke:thread-name Checkout page crash -->\n";
+        let mut s = scope("P");
+        assert!(!render_with("01J", &s, &host("Pat"), "", "hi", 0).contains("yoke:thread-name"));
+        s.names_thread = true;
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(ask), "{head}");
+    }
+
+    #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
@@ -3683,6 +3730,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        s.names_thread = true;
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";

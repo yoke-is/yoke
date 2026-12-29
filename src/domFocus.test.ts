@@ -95,6 +95,11 @@ it("gives focus back to a control its own press disabled, in the first redraw th
   expect(redraw(btn("a"), btn("b"))).toBe("body");
 });
 
+it("goes to the fallback when the control its press disabled is gone once the press is over", () => {
+  expect(redraw(btn("a", "x", true), btn("x", undefined, true))).toBe("body");
+  expect(redraw(btn("x"))).toBe("x");
+});
+
 it("stops waiting for a disabled control once a redraw comes without it", () => {
   press();
   expect(redraw(btn("b"))).toBe("body");
