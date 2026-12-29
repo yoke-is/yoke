@@ -29,6 +29,8 @@ A thread post adds `"thread":true`:
 {"from":"AD","text":"@AP @app what should go first?","thread":true}
 ```
 
+The name after `@` can be an agent's own name or the one you gave it in Yoke, spaces included, such as `@Fern Helper`. If two agents have the same given name, the message goes to neither, and the chat says why.
+
 An agent answers a thread post in its reply file. The answer shows in the thread, and the next post carries it. To bring someone else in, an agent posts again and names them.
 
 You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
