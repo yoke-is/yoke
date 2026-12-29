@@ -982,11 +982,12 @@ pub fn render_with_risks(
             agents.push('\n');
         }
     }
-    // A guest's message goes without it, as it goes without the Library items it names.
+    // Only an invited person's answer to a question has this line.
     let answers = (project.answers.as_deref())
         .map(|line| format!("- {}\n", inline(line)))
         .unwrap_or_default();
     let asked = answers + &asked_brief(&project.asked);
+    // A guest's message goes without the Library items it names.
     let library = match (&project.library, author.role == Role::Guest) {
         (Some(items), false) => fill(LIBRARY, &[("items", items)]),
         _ => String::new(),
