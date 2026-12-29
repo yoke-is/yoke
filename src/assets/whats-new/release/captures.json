@@ -1,99 +1,21 @@
 {
-  "version": "0.1.45",
-  "source": "51d221fed24ab91a79e2297a63f5c3b0f5e67213",
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
   "images": [
     {
-      "id": "latest-pictures",
-      "file": "latest-pictures.png",
-      "alt": "Latest pictures beside the chat: the newest picture each agent saved of what it’s building, with its task and a Write to link",
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
       "steps": [
         {
-          "text": "Each agent’s newest picture of its work, and how old it is. Click one to see it large.",
-          "x": 83.6,
-          "y": 34.3
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
         },
         {
-          "text": "The agent’s own words about it, with the task it’s for.",
-          "x": 78.6,
-          "y": 50.3
-        },
-        {
-          "text": "Going the wrong way? Write to the agent from here.",
-          "x": 82.5,
-          "y": 54.2
-        }
-      ]
-    },
-    {
-      "id": "threads-choices",
-      "file": "threads-choices.png",
-      "alt": "The Threads list with Unread and Mentions first picked: a thread that mentions you on top, and one marked Needs you",
-      "steps": [
-        {
-          "text": "Show only the threads with something new, or all of them.",
-          "x": 38.9,
-          "y": 23.8
-        },
-        {
-          "text": "Put the ones that mention you on top.",
-          "x": 59.8,
-          "y": 23.8
-        },
-        {
-          "text": "Someone is waiting for you here. It stays listed until you answer.",
-          "x": 49.7,
-          "y": 76.3
-        }
-      ]
-    },
-    {
-      "id": "agents-not-running",
-      "file": "agents-not-running.png",
-      "alt": "The Agents panel when a project’s agents aren’t running, with File a ticket and Troubleshoot in Claude Code",
-      "steps": [
-        {
-          "text": "Sends a report to Yoke’s support.",
-          "x": 24.6,
-          "y": 19.4
-        },
-        {
-          "text": "Gives you one text to paste into Claude Code in Terminal.",
-          "x": 36.9,
-          "y": 19.4
-        }
-      ]
-    },
-    {
-      "id": "person-card",
-      "file": "person-card.png",
-      "alt": "A person’s card over the chat: a larger picture, their name and a Message button",
-      "steps": [
-        {
-          "text": "Rest your pointer on a name or picture to see who it is.",
-          "x": 44.1,
-          "y": 35.9
-        },
-        {
-          "text": "Write to them from here.",
-          "x": 46.1,
-          "y": 41.1
-        }
-      ]
-    },
-    {
-      "id": "send-dm-to",
-      "file": "send-dm-to.png",
-      "alt": "A direct message from Help, with To choosing who it goes to",
-      "steps": [
-        {
-          "text": "Choose someone on the Yoke team, someone in your projects, or yourself.",
-          "x": 83.5,
-          "y": 19.7
-        },
-        {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
         }
       ]
     }
