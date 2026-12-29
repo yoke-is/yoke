@@ -2548,8 +2548,8 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A guest gives up waiting for Admit: they stop being a member, what they sent while waiting goes,
-   *  and the host is told. An admitted member's leave changes nothing here while the project is on
-   *  its host's Mac: the host removes them. Once it is on the server, it takes them out as the
+   *  and the host is told. An admitted member's leave only ends their request to get back in
+   *  while the project is on its host's Mac: the host removes them. Once it is on the server, it takes them out as the
    *  project's own `/leave` does; the Mac app calls this one either way.
    *  Clerk isn't asked, so leaving works while it is down. */
   private async leave(request: Request): Promise<Response> {
@@ -2563,7 +2563,6 @@ export class Room extends DurableObject<RoomEnv> {
       await this.schedule();
       return new Response(null, { status: 204 });
     }
-    // An admitted member stays one until the host removes them, but no longer wants a way back in.
     this.sql.exec("DELETE FROM join_requests WHERE id = ? AND share = ?", member, BACK_IN);
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
