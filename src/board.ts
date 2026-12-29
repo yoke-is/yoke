@@ -2006,7 +2006,7 @@ class Board {
 
   /** The last read got no task's comments, and some card has no age for want of them. */
   private agesFailed(): boolean {
-    return this.commentsFailed && (this.readingAges() || (this.beads ?? []).some((b) => this.ageUnread(b)));
+    return this.commentsFailed && (this.beads ?? []).some((b) => this.ageUnread(b));
   }
 
   /** The list changed since its comment times were read; a list without a version always has. */
@@ -2098,8 +2098,7 @@ class Board {
     const said = this.agesFailed();
     // A task with no comments, or none with a time, isn't in the answer, so it doesn't count.
     this.commentsFailed = !got || (unread.length > 0 && Object.values(got).every((at) => at === null));
-    // Until something is known of some task, every age stays unread: one that appears meanwhile too.
-    if (!got || (this.readingAges() && unread.length > 0 && unread.length === ids.length)) {
+    if (!got) {
       if (said !== this.agesFailed()) this.render();
     } else {
       const first = this.readingAges();
@@ -2256,7 +2255,7 @@ class Board {
       });
       nodes.push(clear);
     }
-    if (this.readingAges() || this.agesFailed()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.agesFailed() ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
+    if (this.readingAges() || this.agesFailed()) nodes.push(h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…"));
     return nodes;
   }
 
