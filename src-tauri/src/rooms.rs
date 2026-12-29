@@ -419,7 +419,7 @@ impl Rooms {
             let (dir, relay) = (self.dir.clone(), self.relay.clone());
             // one-shot: finishes closing a removed project's room
             std::thread::spawn(move || {
-                if let Err(e) = shut_saved(&dir, &relay, h) {
+                if let Err(e) = shut_saved(&relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
                 crate::node_server::follow_later(dir);
@@ -573,7 +573,7 @@ impl Rooms {
         }
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
         let (room, _, _) = self.live(project).ok_or("this project isn't shared")?;
-        let (old, me) = {
+        let me = {
             let h = room.lock().unwrap_or_else(|e| e.into_inner());
             if h.is_closed() || h.is_cut_off() {
                 return Err("this project isn't shared".into());
@@ -581,21 +581,20 @@ impl Rooms {
             if !movable(&h.room, &self.relay) {
                 return Err(NOT_MOVABLE.into());
             }
-            let me = h.me().ok_or(MOVE_OFFLINE)?.to_string();
-            (h.room.clone(), me)
+            h.me().ok_or(MOVE_OFFLINE)?.to_string()
         };
         let picked = signed_in_org()?;
         let (id, org) = relay::share_project(&self.relay, &self.token, picked.as_deref())?;
-        let moved = old.moved_to(&self.relay, &id, &org, &me, crate::chat::now_ms());
         // The old room's connection stops saving before the new room's record takes its file.
-        let retired = {
+        let (moved, retired) = {
             let mut live = self.live.lock().unwrap();
             let l = live.remove(project);
             if let Some(l) = &l {
                 l.stop.store(true, Ordering::Relaxed);
-                l.room.lock().unwrap_or_else(|e| e.into_inner()).retire();
             }
-            l
+            let mut old = room.lock().unwrap_or_else(|e| e.into_inner());
+            let at = crate::chat::now_ms();
+            (old.retire_into(&self.relay, &id, &org, &me, at), l)
         };
         let h = match HostRoom::new(&self.dir, moved) {
             Ok(h) => h,
@@ -1028,10 +1027,9 @@ impl Rooms {
         }
         if stopped.is_empty() {
             if let Some(p) = &project {
-                if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
+                if let Ok(Some(mut h)) = HostRoom::load(&self.dir, p) {
                     if h.room.room == room {
-                        room::forget_members(&self.dir, p);
-                        if let Err(e) = room::remove_file(&self.dir, p) {
+                        if let Err(e) = h.close() {
                             eprintln!("yoke: forgetting a deleted room: {e}");
                         }
                     }
@@ -1114,24 +1112,6 @@ impl Rooms {
                     }
             })
             .map(|p| p.id)
-    }
-
-    pub(crate) fn registry_status(&self, project: &str) -> (Option<String>, bool, bool) {
-        if let Some((room, _, online)) = self.live(project) {
-            let h = room.lock().unwrap_or_else(|e| e.into_inner());
-            if !h.is_closed() {
-                return (
-                    Some(h.room.room.clone()),
-                    online.load(Ordering::Relaxed),
-                    h.registry_supported,
-                );
-            }
-        }
-        (
-            crate::registry::saved_room(&self.dir, project),
-            false,
-            false,
-        )
     }
 
     pub fn view(&self, project: &str) -> Option<RoomView> {
@@ -1728,7 +1708,7 @@ impl Rooms {
                     // "Forget saved room"; a removed project's is kept for a later try.
                     None => {
                         return match HostRoom::load(&self.dir, project) {
-                            Ok(Some(h)) => shut_saved(&self.dir, &self.relay, h),
+                            Ok(Some(h)) => shut_saved(&self.relay, h),
                             Ok(None) => Ok(()),
                             Err(e) if removed => {
                                 Err(format!("its saved sharing details couldn't be read: {e}"))
@@ -2032,15 +2012,11 @@ fn close_item_room(
 
 /// Close a saved room that isn't running. One on a relay this app no longer
 /// trusts is only forgotten here: telling that relay would send it a sign-in.
-fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
+fn shut_saved(relay: &str, mut h: HostRoom) -> Result<(), String> {
     if relay::trusted(&h.room.relay, relay) {
         h.shut(&Api::new(&h.room), true)
     } else {
-        room::forget_members(dir, &h.room.project);
-        match room::remove_file(dir, &h.room.project) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-            _ => Ok(()),
-        }
+        h.close().map_err(|e| e.to_string())
     }
 }
 
@@ -2085,20 +2061,20 @@ fn forward(room: &Mutex<HostRoom>, base: &str, token: &relay::Token) -> Result<u
     let api = Api::with_token(&here, token.clone());
     let new = api.list()?;
     let now = crate::chat::now_ms();
-    let (people, frames) = {
+    let (people, frames, links) = {
         let mut h = lock();
         if h.is_closed() {
             return Ok(0);
         }
         let people = h.to_forward(&old, &new, now);
         let frames = h.moved_notices(&people, &api)?;
-        (people, frames)
+        (people, frames, h.room.links.clone())
     };
     if frames.is_empty() {
         return Ok(0);
     }
     relay::post_frames(&from.relay, &from.room, token, &frames)?;
-    lock().told(&people, now);
+    lock().told(&people, &links, now);
     Ok(frames.len())
 }
 
@@ -4799,7 +4775,7 @@ mod tests {
         // Forgotten meanwhile (the host's forget raced the launch close): still fine.
         let h = HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         std::fs::remove_file(room::path(d.path(), "GONE")).unwrap();
-        shut_saved(d.path(), NOWHERE, h).unwrap();
+        shut_saved(NOWHERE, h).unwrap();
     }
 
     #[test]

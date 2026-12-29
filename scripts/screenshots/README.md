@@ -54,7 +54,7 @@ commits remain on that branch; the source branch gets no recurring binary commit
 ## Release feature captures
 
 What's new can show a real capture of each feature above its bullet. For a release, give each
-feature bullet a `<!-- demo:ID -->`, add a scene for that ID to `release-scenes.mjs`, and run
+feature bullet (a new feature is never listed under Fixes, which need no picture) a `<!-- demo:ID -->`, add a scene for that ID to `release-scenes.mjs`, and run
 from a clean checkout:
 
 ```sh
