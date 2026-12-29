@@ -615,7 +615,7 @@ async function addMemoryFile(p: Project, file: File) {
     render();
     return;
   }
-  s.adder = null;
+  closeAdder(s, "memory-file");
   const added = await add(p, file.name, { kind: "file", title: file.name, mime: file.type, data: toBase64(bytes) });
   if (added) await makeMemories(p, added, true);
 }
@@ -725,7 +725,8 @@ export function leaveLibrary() {
     s.copied = undefined;
     s.downloaded = undefined;
     s.memoryItem = undefined;
-    if (s.adder === "memory-file") s.adder = null;
+    closeAdder(s, "memory-file");
+    closeAdder(s, "record");
   }
   if (recording) {
     clearInterval(recording.timer);
@@ -760,7 +761,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   };
   const tab = (a: Adder, ic: Icon, label: string) => {
     const b = button([icon(ic), label], toggle(a), "lib-add");
-    b.setAttribute("aria-expanded", String(s.adder === a));
+    b.setAttribute("aria-expanded", String(s.adder === a || (a === "record" && !!(recording || take))));
     return b;
   };
   const adders = h(
@@ -774,6 +775,32 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
     f.file,
   );
   return withHelpAsk(adders, adders, "adding to the Library");
+}
+
+/** The recording under way, or one waiting for Save or Discard: shown whichever panel is open. */
+function recordingRow(p: Project): HTMLElement | null {
+  const mine = recording?.project === p.id ? recording : null;
+  const done = take?.project === p.id ? take : null;
+  if (mine) {
+    return h(
+      "div",
+      { class: "lib-panel lib-panel-row" },
+      h("span", { class: "lib-rec-dot", "aria-hidden": "true" }),
+      h("span", { class: "lib-rec-time", role: "timer" }, `Recording ${clock(Date.now() - mine.started)}`),
+      button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"),
+    );
+  }
+  if (done) {
+    return h(
+      "div",
+      { class: "lib-panel lib-panel-row" },
+      h("audio", { controls: "", src: done.url, class: "lib-take" }),
+      h("span", { class: "lib-muted" }, clock(done.length)),
+      button("Save to Library", () => void saveTake(p), "lib-btn primary"),
+      button("Discard", () => (discardTake(), render()), "lib-btn danger"),
+    );
+  }
+  return null;
 }
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
@@ -802,27 +829,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
     return h("div", { class: "lib-panel lib-panel-row" }, f.url, button("Add link", () => void addUrl(p), "lib-btn primary"), close);
   }
   if (s.adder === "record") {
-    const mine = recording?.project === p.id ? recording : null;
-    const done = take?.project === p.id ? take : null;
-    if (mine) {
-      return h(
-        "div",
-        { class: "lib-panel lib-panel-row" },
-        h("span", { class: "lib-rec-dot", "aria-hidden": "true" }),
-        h("span", { class: "lib-rec-time", role: "timer" }, `Recording ${clock(Date.now() - mine.started)}`),
-        button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"),
-      );
-    }
-    if (done) {
-      return h(
-        "div",
-        { class: "lib-panel lib-panel-row" },
-        h("audio", { controls: "", src: done.url, class: "lib-take" }),
-        h("span", { class: "lib-muted" }, clock(done.length)),
-        button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-        button("Discard", () => (discardTake(), render()), "lib-btn danger"),
-      );
-    }
+    if (recording || take) return null;
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
     // Read at each draw, so the note goes with Resume.
     const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", id: "lib-rec-paused" }, connectionPauseReason("recording"));
@@ -1243,6 +1250,7 @@ export function libraryView(p: Project): HTMLElement {
       Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${shown.length < all.length ? `${shown.length} of ` : ""}${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
+    recordingRow(p),
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
     isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, callOwner(may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items." : may.add && joinedIn(p.id)?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor the owner added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.", p.id)) : null,

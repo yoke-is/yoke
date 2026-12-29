@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = {
   state: { role: "host", view: "library", selected: "p1" },
-  call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [] : null)),
+  call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [] : cmd === "library_memory_available" ? true : null)),
   render: vi.fn(),
 };
 vi.mock("../app", () => app);
@@ -123,7 +123,53 @@ describe("a save that ends while the microphone is on", () => {
   });
 });
 
+describe("another add panel while the microphone is on", () => {
+  it.each([
+    ["Paste content", ".lib-paste"],
+    ["Add a URL", ".lib-url"],
+  ])("%s opens beside Stop recording, and keeps what was typed when it's pressed", async (open, box) => {
+    await startRecording();
+    press(open);
+    show().querySelector<HTMLInputElement>(box)!.value = "words";
+    press("Stop recording");
+    await flush();
+    expect(tracks[0].stopped).toBe(true);
+    expect(show().querySelector<HTMLInputElement>(box)?.value).toBe("words");
+    // What was recorded waits in sight, never dropped or left behind the form.
+    press("Discard");
+    expect(show().textContent).not.toContain("Discard");
+  });
+
+  it("pressing Record audio again leaves Stop recording there", async () => {
+    await startRecording();
+    press("Record audio");
+    expect(show().textContent).toContain("Stop recording");
+  });
+
+  it("a file read for memories closes neither the recording nor the form opened meanwhile", async () => {
+    let read = (_: ArrayBuffer) => {};
+    const file = Object.assign(new File(["words"], "notes.md"), { arrayBuffer: () => new Promise<ArrayBuffer>((r) => (read = r)) });
+    press("Find memories in a file");
+    const input = show().querySelector<HTMLInputElement>('input[accept=".txt,.md,.pdf"]')!;
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    input.dispatchEvent(new Event("change"));
+    await startRecording();
+    press("Paste content");
+    read(new TextEncoder().encode("words").buffer as ArrayBuffer);
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("library_add", expect.anything());
+    expect(show().textContent).toContain("Stop recording");
+    expect(show().querySelector(".lib-paste")).not.toBeNull();
+  });
+});
+
 describe("Library recording and Stop", () => {
+  it("closes the Record panel when the Library is left, as the recording ends with it", () => {
+    press("Record audio");
+    leaveLibrary();
+    expect(show().textContent).not.toContain("Start recording");
+  });
+
   it("ends a recording when everything stops, and turns the microphone off", async () => {
     await startRecording();
     expect(recorders[0].state).toBe("recording");
