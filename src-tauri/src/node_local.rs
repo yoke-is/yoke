@@ -965,8 +965,17 @@ pub const NODE_AWAY: &str =
 /// The first id of this Mac's own agent `name`, as [`to_add`] picks it. A node that isn't running
 /// is started first.
 pub fn own_agent_id(home: &Path, name: &str) -> Result<Option<String>, String> {
+    own_agent_id_from(home, name, || ready(home))
+}
+
+/// [`own_agent_id`], with what starts the node passed in.
+fn own_agent_id_from(
+    home: &Path,
+    name: &str,
+    start: impl FnOnce() -> bool,
+) -> Result<Option<String>, String> {
     let list = || ask(&contract::dir(home), "agent.list", json!({}));
-    match list().or_else(|e| if ready(home) { list() } else { Err(e) }) {
+    match list().or_else(|e| if start() { list() } else { Err(e) }) {
         Ok(body) => own_id_of(&body["agents"], name),
         Err(e) => {
             eprintln!("yoke: reading this Mac's agents to add one: {e}");
@@ -994,8 +1003,9 @@ fn own_id_of(agents: &Value, name: &str) -> Result<Option<String>, String> {
     Ok(to_add(agents, name)?.and_then(first_id))
 }
 
-/// The agent its person means by `name`: the one that may still run, or else the one that ended,
-/// which a message wakes. An error when it could be more than one: a name can't tell them apart.
+/// The agent its person means by `name`: the one that may still run, or else the one that ended
+/// with a conversation a message can go on with. An error when it could be more than one, which a
+/// name can't tell apart, or when none that ended has such a conversation.
 fn to_add<'a>(agents: &'a Value, name: &str) -> Result<Option<&'a Value>, String> {
     let named = |a: &&Value| {
         a["role"] != "concierge"
@@ -1004,9 +1014,15 @@ fn to_add<'a>(agents: &'a Value, name: &str) -> Result<Option<&'a Value>, String
     let (gone, live): (Vec<&Value>, Vec<&Value>) = (agents.as_array().into_iter().flatten())
         .filter(named)
         .partition(|a| ended(a));
-    match (live.as_slice(), gone.as_slice()) {
+    let wakes: Vec<&Value> = (gone.iter().copied())
+        .filter(|a| a["session"].is_string())
+        .collect();
+    match (live.as_slice(), wakes.as_slice()) {
         ([one], _) | ([], [one]) => Ok(Some(one)),
-        ([], []) => Ok(None),
+        ([], []) if gone.is_empty() => Ok(None),
+        ([], []) => Err(format!(
+            "{name} ended before it began a conversation, so no message can reach it. Start it again, then add it."
+        )),
         ([], _) => Err(format!(
             "This Mac has had more than one agent named {name}, so Yoke can't tell which one to add. Add an agent with another name instead."
         )),
@@ -2026,9 +2042,11 @@ mod tests {
     #[test]
     fn adding_an_agent_that_ended_takes_it_unless_several_had_its_name() {
         let agents = json!([
-            {"id": "b", "was": ["a"], "name": "scout", "runtime": "claude", "life": "exited", "project": "one"},
-            {"id": "c", "name": "probe", "runtime": "codex", "life": "stopped", "project": "one"},
-            {"id": "d", "name": "Probe", "runtime": "claude", "life": "exited", "project": "two"},
+            {"id": "b", "was": ["a"], "name": "scout", "runtime": "claude", "life": "exited", "session": "s1", "project": "one"},
+            {"id": "f", "name": "scout", "runtime": "codex", "life": "exited", "project": "two"},
+            {"id": "c", "name": "probe", "runtime": "codex", "life": "stopped", "session": "s2", "project": "one"},
+            {"id": "d", "name": "Probe", "runtime": "claude", "life": "exited", "session": "s3", "project": "two"},
+            {"id": "g", "name": "finch", "runtime": "claude", "life": "exited", "project": "one"},
             {"id": "e", "name": "AD", "runtime": "claude", "life": "exited", "role": "concierge", "project": "one"}
         ]);
         // A message wakes one that ended, so it can be added.
@@ -2043,6 +2061,37 @@ mod tests {
             "This Mac has had more than one agent named probe, so Yoke can't tell which one to add. Add an agent with another name instead."
         );
         assert!(to_add_of(&agents, "probe").is_empty());
+        // One that never began a conversation can't be woken.
+        assert_eq!(
+            own_id_of(&agents, "finch").unwrap_err(),
+            "finch ended before it began a conversation, so no message can reach it. Start it again, then add it."
+        );
+    }
+
+    #[test]
+    fn adding_an_agent_starts_a_node_that_isnt_running_or_says_it_isnt_answering() {
+        let mac = Mac::running(
+            VERSION,
+            json!([{"id": "a", "name": "scout", "runtime": "claude", "life": "running", "project": "one"}]),
+        );
+        let home = mac.home.path();
+        let sock = contract::dir(home).join(contract::CALL_SOCKET);
+        let away = sock.with_extension("away");
+        std::fs::rename(&sock, &away).unwrap();
+        assert_eq!(
+            own_agent_id_from(home, "scout", || false).unwrap_err(),
+            NODE_AWAY
+        );
+        let start = || std::fs::rename(&away, &sock).is_ok();
+        assert_eq!(
+            own_agent_id_from(home, "scout", start),
+            Ok(Some("a".into()))
+        );
+        // One that answers isn't started again.
+        assert_eq!(
+            own_agent_id_from(home, "scout", || panic!("started again")),
+            Ok(Some("a".into()))
+        );
     }
 
     #[test]

@@ -101,6 +101,7 @@ try {
   await kestrel.getByRole('button', { name: 'Add', exact: true }).click();
   await kestrel.getByRole('button', { name: 'Adding…' }).waitFor();
   await kestrel.getByText('Added. It can take messages now.').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Withdraw', 'Tab goes on from the row');
   await shot(kestrel, 'owner-offer-added');
 
   // A refusal is on the row, which stays in view, and Tab goes on from the button that was pressed.

@@ -598,6 +598,11 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     let away = || Err(crate::node_local::NODE_AWAY.to_string());
     app.offer_from(ROOM, "scout", || panic!("read again"), away)
         .unwrap();
+    let several = || Err("more than one agent named scout".to_string());
+    app.offer_from(ROOM, "scout", || panic!("read again"), several)
+        .unwrap();
+    let kept = g.lock().unwrap().j.offers[0].node.clone();
+    assert_eq!(kept.as_deref(), Some("node-1"));
     let pinned = g.lock().unwrap().j.offers[0].node.take();
     let why = app.offer_from(ROOM, "scout", own, away).unwrap_err();
     assert_eq!(why, "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.");

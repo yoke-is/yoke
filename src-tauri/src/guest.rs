@@ -4344,9 +4344,10 @@ impl Guest {
         // Read before the room is held: the node can take a while to answer.
         let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
         let added = self.with(room, added)?;
-        // Its id first, which starts a node that isn't running. One added before has its id.
+        // Its id first, which starts a node that isn't running. One added before keeps the id it has
+        // when its name no longer tells which it is.
         let node = match id() {
-            Err(e) if added && e == crate::node_local::NODE_AWAY => None,
+            Err(_) if added => None,
             read => read?,
         };
         let mine = if added { Vec::new() } else { own() };
