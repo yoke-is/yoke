@@ -17,6 +17,14 @@ LICENSES/MIT-lobehub-icons.txt. Marks: Anthropic, OpenAI and xAI respectively.
 The account tile reuses claudecode.svg, with a Lucide Plus overlay (lucide
 1.90.0, ISC, LICENSES/ISC-lucide.txt).
 
+Hermes
+------
+File: src/assets/kinds/hermes.svg, unchanged (icons/hermesagent.svg there).
+Source: @lobehub/icons-static-svg 1.107.0.
+https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0
+License: MIT, copyright (c) 2023 LobeHub; full text in
+LICENSES/MIT-lobehub-icons.txt. Mark: Nous Research.
+
 Muse
 ----
 File: src/assets/kinds/muse.svg, unchanged.

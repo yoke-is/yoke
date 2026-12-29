@@ -11,6 +11,7 @@ describe("an agent kind's mark", () => {
       ["gemini", "Gemini"],
       ["antigravity", "Antigravity"],
       ["grok", "Grok"],
+      ["hermes", "Hermes"],
     ]) {
       const el = kindIcon(kindOf(backend)!);
       const svg = el.querySelector("svg")!;
@@ -25,7 +26,7 @@ describe("an agent kind's mark", () => {
   });
 
   it("draws each kind's own logo, not one shared picture", () => {
-    const shapes = ["claude", "codex", "gemini", "antigravity", "grok"].map((b) => kindIcon(kindOf(b)!).innerHTML);
+    const shapes = ["claude", "codex", "gemini", "antigravity", "grok", "hermes"].map((b) => kindIcon(kindOf(b)!).innerHTML);
     expect(new Set(shapes).size).toBe(shapes.length);
   });
 });

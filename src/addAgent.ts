@@ -89,20 +89,23 @@ export function listProblem(list: ChatList | { state: "error"; message: string }
   }
 }
 
-/** The runtimes Add agent can start a cook on, as kitchen's `--backend` names them. */
+/** The runtimes with accounts that Add agent can start a cook on, as kitchen's `--backend` names them. */
 export type HireBackend = "claude" | "codex";
+/** Those, and Hermes: with no account, model or effort to pick, as `hermes setup` chose its model. */
+export type Runtime = HireBackend | "hermes";
 
 /** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, an agent only its own app runs, or one not offered yet. */
 export interface AgentType {
-  key: "claude" | "codex" | "plow" | "grok" | "muse";
+  key: "claude" | "codex" | "hermes" | "plow" | "grok" | "muse";
   label: string;
   blurb: string;
-  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "app"; app: DesktopApp } | { kind: "soon" };
+  action: { kind: "hire"; backend: Runtime } | { kind: "plow" } | { kind: "app"; app: DesktopApp } | { kind: "soon" };
 }
 
 export const AGENT_TYPES: AgentType[] = [
   { key: "claude", label: "Claude", blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
   { key: "codex", label: "Codex", blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
+  { key: "hermes", label: "Hermes", blurb: "Works in this project", action: { kind: "hire", backend: "hermes" } },
   { key: "plow", label: "Plow agent", blurb: "From your Plow chats", action: { kind: "plow" } },
   { key: "grok", label: "Grok", blurb: "In its own app for now", action: { kind: "app", app: "grok" } },
   { key: "muse", label: "Muse", blurb: "Coming soon", action: { kind: "soon" } },

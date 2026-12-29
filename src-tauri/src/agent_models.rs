@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 const FILE: &str = "agent-models.json";
 
-/// Efforts both runtimes take, least to most.
+/// Efforts Claude and Codex take, least to most; a Hermes agent is offered neither these nor a model.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// `--model` shorthands `kitchen hire` takes for `backend`; none for a runtime it doesn't hire.

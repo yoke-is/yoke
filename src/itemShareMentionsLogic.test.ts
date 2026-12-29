@@ -13,3 +13,7 @@ it("lists each agent under every name it goes by, with its kind, then each perso
     { name: "Mark" },
   ]);
 });
+
+it("sends a Hermes agent's name without a kind, as the shared page has no mark for it", () => {
+  expect(shareMentionTable([{ names: ["Finch"], backend: "hermes" }], [])).toEqual([{ name: "Finch", agent: "" }]);
+});

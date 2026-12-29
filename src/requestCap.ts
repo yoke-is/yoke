@@ -6,7 +6,7 @@ import { LIMITS, limitToSave, savedLine, type LimitKey, type RequestCapView } fr
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
 /** Settings, under Autonomy: how many requests each of a project's agents on the host's own
- * sign-in takes a day from people with each role. Each change saves at once, with Undo. `refresh`
+ * Claude or Codex sign-in, or run by Hermes, takes a day from people with each role. Each change saves at once, with Undo. `refresh`
  * follows the host's projects as Settings draws, and reads again what couldn't be read. */
 export function requestLimits(call: Call, projects: () => Project[]): { element: HTMLElement; refresh: () => void } {
   const pick = h("select", { class: "request-cap-project", "aria-label": "Project these request limits are for" });
@@ -21,7 +21,7 @@ export function requestLimits(call: Call, projects: () => Project[]): { element:
   const element = h("div", { class: "request-cap", role: "group", "aria-label": "Requests from others per agent per day" },
     h("h3", {}, "Requests from others per agent per day"),
     pickField, h("div", { class: "request-cap-rows" }, ...boxes.map((b) => b.field)), note, undo,
-    h("p", { class: "help" }, "Counts requests to your agents on your own Claude or Codex sign-in. Past a limit, a request waits until the next day or until you change the limit. A Viewer's request you approve counts with Collaborators'."));
+    h("p", { class: "help" }, "Counts requests to your agents on your own Claude or Codex sign-in, or run by Hermes. Past a limit, a request waits until the next day or until you change the limit. A Viewer's request you approve counts with Collaborators'."));
 
   let shown: RequestCapView | null = null;
   let project = "";

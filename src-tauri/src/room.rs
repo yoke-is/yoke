@@ -6257,10 +6257,10 @@ impl HostRoom {
     }
 
     /// Count `h` against its agent's requests from other people today, as it goes; why it
-    /// waits instead when that agent, on the host's own Claude or Codex sign-in, took the day's
-    /// limit, or when the count can't be checked (`request_cap`). A Send to agents goes to the
-    /// Concierge. With `once`, that message's id, asking again for the same agent and day counts
-    /// nothing more.
+    /// waits instead when that agent, on the host's own Claude or Codex sign-in or run by Hermes,
+    /// took the day's limit, or when the count can't be checked (`request_cap`). A Send to agents
+    /// goes to the Concierge. With `once`, that message's id, asking again for the same agent and
+    /// day counts nothing more.
     fn cap(&self, h: &Held, sous: &dyn Sous, once: Option<&str>) -> Result<Option<Spent>, String> {
         use crate::request_cap::{
             full_note, limit, on_subscription, take, take_for, unread_note, Take,
@@ -10306,7 +10306,7 @@ pub(crate) mod tests {
     }
 
     /// Requests from other people to `cook`, the host's limit on them reached.
-    const APP_FULL: &str = "app has taken 50 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
+    const APP_FULL: &str = "app has taken 50 requests from other people today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn ask_app(h: &mut HostRoom, seq: u64, id: &str, sous: &FakeSous) -> Vec<Ack> {
         let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
@@ -10412,7 +10412,7 @@ pub(crate) mod tests {
             ask_app(&mut h, 2, "c2", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
+        let error = Some("app has taken 2 requests from other people today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
         // Raised, it goes at the next tick.
         let three = crate::request_cap::Limit {
@@ -10493,7 +10493,7 @@ pub(crate) mod tests {
             ask_app(&mut h, 2, "c2", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        // Claude and Codex agents, and ones whose runtime isn't known, are counted.
+        // Claude, Codex and Hermes agents, and ones whose runtime isn't known, are counted.
         (sous.backends.borrow_mut()).insert("app".into(), "codex".into());
         let ask = serde_json::json!({"text": "hi"});
         let out = h.on_frame(send(&h, 3, "m1", "c3", ask.clone()), &sous, &sam());
@@ -10523,7 +10523,7 @@ pub(crate) mod tests {
             [Ack::Answered { .. }]
         ));
         let told = steer(&mut h, 2, "s2", "app", &sous);
-        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
+        let error = "app has taken 1 request from other people today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
         assert_eq!(
             told,
             [Ack::Refused {
@@ -10577,7 +10577,7 @@ pub(crate) mod tests {
     }
 
     /// `app`'s limit of 1 reached, as `m1` is told.
-    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
+    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.";
 
     fn limit_of(dir: &Path, n: u32, expect: usize) {
         let limit = crate::request_cap::Limit {
@@ -10611,7 +10611,7 @@ pub(crate) mod tests {
             ask_app(&mut h, 3, "c3", &sous)[..],
             [Ack::Sent { .. }]
         ));
-        let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
+        let error = Some("app has taken 2 requests from other people today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 4, "c4", &sous), [Ack::Held { error }]);
     }
 
@@ -10695,7 +10695,7 @@ pub(crate) mod tests {
             let told = ask_app(&mut h, n, &format!("c{n}"), &sous);
             assert!(matches!(told[..], [Ack::Sent { .. }]), "{n}: {told:?}");
         }
-        let error = Some("app has taken 2 requests from Admins today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
+        let error = Some("app has taken 2 requests from Admins today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".into());
         assert_eq!(ask_app(&mut h, 3, "c3", &sous), [Ack::Held { error }]);
         // Made a Collaborator, their waiting request is the first of that day's one.
         h.room.members[0].role = RoomRole::Collaborator;
@@ -10791,7 +10791,7 @@ pub(crate) mod tests {
         // They open the host's Collaborator link.
         let moved = r#"{"v":1,"seq":4,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","role":"collaborator","invite":"l1","admitted":true,"by":"reusable"}"#;
         let out = h.on_frame(relay_frame(moved), &sous, &sam());
-        let error = Some("app has taken 1 request from Collaborators today on Dan's own subscription. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".to_string());
+        let error = Some("app has taken 1 request from Collaborators today. It takes more tomorrow, or when Dan raises or turns off the limit in Settings, under Autonomy.".to_string());
         assert_eq!(
             acks(&h, &out),
             [Ack::Held {

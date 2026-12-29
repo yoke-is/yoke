@@ -4,7 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The kinds of agent the page has a mark for (`KINDS` in `src/agentLogic.ts`).
+/// The kinds of agent the shared page has a mark for: `KINDS` in `src/agentLogic.ts` but Hermes,
+/// whose agents the window sends as `""` (`shareMentionTable`).
 const AGENT_KINDS: [&str; 5] = ["claude", "codex", "gemini", "antigravity", "grok"];
 const NAME_MAX: usize = 64;
 /// More names than any project has: a bound on what a window can make the Mac keep.

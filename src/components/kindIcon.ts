@@ -6,11 +6,12 @@ import claude from "../assets/kinds/claudecode.svg?raw";
 import codex from "../assets/kinds/codex.svg?raw";
 import gemini from "../assets/kinds/gemini.svg?raw";
 import grok from "../assets/kinds/grok.svg?raw";
+import hermes from "../assets/kinds/hermes.svg?raw";
 import type { Kind, KindKey } from "../agentLogic";
 import { h } from "../dom";
 import { trustedSvg } from "../trustedMarkup";
 
-const SVG: Record<KindKey, string> = { claude, codex, gemini, antigravity, grok };
+const SVG: Record<KindKey, string> = { claude, codex, gemini, antigravity, grok, hermes };
 
 export function kindIcon(k: Kind): HTMLElement {
   const span = h("span", { class: "kind", title: k.label, role: "img", "aria-label": k.label });
