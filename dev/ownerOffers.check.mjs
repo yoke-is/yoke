@@ -5,7 +5,7 @@
 // waiting while that Yoke is away), and Offer again, its undo, puts it back without asking anyone;
 // only the one the host removed waits for the host's Approve. Each press says on the agent's own row
 // that it is under way and how it ended, a refusal's reason included, in sight of someone reading the
-// newest messages, and after an Add or a refusal the keyboard's place stays on that row.
+// newest messages, and after an Add, a Withdraw or a refusal the keyboard's place stays on that row.
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -78,6 +78,24 @@ try {
   for (const [name, then] of [['probe', 'In this project.'], ['ranger', "Waiting for Marlow's Approve"]]) {
     await rows().filter({ hasText: name }).locator('.owner-offer-again').click();
     await rows().filter({ hasText: name }).filter({ hasText: then }).waitFor();
+  }
+
+  // By keyboard, the row holds the focus while the Withdraw waits, then its Offer again does, unless
+  // the person has moved on. Tab goes on from there.
+  const focused = () => page.evaluate(() => `${document.activeElement.closest('.owner-offer')?.querySelector('.name').textContent} ${document.activeElement.tagName}`);
+  const tab = () => page.keyboard.press(engine === 'webkit' ? 'Alt+Tab' : 'Tab');
+  for (const moves of [false, true]) {
+    await page.goto(urlWith('1'));
+    await rows().filter({ hasText: 'probe' }).locator('.owner-offer-withdraw').press('Enter');
+    await rows().filter({ hasText: WITHDRAWING }).waitFor();
+    assert.equal(await focused(), 'probe LI');
+    if (moves) await tab();
+    await rows().filter({ hasText: 'You withdrew it from this project' }).waitFor();
+    assert.equal(await focused(), moves ? 'scout BUTTON' : 'probe BUTTON');
+    // Said once: a repeat would end in a no-break space.
+    assert.equal(await page.locator('body > .visually-hidden[role="status"]').textContent(), `probe: ${WITHDRAWING}`);
+    if (!moves) await tab();
+    assert.equal(await focused(), moves ? 'scout BUTTON' : 'ranger BUTTON');
   }
 
   // While the host's Yoke is away, the Withdraw keeps waiting: it never says the agent is out.

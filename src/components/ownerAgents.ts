@@ -131,7 +131,9 @@ async function press(p: Project, o: OwnerOffer, does: OfferAct) {
     const offers = await call<OwnerOffer[]>(does === "withdraw" ? "guest_withdraw_agent" : "guest_offer_agent", { id: p.id, name: o.name });
     const joined = joinedIn(p.id);
     if (joined) joined.offers = offers;
-    if (does === "add" && now()?.state === "approved") text = "Added. It can take messages now.";
+    const at = now();
+    if (does === "withdraw" && at) say(`${o.name}: ${callOwner(offerLine(at), p.id)}`);
+    if (does === "add" && at?.state === "approved") text = "Added. It can take messages now.";
   } catch (e) {
     failed = true;
     text = `Couldn't ${does} ${o.name}: ${(e as { message?: string })?.message || "try again."}`;
@@ -156,19 +158,24 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const act = (does: OfferAct, label: string, cls: string, context: string) => {
     const b = withContext(button(doing === does ? PRESSED[does] : label, () => void press(p, o, does), `btn ${cls}`), controlContext(context, p));
     b.disabled = doing !== undefined;
-    // A press that takes its button away leaves the focus on the row's other one.
-    return focusKeyed(b, `offer:${does}:${key}`, ...(["withdraw", "offer"] as const).filter((x) => x !== does).map((x) => `offer:${x}:${key}`));
+    // A press that takes its button away leaves the focus on the row's other one, or on the row.
+    return focusKeyed(b, `offer:${does}:${key}`, ...["withdraw", "offer", "row"].filter((x) => x !== does).map((x) => `offer:${x}:${key}`));
   };
   const add = acts.add ? act("add", "Add", "owner-offer-add", `Add ${o.name}, your agent, to ${p.name} from this Mac`) : null;
   const withdraw = acts.withdraw ? act("withdraw", "Withdraw", "danger owner-offer-withdraw", `Withdraw ${o.name}, your agent, from ${p.name}`) : null;
   const again = acts.offerAgain ? act("offer", "Offer again", "owner-offer-again", `Offer ${o.name}, your agent, to ${p.name} again`) : null;
-  return h(
+  const li = h(
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, add, withdraw, again)),
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
     said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
   );
+  if (add || withdraw || again) return li;
+  // With no button while a Withdraw waits, the row holds the focus, then hands it to Offer again.
+  li.tabIndex = -1;
+  li.setAttribute("aria-label", o.name);
+  return focusKeyed(li, `offer:row:${key}`, `offer:offer:${key}`);
 }
 
 /** A person's heading over their agents. */
