@@ -181,7 +181,7 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   const yours = [...asks.map(ask), ...[...tasks].map(task), ...outbox.filter(notSent).map(pending), ...unsentBy(turns, viewer).map(failed)];
   // Without the tasks, read later or not at all, one of them may wait.
   const known = guest || chat.beadNeedsYou.has(p.id);
-  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : "No question or task waits on you.";
+  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : guest ? "No question waits on you." : "No question or task waits on you.";
   const unchecked = guest ? "" : handsProblem();
   return [
     section(p, at, "Your turn", yours, false, ...links, unchecked ? h("p", { class: "note", role: "status" }, unchecked) : null, note ? h("p", { class: "note", role: "status" }, note) : null),

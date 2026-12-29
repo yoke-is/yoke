@@ -153,11 +153,15 @@ const room = (over: object = {}) => ({ room: "p", member: "m1", name: "Sam", con
 it("gives an invited Admin who hosts nothing their own turn, and their message that waits for an Approve", async () => {
   Object.assign(state, { role: "guest", joined: [room({ outbox: [{ id: "o1", text: "Please add a page", at: 9, ack: { status: "held" } }] })] });
   const sam = { author: { role: "guest", id: "m1", name: "Sam" } };
-  await start([sent("s", 1, "Ready?", sam), answer("s", 2, ASK), sent("t", 3, "Not Sam's"), answer("t", 4, "Fine.")]);
+  const { chat } = await start([sent("s", 1, "Ready?", sam), answer("s", 2, ASK), sent("t", 3, "Not Sam's"), answer("t", 4, "Fine.")]);
   expect(words("Your turn")).toEqual(["AD: Ship on Monday?"]);
   expect(words("Waiting on others")).toEqual(["Please add a page"]);
   expect(list("Waiting on others")[0].textContent).toContain("Waiting for an Approve");
   expect(words("Decisions and updates")).toEqual([]);
+  // Their tasks aren't looked at here, so nothing is said of them.
+  chat.threads.set("p", []);
+  app.render();
+  expect(document.querySelector('section[aria-label="Your turn"] .note')!.textContent).toBe("No question waits on you.");
 });
 
 const go = async (row: HTMLElement) => { row.click(); await flush(); };
