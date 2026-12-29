@@ -709,9 +709,6 @@ pub struct Room {
     /// (`Placed`); none until the first round of a Yoke that says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     placed_before: Option<BTreeMap<String, String>>,
-    /// The last move of messages to another channel that the room was told of (`View::moves`).
-    #[serde(default)]
-    moves_told: u64,
     /// How long the thread was when sharing began: what came before stays the host's. A room saved
     /// before this was kept counts from what it had been sent when it is first set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -7166,14 +7163,11 @@ impl HostRoom {
         let stays =
             |e: &Event| crate::chat::stays_on_this_mac(e) || crate::chat::host_only(e, &private);
         // Of the messages moved to another channel, those the room was sent, or is about to be.
-        let moved = view.moves.values().max().copied().unwrap_or(0);
-        if moved > 0 {
-            let sent: BTreeSet<&str> = (events[since..].iter())
-                .filter(|e| !stays(e))
-                .filter_map(crate::channels::message_of)
-                .collect();
-            view.moves.retain(|m, _| sent.contains(m.as_str()));
-        }
+        let sent: BTreeSet<&str> = (events[since..].iter())
+            .filter(|e| !stays(e))
+            .filter_map(crate::channels::message_of)
+            .collect();
+        view.moves.retain(|m, _| sent.contains(m.as_str()));
         // Which of the new events were written in private, or are for a message that was, and for
         // whom.
         let written = match crate::channels::written(&self.store_dir, &self.room.project) {
@@ -7197,24 +7191,6 @@ impl HostRoom {
             spells.insert((s.channel.id.clone(), s.nth), s.people.to_vec());
         }
         let mut out = self.channel_keys(&view, &written, spells, events);
-        // A Yoke that doesn't read `SharedChannels::moved` goes by the last line of a message that
-        // says a channel, so that line goes again, saying the one the message is in now.
-        let mut again = BTreeMap::new();
-        for (at, e) in events.iter().enumerate().take(from).skip(since) {
-            let message = crate::channels::message_of(e).unwrap_or_default();
-            let new = (view.moves.get(message)).is_some_and(|n| *n > self.room.moves_told);
-            if new && !stays(e) {
-                again.insert(message, (at, e));
-            }
-        }
-        for (at, e) in again.into_values() {
-            let channel = crate::channels::added_of(&view, e).map(|c| c.id.clone());
-            let private = crate::channels::private_at(&view, &written, at, e).is_some();
-            if let (Some(event), Some(_), false) = (fit_event(e.clone()), &channel, private) {
-                out.push(self.out("event", &format!("e{at}"), &Placed { event, channel }));
-            }
-        }
-        self.room.moves_told = moved;
         let mut shown = events.len();
         let let_in = self.all_let_in();
         for (i, e) in events[from..].iter().enumerate() {
@@ -8624,7 +8600,6 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         ask_refusers: BTreeSet::new(),
         asked: Vec::new(),
         placed_before: Some(BTreeMap::new()),
-        moves_told: 0,
         shared_from: Some(shown),
     }
 }

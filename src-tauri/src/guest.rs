@@ -15194,7 +15194,39 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_moved_thread_shows_in_one_channel_in_a_new_app_and_moves_there_in_an_older_one() {
+    fn a_move_sends_no_one_words_they_were_not_sent_before() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let (launch, _) =
+            crate::channels::add(&host_dir, "P", "Launch", None, None, "Dan").unwrap();
+        crate::channels::place(&host_dir, "P", "s2", &plans).unwrap();
+        let threads = crate::chat::Threads::new(&host_dir);
+        let words = [said("s1", "Said before they came"), said("s2", "For Bo")];
+        threads.add_from_server("P", &words).unwrap();
+        // The relay dropped the first frames before this person was let in.
+        h.broadcast(&words);
+        // A Yoke that kept no record of it opens the channel that was for Bo alone.
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        forget_private(&host_dir);
+        let go = |m: &str, to: &str| threads.move_thread("P", m, to, "Dan", &[]);
+        go("s1", &launch.id).unwrap();
+        let moved = go("s2", &launch.id);
+        for f in delivered_to(h.broadcast(&words), "m1", &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.j.shared.is_some(), "told of the channels");
+        assert_eq!(texts(&g), [""; 0]);
+        for refused in [moved, go("s1", &plans)] {
+            assert!(refused
+                .unwrap_err()
+                .to_string()
+                .contains("may once have been"));
+        }
+    }
+
+    #[test]
+    fn a_moved_thread_shows_where_it_is_and_an_older_app_is_sent_no_words() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut new, _) = private_channel(d.path(), &["m2"]);
         let host_dir = d.path().join("host");
@@ -15206,7 +15238,7 @@ pub(crate) mod tests {
         old.hello(true, Some("host-me"), None);
         old.set_dm_relay(true);
         let mut seq = 0;
-        // Where each app has the thread, and how many of its lines went out.
+        // Where each app has the thread, and that a move sends none of its lines.
         let mut hear = |h: &mut HostRoom, said: &[Event]| {
             threads.add_from_server("P", said).unwrap();
             let out = h.broadcast(&threads.load("P").unwrap());
@@ -15241,31 +15273,24 @@ pub(crate) mod tests {
         let go = |to: &str| threads.move_thread("P", "s1", to, "Dan", &[]).unwrap();
         go(&launch.id);
         let there = (launch.id.clone(), 3);
-        assert_eq!(hear(&mut h, &[]), (there.clone(), there.clone(), 2));
-
-        // After a restart it isn't sent again.
-        let restarted = || {
-            let mut h = HostRoom::load(&host_dir, "P").unwrap().unwrap();
-            let mut hello = host_hello_as("host-me");
-            hello.channels = Some(true);
-            h.on_frame(hello, &FakeSous::default(), &sam());
-            h
-        };
-        h = restarted();
         assert_eq!(hear(&mut h, &[]), (there.clone(), there.clone(), 0));
-
-        // Only the host's Undo hasn't reached an older app: nothing it reads says General.
         go("general");
-        h = restarted();
-        assert_eq!(hear(&mut h, &[]), (general, there.clone(), 0));
+        assert_eq!(hear(&mut h, &[]), (general.clone(), general, 0));
         go(&launch.id);
-        assert_eq!(hear(&mut h, &[]), (there.clone(), there, 2));
+        assert_eq!(hear(&mut h, &[]), (there.clone(), there, 0));
 
+        // One said in Launch: an older app keeps it there.
+        crate::channels::place(&host_dir, "P", "s5", &launch.id).unwrap();
+        hear(&mut h, &[said("s5", "Said there")]);
+        (threads.move_thread("P", "s5", "general", "Dan", &[])).unwrap();
         // Made private without them, it is gone, and not back in General.
-        let bo = Some(vec!["m2".to_string()]);
-        crate::channels::set_people(&host_dir, "P", &launch.id, bo, "Dan").unwrap();
+        crate::channels::set_people(&host_dir, "P", &launch.id, Some(vec![]), "Dan").unwrap();
         let ((at, shown), (_, older), _) = hear(&mut h, &[]);
-        assert_eq!((at.as_str(), shown, older), ("-", 1, 1));
+        assert_eq!((at.as_str(), shown, older), ("-", 2, 1));
+        assert_eq!(
+            [&new, &old].map(|g| g.placed().remove("s5")),
+            [None, Some(launch.id)]
+        );
     }
 
     #[test]

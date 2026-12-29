@@ -117,6 +117,25 @@ describe("the Channels panel", () => {
     await flush();
   });
 
+  it("undoes a move once however often it is pressed, and offers it again when it was refused", async () => {
+    const view = { channels: [general, launch], placed: {} };
+    const undo = () => panel.moveThread("p", "m9", "general", () => {}, true);
+    app.call.mockResolvedValueOnce({ view, before: "general" });
+    await panel.moveThread("p", "m9", launch.id, () => {});
+    for (const refused of [true, false]) {
+      app.call.mockClear();
+      let answer!: () => void;
+      app.call.mockReturnValueOnce(new Promise((ok, no) => (answer = () => (refused ? no({ message: "Not yet." }) : ok({ view, before: launch.id })))));
+      const both = Promise.all([undo(), undo()]);
+      answer();
+      await both;
+      draw();
+      expect([app.call.mock.calls.filter(([c]) => c === "thread_move").length, document.querySelector(".channel-error")?.textContent, !!document.querySelector(".thread-moved-undo")]).toEqual(refused ? [1, "Not yet.", true] : [1, undefined, false]);
+    }
+    told({ payload: "p" });
+    await flush();
+  });
+
   it("stays in a channel someone else removed, so a send isn't said in General, until another is chosen", async () => {
     const was = saved;
     saved = { ...was, channels: [...was.channels, { id: "c-secret", name: "Secret", at: 5 }] };

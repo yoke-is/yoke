@@ -547,17 +547,17 @@ export function movableTo(project: string, id: string): Channel[] {
 
 /** Move the thread under `message` to channel `to`; `undoes` when that puts it back. `show` brings it into view. */
 export async function moveThread(project: string, message: string, to: string, show: () => void, undoes = false) {
+  const last = movedThread.get(project);
+  if (undoes && !movedThread.delete(project)) return; // pressed twice
   problems.delete(project);
   try {
     const r = await call<{ view: unknown; before: string }>("thread_move", { id: project, message, channel: to });
     take(project, readChannels(r.view));
     sendingIn(project, to);
-    if (undoes) {
-      movedThread.delete(project);
-      // It can be back above what the chat draws.
-      if (currentChannel(project) === to) show();
-    } else movedThread.set(project, { message, to, before: r.before, show, at: Date.now() });
+    if (!undoes) movedThread.set(project, { message, to, before: r.before, show, at: Date.now() });
+    else if (currentChannel(project) === to) show(); // it can be back above what the chat draws
   } catch (e) {
+    if (undoes && last) movedThread.set(project, last);
     problems.set(project, (e as UiError | null)?.message ?? "Couldn't move the message.");
   }
   render();

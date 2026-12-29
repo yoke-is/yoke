@@ -6424,7 +6424,7 @@ exit 5
             crate::channels::set_people(m.3.app_dir(), &m.1.id, &product, people, "Ana").unwrap();
         };
         let stays = |root: &str, to: &str| {
-            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to} yet. It can't move messages into or out of a private channel, or ones written while either channel was private."), "{root}");
+            assert_eq!(m.go(root, to, &[]), format!("Yoke can't move this to {to} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written while either channel was private."), "{root}");
         };
         m.say("OPEN", "General", "");
         m.say("SECRET", "Plans", "");
@@ -6462,16 +6462,25 @@ exit 5
         );
         assert_eq!(m.go("ROOT", "Product", &[]), "General");
         let file = m.3.app_dir().join(format!("channels/{}.json", m.1.id));
-        let mut kept: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        // A log cut short, or without Product's adding, can't tell whether it was ever private.
+        for log in ["{", ""] {
+            fs::write(file.with_extension("jsonl"), log).unwrap();
+            assert!(m.go("ROOT", "General", &[]).contains("may once have been"));
+        }
+        let kept = fs::read_to_string(&file).unwrap();
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
         kept["moves"] = (0..1000).map(|n| (n.to_string(), n)).collect();
         fs::write(&file, kept.to_string()).unwrap();
-        let many = "Too many messages in this project have been moved to move more.";
-        assert_eq!(m.go("ROOT", "General", &[]), many);
+        assert_eq!(
+            m.go("ROOT", "General", &[]),
+            "Too many messages in this project have been moved to move more."
+        );
         kept["on_server"][m.id("Product")] = "s1".into();
         fs::write(&file, kept.to_string()).unwrap();
-        let there = "Yoke can't move messages yet in a project that is on its server.";
-        assert_eq!(m.go("ROOT", "General", &[]), there);
+        assert_eq!(
+            m.go("ROOT", "General", &[]),
+            "Yoke can't move messages yet in a project that is on its server."
+        );
         // A reply an agent may have already is kept, even where its place can't be read.
         fs::write(&file, "{").unwrap();
         (m.3.append(&m.1.id, &[answering("LATE", "ROOT")])).unwrap();

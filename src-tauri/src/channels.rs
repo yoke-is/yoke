@@ -1398,6 +1398,30 @@ pub fn threads_shared(view: &View, channels: &[Channel]) -> BTreeMap<String, Str
         .collect()
 }
 
+/// Whether channel `id` may have been private with no record of what was written then, which Yoke
+/// once didn't keep: its log lacks its adding, can't be read, or has it turn private or open more
+/// often than `saved` knows of.
+fn past_unknown(dir: &Path, saved: &Saved, project: &str, id: &str) -> bool {
+    let read = || -> Option<bool> {
+        let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;
+        let (mut added, mut turned) = (false, 0);
+        for line in log.lines() {
+            let l: serde_json::Value = serde_json::from_str(line).ok()?;
+            let add = l["action"] == "channel_add";
+            if l["channel"] == *id && (add || l["action"] == "channel_people") {
+                added |= add;
+                turned += usize::from(l["people"].is_array() != l["before"].is_array());
+            }
+        }
+        let known = saved.private.get(id).map_or(0, |p| {
+            let times = p.ended.iter().filter(|e| !e.allowed_for()).count();
+            2 * times + usize::from(p.since.is_some())
+        });
+        Some(!added || turned > known)
+    };
+    read().unwrap_or(true)
+}
+
 /// Move `thread`, the messages of the thread under `root` among `events`, to channel `to` of
 /// `project`, as `by`: the channels after it, and the one it was in, which the Undo moves it back
 /// to. Only what everyone in the project can read moves, and only to where they all still can.
@@ -1448,9 +1472,12 @@ pub(crate) fn move_messages(
                 && private_at(view, &written, at, e).is_some()
         })
     };
-    if private(&before) || private(&after) {
+    let unsure = |c: &Channel| {
+        (c.id == from || c.id == to) && c.id != GENERAL && past_unknown(dir, &saved, project, &c.id)
+    };
+    if before.channels.iter().any(unsure) || private(&before) || private(&after) {
         return refused(format!(
-            "Yoke can't move this to {} yet. It can't move messages into or out of a private channel, or ones written while either channel was private.",
+            "Yoke can't move this to {} yet. It can't move messages into or out of a channel that is private or may once have been, or ones written while either channel was private.",
             channel.name
         ));
     }
