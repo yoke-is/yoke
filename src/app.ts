@@ -4,6 +4,7 @@
 import { forgetCardDrafts } from "./cardDrafts";
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
+import { called } from "./called";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
@@ -11,7 +12,8 @@ import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { callOwner, isGuestIn } from "./role";
-import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { kitchenWorded } from "./kitchenWords";
+import { logLeftOut, plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 import { closeThreadList, openThread } from "./threadOpen";
 
 export interface KitchenInfo {
@@ -111,7 +113,7 @@ export const state = {
   preparingSwarms: false,
   swarmFailures: new Set<string>(),
   selected: null as string | null,
-  view: (["board", "library", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
+  view: (["board", "library", "memory", "deploy", "shipped", "catchup"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -219,15 +221,18 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 // A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
   try {
-    return await invoke<T>(cmd, args);
+    const result = await invoke<T>(cmd, args);
+    called(cmd, result);
+    return result;
   } catch (e) {
-    const error = toUiError(e);
+    const error = kitchenWorded(toUiError(e));
+    if (error.details) logLeftOut(invoke, error.kind, error.details);
     // Joining and opening are about a project other than the one on screen.
     const room = cmd === "guest_join" || cmd === "guest_open" ? null : args.id ?? (cmd.startsWith("guest_") && state.joined?.length === 1 ? state.joined[0].room : null);
     throw typeof room === "string" ? { ...error, message: callOwner(error.message, room) } : error;

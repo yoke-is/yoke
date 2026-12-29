@@ -5,6 +5,7 @@
 //   mic=denied|restricted|not-determined          nobuild=1 a build without the voice feature
 //   unanswered=1          the mic prompt times out  model=0.4 show the first-run download at 40%
 //   autosend=0            Auto-send off             hold=1    hold talk key (ptt)
+//   nomodel=TEXT          the speech model can't be fetched, with TEXT as the reason
 import type { MicAuth, VoiceBackend, VoiceEvent } from "../src/voice/backend";
 import { createVoiceComposer } from "../src/voice/composer";
 import { talkKey } from "../src/voice/talkKey";
@@ -24,11 +25,13 @@ const backend: VoiceBackend = {
     if (q.has("nobuild")) throw { kind: "failed", message: "command voice_status not found" };
     return { available: true, mic, settings_link: mic === "denied", model_ready: true, model_loaded: true, listening: false };
   },
-  async prepare() {},
+  async prepare() {
+    if (q.has("nomodel")) throw { kind: "model", message: q.get("nomodel") };
+  },
   async start() {
     if (q.has("unanswered")) throw { kind: "mic-unanswered", message: "The microphone prompt went unanswered. Click the mic to try again." };
     if (q.has("model")) {
-      emit({ type: "model-progress", stage: "download", done: Number(q.get("model")) * 482_440_461, total: 482_440_461 });
+      emit({ type: "model-progress", stage: "download", done: Number(q.get("model")) * 661_288_526, total: 661_288_526 });
       return new Promise<string>(() => {});
     }
     if (at !== null) {

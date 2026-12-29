@@ -5,7 +5,9 @@
 set -uo pipefail
 slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
-unset CI YOKE_SLOTS YOKE_SLOT_TIMEOUT
+unset CI YOKE_SLOTS YOKE_SLOT_TIMEOUT YOKE_SLOT_LOAD
+# No test here may depend on how busy the Mac running it is; the load tests set a load.
+export YOKE_SLOT_MAX_LOAD=0 YOKE_SLOT_RETRY=1
 
 failures=0
 expect() { # name want got
@@ -40,6 +42,34 @@ fresh; d="$tmp/three"; mkdir -p "$d"
 for i in 1 2 3; do YOKE_SLOTS=3 bash "$slot" -- sh -c "$(job "$d")" & done; wait
 expect "three slots: the same jobs do overlap" yes "$([ -s "$d/overlap" ] && echo yes)"
 
+fresh; d="$tmp/loaded"; mkdir -p "$d"
+for i in 1 2 3; do YOKE_SLOTS=3 YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD="{ 51.20 9.00 9.00 }" bash "$slot" -- sh -c "$(job "$d"); echo x >> $d/ran" 2>> "$tmp/err$n" & done; wait
+expect "past the load limit: three jobs never overlap, and all run" " 3" "$(cat "$d/overlap" 2>/dev/null) $(wc -l < "$d/ran" | tr -d ' ')"
+expect "and a waiter says the load is why" yes "$(grep -q 'load 51 is over 50, so heavy work starts one at a time' "$tmp/err$n" && echo yes)"
+
+for limit in 50 0; do
+  fresh; mkdir -p "$YOKE_SLOT_DIR/0"
+  sleep 30 & live=$!
+  printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
+  load=50.90; [ $limit = 50 ] || load=400
+  expect "load $load, limit $limit: a second job starts beside the first" "0 1" "$(YOKE_SLOTS=2 YOKE_SLOT_TIMEOUT=2 YOKE_SLOT_MAX_LOAD=$limit YOKE_SLOT_LOAD=$load bash "$slot" -- ls "$YOKE_SLOT_DIR" 2>&1 | paste -sd' ' -)"
+  kill $live 2>/dev/null; wait $live 2>/dev/null
+done
+
+fresh; echo 90 > "$tmp/load"; mkdir -p "$YOKE_SLOT_DIR/0" "$tmp/bin"
+printf '#!/bin/sh\n[ "$2" = vm.loadavg ] && { echo "{ $(cat %s) 1.00 1.00 }"; exit; }\nexec /usr/sbin/sysctl "$@"\n' "$tmp/load" > "$tmp/bin/sysctl"; chmod +x "$tmp/bin/sysctl"
+sleep 30 & live=$!
+printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
+: > "$tmp/err"; PATH="$tmp/bin:$PATH" YOKE_SLOTS=2 YOKE_SLOT_TIMEOUT=20 YOKE_SLOT_MAX_LOAD=50 bash "$slot" -- true 2> "$tmp/err" & waiter=$!
+for _ in $(seq 100); do grep -q 'one at a time' "$tmp/err" && break; sleep 0.1; done
+echo 10.00 > "$tmp/load"; wait $waiter
+expect "a waiter starts once the machine's load drops, with the first job still running" yes "$(grep -q 'got a slot after' "$tmp/err" && kill -0 $live && echo yes)"
+kill $live 2>/dev/null; wait $live 2>/dev/null
+
+fresh
+expect "a load that can't be read holds nothing back" "0" "$(YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=none bash "$slot" -- ls "$YOKE_SLOT_DIR" 2>&1)"
+expect "--status says when the load is over the limit" "slots: 3 in $YOKE_SLOT_DIR|  load 90 is over 50: only slot 0 is given out" "$(YOKE_SLOTS=3 YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=90.5 bash "$slot" --status | paste -sd'|' -)"
+
 fresh; mkdir -p "$YOKE_SLOT_DIR/0"
 sh -c 'exit 0' & dead=$!; wait $dead
 printf '%s\nlong gone\ngone\n' "$dead" > "$YOKE_SLOT_DIR/0/owner"
@@ -66,6 +96,15 @@ printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
 for _ in $(seq 100); do grep -q 'slots are busy' "$tmp/err" && break; sleep 0.1; done
 kill $live 2>/dev/null; wait $live 2>/dev/null; wait $waiter
 expect "a waiter that gets a slot says how long it waited before starting" yes "$(grep -Eq 'got a slot after [0-9]+s; starting' "$tmp/err" && echo yes)"
+
+fresh; mkdir -p "$YOKE_SLOT_DIR/0"
+sleep 30 & live=$!
+printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
+: > "$tmp/err"; YOKE_SLOTS=1 YOKE_SLOT_RETRY=15 bash "$slot" -- true 2> "$tmp/err" & waiter=$!
+for _ in $(seq 100); do grep -q 'slots are busy' "$tmp/err" && break; sleep 0.1; done
+sleep 0.5; s=$(date +%s); kill -TERM $waiter; wait $waiter 2>/dev/null; st=$?
+expect "a waiter that is stopped ends at once, not at its next try" "143 yes" "$st $([ $(( $(date +%s) - s )) -lt 8 ] && echo yes)"
+kill $live 2>/dev/null; wait $live 2>/dev/null
 
 fresh; mkfifo "$tmp/in$n"
 YOKE_SLOTS=1 bash "$slot" --hold --label vitest < "$tmp/in$n" > "$tmp/out$n" & holder=$!
