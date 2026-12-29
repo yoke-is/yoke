@@ -221,10 +221,15 @@ pub struct Moment {
 
 impl Moment {
     /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
-    /// (`turns`), also once the line has scrolled out of the thread.
+    /// (`turns`), also once the line has scrolled out of the thread. An answer deleted on the
+    /// project server is named `message/file`, and matches the finds of that answer alone.
     pub fn is_from(&self, message: &str) -> bool {
+        let answer = (message.split_once('/')).map(|(m, file)| format!("reply-{m}-{file}"));
         self.message.as_deref() == Some(message)
             || (self.turn_ids.iter()).any(|t| {
+                if answer.as_ref() == Some(t) {
+                    return true;
+                }
                 t.split_once('-')
                     .and_then(|(_, rest)| rest.strip_prefix(message))
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
@@ -270,6 +275,25 @@ pub enum MemoryState {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         sessions_unkept: bool,
     },
+}
+
+impl MemoryState {
+    /// Without the finds that came even in part from a message in `gone`, dismissed ones included.
+    pub fn without(mut self, gone: &HashSet<String>) -> MemoryState {
+        if let MemoryState::Ready {
+            moments, feedback, ..
+        } = &mut self
+        {
+            moments.retain(|m| {
+                let keep = !gone.iter().any(|g| m.is_from(g));
+                if !keep {
+                    feedback.retain(|f| f.moment != m.id);
+                }
+                keep
+            });
+        }
+        self
+    }
 }
 
 /// One project's reading, kept in `memory/<project>.json`.
@@ -680,7 +704,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: crate::secrets::redact(&crate::chat::text_only(&text))
+                text: crate::secrets::redact_for_memory(&crate::chat::text_only(&text))
                     .chars()
                     .take(MAX_TEXT)
                     .collect(),
@@ -809,7 +833,7 @@ pub struct LibraryInput {
 
 impl LibraryInput {
     pub fn new(item: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
-        let text = crate::secrets::redact(&crate::chat::text_only(text));
+        let text = crate::secrets::redact_for_memory(&crate::chat::text_only(text));
         let text = text.trim();
         if text.is_empty() {
             return Err("There is no readable text to find memories in.".into());
@@ -1652,9 +1676,9 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
         .iter()
         .map(|t| Turn {
-            name: crate::secrets::redact(&t.name),
-            speaker: crate::secrets::redact(&t.speaker),
-            text: crate::secrets::redact(&crate::chat::text_only(&t.text)),
+            name: crate::secrets::redact_for_memory(&t.name),
+            speaker: crate::secrets::redact_for_memory(&t.speaker),
+            text: crate::secrets::redact_for_memory(&crate::chat::text_only(&t.text)),
             ..t.clone()
         })
         .collect()
@@ -1665,7 +1689,10 @@ impl Api for Http {
         true
     }
     fn open(&self, title: &str) -> Result<String, String> {
-        Ok(self.live.open(&crate::secrets::redact(title))?.id)
+        Ok(self
+            .live
+            .open(&crate::secrets::redact_for_memory(title))?
+            .id)
     }
 
     fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
@@ -2713,6 +2740,57 @@ mod tests {
             needed_seconds(dir.path(), "p", &events, "Marcus Webb"),
             Some(3)
         );
+    }
+
+    #[test]
+    fn a_find_from_an_answer_deleted_on_the_server_is_from_that_answer_alone() {
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "s-m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let events = vec![
+            sent("s-m1", 1_000, "Ship it?", Author::default(), None),
+            answer("server:a1", "Monday"),
+            answer("server:a1-2", "Tuesday"),
+        ];
+        let (t, _) = turns(&events, "Marcus Webb");
+        let ids: Vec<&str> = t.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "sent-s-m1",
+                "reply-s-m1-server:a1",
+                "reply-s-m1-server:a1-2"
+            ]
+        );
+        let from = |turns: &[&str]| Moment {
+            id: "find".into(),
+            kind: "decision".into(),
+            title: None,
+            text: "Ship on Monday".into(),
+            speaker: ViewSpeaker {
+                key: "agent:Concierge".into(),
+                name: "Concierge".into(),
+            },
+            at: 2_000,
+            turn_ids: turns.iter().map(|t| t.to_string()).collect(),
+            human: None,
+            message: Some("s-m1".into()),
+            library_item: None,
+        };
+        // The delete's line, as the thread records it.
+        let deleted = "s-m1/server:a1";
+        assert!(from(&["reply-s-m1-server:a1"]).is_from(deleted));
+        assert!(from(&["sent-s-m1", "reply-s-m1-server:a1"]).is_from(deleted));
+        assert!(!from(&["sent-s-m1"]).is_from(deleted));
+        assert!(!from(&["reply-s-m1-server:a1-2"]).is_from(deleted));
+        // Deleting the message itself still takes every answer's finds.
+        assert!(from(&["reply-s-m1-server:a1"]).is_from("s-m1"));
     }
 
     #[test]

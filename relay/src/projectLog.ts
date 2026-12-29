@@ -414,7 +414,7 @@ export class ProjectLog {
     return Math.min(at === null ? Infinity : at + limits(this.env).wait, this.work.next() ?? Infinity);
   }
 
-  /** Adds a channel, or changes one its author can read. `members` is everyone in the project, those
+  /** Adds a channel, or changes one its author can read and answers what it `was`, for an Undo. `members` is everyone in the project, those
    *  waiting for Admit included. */
   setChannel(author: Author, id: string | null, body: Fields, members: string[]): Answer {
     const changes = checked(body, CHANNEL_FIELDS) as Partial<Channel>;
@@ -439,7 +439,7 @@ export class ProjectLog {
     if (was && now.people) {
       for (const member of was.people ?? members) if (member !== this.host && !now.people.includes(member)) this.append(author, "channel_left", ref, { member });
     }
-    return { status: was ? 200 : 201, body: { id: ref, seq } };
+    return { status: was ? 200 : 201, body: { id: ref, seq, ...(was && { was }) } };
   }
 
   /** Runs a change to one of the project's live streams and, in the same transaction, records what
@@ -458,7 +458,7 @@ export class ProjectLog {
     return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
-  /** Removes a channel nothing was said in, which undoes adding it. A deleted message was said: an
+  /** Removes a channel nothing was said in, which undoes adding it, and answers what it `was`. A deleted message was said: an
    *  agent that took it can still finish. */
   deleteChannel(author: Author, id: string, body: Fields, members: string[]): Answer {
     checked(body, {});
@@ -468,13 +468,18 @@ export class ProjectLog {
     this.sql.exec("DELETE FROM channels WHERE id = ?", id);
     let seq = 0;
     for (const member of new Set([this.host, ...(was.people ?? members)])) seq = this.append(author, "channel_left", id, { member });
-    return { status: 200, body: { id, seq } };
+    return { status: 200, body: { id, seq, was } };
   }
 
   /** Records that someone's role in the project is now `role`, or that they are no longer let in; and
    *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
     this.commit(() => this.place(id, role, name));
+  }
+
+  /** The same for several people at once. */
+  members(people: { id: string; role: string; name: string }[]) {
+    this.commit(() => people.forEach((p) => this.place(p.id, p.role, p.name)));
   }
 
   private place(id: string, role: string | null, name: string | undefined) {
@@ -510,9 +515,9 @@ export class ProjectLog {
    *  from, asked or put in a channel. A task's creator and assignee count only from an import, whose
    *  tasks keep their tracker's ids and creators: elsewhere any member could make a word a name.
    *  Anyone can give a write an agent's name, so only the creator's say which names are agents, and
-   *  one already in a channel they changed doesn't count. `seq` is the newest event read. */
-  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[] } {
-    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[] };
+   *  one already in a channel they changed doesn't count. `ids` are the imported tasks'. `seq` is the newest event read. */
+  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[]; ids: string[] } {
+    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[], ids: [] as string[] };
     const rows = this.sql.exec<{ seq: number; ref: string; writer: string | null; made: number; agent: string | null; person: string | null; author: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
       `SELECT seq, ref, agent AS writer, kind = 'task' AND json_extract(data, '$.created_at') IS NOT NULL AS made, CASE by WHEN ?2 THEN agent END AS agent,
          CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
@@ -526,7 +531,9 @@ export class ProjectLog {
       found.seq = r.seq;
       if (typeof r.person === "string") found.people.push(r.person);
       // A task made here has the id the server gave it, and its writer as its creator.
-      const here = r.made && /^t-[0-9a-f]{10}$/.test(r.ref) && r.author === (r.writer ?? this.host);
+      const minted = /^t-[0-9a-f]{10}$/.test(r.ref);
+      const here = r.made && minted && r.author === (r.writer ?? this.host);
+      if (r.made && !minted) found.ids.push(r.ref);
       if (!here) for (const n of [r.author, r.made && r.assignee]) if (typeof n === "string") found.imported.push(n);
       const had = new Set(r.before ? JSON.parse(r.before) as string[] : []);
       const added = r.held ? (JSON.parse(r.held) as string[]).filter((a) => !had.has(a)) : [];
