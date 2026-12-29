@@ -5254,6 +5254,20 @@ fn global_stop_ends_what_an_agent_that_may_not_have_started_left_running() {
 }
 
 #[test]
+fn a_failed_stop_of_an_agent_that_may_not_have_started_is_logged_and_keeps_its_row() {
+    use super::agents::{Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    unconfirmed(home.path(), "t-left", Some("t-left.t1"));
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let a = n.shared.lock().agents.get("t-left").cloned().unwrap();
+    super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    let s = n.shared.lock();
+    assert_eq!(s.agents.get("t-left").unwrap().life, Life::Unconfirmed);
+    let log = s.events_after(0).unwrap();
+    assert_eq!(body(log.last().unwrap())["kind"], "agent.not_stopped");
+}
+
+#[test]
 fn global_stop_counts_no_agent_it_found_nothing_of() {
     let home = tempfile::tempdir().unwrap();
     unconfirmed(home.path(), "t-none-global", Some("t-none-global.t1"));
@@ -5312,6 +5326,47 @@ fn an_agent_a_stop_left_running_keeps_its_stop_until_nothing_is_left() {
     assert_eq!(body(&r)["result"], "already_finished", "{r:?}");
     assert_eq!(saved(), Life::Exited);
     assert_eq!(n.shared.lock().agents.get("a1").unwrap().code, code);
+}
+
+#[test]
+fn an_agent_a_stop_left_suspended_says_so_until_a_stop_ends_all_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let [root, left, apart] = ["root.pid", "bg.pid", "setsid.pid"].map(|f| pid_in(&work.join(f)));
+    let _guards = [Kill(left), Kill(apart)];
+    let logged = |kind: &str| {
+        let log = n.shared.lock().events_after(0).unwrap();
+        log.iter().filter(|m| body(m)["kind"] == kind).count()
+    };
+    // The Stop finds the agent, then can't list what it started. A second one says no more.
+    let only_this = || Some(vec![super::tree::info(std::process::id() as i32)?]);
+    n.shared.lock().agents.set_listing(only_this);
+    super::tree::with_listing(unlisted, || {
+        for _ in 0..2 {
+            let (state, why) = super::stop_agent(&n.shared, "a1");
+            assert_eq!(state, super::State::Failed);
+            assert_eq!(why, super::contract::STILL_RUNNING);
+        }
+    });
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let mut row = || body(&c.ask("l", "agent.list", json!({})))["agents"][0].clone();
+    let said = |a: &Value| (a["life"].clone(), a["unstopped"].clone());
+    // An older node or app reads `running` and skips the rest.
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    assert_eq!(logged("agent.not_stopped"), 1);
+    // Its own process is killed from outside Yoke: what it started is still there to stop.
+    drop(Kill(root));
+    wait_for("its exit", &|| logged("agent.exited") == 1);
+    assert_eq!(said(&row()), (json!("running"), json!(true)));
+    let r = Client::connected(&n).ask("s1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["result"], "Stopped 1 agents.", "{r:?}");
+    assert!(!super::tree::running(left), "global Stop skipped it");
+    assert_eq!(said(&row()), (json!("stopped"), Value::Null));
 }
 
 #[test]
@@ -5922,6 +5977,7 @@ fn an_agent(id: &str) -> Agent {
         started: None,
         boot: None,
         code: None,
+        unstopped: false,
         model: None,
         effort: None,
         session: None,
