@@ -502,7 +502,16 @@ mod tests {
     const ASKS: &str = r#"{"reason":"needs approval"}"#;
 
     fn try_switch(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
-        let wait = Duration::from_millis(1500);
+        try_for(rig, p, id, Duration::from_millis(1500))
+    }
+
+    /// For a change that takes several looks to settle: each starts scripts, which can use up
+    /// [`try_switch`]'s wait on a busy Mac.
+    fn settle(rig: &Rig, p: &Project, id: &str) -> Result<Switch> {
+        try_for(rig, p, id, WAIT)
+    }
+
+    fn try_for(rig: &Rig, p: &Project, id: &str, wait: Duration) -> Result<Switch> {
         let stop = Stop::load(rig.bridge.store().dir());
         switch_within(&rig.bridge, &stop, p, id, wait, Duration::from_millis(20))
     }
@@ -754,9 +763,9 @@ mod tests {
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ -e \"$d/read\" ] || {{ : > \"$d/read\"; {dropped}; }}; cat \"$d/lead.json\" ;;"
         ));
         says(&rig, r#""opus""#, false, "null");
-        assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
+        assert_eq!(settle(&rig, &p, "opus"), Ok(Switch::Done));
         says(&rig, r#""opus""#, false, "null");
-        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        let e = settle(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
         assert_eq!(
             chosen(rig.bridge.store(), &p).unwrap(),
@@ -765,7 +774,7 @@ mod tests {
         assert!(ran(&rig, "open").is_empty());
         // At a permission prompt it is up, so it isn't asked back.
         says_ready(&rig, r#""opus""#, false, ASKS, true);
-        let e = try_switch(&rig, &p, "fable").unwrap_err();
+        let e = settle(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
         assert!(ran(&rig, "open").is_empty());
         says(&rig, r#""opus""#, false, "null");
@@ -777,7 +786,7 @@ mod tests {
         let lead = rig.dir.path().join("lead.json");
         std::fs::copy(&lead, rig.dir.path().join("then.json")).unwrap();
         says(&rig, r#""opus""#, true, "null");
-        let e = try_switch(&rig, &p, "default").unwrap_err();
+        let e = settle(&rig, &p, "default").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
         says(&rig, r#""opus""#, true, "null");
         assert_eq!(try_switch(&rig, &p, "default"), Ok(Switch::Pending));
