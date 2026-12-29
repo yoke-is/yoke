@@ -951,6 +951,43 @@ fn shown_names(people: &People) -> impl Iterator<Item = String> + '_ {
     })
 }
 
+/// The names that hold unseen characters, as a text without those spells them: with nothing in
+/// their place, as some join two parts of one word, and with one space for each run, as some
+/// stand between two words. The host's and the agents' own such spellings count as theirs.
+/// Known limit: a name with unseen characters of both uses isn't found with each written its way.
+fn respelled(people: &People) -> People {
+    let unseen = |names: &[String]| -> Vec<String> {
+        let held = names.iter().filter(|n| n.contains(is_invisible));
+        held.cloned().collect()
+    };
+    let bare = |n: &String| n.replace(is_invisible, "");
+    let spaced = |n: &String| {
+        // These two are part of a word in the scripts that use them, such as Persian.
+        let name = n.replace(['\u{200C}', '\u{200D}'], "");
+        let words = name.split(is_invisible).filter(|w| !w.is_empty());
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let both = |n: &String| [bare(n), spaced(n)];
+    let mut more = People {
+        host: people.host.clone(),
+        agents: people.agents.clone(),
+        names: unseen(&people.names).iter().map(bare).collect(),
+        whole: unseen(&people.whole).iter().flat_map(both).collect(),
+    };
+    (more.agents).extend(people.host.iter().chain(&people.agents).flat_map(both));
+    for name in unseen(&people.names).iter().map(spaced) {
+        let first = folded(&name);
+        let first = first.split_whitespace().next().unwrap_or_default();
+        // `A lex` has no first name to hide: that would hide every `a`.
+        if first.chars().filter(|c| c.is_alphanumeric()).count() > 1 {
+            more.names.push(name);
+        } else {
+            more.whole.push(name);
+        }
+    }
+    more
+}
+
 /// `forms`, longest first, without the host's or an agent's, without
 /// duplicates and without any that hold no letter or digit.
 fn distinct(mut forms: Vec<String>, people: &People) -> Vec<String> {
@@ -1103,10 +1140,17 @@ fn names(people: &People, limit: usize, split: bool) -> Names {
     let mut shown: Vec<String> = shown_names(people).filter(|f| several(f)).collect();
     shown.sort_by_key(|f| std::cmp::Reverse(f.len()));
     shown.dedup();
+    // In patterns of their own, so they take nothing from what the names as given find.
+    let more = respelled(people);
+    let both = |forms: fn(&People) -> Vec<String>| {
+        let mut all = patterns(forms(people), limit, split)?;
+        all.extend(patterns(forms(&more), limit, split)?);
+        Ok::<_, regex::Error>(all)
+    };
     let build = || {
         Ok::<_, regex::Error>(Patterns {
-            names: patterns(name_forms(people), limit, split)?,
-            whole: patterns(whole_forms(people), limit, split)?,
+            names: both(name_forms)?,
+            whole: both(whole_forms)?,
             shown: patterns(shown, limit, split)?,
         })
     };
@@ -2116,6 +2160,87 @@ mod tests {
             ),
             "<n8> said"
         );
+    }
+
+    #[test]
+    fn a_name_written_with_a_joiner_is_hidden_with_and_without_it() {
+        // Made up, each with a ZWNJ or ZWJ inside its first name.
+        for (name, first) in [
+            ("گل\u{200C}نمونه آزمایشی", "گل\u{200C}نمونه"),
+            ("Tes\u{200D}ta Fakename", "Tes\u{200D}ta"),
+        ] {
+            for (names, whole) in [(vec![name], vec![]), (vec![], vec![name, first])] {
+                for said in [name, first] {
+                    for said in [said.to_string(), said.replace(is_format, "")] {
+                        let got = hides(&names, &whole, &format!("so {said} said"));
+                        let hidden = placeholder(Kind::Person, said.chars().count());
+                        let want = hidden.replace(OPEN, "<").replace(CLOSE, ">");
+                        assert_eq!(got, format!("so {want} said"), "{said:?} of {names:?}");
+                    }
+                }
+            }
+        }
+        // It parts no words, so neither part is a name.
+        let said = "گل و نمونه, tes and ta";
+        let names = ["گل\u{200C}نمونه", "Tes\u{200D}ta"];
+        assert_eq!(hides(&names, &names, said), said);
+    }
+
+    #[test]
+    fn a_name_whose_words_an_unseen_character_parts_is_hidden_in_each_spelling() {
+        for part in [
+            "\u{200B}",
+            "\u{2800}",
+            "\u{AD}",
+            "\u{F8FF}",
+            "\u{1}",
+            "\u{2800}\u{2800}",
+            "\u{200B}\u{1}\u{2060}",
+        ] {
+            let of = |name: &str| name.replace('|', part);
+            let (dana, zoe, jean) = (of("Dana|Example"), of("Zoë|Smithson"), of("Jean-Luc|Test"));
+            for said in [dana.as_str(), "DanaExample", "Dana Example", "dana.example"] {
+                for (names, whole) in [(vec![&*dana], vec![]), (vec![], vec![&*dana])] {
+                    let got = hides(&names, &whole, &format!("so {said} said"));
+                    let hidden = got.starts_with("so <n") && got.ends_with("> said");
+                    assert!(hidden && !got.contains("xample"), "{said:?}: {got:?}");
+                }
+            }
+            for (name, said, want) in [
+                (&dana, "Dana said", "<n4> said"),
+                (&zoe, "Zoë and Zoe Smithson", "Zoë and <n12>"),
+                (&jean, "Jean-Luc said", "<n8> said"),
+            ] {
+                assert_eq!(hides(&[name], &[], said), want, "{name:?}");
+            }
+            // `hides` has an agent Zoë; without one, the first name is hidden too.
+            let people = People {
+                names: vec![zoe],
+                ..Default::default()
+            };
+            let out = redact("Zoë, Zoe", Level::Full, &people);
+            assert_eq!(out, "\u{E000}n4\u{E001}, \u{E000}n4\u{E001}", "{part:?}");
+            // One letter is no first name, and a handle hides none of its words.
+            let alex = of("A|lex");
+            let got = hides(&[&alex], &[&dana], "a plan by Alex, A lex and Dana");
+            assert_eq!(got, "a plan by <n4>, <n8> and Dana", "{part:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_an_unseen_character_never_hides_the_hosts_or_an_agents() {
+        let said = "Hollis Quent Jr and code-review, codereviewer";
+        let names = ["code\u{200B}review", "Hollis Quent\u{2800}Jr"];
+        assert_eq!(hides(&[], &names, said), said);
+        // Nor when it is theirs that holds one, another or none.
+        let people = People {
+            host: Some("Hollis\u{200B}Quent".into()),
+            agents: vec!["ot\u{AD}ter".into()],
+            names: vec!["Ott\u{200D}er".into()],
+            whole: vec!["hollis\u{2800}quent".into()],
+        };
+        let said = "Hollis Quent, HollisQuent and otter";
+        assert_eq!(redact(said, Level::Full, &people), said);
     }
 
     #[test]
