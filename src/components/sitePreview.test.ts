@@ -280,6 +280,29 @@ describe.each(["before", "after"])("a Stop and a Resume the window hears of %s t
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-3.yoke-is.workers.dev"));
   expect(said()).toBeUndefined();
 }));
+it.each(["before", "after"])("keeps saying an access change may not be saved through a Resume heard of %s the answer, until Refresh", async (order) => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  const p = { id: `site-access-${order}` } as Project;
+  let reads = 0, fail = () => {};
+  vi.mocked(call).mockImplementation((cmd: string) => cmd === "site_access_set"
+    ? new Promise((_, reject) => { fail = () => reject({ kind: "failed", message: "relay HTTP 502" }); })
+    : Promise.resolve({ local: true, site: "dist", live: `https://ydp-${++reads}.yoke-is.workers.dev`, access: "public" }));
+  const said = () => sitePreview(p)!.querySelector("[role=alert]")?.textContent;
+  const shows = (read: number) => vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe(`ydp-${read}.yoke-is.workers.dev`));
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)).toBeTruthy());
+  pick(sitePreview(p)!, "permissioned");
+  stopAll();
+  if (order === "before") resumed();
+  fail();
+  if (order === "after") { await vi.waitFor(() => expect(said()).toBeTruthy()); resumed(); }
+  // The failed change reads the preview again, and so does the Resume.
+  await shows(3);
+  expect(said()).toBe("Couldn't finish saving preview access. Check the current setting before retrying.");
+  reloadPreview(p);
+  await shows(4);
+  expect(said()).toBeUndefined();
+});
 it("doesn't bring a refusal back on Resume once a later deploy went through", async () => {
   const { resumed, stopped: stopAll } = await import("../stopSignal");
   const p = { id: "site-went-through" } as Project;
