@@ -7316,6 +7316,7 @@ impl HostRoom {
             .map(|m| m.id.clone())
             .filter(|m| self.let_in(m))
             .collect();
+        let readers = name_readers(view, written, events);
         for member in members {
             let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (id, channel, _) in private.iter().filter(|(.., p)| p.contains(&member)) {
@@ -7324,10 +7325,10 @@ impl HostRoom {
                 }
             }
             let mut shared = self.shared_channels(view, &member);
-            if !shared.threads.is_empty() {
-                let hidden = hidden_messages(view, written, events, &member);
-                shared.threads.retain(|root, _| !hidden.contains(root));
-            }
+            (shared.threads).retain(|root, _| {
+                (readers.get(root.as_str()))
+                    .is_some_and(|lists| lists.iter().all(|people| people.contains(&member)))
+            });
             let handed = crate::dm::Sealed::Channels {
                 from: me.clone(),
                 to: member.clone(),
@@ -8477,8 +8478,8 @@ fn kind_name(runtime: &str) -> &'static str {
     }
 }
 
-/// Messages this member cannot read, also withheld when their thread's name is shared. `written` has
-/// been `through` the thread.
+/// Messages this member cannot read. `written` has been `through` the thread. `name_readers` keeps
+/// to the same rule for the threads the host named.
 fn hidden_messages(
     view: &crate::channels::View,
     written: &crate::channels::Written,
@@ -8497,6 +8498,44 @@ fn hidden_messages(
     hidden.extend(private.map(String::from));
     hidden.extend(crate::chat::deleted_messages(events));
     hidden
+}
+
+/// Who may be told the name of each thread in `view`: those in every list it has here, so everyone
+/// when it has none. One whose first message was deleted is left out. Worked out in one pass for all
+/// members, as `hidden_messages` would for each. `written` has been `through` the thread.
+fn name_readers<'a>(
+    view: &'a crate::channels::View,
+    written: &'a crate::channels::Written,
+    events: &[Event],
+) -> BTreeMap<&'a str, Vec<&'a [String]>> {
+    if view.threads.is_empty() {
+        return BTreeMap::new();
+    }
+    // The people of the channel each is in, if that is private now.
+    let now = |root: &String| {
+        let channel = view.placed.get(root)?;
+        (view.channels.iter().find(|c| &c.id == channel)?)
+            .people
+            .as_deref()
+    };
+    let mut readers: BTreeMap<&str, Vec<&[String]>> = (view.threads.keys())
+        .map(|root| (root.as_str(), now(root).into_iter().collect()))
+        .collect();
+    // And those of each time that channel was private that a line of the message belongs to.
+    for (at, e) in events.iter().enumerate() {
+        let Some(lists) = crate::channels::message_of(e).and_then(|m| readers.get_mut(m)) else {
+            continue;
+        };
+        if let Some(s) = crate::channels::private_at(view, written, at, e) {
+            if !lists.contains(&s.people) {
+                lists.push(s.people);
+            }
+        }
+    }
+    for gone in crate::chat::deleted_messages(events) {
+        readers.remove(gone.as_str());
+    }
+    readers
 }
 
 /// Which of the threads `named` hang from a message among `events`, those since sharing began, that
@@ -8712,6 +8751,90 @@ pub fn guest_body(key: &RoomKey, room: &str, id: &str, body: &serde_json::Value)
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Threads in channels opened, closed and handed to others at random, some deleted or sent to
+    /// several agents: `name_readers` tells each member the names of those `hidden_messages` leaves
+    /// them, and of no others.
+    #[test]
+    fn a_threads_name_goes_to_whoever_can_read_its_first_message() {
+        use crate::guest::tests::said;
+        let mut seed = 7u64;
+        let mut pick = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let (mut told, mut kept) = (0, 0);
+        for _ in 0..40 {
+            let d = tempfile::tempdir().unwrap();
+            let threads = crate::chat::Threads::new(d.path());
+            let add = |name| {
+                (crate::channels::add(d.path(), "P", name, None, None, "Dan")
+                    .unwrap()
+                    .0)
+                    .id
+            };
+            let channels = [add("Plans"), add("Bugs")];
+            for n in 0..30 {
+                let channel = &channels[pick(2) as usize];
+                let root = format!("s{}", pick(n + 1));
+                let line = match pick(8) {
+                    0 | 1 => {
+                        let people = [
+                            None,
+                            Some(vec!["m1"]),
+                            Some(vec!["m2"]),
+                            Some(vec!["m1", "m2"]),
+                        ];
+                        let people = people[pick(4) as usize].clone();
+                        let people = people.map(|p| p.into_iter().map(String::from).collect());
+                        crate::channels::set_people(d.path(), "P", channel, people, "Dan").unwrap();
+                        continue;
+                    }
+                    2 => Event::Cancelled {
+                        id: root,
+                        at: n,
+                        deleted: pick(2) == 0,
+                    },
+                    3 | 4 => serde_json::from_value(serde_json::json!({
+                        "type": "reply", "id": root, "at": n, "file": format!("{n}.md"),
+                        "is_final": true, "text": "An answer",
+                    }))
+                    .unwrap(),
+                    kind => {
+                        let id = format!("s{n}");
+                        if pick(4) > 0 {
+                            crate::channels::place(d.path(), "P", &id, channel).unwrap();
+                        }
+                        crate::channels::name_thread(d.path(), "P", &id, &id, "Dan").unwrap();
+                        let mut e = said(&id, "hi");
+                        if let (7, Event::Sent { group_id, .. }) = (kind, &mut e) {
+                            *group_id = Some(format!("g{}", pick(3)));
+                        }
+                        e
+                    }
+                };
+                threads.add_from_server("P", &[line]).unwrap();
+            }
+            let view = crate::channels::view(d.path(), "P").unwrap();
+            let events = threads.load("P").unwrap();
+            let written =
+                (crate::channels::written(d.path(), "P").unwrap()).through(&view, &events);
+            let readers = name_readers(&view, &written, &events);
+            assert!(readers.keys().all(|root| view.threads.contains_key(*root)));
+            for member in ["m1", "m2", "m3"] {
+                let hidden = hidden_messages(&view, &written, &events, member);
+                for root in view.threads.keys() {
+                    let may = (readers.get(root.as_str()))
+                        .is_some_and(|l| l.iter().all(|people| people.iter().any(|p| p == member)));
+                    assert_eq!(may, !hidden.contains(root), "{member} {root} {events:?}");
+                    *(if may { &mut told } else { &mut kept }) += 1;
+                }
+            }
+        }
+        assert!(told > 200 && kept > 200, "told {told}, kept {kept}");
+    }
     use crate::chat::Role;
     use std::cell::RefCell;
 
