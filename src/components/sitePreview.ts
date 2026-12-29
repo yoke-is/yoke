@@ -75,11 +75,12 @@ export const readSite = (id: string) => readAccess(projectOf(id), () => call<Sit
 /** A read that failed can't vouch for what the relay said before it: that may have just changed. */
 const unread = (s: Preview) => { if (s.value) s.value = { ...s.value, access: null, pack: null }; };
 
-/** Why an action wasn't done, when a Resume came before its answer: the read that Resume asks for
- * is about the site, so it leaves this on screen. */
+/** Why the last action wasn't done. The read that a Resume asks for (`resumed`) is about the site,
+ * so it leaves this on screen, whether the answer or the Resume came first. */
 const answered = new WeakMap<Preview, string>();
 
-async function load(id: string, s: Preview) {
+async function load(id: string, s: Preview, resumed = false) {
+  if (!resumed || answered.get(s) !== s.error) answered.delete(s);
   const request = s.request = Symbol();
   s.loading = true;
   s.asking = false;
@@ -92,7 +93,6 @@ async function load(id: string, s: Preview) {
   } finally {
     if (s.request === request) {
       s.error = answered.get(s) ?? s.error;
-      answered.delete(s);
       s.loading = false; render();
     }
   }
@@ -133,8 +133,8 @@ async function act(id: string, s: Preview, busy: Action) {
     const err = e as { kind?: string; message?: string } | null;
     s.error = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : "That didn't go through. Try again.";
   } finally {
-    // Not words that say to Resume: that has been done.
-    if (s.stale && s.error && !s.error.startsWith("Everything is stopped.")) answered.set(s, s.error);
+    // Words that say to Resume are over once that is done.
+    if (s.error && !s.error.startsWith("Everything is stopped.")) answered.set(s, s.error);
     s.busy = null; render();
   }
 }
@@ -162,7 +162,7 @@ function previewFor(id: string): Preview {
   const existing = previews.get(id);
   if (existing?.stale && !existing.busy && !existing.accessBusy && !existing.loading) {
     existing.stale = false;
-    queueMicrotask(() => void load(id, existing));
+    queueMicrotask(() => void load(id, existing, true));
   }
   if (existing) return existing;
   const state: Preview = { loading: true, busy: null };

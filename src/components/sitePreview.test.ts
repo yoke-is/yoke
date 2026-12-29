@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { keepingFocus } from "../dom";
@@ -247,15 +247,15 @@ it("reads a preview again after Resume, so a card read while stopped doesn't kee
 
 const OVERTAKEN = "Everything was stopped after you pressed the button, so nothing was sent.";
 const resumeFirst = "Everything is stopped. Resume to deploy a preview.";
-it.each([
+describe.each(["before", "after"])("a Stop and a Resume the window hears of %s the answer", (order) => it.each([
   ["a deploy refused before its build", "deploy", () => Promise.reject({ kind: "invalid", message: OVERTAKEN }), OVERTAKEN],
   ["a deploy refused after its build", "deploy", () => Promise.resolve({ at: 1, action: "deploy", ok: false, reason: OVERTAKEN }), OVERTAKEN],
   ["a roll back refused while it waited", "roll-back", () => Promise.reject({ kind: "invalid", message: OVERTAKEN }), OVERTAKEN],
   ["words that say to Resume, which has been done", "deploy", () => Promise.reject({ kind: "stopped", message: resumeFirst }), undefined],
   ["the same words from the deploy's log", "deploy", () => Promise.resolve({ at: 1, action: "deploy", ok: false, reason: resumeFirst }), undefined],
-])("after a Stop and a Resume during it, the read that Resume asks for treats %s rightly", async (name, button, answer, shown) => {
+])("the read that Resume asks for treats %s rightly", async (name, button, answer, shown) => {
   const { resumed, stopped: stopAll } = await import("../stopSignal");
-  const p = { id: `site-${name.replaceAll(" ", "-")}` } as Project;
+  const p = { id: `site-${order}-${name.replaceAll(" ", "-")}` } as Project;
   let reads = 0, settle = () => {};
   const waits = new Promise<void>((done) => { settle = done; });
   vi.mocked(call).mockImplementation(async (cmd: string) => {
@@ -268,9 +268,10 @@ it.each([
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(`.deploy-${button === "deploy" ? "site" : button}`)).toBeTruthy());
   sitePreview(p)!.querySelector<HTMLButtonElement>(`.deploy-${button === "deploy" ? "site" : button}`)!.click();
   stopAll();
-  resumed();
+  if (order === "before") resumed();
   expect(said()).toBeUndefined();
   settle();
+  if (order === "after") { await vi.waitFor(() => expect(said()).toBeTruthy()); resumed(); }
   // The new read is shown, and the reason with it.
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev"));
   expect(said()).toBe(shown);
@@ -278,6 +279,26 @@ it.each([
   reloadPreview(p);
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-3.yoke-is.workers.dev"));
   expect(said()).toBeUndefined();
+}));
+it("doesn't bring a refusal back on Resume once a later deploy went through", async () => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  const p = { id: "site-went-through" } as Project;
+  let reads = 0, deploys = 0;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy"
+    ? ++deploys === 1 ? { at: 1, action: "deploy", ok: false, reason: OVERTAKEN } : { at: 2, action: "deploy", ok: true, url: "https://ydp-up.yoke-is.workers.dev" }
+    : { local: true, site: "dist", live: `https://ydp-${++reads}.yoke-is.workers.dev`, history: [] });
+  const alert = () => sitePreview(p)!.querySelector("[role=alert]");
+  const press = () => sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
+  press();
+  await vi.waitFor(() => expect(alert()?.textContent).toBe(OVERTAKEN));
+  press();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  stopAll();
+  resumed();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-3.yoke-is.workers.dev"));
+  expect(alert()).toBeNull();
 });
 
 it("reads a picked product folder again after Resume, keeping the line until the answer comes", async () => {
