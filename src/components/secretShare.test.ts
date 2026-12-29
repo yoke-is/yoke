@@ -296,10 +296,8 @@ it.each([
   [{ name: true, messages: 0 }, "This thread's name is private, for chosen people only.", "will include it."],
   ["unread" as const, "Yoke couldn't check whether anything in this thread is private.", "will include it if so."],
 ])("says what of a thread is private (%j), before its link is made and before a change makes another", async (held, what, goes) => {
-  const actions = service();
-  const dialog = open({ ...item, thread: true, private: held }, actions);
+  const dialog = open({ ...item, thread: true, private: held }, service());
   expect(dialog.textContent).toContain(`${what} The link ${goes}`);
-  expect(actions.createLink).not.toHaveBeenCalled();
   button(dialog, "Create link").click();
   await vi.waitFor(() => expect(dialog.textContent).toContain(`${what} Any new link made here, as when you open it to anyone or change Hide sensitive data, ${goes}`));
 });

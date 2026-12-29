@@ -74,7 +74,6 @@ export const itemSharePublisher = {
     const openingIsCurrent = () => selectionIsCurrent() && opener.isConnected;
     const item = { id: project, target: { kind, id } };
     const root = kind === "message" ? threadLinked(id) : null;
-    /** What of the thread was private when written, if anything. */
     async function held(): Promise<SecretShareItem["private"]> {
       if (root === null) return undefined;
       const all = new Set(await call<string[]>("item_share_private", { id: project, root }));
@@ -124,7 +123,7 @@ export const itemSharePublisher = {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        // The host reads what was private first: no link is made, or made again, until they press.
+        // The host reads what is private first: no link is made, or made again, until they press.
         const wait = kept && (!link || again);
         if (wait) clip?.give(null);
         openSecretShare({ title, ...copies, ...(root !== null ? { thread: true } : {}), ...(kept ? { private: kept } : {}), link: link ?? undefined, membersApart }, {

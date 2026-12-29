@@ -918,8 +918,7 @@ const saidPrivate = new Set<string>();
 const privateLines = ({ id, root }: { id: string; root: string }) => {
   const { channels, placed, threads } = mockChannels(id);
   const now = (m: string) => channels.some((c) => c.id === placed[m] && c.people);
-  const all = [...thread(id).map((e) => `${e.id}@${e.at}`), ...(threads?.[root] ? [root] : [])];
-  return all.filter((line) => now(line.split("@")[0]) || saidPrivate.has(line));
+  return [...thread(id).map((e) => `${e.id}@${e.at}`), ...(threads?.[root] ? [root] : [])].filter((line) => now(line.split("@")[0]) || saidPrivate.has(line));
 };
 const channelsView = (project: string) => {
   const saved = mockChannels(project);

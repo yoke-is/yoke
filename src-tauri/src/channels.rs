@@ -1438,15 +1438,20 @@ pub fn threads_shared(
         .collect()
 }
 
-/// Which of `project`'s lines belong to a time their channel was private, each as its message's id
-/// and time (`id@at`, never its words), with `root` itself when the name the host gave that thread does.
+/// Which of `project`'s lines are for chosen people only (`private_at`), each as its message's id and
+/// time (`id@at`, never its words), with `root` itself when the name the host gave that thread is.
 pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String>> {
     let events = crate::chat::Threads::new(dir).load(project)?;
     // Read after the thread: a message is in its channel before it is in the thread.
     let view = view(dir, project)?;
     let written = written_unsaved(dir, project)?.through(&view, &events);
     let name = written.1.get(root).and_then(|names| names.last());
-    let named = name.is_some_and(|(name, nth)| !name.is_empty() && nth.is_some());
+    let at = view
+        .channels
+        .iter()
+        .find(|c| view.placed.get(root) == Some(&c.id));
+    let now = at.is_some_and(|c| c.people.is_some());
+    let named = name.is_some_and(|(name, nth)| !name.is_empty() && (now || nth.is_some()));
     Ok((events.iter().enumerate())
         .filter(|(at, e)| private_at(&view, &written, *at, e).is_some())
         .filter_map(|(_, e)| Some(format!("{}@{}", message_of(e)?, e.at())))
@@ -2379,10 +2384,9 @@ mod tests {
         let turn = |people| set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
         let say = |id: &str, at: u64| {
             place(d.path(), "P", id, &c.id).unwrap();
-            let said =
-                serde_json::json!({"type": "posted", "id": id, "at": at, "file": "f", "text": ""});
-            let said = serde_json::from_value(said).unwrap();
-            (crate::chat::Threads::new(d.path()).add_from_server("P", &[said])).unwrap();
+            let e = format!(r#"{{"type":"posted","id":"{id}","at":{at},"file":"f","text":""}}"#);
+            let said = [serde_json::from_str(&e).unwrap()];
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &said)).unwrap();
         };
         let name = |to: &str| name_thread(d.path(), "P", "M1", to, "Ana", false).unwrap();
         let lines = || private_lines(d.path(), "P", "M1").unwrap();
@@ -2391,7 +2395,7 @@ mod tests {
         assert!(lines().is_empty());
         turn(Some(vec!["m1".into()]));
         say("M2", 2);
-        assert_eq!(lines(), ["M2@2"], "still private");
+        assert_eq!(lines(), ["M1@1", "M2@2", "M1"], "all of it, while private");
         name("Launch slips");
         turn(None);
         say("M3", 3);

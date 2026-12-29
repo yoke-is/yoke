@@ -38,7 +38,7 @@ export type SecretShareItem = {
   link?: SecretShareLink;
   /** A whole reply thread, which goes on after its link is made. */
   thread?: boolean;
-  /** What of the thread was private when written: whether its name was, and how many messages; or it couldn't be read. */
+  /** What of the thread is for chosen people only: whether its name is, and how many messages; or it couldn't be read. */
   private?: { name: boolean; messages: number } | "unread";
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
