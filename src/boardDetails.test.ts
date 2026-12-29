@@ -47,9 +47,9 @@ describe("a blocked card's dialog", () => {
     expect(document.querySelector("dialog.blocked-dialog")).toBeNull();
   });
 
-  it("stands in for the status, closes on Escape with focus back on its button, and leaves the card open", async () => {
+  it("sits beside the status, closes on Escape with focus back on its button, and leaves the card open", async () => {
     const { el, shown } = await waiting();
-    expect(shown().querySelector(".task-status-word")).toBeNull();
+    expect(shown().querySelector<HTMLSelectElement>(".task-status select")!.value).toBe("blocked");
     expect(shown().querySelector(".unblock")).toBeNull();
     const dialog = openBlocked(el);
     expect(dialog.querySelector("h2")!.textContent).toBe("What blocks task-5si.6");
@@ -78,7 +78,7 @@ describe("a blocked card's dialog", () => {
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(document.querySelector("dialog.blocked-dialog")).toBeNull());
     expect(shown().querySelector(".blocked-button")).toBeNull();
-    expect(shown().querySelector(".task-status-word")!.textContent).toBe("Backlog");
+    expect(shown().querySelector<HTMLSelectElement>(".task-status select")!.value).toBe("backlog");
     // Its button is gone, so focus stays in the card.
     expect(document.activeElement).toBe(shown().querySelector("button.close"));
   });
@@ -130,7 +130,7 @@ describe("the row under a card's title", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const row = () => drawer(el)!.querySelector<HTMLElement>(".task-top > .task-state")!;
-    expect(row().querySelector(".task-status-word")!.textContent).toBe("In progress");
+    expect(row().querySelector<HTMLSelectElement>(".task-status select")!.value).toBe("in_progress");
     expect(row().querySelector(".task-from")!.firstChild!.textContent).toBe("From");
     expect(row().querySelector<HTMLElement>(".task-from .chip")!.title).toContain("The epic");
     const pill = () => row().querySelector<HTMLElement>(".task-from .pill-open")!;
@@ -145,12 +145,12 @@ describe("the row under a card's title", () => {
     expect(row().querySelector(".task-from")).toBeNull();
   });
 
-  it("still opens an epic the list doesn't hold, and says Blocked in words where Needs you has the detail", async () => {
+  it("still opens an epic the list doesn't hold, and says Blocked in its Status where Needs you has the detail", async () => {
     const { el, call } = setup("open", { parent: "yoke-gone", labels: ["needs-you"] });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     const row = drawer(el)!.querySelector<HTMLElement>(".task-state")!;
-    expect([row.querySelector(".task-status-word")!.textContent, row.querySelector(".blocked-button")]).toEqual(["Blocked", null]);
+    expect([row.querySelector<HTMLSelectElement>(".task-status select")!.value, row.querySelector(".blocked-button")]).toEqual(["blocked", null]);
     expect(drawer(el)!.querySelector(".task-meta .unblock.needs-you")).not.toBeNull();
     row.querySelector<HTMLElement>(".task-from .pill-id")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", expect.objectContaining({ bead: "yoke-gone" })));

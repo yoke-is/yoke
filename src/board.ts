@@ -1038,16 +1038,33 @@ class Board {
       this.toast(`Can't move ${this.label(b)} to In progress: ${refusal}`);
       return false;
     }
-    const before = b.status;
     const actor = await this.write(b.id, { kind: "status", status: DROP_STATUS[to] }, UNTOLD);
     if (actor === null) return false;
     used("task_moved");
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
-    const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
-    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, () => void this.moveBack(b, from, to));
     await this.reread();
     return true;
+  }
+
+  /** Undo of a move: `b`, as it was in `from`, gets its status back, and its needs-you, which leaving
+   *  Blocked took off. One that changed since the move is left alone. */
+  private async moveBack(b: Bead, from: Column, moved: Column) {
+    const now = await this.fresh();
+    if (!now) return this.toast(`Couldn't read the board, so ${this.label(b)} was left as it is.`);
+    const cur = now.get(b.id);
+    if (cur?.status !== DROP_STATUS[moved] || (cur.assignee ?? "") !== (b.assignee ?? "")) return this.toast(`${this.label(b)} was left as it is: it changed since you moved it.`);
+    const status = Object.values(DROP_STATUS).includes(b.status) ? b.status : DROP_STATUS[from];
+    const actor = await this.write(b.id, { kind: "status", status }, UNTOLD);
+    if (actor === null) return;
+    used("task_moved");
+    const asks = from === "blocked" && b.labels.includes(NEEDS_YOU);
+    const marked = !asks || (await this.write(b.id, { kind: "label", label: NEEDS_YOU })) !== null;
+    await this.write(b.id, { kind: "comment", text: moveComment(from, actor, "undone") });
+    const told = await this.tell(moveTicket(b, from));
+    this.toast(`Moved ${this.label(b)} back${marked ? ` to ${columnTitle(from)}` : ", but couldn't mark that it needs you again"}.${told ? "" : " Couldn't tell the Concierge."}`);
+    await this.reread();
   }
 
   /** Poll now, dropping a poll that started before the write. */
@@ -1826,9 +1843,9 @@ class Board {
     const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
     if (parent && epic) epic.title = `${parent.title}\n${epic.title}`;
     if (epic) focusKeyed(epic.querySelector<HTMLElement>(".pill-open")!, "card-epic");
-    // On a project server nothing else changes a task's status without a mouse.
-    const state = this.server?.write && !isEpic(b)
-      ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), statusPicker(status, (to) => void this.move(b, to)))
+    // What a drag on the Board does, without a mouse.
+    const state = !this.fixed && !isEpic(b)
+      ? h("div", { class: "task-status", "data-status": status }, h("span", { "aria-hidden": "true" }, "Status"), focusKeyed(statusPicker(status, (to) => void this.move(b, to)), "task-status"))
       : status === "blocked" && blocked ? null : h("span", { class: "task-status-word", "data-status": status, title: `bd status: ${b.status}` }, columnTitle(status));
     return h("div", { class: "task-state", role: "group", "aria-label": "Status and epic" }, state, blocked,
       epic ? h("span", { class: "task-from" }, "From", epic) : null);
