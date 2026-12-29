@@ -650,6 +650,16 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
     /// stay while an agent is on the login. One can start on it until its entry is out, so that is
     /// asked again then, and the entry put back if one did.
     fn undo(&self, id: &str) -> Step<()> {
+        // Marked as long unfinished first, so the next sign-in there finishes what this can't.
+        let mark = format!(
+            "d=\"$root/{id}\"\n[ -d \"$d\" ] || exit 0\nmkdir -p \"$d/yoke-signin\" && touch -t 202001010000 \"$d/yoke-signin\"\n"
+        );
+        if self.sh(&mark, CALL_TIMEOUT)?.0 != Some(0) {
+            return Err(format!(
+                "Yoke couldn't change the login's folder on {}.",
+                self.host
+            ));
+        }
         let config: Value = serde_json::from_str(&self.config()?).unwrap_or_default();
         let entry = config["accounts"].get(id).cloned();
         if entry.is_some() {
@@ -765,15 +775,6 @@ pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::br
         if job.in_use(id).map_err(|why| format!("{why} Try again."))? {
             return Err(format!(
                 "An agent on {host} is using that login. Remove or move the agent first."
-            ));
-        }
-        // Marked as unfinished first, so the next sign-in there finishes a removal cut short.
-        let mark = format!(
-            "m=\"$root/{id}/yoke-signin\"\nmkdir -p \"$m\" && touch -t 202001010000 \"$m\"\n"
-        );
-        if job.sh(&mark, CALL_TIMEOUT)?.0 != Some(0) {
-            return Err(format!(
-                "Yoke couldn't remove that login on {host}. Try again."
             ));
         }
         job.undo(id).map_err(|why| {

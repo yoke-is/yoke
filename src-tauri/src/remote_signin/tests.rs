@@ -553,16 +553,9 @@ fn a_failed_sign_in_keeps_a_login_an_agent_already_took_until_it_is_free() {
             "{when}"
         );
 
-        // Free again, and old: the next sign-in takes it away.
+        // Free again: the very next sign-in takes it away.
         fs::remove_file(m.at("kitchen-hook")).unwrap();
         m.put("play", "");
-        let marker = dir.join("yoke-signin");
-        assert!(std::process::Command::new("touch")
-            .args(["-t", "202601010000"])
-            .arg(marker)
-            .status()
-            .unwrap()
-            .success());
         m.begin();
         m.link();
         m.signins.cancel();
