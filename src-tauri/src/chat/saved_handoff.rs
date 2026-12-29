@@ -79,6 +79,15 @@ fn sent_at(id: &str) -> u64 {
     id.parse::<ulid::Ulid>().map_or(0, |id| id.timestamp_ms())
 }
 
+/// The agent that has attempt `a` of message `id` now: the one last reminded of it, else the one it
+/// went to, or whoever took over from that one since.
+fn agent_with(bridge: &KitchenBridge, project: &str, id: &str, a: &Handoff) -> String {
+    let had = a.reminded.as_ref().unwrap_or(&a.to.name);
+    let (ticket, since) = (a.ticket.as_deref(), a.at.unwrap_or_else(|| sent_at(id)));
+    crate::limit_move::replacement(bridge.store(), project, had, ticket, since)
+        .unwrap_or_else(|| had.clone())
+}
+
 fn io_error(e: BridgeError) -> io::Error {
     io::Error::other(e.to_string())
 }
@@ -517,10 +526,7 @@ impl Threads {
             ));
         };
         let project = bridge.store().get_project(to)?;
-        let had = a.reminded.as_ref().unwrap_or(&a.to.name);
-        let (ticket, since) = (a.ticket.as_deref(), a.at.unwrap_or(*at));
-        let agent = crate::limit_move::replacement(bridge.store(), to, had, ticket, since)
-            .unwrap_or_else(|| had.clone());
+        let agent = agent_with(bridge, to, id, a);
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -863,7 +869,7 @@ impl<'a> Reach<'a> {
         index.unwrap_or(true)
     }
 
-    /// The current attempt's ticket, as moves off a usage limit have left it, and who has it.
+    /// The current attempt's ticket, as moves off a usage limit have left it, and who has it now.
     fn ticket(&self) -> (Option<String>, Option<String>) {
         let Some(a) = self.last.as_ref().and_then(|r| r.handoff.as_ref()) else {
             return (None, None);
@@ -871,10 +877,9 @@ impl<'a> Reach<'a> {
         let route = (a.ticket.as_deref()).and_then(|t| {
             crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, t)
         });
-        match route {
-            Some(route) => (Some(route.ticket), Some(route.cook)),
-            None => (a.ticket.clone(), a.reminded.clone()),
-        }
+        let agent = agent_with(self.bridge, &self.project.id, self.id, a);
+        let ticket = route.map(|r| r.ticket).or_else(|| a.ticket.clone());
+        (ticket, Some(agent))
     }
 
     /// How a ticket that Yoke itself wrote went.
@@ -1406,6 +1411,13 @@ mod tests {
             );
         }
 
+        /// The move log says that eng1-moved replaced `project`'s eng1 `at` then.
+        fn logs_move(&self, project: &str, at: i64) {
+            let line = serde_json::json!({"at": at, "project": project, "cook": "eng1", "renamed": "eng1-moved"});
+            let log = self.rig.bridge.store().dir().join("limit-moves.jsonl");
+            fs::write(log, format!("{line}\n")).unwrap();
+        }
+
         fn flag(&self, name: &str, on: bool) {
             let path = self.rig.dir.path().join(name);
             match on {
@@ -1860,9 +1872,7 @@ mod tests {
             w.agents_run();
             w.later(LOOK_MS);
             let project = project.unwrap_or(&w.project.id);
-            let line = serde_json::json!({"at": at, "project": project, "cook": "eng1", "renamed": "eng1-moved"});
-            let log = w.rig.bridge.store().dir().join("limit-moves.jsonl");
-            fs::write(log, format!("{line}\n")).unwrap();
+            w.logs_move(project, at);
             // eng1 has left, and an agent of the other name is there each time.
             w.says(&["sous", "eng1-moved"], &[("t1", "eng1", "completed")]);
             for ticket in ["t2", "t3"] {
@@ -1873,6 +1883,36 @@ mod tests {
             let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
             assert_eq!(to, ["eng1", reminded, reminded], "one for each ask");
             assert_eq!(w.record().unwrap().handoff.unwrap().state, State::Taken);
+        }
+    }
+
+    #[test]
+    fn unasked_a_message_goes_once_to_the_agent_that_replaced_one_whose_ticket_had_ended() {
+        let now = crate::limit_move::now_secs();
+        for (at, here, next) in [
+            (now + 1, "eng1-moved", "eng1-moved"),
+            // The replacement has left too, and a move from before the message.
+            (now + 1, "qa", "sous"),
+            (now - 60, "eng1-moved", "sous"),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.logs_move(&w.project.id, at);
+            w.says(&["sous", here], &[("t1", "eng1", "completed")]);
+            for _ in 0..3 {
+                w.later(2 * MINUTE);
+                w.agents_run();
+            }
+            let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+            assert_eq!(to, ["eng1", next], "handed on once");
+            assert!(
+                w.read.len() == 2 && !w.run(0),
+                "only {next} can read it now"
+            );
+            let a = w.record().unwrap().handoff.unwrap();
+            assert_eq!((a.state, a.n, a.to.name.as_str()), (State::Taken, 2, next));
         }
     }
 
