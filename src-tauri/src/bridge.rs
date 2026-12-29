@@ -369,6 +369,16 @@ pub const CHIEF_OF_STAFF: &str = "sous";
 
 type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
 
+/// What came of asking Kitchen to retire an agent only if it is idle. All but `Retired` leave it be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum IfIdle {
+    Retired,
+    /// It has work, or a turn its lead released still runs, which `status` shows as idle.
+    NotIdle,
+    /// That Mac's Kitchen can't decide this itself.
+    TooOld,
+}
+
 pub struct KitchenBridge {
     store: Store,
     config: Mutex<Config>,
@@ -1634,14 +1644,18 @@ impl KitchenBridge {
     }
 
     /// Retire `cook` unless it has work: Kitchen decides, after taking in what was just queued.
-    /// False, with nothing done, when that Mac's Kitchen is too old to.
-    pub(crate) fn clock_out_if_idle(&self, host: &str, kitchen: &str, cook: &str) -> Result<bool> {
+    pub(crate) fn clock_out_if_idle(
+        &self,
+        host: &str,
+        kitchen: &str,
+        cook: &str,
+    ) -> Result<IfIdle> {
         let mut argv = vec!["kitchen".to_string(), "clock-out".to_string()];
         argv.extend(kitchen_selector(kitchen));
         argv.extend(["--idle-only", "--", cook].map(String::from));
         let out = self.run(host, None, &argv, CALL_TIMEOUT)?;
         if out.success() {
-            return Ok(true);
+            return Ok(IfIdle::Retired);
         }
         // A login shell's own warnings can come first, or take one of the two streams.
         let said = |what: &dyn Fn(&str) -> bool| {
@@ -1649,16 +1663,14 @@ impl KitchenBridge {
             lines.any(|line| what(line.trim()))
         };
         if said(&|line| line.starts_with("ERR_KITCHEN not_idle: ")) {
-            return Err(BridgeError::Invalid(format!(
-                "{cook} has work now: look again before retiring it."
-            )));
+            return Ok(IfIdle::NotIdle);
         }
         if said(&|line| {
             (line.starts_with("ERR_KITCHEN UNSUPPORTED:") && line.contains("clock-out-idle"))
                 || (line.starts_with("ERR_USAGE ")
                     && line.contains("unexpected argument '--idle-only'"))
         }) {
-            return Ok(false);
+            return Ok(IfIdle::TooOld);
         }
         let msg = match out.stderr.trim() {
             "" => out.stdout.trim(),
@@ -6263,7 +6275,6 @@ case "$1" in
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) printf '%s\n' {status} ;;
   clock-out)
-    if [ -e {dir}/clock-out-refused-out ]; then echo 'Warning from the remote shell' >&2; cat {dir}/clock-out-refused-out; exit 1; fi
     if [ -e {dir}/clock-out-refused ]; then cat {dir}/clock-out-refused >&2; exit 1; fi ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;

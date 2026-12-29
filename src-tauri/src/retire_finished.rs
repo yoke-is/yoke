@@ -875,6 +875,17 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_kitchen_says_isnt_idle_is_left_for_the_next_look() {
+        let s = Swarm::new(EMPTY);
+        s.rig.kitchen_cases(
+            "  clock-out) echo 'ERR_KITCHEN not_idle: cook ph-74 is not idle' >&2; exit 1 ;;",
+        );
+        assert_eq!(s.look(WAITS[0]), Look::Waiting);
+        assert_eq!(s.calls("clock-out").len(), 1);
+        assert!(s.calls("ticket").is_empty());
+    }
+
+    #[test]
     fn work_that_arrived_since_the_windows_read_is_never_lost() {
         for busy in [
             r#"{"name":"ph-74","role":"eng","state":"idle","queued":1}"#,

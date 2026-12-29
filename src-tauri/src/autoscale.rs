@@ -1680,7 +1680,7 @@ impl Live<'_> {
         crate::agents::check_idle(self.b, p, &c.name).map_err(action_error)?;
         let held = || self.paused() || may_be_kept(self.b.store().dir(), &p.id, &c.name);
         if !crate::agents::clock_out_idle(self.b, p, &c.name, &held).map_err(action_error)? {
-            return Err("Staffing was paused or that agent is kept".into());
+            return Err("That agent isn't idle or is kept, or staffing is paused".into());
         }
         Ok(Some(Applied {
             owner_since: None,
