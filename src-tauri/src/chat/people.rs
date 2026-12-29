@@ -643,35 +643,66 @@ mod tests {
         }
     }
 
-    /// A turn that ends says nothing of whether it read a message waiting beside its own, and here
-    /// no answer would tell.
+    /// Nothing looks at the tickets between these sends, so no copy of the second is in the agent's
+    /// waiting folder yet: a third that joined the first's ticket would be read before it.
     #[test]
-    fn a_message_to_people_takes_its_own_turn_and_the_next_one_still_joins_the_one_before() {
-        for (text, own) in [("@Lee ready?", true), ("ready?", false)] {
+    fn a_message_sent_after_one_to_people_is_never_read_before_it() {
+        const QUEUED: &str = r#"  ticket) echo '{"status":"queued","ticket":"tN"}' ;;"#;
+        const UNCONFIRMED: &str = "  ticket) echo 'the connection closed' >&2; exit 1 ;;";
+        let last = ("And the footer", "t3");
+        for (text, reply, tickets_sent, kept) in [
+            ("@Lee ready?", QUEUED, 3, vec![("@Lee ready?", "t2"), last]),
+            ("@Lee ready?", UNCONFIRMED, 3, vec![last]),
+            // One the agent may answer joins, and so does the next.
+            (
+                "ready?",
+                QUEUED,
+                1,
+                vec![("ready?", "t1"), ("And the footer", "t1")],
+            ),
+        ] {
             let s = shared();
             s.says(
                 &[("sous", serde_json::json!({}))],
-                &[("t1", "sous", "queued"), ("t2", "sous", "queued")],
+                &[
+                    ("t1", "sous", "queued"),
+                    ("t2", "sous", "queued"),
+                    ("t3", "sous", "queued"),
+                ],
             );
             send(&s, &Author::default(), "Fix the login page", None);
-            s.rig
-                .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
-            send(&s, &Author::default(), text, None);
-            send(&s, &Author::default(), "And the footer", None);
-            assert_eq!(tickets(&s).len(), if own { 2 } else { 1 }, "{text}");
+            s.rig.kitchen_cases(&reply.replace("tN", "t2"));
+            let _ = s.threads.send_intake_with(
+                &s.rig.bridge,
+                &s.project.id,
+                &s.project,
+                text,
+                None,
+                &Author::default(),
+            );
+            s.rig.kitchen_cases(&QUEUED.replace("tN", "t3"));
+            send(&s, &Author::default(), last.0, None);
+
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), tickets_sent, "{text} {reply}");
+            if tickets_sent == 3 {
+                assert!(sent[1].1.contains(text) && sent[2].1.contains(last.0));
+            }
+            // What the agent can read before its next ticket.
+            let folder = (s.rig.dir.path()).join(crate::waiting::folder(&s.project.id, "sous"));
+            let files = std::fs::read_dir(folder).map_or(0, |d| d.count());
+            assert_eq!(files, 3 - tickets_sent, "{text} {reply}");
             let waiting: Vec<_> =
                 crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id)
                     .into_iter()
-                    .map(|e| (e.body.contains(text), e.ticket, e.first))
+                    .skip(1)
+                    .map(|e| (e.body, e.ticket, e.first))
                     .collect();
-            // In the order they were sent, so the last is read with what it follows.
-            let its = if own { ("t2", true) } else { ("t1", false) };
-            let expected = [
-                (false, "t1".to_string(), true),
-                (true, its.0.to_string(), its.1),
-                (false, "t1".to_string(), false),
-            ];
-            assert_eq!(waiting, expected, "{text}");
+            assert_eq!(waiting.len(), kept.len(), "{text} {reply}");
+            for ((body, ticket, first), (words, its)) in waiting.iter().zip(kept) {
+                assert!(body.contains(words), "{text} {reply}: {body}");
+                assert_eq!((ticket.as_str(), *first), (its, its != "t1"), "{words}");
+            }
         }
     }
 
