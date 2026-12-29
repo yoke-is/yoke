@@ -82,12 +82,17 @@ describe("the host's card panel and moves", () => {
     ["Done", "backlog", "closed", {}, [{ kind: "status", status: "closed" }]],
     // It asked something of its person, and does again.
     ["Blocked", "done", "in_progress", { labels: ["needs-you"] }, [{ kind: "status", status: "in_progress" }, { kind: "label", label: "needs-you" }]],
-  ])("Undo of a move out of %s to %s puts the task back as it was, and tells the Concierge", async (from, to, status, over, back) => {
+    // The web app's move leaves that mark on.
+    ["Blocked", "in_progress", "open", { labels: ["needs-you"] }, [{ kind: "status", status: "open" }, { kind: "label", label: "needs-you" }], ["needs-you"]],
+    // Nobody is Responsible, so In progress would be refused.
+    ["Backlog", "done", "in_progress", { assignee: null }, [{ kind: "status", status: "open" }]],
+    ["Blocked", "done", "in_progress", { assignee: null, labels: ["needs-you"] }, [{ kind: "status", status: "open" }, { kind: "label", label: "needs-you" }]],
+  ])("Undo of a move out of %s to %s puts the task back as it was, and tells the Concierge", async (from, to, status, over, back, left: string[] = []) => {
     const { el, writes, tell, bead } = setup(status, { assignee: "eng1", ...over });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     drag(el, to);
     await vi.waitFor(() => expect(undo(el)).toBeDefined());
-    bead.labels = [];
+    bead.labels = left;
     writes.length = 0;
     undo(el)!.click();
     await vi.waitFor(() => expect(said(el)).toBe(`Moved task-5si.6 back to ${from}.`));
@@ -99,10 +104,13 @@ describe("the host's card panel and moves", () => {
   it.each([
     ["someone moved it since", (b: Bead) => { b.status = "closed"; }],
     ["someone else has it since", (b: Bead) => { b.assignee = "eng2"; }],
-  ])("Undo leaves the task alone when %s", async (_when, change) => {
+    ["it needs its person since", (b: Bead) => { b.labels = ["needs-you"]; }],
+    // Its column doesn't change.
+    ["it needs its person since, in Done", (b: Bead) => { b.labels = ["needs-you"]; }, "done"],
+  ])("Undo leaves the task alone when %s", async (_when, change, to = "in_progress") => {
     const { el, writes, bead } = setup("open", { assignee: "eng1" });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
-    drag(el, "in_progress");
+    drag(el, to);
     await vi.waitFor(() => expect(undo(el)).toBeDefined());
     change(bead);
     writes.length = 0;

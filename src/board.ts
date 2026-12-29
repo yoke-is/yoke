@@ -1049,13 +1049,16 @@ class Board {
   }
 
   /** Undo of a move: `b`, as it was in `from`, gets its status back, and its needs-you, which leaving
-   *  Blocked took off. One that changed since the move is left alone. */
+   *  Blocked took off. One that changed since the move, or needs you now and didn't before it, is left alone. */
   private async moveBack(b: Bead, from: Column, moved: Column) {
     const now = await this.fresh();
     if (!now) return this.toast(`Couldn't read the board, so ${this.label(b)} was left as it is.`);
     const cur = now.get(b.id);
-    if (cur?.status !== DROP_STATUS[moved] || (cur.assignee ?? "") !== (b.assignee ?? "")) return this.toast(`${this.label(b)} was left as it is: it changed since you moved it.`);
-    const status = Object.values(DROP_STATUS).includes(b.status) ? b.status : DROP_STATUS[from];
+    const asked = cur?.labels.includes(NEEDS_YOU) && !b.labels.includes(NEEDS_YOU);
+    if (asked || cur?.status !== DROP_STATUS[moved] || (cur.assignee ?? "") !== (b.assignee ?? "")) return this.toast(`${this.label(b)} was left as it is: it changed since you moved it.`);
+    const known = Object.values(DROP_STATUS).includes(b.status) ? b.status : DROP_STATUS[from];
+    // In progress is refused while nobody is Responsible; such a task waits in Backlog as an open one does.
+    const status = known === "in_progress" && startRefusal(b) ? "open" : known;
     const actor = await this.write(b.id, { kind: "status", status }, UNTOLD);
     if (actor === null) return;
     used("task_moved");
