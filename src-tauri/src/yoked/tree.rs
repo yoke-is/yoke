@@ -177,6 +177,30 @@ pub fn tag_of(pid: i32) -> Option<String> {
     ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
+#[cfg(test)]
+pub(super) type Listing = fn() -> Option<Vec<Proc>>;
+
+#[cfg(test)]
+thread_local! {
+    /// What [`listed`] answers on this test's thread, when set.
+    static LISTING: std::cell::Cell<Option<Listing>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with [`listed`] answering `listing` on this thread, and the real listing back after it
+/// even when it panics, since a test's clean-up lists processes too.
+#[cfg(test)]
+pub(super) fn with_listing(listing: Listing, f: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LISTING.set(None);
+        }
+    }
+    let _reset = Reset;
+    LISTING.set(Some(listing));
+    f();
+}
+
 /// Every process this account can see; nothing when the kernel won't list them.
 pub fn snapshot() -> Vec<Proc> {
     listed().unwrap_or_default()
@@ -184,6 +208,10 @@ pub fn snapshot() -> Vec<Proc> {
 
 /// Every process this account can see, or None when the kernel won't list them.
 pub fn listed() -> Option<Vec<Proc>> {
+    #[cfg(test)]
+    if let Some(listed) = LISTING.get() {
+        return listed();
+    }
     listing(pids()?.into_iter().filter_map(info).collect())
 }
 
@@ -191,6 +219,34 @@ pub fn listed() -> Option<Vec<Proc>> {
 /// this process, and macOS answers 0, not an error, when it can't list them.
 fn listing(procs: Vec<Proc>) -> Option<Vec<Proc>> {
     (!procs.is_empty()).then_some(procs)
+}
+
+/// Add to `procs`, a listing, each process it skipped that `info` reads now, and say whether that
+/// leaves none out: false when a pid that runs still can't be read, or the pids can't be listed. One
+/// is usually exiting, so it is read again a few times first. An exiting process can also be read
+/// with no session, which is no reading.
+pub fn fill_in(procs: &mut Vec<Proc>, info: impl Fn(i32) -> Option<Proc>) -> bool {
+    procs.retain(|p| p.sid >= 0);
+    for tries in 1..=LISTING_TRIES {
+        let Some(pids) = pids().filter(|p| !p.is_empty()) else {
+            return false;
+        };
+        let read: BTreeSet<i32> = procs.iter().map(|p| p.pid).collect();
+        let mut unread = false;
+        for pid in pids.into_iter().filter(|p| !read.contains(p)) {
+            match info(pid).filter(|p| p.sid >= 0) {
+                Some(p) => procs.push(p),
+                None => unread |= running(pid),
+            }
+        }
+        if !unread {
+            return true;
+        }
+        if tries < LISTING_TRIES {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    false
 }
 
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
@@ -219,8 +275,9 @@ fn pids() -> Option<Vec<i32>> {
     Some(pids)
 }
 
+/// `pid` as a listing holds it, or None when it has gone or can't be read.
 #[cfg(target_os = "macos")]
-fn info(pid: i32) -> Option<Proc> {
+pub fn info(pid: i32) -> Option<Proc> {
     // SAFETY: a zeroed proc_bsdinfo is valid plain data, and proc_pidinfo writes at most its size.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -309,7 +366,7 @@ fn pids() -> Option<Vec<i32>> {
 /// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
 /// time is the 20th field after it.
 #[cfg(not(target_os = "macos"))]
-fn info(pid: i32) -> Option<Proc> {
+pub fn info(pid: i32) -> Option<Proc> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &stat[stat.rfind(')')? + 1..];
     let f: Vec<&str> = rest.split_whitespace().collect();
@@ -414,7 +471,8 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
     }
 }
 
-/// How many listings in a row may fail before [`freeze`] goes on with what it has found.
+/// How many listings in a row may fail before [`freeze`] goes on with what it has found, and how
+/// many times [`fill_in`] reads what a listing skipped.
 const LISTING_TRIES: u32 = 5;
 
 /// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session
@@ -982,6 +1040,19 @@ int main(int argc, char **argv) {
         assert!(in_any(f.child, &[f.root()]));
         assert!(descends(&info, f.child, &[f.root()]));
         assert!(!descends(&info, std::process::id() as i32, &[f.root()]));
+    }
+
+    #[test]
+    fn a_real_child_of_an_agent_is_the_agents_while_processes_cant_be_listed() {
+        let f = Family::start();
+        with_listing(
+            || None,
+            || {
+                assert!(listed().is_none());
+                assert!(in_any(f.child, &[f.root()]));
+            },
+        );
+        assert!(listed().is_some());
     }
 
     #[cfg(target_os = "macos")]

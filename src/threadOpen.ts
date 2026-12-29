@@ -12,6 +12,37 @@ export function dropThread(): boolean {
   return was;
 }
 
+/** The project whose list of threads is shown in place of its channel. */
+let listed: string | null = null;
+export const threadsListed = (project: string) => listed === project;
+export function listThreads(project: string) {
+  open = null;
+  listed = project;
+}
+export function closeThreadList() {
+  listed = null;
+}
+
+/** How the list of threads is shown, in every project: `all` or only the unread, and those that
+ *  @-mention the viewer first or the newest reply first. The last pick is remembered. */
+export interface ThreadsPick { all: boolean; mentions: boolean }
+const PICK = "yoke.threads-list";
+let pick: ThreadsPick | null = null;
+export function threadsPick(): ThreadsPick {
+  if (pick) return pick;
+  let saved: Partial<ThreadsPick> | null = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(PICK) ?? "null");
+  } catch { /* Unreadable or no storage: as at first. */ }
+  return (pick = { all: saved?.all === true, mentions: saved?.mentions === true });
+}
+export function pickThreads(change: Partial<ThreadsPick>) {
+  pick = { ...threadsPick(), ...change };
+  try {
+    localStorage.setItem(PICK, JSON.stringify(pick));
+  } catch { /* Kept for this session only. */ }
+}
+
 /** The thread each project's message box writes in: absent for the channel itself. What the box holds
  *  is kept under the project's id; what it holds elsewhere there waits under `parked`. */
 export const places = new Map<string, string>();
@@ -61,6 +92,8 @@ export function markThreadRead(project: string, root: string, last: number) {
 }
 export function resetThreads() {
   open = null;
+  listed = null;
+  pick = null;
   places.clear();
   cache.clear();
 }
