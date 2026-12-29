@@ -2666,4 +2666,138 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'preview-admins': {
+    alt: 'A project’s live preview in the Ship tab, with its access set to Admins only',
+    query: 'signedin=1&site=live&silent=1&update=none',
+    steps: [
+      { text: 'Pick Admins only, beside Permissioned and Public.', at: '.deploy-preview select[aria-label="Preview access"]' },
+      { text: 'This line says who can open the preview now.', at: '.deploy-preview p:has-text("Admins only:")' },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'deploy');
+      const access = page.locator('.deploy-preview select[aria-label="Preview access"]').first();
+      await access.waitFor();
+      await access.selectOption('admins');
+      await page.locator('.deploy-preview p', { hasText: 'Admins only:' }).first().waitFor();
+      await settled(page, '.deploy-preview');
+      return { selector: '.deploy-preview', pad: 24 };
+    },
+  },
+  'board-add': {
+    alt: 'The Board’s filter row, with + Epic and + Task at its end and the form for a new task open',
+    query: 'silent&signedin=1&update=none',
+    steps: [
+      { text: 'Press + Task, or + Epic beside it.', at: '.board-filters .add-item[aria-label="New task"]' },
+      { text: 'Type its name and press Return. It’s on the Board, and opens.', at: '.board-filters .new-item-title' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await view(page, 'board');
+      await page.locator('.board-view .card').first().waitFor();
+      await page.locator('.board-filters .add-item[aria-label="New task"]').click();
+      await page.locator('.board-filters .new-item-title').fill('Add a search box to the help page');
+      await page.locator('.board-filters .new-item-add:not([disabled])').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'codex-limits': {
+    alt: 'Settings → Accounts, where the Agents list shows how much of its limit a Codex agent on another Mac has used',
+    query: 'accounts&codexused=12&remotecooks&silent=1&update=none',
+    steps: [
+      { text: 'A Codex agent on another of your Macs, with how much of its limit is used and when it resets.', at: '.agent-limits .agent-limits-row:has-text("58% used")' },
+      { text: 'A Claude agent there shows its limits as of its last reply.', at: '.agent-limits .agent-limits-row:has-text("As of its last reply")' },
+    ],
+    run: async ({ page }) => {
+      await settings(page, 'Accounts');
+      await page.locator('.agent-limits').getByText('58% used').waitFor();
+      await settled(page, '.agent-limits');
+      return { selector: '.agent-limits', pad: 24 };
+    },
+  },
+  'answer-link': {
+    alt: 'A chat where an agent was asked for a secret link to its report, and answers with the link',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Ask in your own words for a link to an agent’s answer.', at: '.thread-panel .bubble:has-text("Send me a secret link")' },
+      { text: 'The agent makes the link and gives it to you here.', at: '.thread-panel a[data-href*="/s/"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now(), under = { context: `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id: 'report', source: 'reply|report|report.md', from: 'AD', text: '84 people came' })}\n[End quoted Yoke message]` };
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('report', 9, 'How did the open day go?'),
+        answer('report', 7, '**84 people came**, about twice as many as last year.\n\n- The seed table ran out by noon.\n- 31 people joined the mailing list.\n- Most asked for a second day in autumn.'),
+        { ...said('ask', 3, 'Send me a secret link to your report'), ...under },
+        answer('ask', 2, 'Here it is. Only this project’s members can open it.\n\nhttps://yoke.is/s/garden/open-day#k=made-up'),
+      ], 'report');
+      const panel = await openReplies(page, 'open day go');
+      await panel.locator('a[data-href*="/s/"]').waitFor();
+      await settled(page, '.thread-panel a[data-href*="/s/"]');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'catch-up': {
+    alt: 'Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided',
+    query: 'calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'What waits on you comes first.', at: 'main.catch-up section[aria-label="Your turn"] h2' },
+      { text: 'Click a row to open that exact message.', at: 'main.catch-up section[aria-label="Your turn"] .catch-up-item' },
+      { text: 'Below: what you wait for, and what was decided.', at: 'main.catch-up section[aria-label="Waiting on others"] h2' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now();
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('report', 95, 'How did the open day go?'),
+        answer('report', 90, '84 people came, about twice as many as last year.'),
+        said('beds', 60, 'Which beds do we plant first?'),
+        answer('beds', 55, 'Unblocked task-7k2.6: I decided to plant the south beds first.'),
+        said('letter', 40, 'Draft the thank-you letter to the volunteers'),
+        said('seeds', 30, 'Are we short of any seeds?'),
+        answer('seeds', 25, '<!-- yoke:needs-answer -->\nYes, beans and squash. Shall I order more today?'),
+      ], 'seeds');
+      await page.locator('nav.side').getByRole('button', { name: 'Catch up', exact: true }).click();
+      await page.locator('main.catch-up section[aria-label="Your turn"] .catch-up-item:has-text("Shall I order")').waitFor();
+      await page.locator('main.catch-up .catch-up-item:has-text("south beds")').waitFor();
+      await settled(page, 'main.catch-up section');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'mention-viewers': {
+    alt: 'An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer',
+    query: 'mode=guest&calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'In a project someone shared with you, type @ and part of a name.', at: '.vc-box .vc-text' },
+      { text: 'Viewers are in the @ list too.', at: '.mentions li.mention-row:has-text("Vera Cruz")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const text = page.locator('.vc-box .vc-text');
+      await text.waitFor();
+      await text.click();
+      await text.pressSequentially('@V');
+      await page.locator('.mentions li.mention-row:has-text("Vera Cruz")').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'other-mac-login': {
+    alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
+    query: 'accounts&othermacs&signedin=1&update=none',
+    steps: [
+      { text: 'Your other Macs, and how many Claude logins each has.', at: '.mac-logins .account-head' },
+      { text: 'Sign in in your browser, then paste the code here.', at: '.mac-logins input[name="signin-code"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await settings(page, 'Accounts on your other Macs');
+      const box = page.locator('.mac-logins');
+      await box.locator('.mac-sign-in').click();
+      await box.locator('input[name="signin-code"]').waitFor();
+      await settled(page, '.mac-logins input[name="signin-code"]');
+      await box.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      return { selector: '.window', pad: 0 };
+    },
+  },
 };

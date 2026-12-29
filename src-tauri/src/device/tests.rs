@@ -971,7 +971,7 @@ fn a_member_device_signs_under_its_latest_admission_and_heeds_no_revocation_from
     v.apply(&back.unwrap()).unwrap();
     // Its first addition, delivered again, doesn't bring that admission back.
     v.apply(&first).unwrap();
-    assert!(!v.note_revocation(&old));
+    assert!(!v.note_revocation(&old) && !v.note_chain_revocation(&old));
     assert!(v.accepts_from(&w.a.id()));
 
     let add = |k: &DeviceKey| Claim::Add {

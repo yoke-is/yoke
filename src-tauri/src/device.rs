@@ -1213,6 +1213,12 @@ impl MemberView {
 
     /// A revocation one of this member's trusted devices signed: it holds here at once.
     pub fn note_revocation(&mut self, s: &Statement) -> bool {
+        let heeded = s.signer_id().is_some_and(|id| self.accepts_from(id));
+        heeded && self.note_chain_revocation(s)
+    }
+
+    /// [`MemberView::note_revocation`], also when a revocation of its signer waits for the host.
+    pub fn note_chain_revocation(&mut self, s: &Statement) -> bool {
         let (Some(signer), Claim::Revoke { target, keep, .. }) = (s.signer_id(), &s.body.claim)
         else {
             return false;
@@ -1226,7 +1232,6 @@ impl MemberView {
             && s.body.room == self.room
             && s.body.member == self.member
             && s.body.chain == self.chain
-            && self.accepts_from(signer)
             && self.signed(s, signer);
         if ok {
             self.refused.insert(hash, target.clone());
