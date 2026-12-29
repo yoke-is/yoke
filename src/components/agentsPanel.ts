@@ -251,9 +251,9 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   // a failed restart, or agents that can't be read, do.
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
-    if (!st || typeof st !== "object" || !("kind" in st)) return null;
     // What an invited person is told in place of `not_running`.
-    if (st.kind === "agents_closed") return "off";
+    if (st && typeof st === "object" && "kind" in st && st.kind === "agents_closed") return "off";
+    if (!st || typeof st !== "object" || !("kind" in st)) return null;
     return restartOf(st)?.state ?? "unread";
   };
   const own = why(p);
