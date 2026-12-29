@@ -1684,15 +1684,6 @@ pub fn private_at<'a>(
     noted.or_else(|| written.now(channel))
 }
 
-/// The time `channel` is private now, and how many lists of people it had in it before the one it is
-/// for; none when it is open to everyone, or gone. What `place_held` takes for a message that waits.
-pub fn private_list(dir: &Path, project: &str, channel: &str) -> Result<Option<(usize, usize)>> {
-    let saved = load(dir, project)?;
-    let private = (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some());
-    let now = |p: &Private| (p.ended.len(), p.earlier.before.len());
-    Ok(private.then(|| saved.private.get(channel).map_or((0, 0), now)))
-}
-
 /// The message `e` is the words of; none for an answer to one, or a change of one.
 fn says(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
@@ -1785,6 +1776,15 @@ pub fn place_held(
     Ok(message)
 }
 
+/// The time `channel` is private now, and how many lists of people it had in it before the one it is
+/// for; none when it is open to everyone, or gone. What `place_held` takes for a message that waits.
+pub fn private_list(dir: &Path, project: &str, channel: &str) -> Result<Option<(usize, usize)>> {
+    let saved = load(dir, project)?;
+    let private = (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some());
+    let now = |p: &Private| (p.ended.len(), p.earlier.before.len());
+    Ok(private.then(|| saved.private.get(channel).map_or((0, 0), now)))
+}
+
 /// The one time `channel` was private, if there was only one and that can be read. `keyed` when it
 /// had keys the first time, so that wasn't only allowed for by `save`.
 pub fn only_spell(dir: &Path, project: &str, channel: &str, keyed: bool) -> Option<usize> {
@@ -1831,6 +1831,72 @@ mod tests {
         let v = view(d.path(), "p1").unwrap();
         assert_eq!(v.channels, vec![general()]);
         assert!(v.placed.is_empty());
+    }
+
+    #[test]
+    fn a_file_kept_before_earlier_lists_were_reads_as_for_its_last_people() {
+        let d = tempfile::tempdir().unwrap();
+        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        let (c, _) = add(d.path(), "p1", "Plans", None, ids(&["m1"]), "Ana").unwrap();
+        place(d.path(), "p1", "s1", &c.id).unwrap();
+        let kept = std::fs::read_to_string(file(d.path(), "p1").unwrap()).unwrap();
+        assert!(!kept.contains("\"earlier\""));
+        let line = crate::chat::Event::Cancelled {
+            id: "s1".into(),
+            at: 0,
+            deleted: false,
+        };
+        let who = || {
+            let v = view(d.path(), "p1").unwrap();
+            let w = written(d.path(), "p1").unwrap();
+            let readers = private_at(&v, &w, 0, &line).unwrap().readers();
+            let who = readers.into_iter().map(String::from);
+            who.collect::<Vec<_>>()
+        };
+        crate::chat::Threads::new(d.path())
+            .add_from_server("p1", std::slice::from_ref(&line))
+            .unwrap();
+        set_people(d.path(), "p1", &c.id, None, "Ana").unwrap();
+        assert_eq!(who(), ["m1"]);
+        // Private again for others, and with them changed, it stays the first time's.
+        for people in [ids(&["m2"]), ids(&["m3"]), None] {
+            set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
+            assert_eq!(who(), ["m1"]);
+        }
+    }
+
+    #[test]
+    fn each_private_time_starts_with_no_earlier_lists_and_one_unknown_is_nobodys() {
+        let d = tempfile::tempdir().unwrap();
+        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+        let (c, _) = add(d.path(), "p1", "Plans", None, ids(&["m1"]), "Ana").unwrap();
+        let list = || private_list(d.path(), "p1", &c.id).unwrap();
+        let turn = |people| set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
+        assert_eq!(list(), Some((0, 0)));
+        turn(ids(&["m2"]));
+        assert_eq!(list(), Some((0, 1)));
+        turn(None);
+        assert_eq!(list(), None);
+        turn(ids(&["m3"]));
+        assert_eq!(list(), Some((1, 0)));
+
+        // Held in private, no one knows which time, and in the thread as the people change.
+        let held = place_held(d.path(), "p1", Some(&c.id), true, None, None).unwrap();
+        let line = crate::chat::Event::Cancelled {
+            id: held.unwrap(),
+            at: 0,
+            deleted: false,
+        };
+        crate::chat::Threads::new(d.path())
+            .add_from_server("p1", std::slice::from_ref(&line))
+            .unwrap();
+        for people in [ids(&["m4"]), None] {
+            turn(people);
+            let v = view(d.path(), "p1").unwrap();
+            let w = written(d.path(), "p1").unwrap();
+            let who = private_at(&v, &w, 0, &line).unwrap();
+            assert!(who.readers().is_empty() && who.meant.is_empty());
+        }
     }
 
     #[test]
@@ -1956,72 +2022,6 @@ mod tests {
         place(d.path(), "p1", "m2", &c.id).unwrap();
         assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
-    }
-
-    #[test]
-    fn a_file_kept_before_earlier_lists_were_reads_as_for_its_last_people() {
-        let d = tempfile::tempdir().unwrap();
-        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
-        let (c, _) = add(d.path(), "p1", "Plans", None, ids(&["m1"]), "Ana").unwrap();
-        place(d.path(), "p1", "s1", &c.id).unwrap();
-        let kept = std::fs::read_to_string(file(d.path(), "p1").unwrap()).unwrap();
-        assert!(!kept.contains("\"earlier\""));
-        let line = crate::chat::Event::Cancelled {
-            id: "s1".into(),
-            at: 0,
-            deleted: false,
-        };
-        let who = || {
-            let v = view(d.path(), "p1").unwrap();
-            let w = written(d.path(), "p1").unwrap();
-            let readers = private_at(&v, &w, 0, &line).unwrap().readers();
-            let who = readers.into_iter().map(String::from);
-            who.collect::<Vec<_>>()
-        };
-        crate::chat::Threads::new(d.path())
-            .add_from_server("p1", std::slice::from_ref(&line))
-            .unwrap();
-        set_people(d.path(), "p1", &c.id, None, "Ana").unwrap();
-        assert_eq!(who(), ["m1"]);
-        // Private again for others, and with them changed, it stays the first time's.
-        for people in [ids(&["m2"]), ids(&["m3"]), None] {
-            set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
-            assert_eq!(who(), ["m1"]);
-        }
-    }
-
-    #[test]
-    fn each_private_time_starts_with_no_earlier_lists_and_one_unknown_is_nobodys() {
-        let d = tempfile::tempdir().unwrap();
-        let ids = |l: &[&str]| Some(l.iter().map(|m| m.to_string()).collect::<Vec<_>>());
-        let (c, _) = add(d.path(), "p1", "Plans", None, ids(&["m1"]), "Ana").unwrap();
-        let list = || private_list(d.path(), "p1", &c.id).unwrap();
-        let turn = |people| set_people(d.path(), "p1", &c.id, people, "Ana").unwrap();
-        assert_eq!(list(), Some((0, 0)));
-        turn(ids(&["m2"]));
-        assert_eq!(list(), Some((0, 1)));
-        turn(None);
-        assert_eq!(list(), None);
-        turn(ids(&["m3"]));
-        assert_eq!(list(), Some((1, 0)));
-
-        // Held in private, no one knows which time, and in the thread as the people change.
-        let held = place_held(d.path(), "p1", Some(&c.id), true, None, None).unwrap();
-        let line = crate::chat::Event::Cancelled {
-            id: held.unwrap(),
-            at: 0,
-            deleted: false,
-        };
-        crate::chat::Threads::new(d.path())
-            .add_from_server("p1", std::slice::from_ref(&line))
-            .unwrap();
-        for people in [ids(&["m4"]), None] {
-            turn(people);
-            let v = view(d.path(), "p1").unwrap();
-            let w = written(d.path(), "p1").unwrap();
-            let who = private_at(&v, &w, 0, &line).unwrap();
-            assert!(who.readers().is_empty() && who.meant.is_empty());
-        }
     }
 
     #[test]

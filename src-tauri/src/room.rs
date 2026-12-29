@@ -7055,11 +7055,11 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.drop_asking(member);
         self.room.key_asks.remove(member);
-        self.owe_nothing(member);
         self.unlist(member);
         // In the removal's own write, so a key change follows it, and ends their device chain, even
         // after a crash or once they are let back in.
         self.taken_out(member);
+        self.owe_nothing(member);
         self.drop_unowned_agents();
         self.persist();
         // A key change that fails here starts again at the next connect.
