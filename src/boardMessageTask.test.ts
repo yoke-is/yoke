@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, dropMessageTask, stopBoard } from "./board";
+import { addMessageTask, boardView, dropMessageTask, stopBoard } from "./board";
 import { hostProject, hostTask } from "./boardTestFixtures";
 import type { Column } from "./boardLogic";
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
@@ -8,22 +8,23 @@ afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 const task = { title: "Water", words: "> Water", message: "m1#0" };
 
 /** A message dropped on column `to` of the Board, and what the Board asked for. */
-async function drop(to: Column, make: () => unknown = () => "p-9") {
+async function drop(to: Column, make: () => unknown = () => "p-9", write: () => unknown = () => "Me") {
   const beads: Record<string, unknown>[] = [];
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "beads_list") return [...beads];
     if (cmd === "task_from_message") {
-      const id = make();
+      const id = await make();
       beads.push({ ...hostTask, id, title: args!.title });
       return id;
     }
-    return cmd === "bead_write" ? "Me" : null;
+    if (cmd === "bead_show") return { bead: beads.find((b) => b.id === args!.bead), comments: [] };
+    return cmd === "bead_write" ? write() : null;
   });
   const el = boardView(hostProject, call as never, false, async () => true);
   document.body.append(el);
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.anything()));
   dropMessageTask(hostProject.id, task, to);
-  return { el, call, writes: () => call.mock.calls.filter(([c]) => c === "bead_write").map(([, a]) => a!.write) };
+  return { el, call, beads, adds: () => call.mock.calls.filter(([c]) => c === "task_from_message").length, writes: () => call.mock.calls.filter(([c]) => c === "bead_write").map(([, a]) => a!.write) };
 }
 
 it("adds the task to Backlog", async () => {
@@ -60,6 +61,63 @@ it("doesn't call a task that may have been added a failure, and reads the tasks 
   const { el, call } = await drop("backlog", () => { throw { kind: "unconfirmed", message: "not confirmed: timed out" }; });
   await vi.waitFor(() => expect(el.textContent).toContain("Yoke can't tell whether the task was added. Look in Backlog before you try again."));
   expect(call.mock.calls.filter(([c]) => c === "beads_list").length).toBeGreaterThan(1);
+});
+
+const undo = () => document.querySelector<HTMLButtonElement>(".board-toast button, .toast button")!.click();
+const closed = { kind: "status", status: "closed" };
+
+it("closes the new task on Undo, and the question a drop on Blocked asked", async () => {
+  const { el, writes } = await drop("blocked");
+  await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+  undo();
+  await vi.waitFor(() => expect(el.textContent).toContain("Closed task-9."));
+  expect(writes()).toEqual([closed]);
+  expect(el.querySelector(".board-prompt")).toBeNull();
+});
+
+it("leaves the task on Undo once someone has taken it, and says who", async () => {
+  const { el, beads, writes } = await drop("backlog");
+  await vi.waitFor(() => expect(el.textContent).toContain("Added task-9"));
+  beads[0].assignee = "Ana";
+  undo();
+  await vi.waitFor(() => expect(el.textContent).toContain("Didn't close task-9: Ana has taken it."));
+  expect(writes()).toEqual([]);
+});
+
+it("says the task stayed in Backlog when it couldn't go on to Done, and why Undo couldn't close it", async () => {
+  const { el } = await drop("done", undefined, () => { throw { kind: "refused", message: "Viewers can't change this project's tasks." }; });
+  const why = "Couldn't change task-9: Viewers can't change this project's tasks.";
+  await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toBe(`Added task-9 to Backlog. ${why}Undo`));
+  undo();
+  await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toBe(why));
+});
+
+it.each([["done", " It wasn't moved to Done."], ["blocked", " It wasn't moved to Blocked."], ["backlog", ""]] as const)("tells someone who left the Board before a drop on %s was added, with Undo", async (to, rest) => {
+  let made!: (id: string) => void;
+  const { writes } = await drop(to, () => new Promise((yes) => (made = yes)));
+  stopBoard();
+  made("p-9");
+  await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe(`Added task-9 to Backlog.${rest}Undo`));
+  undo();
+  await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Closed task-9."));
+  expect(writes()).toEqual([closed]);
+});
+
+it("adds one task while asked again, from the Board or the message's menu, and a retry after a failure adds it, with Undo", async () => {
+  let fail!: (e: unknown) => void;
+  let make: () => unknown = () => new Promise((_, no) => (fail = no));
+  const { call, adds, writes } = await drop("backlog", () => make());
+  dropMessageTask(hostProject.id, task, "done");
+  await addMessageTask(hostProject, call as never, task);
+  expect(adds()).toBe(1);
+  stopBoard();
+  fail({ kind: "refused", message: "No." });
+  await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Couldn't add the task: No."));
+  make = () => "p-9";
+  await addMessageTask(hostProject, call as never, task);
+  expect(document.querySelector(".toast")?.textContent).toBe("Added task-9 to Backlog.Undo");
+  undo();
+  await vi.waitFor(() => expect(writes()).toEqual([closed]));
 });
 
 it("leaves another project's Board alone", async () => {

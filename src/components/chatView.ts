@@ -1754,7 +1754,7 @@ function taskOf(p: Project, key: string, who: string, text: () => string): { gri
   const { channels, placed } = channelsOf(p.id);
   if (channels.find((c) => c.id === placed[id])?.people) return null;
   const read = () => messageTask(key, who, text());
-  return { grip: messageGrip(p.id, read), make: () => void makeMessageTask(p.id, read()) };
+  return { grip: messageGrip(p.id, read), make: () => void makeMessageTask(p, read()) };
 }
 
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {

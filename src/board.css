@@ -300,7 +300,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .title-edit:hover { border-color: var(--b-rule); }
 .board-view .drawer .title-edit:focus { border-color: var(--rule-strong); outline: none; background: var(--white); }
 .board-view .drawer .close, .board-view .drawer .refer { display: inline-flex; align-items: center; }
-.board-toast button, .board-prompt button {
+.board-toast button, .toast-undo, .board-prompt button {
   display: inline-flex; align-items: center; gap: 5px; font: 500 12.5px/1 system-ui, sans-serif;
   background: var(--ink); color: var(--white); border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer;
 }
@@ -310,7 +310,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   padding: 8px 10px 8px 14px; border-radius: 8px; box-shadow: 0 6px 18px rgb(var(--shade) / 0.2);
 }
 /* On the toast's own black, a button takes amber to be seen. */
-.board-toast button, .board-prompt button:not([type="button"]) { background: var(--amber); color: var(--on-light); }
+.board-toast button, .toast-undo, .board-prompt button:not([type="button"]) { background: var(--amber); color: var(--on-light); }
 .board-prompt[role="alertdialog"] button[type="submit"] { background: var(--danger); color: var(--white); }
 .board-prompt {
   position: absolute; left: 50%; top: 30%; transform: translateX(-50%); z-index: 5; width: min(360px, 90%);
