@@ -103,7 +103,7 @@ fn project_matches<'a>(
 /// Leaves `why` beside the outbox file of request `(outbox file, words)`, and in the inbox of
 /// `from` when it is a session connected to `source`: neither a session nor the project's chief
 /// sees the chat's note. Nothing is written while everything is stopped, and a failed write is
-/// only recorded.
+/// only recorded. False when `from` may not have heard.
 pub(super) fn tell_session(
     bridge: &KitchenBridge,
     source: &Project,
@@ -111,20 +111,23 @@ pub(super) fn tell_session(
     request: (&str, Option<&str>),
     why: &str,
     deliver: &dyn Fn() -> bool,
-) {
+) -> bool {
     if !deliver() {
-        return;
+        return false;
     }
-    if let Err(error) = bridge.note_outbox(source, request.0, OutboxNote::Refused, why) {
+    let noted = bridge.note_outbox(source, request.0, OutboxNote::Refused, why);
+    if let Err(error) = &noted {
         crate::report::record(&format!("an outbox refusal could not be left: {error}"));
     }
     if from == chief(source) || !crate::session_members::connected(bridge.store(), &source.id, from)
     {
-        return;
+        return noted.is_ok();
     }
-    if let Err(error) = crate::session_inbox::leave_refusal(bridge, source, from, request, why) {
+    let left = crate::session_inbox::leave_refusal(bridge, source, from, request, why);
+    if let Err(error) = &left {
         crate::report::record(&format!("a session's refusal could not be left: {error}"));
     }
+    left.is_ok()
 }
 
 /// What the sender is told when its message didn't reach `to`. `error` can quote what a command on
@@ -908,7 +911,7 @@ impl Threads {
                     if untold && resend_of.is_none() {
                         self.mark_untold(source, post);
                     }
-                    if message.from.session {
+                    let told = if message.from.session {
                         let why = undelivered_why(&message.to.name, &error);
                         // A host's resend names the file the session wrote for the original.
                         let written = resend_of
@@ -931,7 +934,7 @@ impl Threads {
                             (written, Some(&message.text)),
                             &why,
                             deliver,
-                        );
+                        )
                     } else if !message.from.person && resend_of.is_none() {
                         // A host's resend has no file of the sender's to leave this beside.
                         tell_session(
@@ -941,12 +944,19 @@ impl Threads {
                             (&post.file, None),
                             &undelivered_why(&message.to.name, &error),
                             deliver,
-                        );
-                    }
+                        )
+                    } else {
+                        true
+                    };
                     if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
                         crate::report::record(&format!(
                             "not-delivered receipt could not be saved: {error}"
                         ));
+                    }
+                    if (untold || !told) && resend_of.is_some() {
+                        // `agentActionError` in the window puts it in words for the host.
+                        let why = "the resend was not delivered and its sender could not be told";
+                        return Err(invalid(why));
                     }
                 } else {
                     self.uncertain_note(&source.id, &id)?;

@@ -34,6 +34,7 @@ export function agentActionError(error: unknown): string {
     "this request is already being updated": "This request is already being updated.",
     "only the host can update agent requests": "Only the project owner can update agent requests.",
     "no outgoing agent request here": "This request is unavailable.",
+    "the resend was not delivered and its sender could not be told": "The resend wasn’t delivered, and the agent that sent the request doesn’t know. Tell it yourself.",
     "confirm that the recipient may already have the first request": "Confirm that the recipient may already have the first request.",
   };
   return rejected?.kind === "invalid" && rejected.message && messages[rejected.message]
