@@ -70,6 +70,12 @@ try {
   console.log(`At a prompt: ${JSON.stringify(await linesUnder('01BUSY'))}`);
   assert.equal(await ask.count(), 0, 'Nothing to press that could decline the prompt');
   await thread.screenshot({ path: join(output, `auto-retry-prompt-${tag}.png`), animations: 'disabled' });
+  await page.evaluate(() => { localStorage.setItem('yoke-mock-at-prompt', '[]'); localStorage.setItem('yoke-mock-at-work', JSON.stringify(['01BUSY'])); });
+  await page.waitForFunction(() => document.querySelectorAll('.asked-again').length === 2);
+  const working = await linesUnder('01BUSY');
+  console.log(`At work on it: ${JSON.stringify(working)}`);
+  assert.equal(working.length, 1, 'No count while its agent is on it');
+  await thread.screenshot({ path: join(output, `auto-retry-at-work-${tag}.png`), animations: 'disabled' });
   await page.evaluate(() => { localStorage.setItem('yoke-mock-still-asking', '[]'); localStorage.setItem('yoke-mock-at-prompt', '[]'); });
   await page.waitForFunction(() => document.querySelectorAll('.working.slow').length === 2);
   const told = await thread.locator('.working.slow').allInnerTexts();
