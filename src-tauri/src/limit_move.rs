@@ -625,9 +625,9 @@ pub fn with_room(b: &KitchenBridge) -> Result<Vec<String>> {
     Ok(roomy(&accts, &cooks, &until, room, now))
 }
 
-/// The Claude accounts of `accts` under `room` percent of every limit, by [`targets`]' rules. Each
-/// login is there once, whatever names it has, so two of them are two logins. `until` is
-/// [`Mover::full_until`].
+/// The Claude accounts of `accts` under `room` percent of every limit, by [`targets`]' rules, the
+/// one furthest from any limit first. Each login is there once, whatever names it has, so two of
+/// them are two logins. `until` is [`Mover::full_until`].
 fn roomy(
     accts: &[Listed],
     cooks: &[Cook],
@@ -650,6 +650,12 @@ fn roomy(
     // The saved account stands for this Mac's own login on it.
     let saved = open.iter().any(|v| v.mac_login);
     open.retain(|v| !(saved && v.same_login_as.is_some()));
+    // A spend cap that is nearly reached counts here as a window does.
+    let used = |v: &AccountView| {
+        let a = accts.iter().find(|a| a.view.account.id == v.account.id);
+        a.and_then(|a| fullness(a, now)).unwrap_or(0.0)
+    };
+    open.sort_by(|x, y| used(x).total_cmp(&used(y)));
     open.into_iter().map(|v| v.account.id.clone()).collect()
 }
 
@@ -2990,7 +2996,13 @@ mod tests {
             used_percent: Some(95.0),
             as_of: NOW,
         });
+        let mut capped = acct("capped", "Capped", Some(1.0));
+        capped.spend = Some(crate::spend::Spend {
+            used_percent: Some(70.0),
+            as_of: NOW,
+        });
         let accts = [
+            capped,
             acct("full", "Full", Some(90.0)),
             acct("most", "Most", Some(89.0)),
             acct("half", "Half", Some(50.0)),
@@ -3000,16 +3012,16 @@ mod tests {
             spent,
             acct("new", "New", None),
         ];
-        assert_eq!(takes(&accts), ["new", "half", "most"]);
+        assert_eq!(takes(&accts), ["new", "half", "capped", "most"]);
         // One known to be at its limit, until that resets.
         let until = |end| BTreeMap::from([("half".to_string(), end)]);
         assert_eq!(
             roomy(&accts, &[], &until(NOW + 1), 90.0, NOW),
-            ["new", "most"]
+            ["new", "capped", "most"]
         );
         assert_eq!(
             roomy(&accts, &[], &until(NOW), 90.0, NOW),
-            ["new", "half", "most"]
+            ["new", "half", "capped", "most"]
         );
 
         // This Mac's own login and the saved account it is on are one login, with one limit.
