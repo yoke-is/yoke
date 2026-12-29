@@ -20,6 +20,8 @@ import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
+import { signedInPerson } from "../signin";
+import { toast } from "./toast";
 import { chat } from "../chat";
 
 /** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
@@ -93,13 +95,14 @@ let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY)
 
 interface Recording {
   project: string;
+  name: string;
+  /** Who was signed in when it began, or null. */
+  by: string | null;
   recorder: MediaRecorder;
   stream: MediaStream;
   chunks: Blob[];
   started: number;
   timer: number;
-  /** Ended without keeping what was recorded. */
-  dropped?: boolean;
 }
 let recording: Recording | null = null;
 /** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
@@ -108,8 +111,23 @@ let micTurn = 0;
 let onScreen: string | null = null;
 /** The project a microphone request is pending for. */
 let asking: string | null = null;
-/** A finished recording waiting for Save or Discard. */
-let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
+interface Take { project: string; by: string | null; blob: Blob; url: string; length: number; at: Date }
+/** Finished recordings, each waiting for Save or Discard in the Library of the project it was made in. */
+const takes = new Set<Take>();
+const account = () => signedInPerson()?.user_id ?? null;
+
+/** The recording waiting in `project`. As with Memory's edits, only the person who made it sees it, and someone else signing in drops it. */
+function waitingTake(project: string): Take | undefined {
+  const who = account();
+  if (who) for (const t of takes) if (t.by && t.by !== who) discardTake(t);
+  return [...takes].find((t) => t.project === project && (!t.by || t.by === who));
+}
+
+/** A restart would lose a recording under way, or one waiting in a project still in Yoke. */
+export const libraryBlocksRestart = () => {
+  waitingTake("");
+  return !!recording || [...takes].some((t) => state.projects.some((p) => p.id === t.project));
+};
 
 /** The form whose words were typed before a restart, and neither added nor cancelled, to open again. */
 function unsent(id: string): Adder | null {
@@ -638,10 +656,9 @@ async function addUrl(p: Project) {
 
 async function startRecording(p: Project) {
   const s = shelf(p.id);
-  if (asking || recording) return render();
+  if (asking || recording || waitingTake(p.id)) return render();
   // The Record panel says why while stopped (see adderPanel).
   if (!connectionsRunning()) return render();
-  discardTake();
   const turn = micTurn;
   asking = p.id;
   let stream: MediaStream | null = null;
@@ -655,14 +672,14 @@ async function startRecording(p: Project) {
       return;
     }
     const recorder = new MediaRecorder(got);
-    const r: Recording = { project: p.id, recorder, stream: got, chunks: [], started: Date.now(), timer: 0 };
+    const r: Recording = { project: p.id, name: p.name, by: account(), recorder, stream: got, chunks: [], started: Date.now(), timer: 0 };
     recorder.addEventListener("dataavailable", (ev) => ev.data.size && r.chunks.push(ev.data));
     recorder.addEventListener("stop", () => {
       clearInterval(r.timer);
       for (const t of got.getTracks()) t.stop();
       const blob = new Blob(r.chunks, { type: recorder.mimeType || "audio/webm" });
       if (recording === r) recording = null;
-      if (blob.size && !r.dropped) take = { project: r.project, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) };
+      if (blob.size) takes.add({ project: r.project, by: r.by, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) });
       render();
     });
     recorder.start(1000);
@@ -689,14 +706,14 @@ onStop(() => {
   stopRecording();
 });
 
-function discardTake() {
-  if (take) URL.revokeObjectURL(take.url);
-  take = null;
+function discardTake(t: Take) {
+  URL.revokeObjectURL(t.url);
+  takes.delete(t);
 }
 
 async function saveTake(p: Project) {
-  const t = take;
-  if (!t || t.project !== p.id) return;
+  const t = waitingTake(p.id);
+  if (!t) return;
   if (t.blob.size > MAX_BYTES) {
     shelf(p.id).error = "That recording is too long for the Library (25 MB at most).";
     render();
@@ -704,15 +721,15 @@ async function saveTake(p: Project) {
   }
   if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
     // Discarded meanwhile: the panel may hold a new recording by now.
-    if (take === t) {
-      discardTake();
+    if (takes.has(t)) {
+      discardTake(t);
       closeAdder(shelf(p.id), "record");
     }
     render();
   }
 }
 
-/** Ends a recording and drops an unsaved one when the Library leaves the screen. */
+/** Turns the microphone off when the Library leaves the screen; the recording waits there. */
 export function leaveLibrary() {
   onScreen = null;
   thumbnailObserver?.disconnect();
@@ -728,14 +745,10 @@ export function leaveLibrary() {
     closeAdder(s, "memory-file");
     closeAdder(s, "record");
   }
-  if (recording) {
-    clearInterval(recording.timer);
-    recording.dropped = true;
-    recording.recorder.stop();
-    for (const t of recording.stream.getTracks()) t.stop();
-    recording = null;
+  if (recording?.recorder.state === "recording") {
+    stopRecording();
+    toast(`Recording stopped. It's in ${recording.name}'s Library, to save or discard.`, { plain: true });
   }
-  discardTake();
 }
 
 function libraryViews(views: Node, ...filter: (Node | null)[]): HTMLElement {
@@ -761,7 +774,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   };
   const tab = (a: Adder, ic: Icon, label: string) => {
     const b = button([icon(ic), label], toggle(a), "lib-add");
-    b.setAttribute("aria-expanded", String(s.adder === a || (a === "record" && !!(recording || take))));
+    b.setAttribute("aria-expanded", String(s.adder === a || (a === "record" && (recording?.project === p.id || !!waitingTake(p.id)))));
     return b;
   };
   const adders = h(
@@ -780,7 +793,7 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
 /** The recording under way, or one waiting for Save or Discard: shown whichever panel is open. */
 function recordingRow(p: Project): HTMLElement | null {
   const mine = recording?.project === p.id ? recording : null;
-  const done = take?.project === p.id ? take : null;
+  const done = waitingTake(p.id);
   if (mine) {
     return h(
       "div",
@@ -797,7 +810,7 @@ function recordingRow(p: Project): HTMLElement | null {
       h("audio", { controls: "", src: done.url, class: "lib-take" }),
       h("span", { class: "lib-muted" }, clock(done.length)),
       button("Save to Library", () => void saveTake(p), "lib-btn primary"),
-      button("Discard", () => (discardTake(), render()), "lib-btn danger"),
+      button("Discard", () => (discardTake(done), render()), "lib-btn danger"),
     );
   }
   return null;
@@ -829,7 +842,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
     return h("div", { class: "lib-panel lib-panel-row" }, f.url, button("Add link", () => void addUrl(p), "lib-btn primary"), close);
   }
   if (s.adder === "record") {
-    if (recording || take) return null;
+    if (recording?.project === p.id || waitingTake(p.id)) return null;
     if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
     // Read at each draw, so the note goes with Resume.
     const paused = connectionsRunning() ? null : h("span", { class: "lib-muted", id: "lib-rec-paused" }, connectionPauseReason("recording"));
@@ -1194,8 +1207,8 @@ export function libraryView(p: Project): HTMLElement {
   thumbnailObserver?.disconnect();
   visibleThumbnails.clear();
   const s = shelf(p.id);
-  // Another project picked while recording: the microphone doesn't stay on for the first one.
-  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  // Another project picked while recording, or its maker signed out: the microphone doesn't stay on.
+  if ((recording && (recording.project !== p.id || (recording.by && recording.by !== account()))) || (asking && asking !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
@@ -1283,6 +1296,7 @@ export function forgetLibrary(id: string) {
   fields.delete(id);
   shelves.delete(id);
   requested.delete(id);
+  for (const t of takes) if (t.project === id) discardTake(t);
   for (const key of thumbnails.keys()) if (key.startsWith(`${id}/`)) thumbnails.delete(key);
 }
 

@@ -5,6 +5,7 @@ import { turns } from "./thread";
 import { hasComposerDrafts } from "./components/composer";
 import { messageFor } from "./components/attachments";
 import { memoryBlocksRestart } from "./components/memoryView";
+import { libraryBlocksRestart } from "./components/libraryView";
 import { voiceBlocksRestart } from "./voice/composer";
 import type { UpdateSafety } from "./updateSafetyLogic";
 
@@ -21,7 +22,7 @@ export function updateSafety(): UpdateSafety {
   return {
     draft: hasComposerDrafts() || memoryBlocksRestart() || state.projects.some(p => messageFor(p.id, "").sent.length > 0) ||
       [...document.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('.live-input, [data-update-draft]')].some(field => !!field.value.trim()),
-    recording: voiceBlocksRestart(),
+    recording: voiceBlocksRestart() || libraryBlocksRestart(),
     dialog: !!document.querySelector('[role="dialog"]:not(.update-prompt), dialog[open]'),
     replying: chat.live.size > 0 || [...chat.pollError.keys()].some(id => !unawaited.has(id)) || state.projects.some(p => !chat.threads.has(p.id)) ||
       all.some(turn => !turn.answered && !turn.cancelled && !unawaited.has(turn.id)),

@@ -5,11 +5,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = {
-  state: { role: "host", view: "library", selected: "p1" },
+  state: { role: "host", view: "library", selected: "p1", projects: [{ id: "p1" }] },
   call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [] : cmd === "library_memory_available" ? true : null)),
   render: vi.fn(),
 };
 vi.mock("../app", () => app);
+let who: string | null = null;
+vi.mock("../signin", () => ({ signedInPerson: () => who && { user_id: who } }));
 
 /** A microphone track and a MediaRecorder that only remember what was done to them. */
 class Track { stopped = false; stop() { this.stopped = true; } }
@@ -39,12 +41,12 @@ const getUserMedia = vi.fn(() => new Promise((resolve) => {
 vi.stubGlobal("MediaRecorder", FakeRecorder);
 Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
 
-const { libraryView, leaveLibrary } = await import("./libraryView");
+const { libraryView, leaveLibrary, forgetLibrary, libraryBlocksRestart } = await import("./libraryView");
 const { observeStop, stopped } = await import("../stopSignal");
 const project = { id: "p1", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p1" } } as never;
 const flush = () => new Promise((r) => setTimeout(r, 0));
-const show = () => {
-  document.body.replaceChildren(libraryView(project));
+const show = (p = project) => {
+  document.body.replaceChildren(libraryView(p));
   return document.body;
 };
 const press = (text: string) => {
@@ -76,6 +78,47 @@ beforeEach(async () => {
 afterEach(async () => {
   leaveLibrary();
   await flush();
+  forgetLibrary("p1");
+  who = null;
+});
+
+describe("leaving with a recording", () => {
+  const other = { id: "p2", name: "Other", folder: "/", kitchen: { host: "local", name: "p2" } } as never;
+
+  it.each([
+    ["another view", () => leaveLibrary()],
+    ["another project", () => void libraryView(other)],
+  ])("for %s turns the microphone off, and it waits in its own project only", async (_, leave) => {
+    app.call.mockClear();
+    await startRecording();
+    leave();
+    await flush();
+    expect(tracks[0].stopped).toBe(true);
+    expect(document.querySelector(".toast")?.textContent).toBe("Recording stopped. It's in Yoke's Library, to save or discard.");
+    expect(show(other).textContent).not.toContain("Save to Library");
+    // Coming and going again doesn't drop a stopped one, and an update doesn't restart Yoke over it.
+    leaveLibrary();
+    expect(libraryBlocksRestart()).toBe(true);
+    expect(show().textContent).toContain("Save to Library");
+    expect(app.call).not.toHaveBeenCalledWith("library_add", expect.anything());
+    press("Discard");
+    expect(libraryBlocksRestart()).toBe(false);
+  });
+
+  it("by signing out turns the microphone off, and only its maker sees it again", async () => {
+    who = "ana";
+    await startRecording();
+    who = null;
+    show();
+    await flush();
+    expect(tracks[0].stopped).toBe(true);
+    expect(show().textContent).not.toContain("Save to Library");
+    who = "ana";
+    expect(show().textContent).toContain("Save to Library");
+    who = "ben";
+    expect(show().textContent).not.toContain("Save to Library");
+    expect(libraryBlocksRestart()).toBe(false);
+  });
 });
 
 describe("a save that ends while the microphone is on", () => {
