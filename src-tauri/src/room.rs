@@ -157,7 +157,7 @@ fn held_moved(h: &Held, sous: &dyn Sous) -> bool {
 const NOT_SENT_SINCE: &str = "The owner's Yoke couldn't send this message. Try again.";
 
 /// Why a message couldn't be delivered.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Undelivered {
     /// Stopped before anything was sent, so nobody got it.
     NotSent(String),
@@ -1177,8 +1177,10 @@ pub trait Sous {
         _text: &str,
         _author: &Author,
         _message: Option<String>,
-    ) -> Result<Event, String> {
-        Err("The owner's Yoke can't steer agents".into())
+    ) -> Result<Event, Undelivered> {
+        Err(Undelivered::NotSent(
+            "The owner's Yoke can't steer agents".into(),
+        ))
     }
     /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
     fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
@@ -3348,11 +3350,14 @@ impl HostRoom {
                                 f.input = Some(crate::audit::hash(text));
                                 let placed = (self.log_gate(&[f]))
                                     .map_err(|()| NOT_LOGGED.to_string())
-                                    .and_then(|()| self.place(&asked));
-                                if placed.is_err() {
+                                    .and_then(|()| self.place(&asked))
+                                    .map_err(Undelivered::NotSent);
+                                let sent = placed.and_then(|m| sous.steer(cook, text, &author, m));
+                                // Nothing went, so the day keeps its place.
+                                if matches!(sent, Err(Undelivered::NotSent(_))) {
                                     self.refund(spent);
                                 }
-                                placed.and_then(|m| sous.steer(cook, text, &author, m))
+                                sent.map_err(|e| e.why().to_string())
                             }
                         },
                     };
@@ -6886,9 +6891,9 @@ impl HostRoom {
         self.room.placed_before = None;
     }
 
-    /// The messages `member` can't read: those in private channels they aren't in, and those with
-    /// a line that belongs to a time their channel was private without them. A message is hidden
-    /// whole.
+    /// The messages `member` can't read: those in private channels they aren't in, those with a
+    /// line that belongs to a time their channel was private without them, and those their sender
+    /// deleted. A message is hidden whole.
     fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let written = crate::channels::written(&self.store_dir, &self.room.project)?;
@@ -6905,6 +6910,7 @@ impl HostRoom {
             })
             .filter_map(|(_, e)| crate::channels::message_of(e));
         hidden.extend(private.map(String::from));
+        hidden.extend(crate::chat::deleted_messages(&events));
         Ok(hidden)
     }
 
@@ -7747,19 +7753,25 @@ impl Sous for AppSous<'_> {
         text: &str,
         author: &Author,
         message: Option<String>,
-    ) -> Result<Event, String> {
-        let p = self.project()?;
-        use crate::bridge::BridgeError::{Invalid, Refused};
+    ) -> Result<Event, Undelivered> {
+        let p = self.project().map_err(Undelivered::NotSent)?;
+        use crate::bridge::BridgeError::{Invalid, NotDelivered, Refused};
         self.threads
             .steer_cook_as(self.bridge, &p.id, &p, cook, text, author, message)
             .map_err(|e| match e {
                 // Written for a person: the guest reads it as is, so steer_cook_as's Invalid and
                 // Refused texts name only the project's agents, never the host's machines.
-                Invalid(d) | Refused(d) => d,
+                // They come only before a key is typed.
+                Invalid(d) | Refused(d) => Undelivered::NotSent(d),
                 // The rest can name the host's machines and commands.
                 other => {
                     eprintln!("yoke: an Owner's steer to {cook} failed: {other}");
-                    format!("The owner's Yoke couldn't reach {cook} right now; try again")
+                    let why =
+                        format!("The owner's Yoke couldn't reach {cook} right now; try again");
+                    match other {
+                        NotDelivered(_) => Undelivered::NotSent(why),
+                        _ => Undelivered::Unsure(why),
+                    }
                 }
             })
     }
@@ -8563,13 +8575,19 @@ pub(crate) mod tests {
             }
             .map_err(|e| e.to_string())
         }
+        /// `rev` has left the project; `dragon` can't be reached.
         fn steer(
             &self,
             cook: &str,
             text: &str,
             author: &Author,
             message: Option<String>,
-        ) -> Result<Event, String> {
+        ) -> Result<Event, Undelivered> {
+            match cook {
+                "rev" => return Err(Undelivered::NotSent("rev left".into())),
+                "dragon" => return Err(Undelivered::Unsure("no answer".into())),
+                _ => {}
+            }
             self.steered
                 .borrow_mut()
                 .push((cook.into(), text.into(), author.clone()));
@@ -10093,6 +10111,29 @@ pub(crate) mod tests {
             }]
         );
         assert_eq!(sous.steered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_steer_that_never_went_gives_back_its_place_in_the_day() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.members[0].role = RoomRole::Owner;
+        limit_of(d.path(), 1, 0);
+        let refused = |why: &str| [Ack::Refused { error: why.into() }];
+        for (seq, id) in [(1, "s1"), (2, "s2")] {
+            assert_eq!(steer(&mut h, seq, id, "rev", &sous), refused("rev left"));
+        }
+        // One that may have gone stays counted.
+        assert_eq!(
+            steer(&mut h, 3, "s3", "dragon", &sous),
+            refused("no answer")
+        );
+        let told = steer(&mut h, 4, "s4", "dragon", &sous);
+        assert!(
+            matches!(&told[..], [Ack::Refused { error }] if error.starts_with("dragon has taken 1 request")),
+            "{told:?}"
+        );
     }
 
     #[test]
@@ -12294,6 +12335,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_owner_gets_no_memory_from_a_message_deleted_after_it_was_read() {
+        use crate::library_room::Reply;
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let project = h.room.project.clone();
+        h.room.members[0].role = RoomRole::Owner;
+        let mut owner = sam();
+        owner.0[0].role = RoomRole::Owner;
+        let find = |id: &str, turn: &str| {
+            serde_json::json!({
+                "id": id, "kind": "decision", "title": null, "text": id,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": [turn],
+            })
+        };
+        let cache = serde_json::json!({"turn_ids": ["sent-s1", "sent-s2"], "moments": [
+            find("deleted", "sent-s1"),
+            find("standing", "sent-s2"),
+        ]});
+        let file = dir.path().join("memory").join(format!("{project}.json"));
+        std::fs::write(file, cache.to_string()).unwrap();
+        let threads = crate::chat::Threads::new(dir.path());
+        let add = |event: serde_json::Value| {
+            let event = serde_json::from_value(event).unwrap();
+            threads.add_from_server(&project, &[event]).unwrap();
+        };
+        for id in ["s1", "s2"] {
+            add(
+                serde_json::json!({"type": "sent", "id": id, "at": 1, "text": "Ship it",
+                "to": project, "label": "AD"}),
+            );
+        }
+        let mut got = || {
+            let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+                panic!("an admitted Owner gets the host's Memory");
+            };
+            moments.into_iter().map(|m| m.id).collect::<Vec<_>>()
+        };
+        assert_eq!(got(), ["deleted", "standing"]);
+        add(serde_json::json!({"type": "cancelled", "id": "s1", "at": 2, "deleted": true}));
+        assert_eq!(got(), ["standing"]);
+
+        // Without knowing which messages were deleted, no finds go.
+        let thread = dir.path().join("threads").join(format!("{project}.jsonl"));
+        std::fs::write(thread, [0xff, 0xfe]).unwrap();
+        assert_eq!(
+            memory_answer(&mut h, &owner),
+            Some(Reply::Refused {
+                error: MEMORY_UNREADY.into()
+            })
+        );
+    }
+
+    #[test]
     fn an_owner_not_yet_admitted_gets_no_memory() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = host_with_memory(dir.path());
@@ -12390,7 +12484,7 @@ pub(crate) mod tests {
     #[test]
     fn an_owners_steer_is_typed_as_theirs_and_hides_the_hosts_machine_in_errors() {
         let rig = crate::bridge::tests::Rig::with_status(
-            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"},{"name":"blank","role":"eng","state":"busy"}]}"#,
         );
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let threads = crate::chat::Threads::new(rig.bridge.store().dir());
@@ -12413,7 +12507,7 @@ pub(crate) mod tests {
         let gone = sous.steer("ghost", "hi", &sam, None).unwrap_err();
         assert_eq!(
             gone,
-            format!("ghost isn't an agent in {} any more.", p.name)
+            Undelivered::NotSent(format!("ghost isn't an agent in {} any more.", p.name))
         );
         // The Concierge and lines a steer can't be are refused on the host, whatever the guest sent.
         let typed = |rig: &crate::bridge::tests::Rig| {
@@ -12439,7 +12533,7 @@ pub(crate) mod tests {
         ] {
             assert_eq!(
                 sous.steer(cook, text, &sam, None),
-                Err(why),
+                Err(Undelivered::NotSent(why)),
                 "{cook:?} {text:?}"
             );
         }
@@ -12447,10 +12541,15 @@ pub(crate) mod tests {
         assert_eq!(threads.load(&p.id).unwrap().len(), 1);
         // ...a failure from the swarm runtime doesn't.
         let failed = sous.steer("eng1", "FAILTYPE now", &sam, None).unwrap_err();
-        assert_eq!(
-            failed,
-            "The owner's Yoke couldn't reach eng1 right now; try again"
-        );
+        let why = "The owner's Yoke couldn't reach eng1 right now; try again";
+        assert_eq!(failed, Undelivered::Unsure(why.into()));
+        // Nothing was typed on a blank screen, or when the swarm's agents couldn't be read.
+        let blank = sous.steer("blank", "use v2", &sam, None).unwrap_err();
+        let why_blank = "The owner's Yoke couldn't reach blank right now; try again";
+        assert_eq!(blank, Undelivered::NotSent(why_blank.into()));
+        rig.kitchen_cases("  status) exit 1 ;;");
+        let unread = sous.steer("eng1", "use v2", &sam, None).unwrap_err();
+        assert_eq!(unread, Undelivered::NotSent(why.into()));
     }
 
     #[test]
