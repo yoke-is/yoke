@@ -6,8 +6,13 @@
 //! Detection is regular expressions and small checks, no model. It errs toward
 //! hiding: a harmless word blurred costs a reader a word, a leaked key can't be
 //! taken back. Detectors run on a copy without Unicode format characters, so a
-//! key split by a zero-width space is still one word; each span is mapped back
-//! to the original and covers every character between its ends.
+//! key split by a zero-width space is still one word, and on others where each
+//! kind of unseen character (format, control, or another such as a private-use
+//! one) is left out or ends a word, whole and in the stretches between them; each
+//! span is mapped back to the original and covers every character between its ends.
+//! Known limit: on a line with more than `GAPS_READ` gaps, a key that has a format
+//! character both inside it and right beside it, or one of the last kind in both
+//! places, can still show.
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
@@ -15,6 +20,8 @@ use std::collections::{HashSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
 
 pub const OPEN: char = '\u{E000}';
 pub const CLOSE: char = '\u{E001}';
@@ -79,8 +86,12 @@ impl Level {
 /// The people the host's Mac knows by name. `names` are hidden at `Full`,
 /// by full and first name; `whole` only whole, its words joined by a space, `.`,
 /// `_` or `-`, as handles that may be a person's or an agent's (`yoke-old` hides
-/// `yoke old`, but neither `yoke` nor `yoke-26fvy`);
-/// the host's own name and the agents' names are not.
+/// `yoke old`, but neither `yoke` nor `yoke-26fvy`), and an email address by what
+/// is before its `@` too; the host's own name and the agents' names are not. A
+/// name is found whatever its case, accents or letter width.
+/// Known limit: a handle that is also an ordinary phrase (`code-review`) hides
+/// the phrase, as nothing tells it from a person's `first-last`, unless an agent
+/// has that name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct People {
     pub host: Option<String>,
@@ -143,25 +154,63 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     if level == Level::None {
         return Vec::new();
     }
-    let (norm, map) = normalize(text);
-    let mut hits: Vec<(Range<usize>, Kind)> = Vec::new();
-    for r in secrets::spans(&norm, true) {
-        hits.push((r, Kind::Secret));
-    }
-    env(&norm, &mut hits);
-    for (r, kind, floor) in urls(&norm) {
-        if floor || level == Level::Full {
-            hits.push((r, kind));
+    let mut hits = found(text, is_format, level, people);
+    // An unseen character can be inside a key or next to one, so the text is read both ways.
+    if text.contains(is_invisible) {
+        if text.contains(is_control) {
+            hits.extend(found(
+                text,
+                |c| is_format(c) || is_control(c),
+                level,
+                people,
+            ));
+        }
+        let kinds: Vec<fn(char) -> bool> = [is_format, is_control, is_other]
+            .into_iter()
+            .filter(|kind| text.contains(kind))
+            .collect();
+        for dropped in 0..1usize << kinds.len() {
+            let out = |c| (0..kinds.len()).any(|k| dropped & (1 << k) != 0 && kinds[k](c));
+            hits.extend(found_apart(text, out, level, people));
+        }
+        // Leaving out only a control character finds a key that starts after one of the others.
+        let twice = text.contains(is_control) && text.contains(is_other);
+        let mut at = 0;
+        for line in text.split_inclusive('\n') {
+            let mut gaps = gaps(line);
+            let controls = gaps.iter().filter(|(_, control)| *control).count();
+            if controls > GAPS_READ {
+                hits.push((at..at + line.trim_end().len(), Kind::Withheld));
+                at += line.len();
+                continue;
+            }
+            // The others are part of how some text is written, so many of them hide nothing.
+            if gaps.len() > GAPS_READ {
+                gaps.retain(|(_, control)| *control);
+            }
+            if !gaps.is_empty() {
+                // Or both, so each stretch between two of them is also read as if alone.
+                let starts = std::iter::once(0).chain(gaps.iter().map(|(g, _)| g.end));
+                for (i, from) in starts.enumerate() {
+                    let ends = gaps[i..].iter().map(|(g, _)| g.start);
+                    for to in ends.chain([line.len()]) {
+                        let stretch = &line[from..to];
+                        let mut part = found(stretch, is_invisible, level, people);
+                        if twice {
+                            let out = |c| is_format(c) || is_control(c);
+                            part.extend(found(stretch, out, level, people));
+                        }
+                        let from = at + from;
+                        hits.extend(
+                            part.into_iter()
+                                .map(|(r, k)| (from + r.start..from + r.end, k)),
+                        );
+                    }
+                }
+            }
+            at += line.len();
         }
     }
-    if level == Level::Full {
-        full_only(&norm, people, &mut hits);
-    }
-    let mut hits: Vec<(Range<usize>, Kind)> = hits
-        .into_iter()
-        .filter(|(r, _)| !r.is_empty())
-        .map(|(r, kind)| (map[r.start]..map[r.end - 1] + 1, kind))
-        .collect();
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
     let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
@@ -177,9 +226,101 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     merged
 }
 
+/// The most gaps a line may have to be read between every two of them, so what
+/// reading a line costs stays bounded. One with more that hold a control
+/// character is hidden whole.
+const GAPS_READ: usize = 8;
+
+/// Where `line` has unseen characters that dropping would join to a letter,
+/// digit or `_` after them, or to a phone number's `+` or `(` with a digit after
+/// it, and whether a control character is among them. Those
+/// without one count only before an ASCII one, as some scripts have them between
+/// letters. A terminal's colour code isn't one: its `[` already ends a word.
+fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
+    let mut out = Vec::new();
+    let mut run: Option<(usize, bool)> = None;
+    let mut before = false;
+    for (at, c) in line.char_indices() {
+        if is_invisible(c) {
+            let (start, control) = run.unwrap_or((at, false));
+            run = Some((start, control || is_control(c)));
+            continue;
+        }
+        if let Some((start, control)) = run.take() {
+            let joins = c == '_'
+                || c.is_ascii_alphanumeric()
+                || (control && c.is_alphanumeric())
+                || (matches!(c, '+' | '(')
+                    && line[at + 1..].starts_with(|d: char| d.is_ascii_digit()));
+            if before && joins {
+                out.push((start..at, control));
+            }
+        }
+        before = !c.is_whitespace();
+    }
+    out
+}
+
+/// What the detectors find in `text` read without the characters `dropped`
+/// names and with every other unseen one as the end of a word, as byte ranges
+/// of `text`.
+fn found_apart(
+    text: &str,
+    dropped: impl Fn(char) -> bool,
+    level: Level,
+    people: &People,
+) -> Vec<(Range<usize>, Kind)> {
+    let mut apart = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        if dropped(c) {
+            continue;
+        }
+        if is_invisible(c) {
+            apart.push('\0');
+            map.push(at..at + c.len_utf8());
+        } else {
+            apart.push(c);
+            map.extend((at..at + c.len_utf8()).map(|b| b..b + 1));
+        }
+    }
+    found(&apart, |_| false, level, people)
+        .into_iter()
+        .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind))
+        .collect()
+}
+
+/// What the detectors for `level` find in `text` read without the characters
+/// `dropped` names, as byte ranges of `text`.
+fn found(
+    text: &str,
+    dropped: impl Fn(char) -> bool,
+    level: Level,
+    people: &People,
+) -> Vec<(Range<usize>, Kind)> {
+    let (norm, map) = normalize(text, dropped);
+    let mut hits: Vec<(Range<usize>, Kind)> = Vec::new();
+    for r in secrets::spans(&norm, true) {
+        hits.push((r, Kind::Secret));
+    }
+    env(&norm, &mut hits);
+    for (r, kind, floor) in urls(&norm) {
+        if floor || level == Level::Full {
+            hits.push((r, kind));
+        }
+    }
+    if level == Level::Full {
+        full_only(&norm, people, &mut hits);
+    }
+    hits.into_iter()
+        .filter(|(r, _)| !r.is_empty())
+        .map(|(r, kind)| (map[r.start]..map[r.end - 1] + 1, kind))
+        .collect()
+}
+
 /// Runs of more than 7 Unicode tag characters. A flag such as England's uses
 /// a few; a longer run can spell out hidden ASCII, a key included. Other
-/// format characters inside a run are part of it.
+/// unseen characters inside a run are part of it.
 fn tag_runs(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut run: Option<(usize, usize, usize)> = None;
@@ -187,7 +328,7 @@ fn tag_runs(text: &str) -> Vec<Range<usize>> {
         if ('\u{E0020}'..='\u{E007F}').contains(&c) {
             let (start, _, n) = run.unwrap_or((at, at, 0));
             run = Some((start, at + c.len_utf8(), n + 1));
-        } else if is_format(c) {
+        } else if is_invisible(c) {
             // Other invisible characters between tags don't break the run.
         } else if let Some((start, end, n)) = run.take() {
             if n > 7 {
@@ -210,13 +351,35 @@ fn is_format(c: char) -> bool {
         | OPEN | CLOSE)
 }
 
-/// `text` without format characters, and for each of its bytes the offset of
-/// the same byte in `text`.
-fn normalize(text: &str) -> (String, Vec<usize>) {
+/// A control character other than a tab or a line break.
+fn is_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\t' | '\n' | '\r')
+}
+
+/// Any other character that shows as nothing, or, if a private-use one, as whatever a font
+/// has for it: the rest of those Unicode calls format, private-use or ignorable, and the blank
+/// Braille pattern. A combining mark isn't one: it shows, and splits a key as a typed `É` does.
+fn is_other(c: char) -> bool {
+    !is_format(c)
+        && matches!(c,
+            '\u{600}'..='\u{605}' | '\u{6DD}' | '\u{70F}' | '\u{890}' | '\u{891}' | '\u{8E2}'
+            | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{2065}' | '\u{2800}'
+            | '\u{E000}'..='\u{F8FF}' | '\u{FFF0}'..='\u{FFF8}' | '\u{110BD}' | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
+}
+
+fn is_invisible(c: char) -> bool {
+    is_format(c) || is_control(c) || is_other(c)
+}
+
+/// `text` without the characters `dropped` names, and for each byte left the
+/// offset of the same byte in `text`.
+fn normalize(text: &str, dropped: impl Fn(char) -> bool) -> (String, Vec<usize>) {
     let mut norm = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     for (at, c) in text.char_indices() {
-        if !is_format(c) {
+        if !dropped(c) {
             norm.push(c);
             map.extend(at..at + c.len_utf8());
         }
@@ -584,9 +747,9 @@ fn luhn(number: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// Known people's full names and first names, matched without case at word
-/// boundaries, `@mentions` included. A span that is exactly an agent's name is
-/// not a person.
+/// Known people's full names and first names, matched without case, accents or
+/// letter width at word boundaries, `@mentions` included. A span that is
+/// exactly an agent's name is not a person.
 fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)>) {
     people_spans_within(text, people, NAMES_LIMIT, hits);
 }
@@ -595,21 +758,144 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
 const NAMES_LIMIT: usize = 10 * (1 << 20);
 
 /// Stands in a name's form for any run of the characters that join a handle's
-/// words, so `first.last` is one form and also finds that full name.
+/// words, so `first.last` is one form and also finds that full name. No folded
+/// name holds one of its own.
 const JOINT: char = '\u{1}';
+
+/// Stands in a folded text for a control character, which shows as nothing or as
+/// a gap: it may be anywhere in a name, inside a word or between two.
+const SPLIT: char = '\u{1}';
 
 /// Whether `c` can stand between a handle's words.
 fn joins(c: char) -> bool {
     c.is_whitespace() || matches!(c, '.' | '_' | '-')
 }
 
+/// A control character that isn't a space or a line break.
+fn is_unseen(c: char) -> bool {
+    c.is_control() && !c.is_whitespace()
+}
+
+/// Text as names are matched in it, with where each of its bytes came from.
+struct Folded {
+    text: String,
+    starts: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+/// `text` in lowercase, with accents gone from Latin letters and full-width and
+/// other compatibility letters as plain ones, however it was composed. Each run
+/// of control characters becomes one `SPLIT`.
+fn fold(text: &str) -> Folded {
+    let mut out = Folded {
+        text: String::with_capacity(text.len()),
+        starts: Vec::with_capacity(text.len()),
+        ends: Vec::with_capacity(text.len()),
+    };
+    // Letters that `mention_key` also writes plain, and the curly apostrophe; no
+    // decomposition does.
+    let plain = |c: char| match c {
+        'ł' => 'l',
+        'ø' => 'o',
+        'đ' => 'd',
+        'ς' => 'σ',
+        '\u{2019}' => '\'',
+        c => c,
+    };
+    let mut after_latin = false;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        if is_unseen(c) {
+            if out.text.ends_with(SPLIT) {
+                *out.ends.last_mut().expect("a byte for each in the text") = end;
+            } else {
+                out.text.push(SPLIT);
+                out.starts.push(at);
+                out.ends.push(end);
+            }
+            continue;
+        }
+        for d in std::iter::once(c).nfkd() {
+            if is_combining_mark(d) && after_latin {
+                // Part of the letter before it, so hidden with it.
+                if let Some(last) = out.ends.last_mut() {
+                    *last = end;
+                }
+                continue;
+            }
+            after_latin =
+                matches!(d, 'A'..='Z' | 'a'..='z' | '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}');
+            for l in d.to_lowercase().map(plain) {
+                out.text.push(l);
+                out.starts.resize(out.text.len(), at);
+                out.ends.resize(out.text.len(), end);
+            }
+        }
+    }
+    out
+}
+
+/// A name folded as the text it is looked for in, without the `@` of a mention.
+fn folded(name: &str) -> String {
+    let name = fold(name).text.replace(SPLIT, "");
+    name.trim().trim_start_matches('@').trim().to_string()
+}
+
 /// `name`'s words with `JOINT` between them.
 fn joined(name: &str) -> String {
-    name.trim_start_matches('@')
-        .split(joins)
+    name.split(joins)
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(JOINT.encode_utf8(&mut [0; 4]))
+}
+
+fn several(form: &str) -> bool {
+    form.contains(JOINT)
+}
+
+/// The forms of one folded name, whole: its words joined any way. One word stays
+/// as written, and so does a sign at an edge: `yoke_` isn't `yoke`.
+fn forms_of(name: &str) -> Vec<String> {
+    let mut forms = Vec::new();
+    // As an @mention, which leaves out signs such as the `/` in `first/last`.
+    let mention = crate::mention::handles(name)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    for written in [name, &mention] {
+        let words = joined(written);
+        if several(&words) {
+            // An underscore at an edge is part of the word it touches, so the words alone
+            // aren't found beside it.
+            let tail = written.trim_end_matches('_');
+            let lead = &tail[..tail.len() - tail.trim_start_matches('_').len()];
+            let trail = &written[tail.len()..];
+            if !lead.is_empty() || !trail.is_empty() {
+                forms.push(format!("{lead}{words}{trail}"));
+            }
+            forms.push(words);
+        }
+    }
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    if !several(&joined(name)) || edge(name.chars().next()) || edge(name.chars().next_back()) {
+        forms.push(name.to_string());
+        // `yoke-` as a mention is the bare word.
+        if !several(&joined(&mention)) && !name.starts_with(joins) && !name.ends_with(joins) {
+            forms.push(mention);
+        }
+    }
+    forms
+}
+
+/// What an email address says of who has it: `first.last` of `first.last+tag@example.com`.
+fn mailbox(name: &str) -> Option<&str> {
+    let (local, domain) = name.split_once('@')?;
+    let local = local.split('+').next()?;
+    let address = !local.is_empty()
+        && domain.contains('.')
+        && !name.contains(char::is_whitespace)
+        && !domain.contains('@');
+    address.then_some(local)
 }
 
 /// The forms of the known people's names to hide: each full name and first
@@ -617,16 +903,24 @@ fn joined(name: &str) -> String {
 fn name_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for name in &people.names {
-        let name = name.trim();
         if people.is_host(name) {
             continue;
         }
-        forms.push(name.to_string());
-        if let Some(first) = name.split_whitespace().next() {
+        let bare = folded(name);
+        forms.extend(forms_of(&bare));
+        if let Some(local) = mailbox(&bare) {
+            forms.extend(forms_of(local));
+        }
+        if let Some(first) = bare.split_whitespace().next() {
             forms.push(first.to_string());
         }
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
-        forms.extend(crate::mention::handles(name));
+        forms.extend(crate::mention::handles(&bare).into_iter().skip(1));
+        // As written too, so an `@` that is part of the name goes with it.
+        let written = fold(name).text.replace(SPLIT, "");
+        if written.trim_start().starts_with('@') {
+            forms.push(written.trim().to_string());
+        }
     }
     distinct(forms, people)
 }
@@ -635,58 +929,53 @@ fn name_forms(people: &People) -> Vec<String> {
 fn whole_forms(people: &People) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     // A handle of several words that are the host's or an agent's name is theirs.
-    let kept: HashSet<String> = people
-        .host
-        .iter()
-        .chain(&people.agents)
-        .flat_map(|n| {
-            [
-                joined(n).to_lowercase(),
-                joined(&crate::mention::mention_key(n)),
-            ]
-        })
-        .collect();
+    let kept: HashSet<String> = shown_names(people).collect();
     for name in &people.whole {
-        let name = name.trim().trim_start_matches('@');
-        // Also as an @mention, without accents. Text with accents the handle leaves out isn't
-        // matched.
-        let mention = crate::mention::handles(name)
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        let words = [joined(name), joined(&mention)];
-        let several = |f: &String| f.contains(JOINT);
-        if words
-            .iter()
-            .any(|f| several(f) && kept.contains(&f.to_lowercase()))
-        {
-            continue;
+        let bare = folded(name);
+        for name in std::iter::once(bare.as_str()).chain(mailbox(&bare)) {
+            let of = forms_of(name);
+            if !of.iter().any(|f| several(f) && kept.contains(f)) {
+                forms.extend(of);
+            }
         }
-        // One word stays as written, and so does a sign at an edge: `yoke_` isn't `yoke`.
-        if !several(&words[0])
-            || !name.starts_with(char::is_alphanumeric)
-            || !name.ends_with(char::is_alphanumeric)
-        {
-            forms.extend([name.to_string(), mention]);
-        }
-        forms.extend(words.into_iter().filter(several));
     }
     distinct(forms, people)
 }
 
-/// `forms`, longest first, without the host's or an agent's, without most case
+/// The host's and the agents' names, each as its words and as its mention's.
+fn shown_names(people: &People) -> impl Iterator<Item = String> + '_ {
+    people.host.iter().chain(&people.agents).flat_map(|n| {
+        let name = folded(n);
+        let mention = crate::mention::handles(&name).into_iter().next();
+        [joined(&name), joined(&mention.unwrap_or_default())]
+    })
+}
+
+/// `forms`, longest first, without the host's or an agent's, without
 /// duplicates and without any that hold no letter or digit.
 fn distinct(mut forms: Vec<String>, people: &People) -> Vec<String> {
-    forms.retain(|f| {
-        f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
-    });
-    forms.sort_by_cached_key(|f| (std::cmp::Reverse(f.len()), f.to_lowercase()));
-    forms.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+    // With its words joined and its edges kept, so `yoke_` isn't the agent `yoke`.
+    let key = |f: &str| {
+        let inner = f.trim_matches(|c| joins(c) || c == JOINT);
+        let at = f.find(inner).unwrap_or(0);
+        let words = joined(&inner.replace(JOINT, " "));
+        format!("{}{words}{}", &f[..at], &f[at + inner.len()..])
+    };
+    let shown: HashSet<String> = people
+        .host
+        .iter()
+        .chain(&people.agents)
+        .map(|n| key(&folded(n)))
+        .collect();
+    forms.retain(|f| f.chars().any(char::is_alphanumeric) && !shown.contains(&key(f)));
+    forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    forms.dedup();
     forms
 }
 
-/// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
-fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
+/// One case-insensitive, word-bounded pattern for `forms`, within `limit`; with
+/// `split`, one that finds them whatever `SPLIT`s a text has in them.
+fn names_pattern(forms: &[String], limit: usize, split: bool) -> Result<Regex, regex::Error> {
     // A word boundary only at an edge that is a word character, by the regex
     // engine's own `\w`, so a name that ends in `Jr.` or `²` matches whole.
     static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"^\w$"));
@@ -700,10 +989,19 @@ fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> 
             } else {
                 ""
             };
-            format!(
-                "{start}{}{end}",
-                regex::escape(f).replace(JOINT, r"[\s\x01._-]+")
-            )
+            let form = if split {
+                let each: Vec<String> = f
+                    .chars()
+                    .map(|c| match c {
+                        JOINT => r"[\s\x01._-]+".into(),
+                        c => regex::escape(c.encode_utf8(&mut [0; 4])),
+                    })
+                    .collect();
+                each.join(r"\x01?")
+            } else {
+                regex::escape(f).replace(JOINT, r"[\s._-]+")
+            };
+            format!("{start}{form}{end}")
         })
         .collect();
     RegexBuilder::new(&format!("(?:{})", alternatives.join("|")))
@@ -718,61 +1016,120 @@ fn people_spans_within(
     limit: usize,
     hits: &mut Vec<(Range<usize>, Kind)>,
 ) {
-    let kept = || NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    // Patterns that allow for control characters are larger and rarely needed, so
+    // they are built, and kept, apart.
+    let split = text.contains(is_unseen);
+    let cache = if split { &SPLIT_NAMES } else { &NAMES };
+    let kept = || cache.lock().unwrap_or_else(PoisonError::into_inner);
     let found = kept().find(people, limit);
     // Built outside the lock: a large set takes a while, and other threads
     // may be redacting for other people meanwhile.
     let names = found.unwrap_or_else(|| {
-        let built = Arc::new(names(people, limit));
+        let built = Arc::new(names(people, limit, split));
         kept().keep(people, limit, Arc::clone(&built));
         built
     });
-    match &*names {
-        Names::Patterns(regexes) => {
-            for regex in regexes {
-                // From just after each match's start, not its end: two people who share a word
-                // can run together, and `spans` merges what overlaps.
-                let mut at = 0;
-                while let Some(m) = regex.find_at(text, at) {
-                    hits.push((m.range(), Kind::Person));
-                    at = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
-                }
-            }
-        }
-        Names::Unmatchable => hits.push((0..text.len(), Kind::Withheld)),
+    let Names::Patterns(patterns) = &*names else {
+        hits.push((0..text.len(), Kind::Withheld));
+        return;
+    };
+    let text = fold(text);
+    for r in patterns.find(&text.text) {
+        hits.push((text.starts[r.start]..text.ends[r.end - 1], Kind::Person));
     }
 }
 
 /// What finds one set of people's names in a text.
 enum Names {
-    /// Every pattern to search with; none when there is no name to hide.
-    Patterns(Vec<Regex>),
+    Patterns(Patterns),
     /// The names can't be matched, so every text is withheld whole.
     Unmatchable,
 }
 
-/// Builds the patterns for `people`'s names: one for every name and one for
-/// every handle, or one per 64 of them if that is too big to build within
-/// `limit`. Apart, so a handle found across the start of a name doesn't leave
-/// the rest of the name in view.
-fn names(people: &People, limit: usize) -> Names {
-    #[cfg(test)]
-    tests::BUILT.with(|n| n.set(n.get() + 1));
-    let pattern = |forms: &[String]| names_pattern(forms, limit);
-    let mut patterns = Vec::new();
-    for forms in [name_forms(people), whole_forms(people)] {
-        if forms.is_empty() {
-            continue;
+/// The patterns to search a folded text with; none when there is no name to hide.
+#[derive(Default)]
+struct Patterns {
+    names: Vec<Regex>,
+    whole: Vec<Regex>,
+    /// The host's and the agents' names of several words, which a handle that is
+    /// only part of one leaves in view.
+    shown: Vec<Regex>,
+}
+
+impl Patterns {
+    fn find(&self, text: &str) -> Vec<Range<usize>> {
+        let mut found = matches(&self.names, text);
+        let mut whole = matches(&self.whole, text);
+        if !whole.is_empty() {
+            // By start, each with the furthest any up to it reaches, so a long text full of
+            // both takes no longer than its length allows.
+            let mut shown = matches(&self.shown, text);
+            shown.sort_by_key(|s| s.start);
+            let mut reach = 0;
+            for s in &mut shown {
+                reach = reach.max(s.end);
+                s.end = reach;
+            }
+            whole.retain(|w| {
+                let before = shown.partition_point(|s| s.start <= w.start);
+                before == 0 || shown[before - 1].end < w.end
+            });
         }
-        match pattern(&forms) {
-            Ok(regex) => patterns.push(regex),
-            Err(_) => match forms.chunks(64).map(pattern).collect::<Result<Vec<_>, _>>() {
-                Ok(each) => patterns.extend(each),
-                Err(_) => return Names::Unmatchable,
-            },
+        found.extend(whole);
+        found
+    }
+}
+
+/// Every match of each of `regexes`, overlapping ones included: each search goes
+/// on from just after the last match's start, not its end, since two people who
+/// share a word can run together. `spans` merges what overlaps.
+fn matches(regexes: &[Regex], text: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    for regex in regexes {
+        let mut at = 0;
+        while let Some(m) = regex.find_at(text, at) {
+            found.push(m.range());
+            at = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
         }
     }
-    Names::Patterns(patterns)
+    found
+}
+
+/// Builds the patterns for `people`'s names, each kind apart, so a handle found
+/// where a name starts doesn't leave the rest of the name in view.
+fn names(people: &People, limit: usize, split: bool) -> Names {
+    #[cfg(test)]
+    tests::BUILT.with(|n| n.set(n.get() + 1));
+    let mut shown: Vec<String> = shown_names(people).filter(|f| several(f)).collect();
+    shown.sort_by_key(|f| std::cmp::Reverse(f.len()));
+    shown.dedup();
+    let build = || {
+        Ok::<_, regex::Error>(Patterns {
+            names: patterns(name_forms(people), limit, split)?,
+            whole: patterns(whole_forms(people), limit, split)?,
+            shown: patterns(shown, limit, split)?,
+        })
+    };
+    build().map_or(Names::Unmatchable, Names::Patterns)
+}
+
+/// One pattern for the `forms` of several words and one for the rest, since a
+/// short form can match more text than a longer one (`jo.li` and `jo----` in
+/// `jo----li`). Each is one per 64 forms if that is too big to build within `limit`.
+fn patterns(forms: Vec<String>, limit: usize, split: bool) -> Result<Vec<Regex>, regex::Error> {
+    let (words, written): (Vec<String>, Vec<String>) = forms.into_iter().partition(|f| several(f));
+    let mut out = Vec::new();
+    for forms in [words, written].iter().filter(|f| !f.is_empty()) {
+        match names_pattern(forms, limit, split) {
+            Ok(regex) => out.push(regex),
+            Err(_) => {
+                for some in forms.chunks(64) {
+                    out.push(names_pattern(some, limit, split)?);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// How many sets of people are kept compiled, and about how many bytes of
@@ -786,6 +1143,10 @@ const NAMES_KEPT: usize = 4;
 const NAMES_KEPT_BYTES: usize = 256 * 1024;
 
 static NAMES: LazyLock<Mutex<NamesCache>> =
+    LazyLock::new(|| Mutex::new(NamesCache::new(NAMES_KEPT, NAMES_KEPT_BYTES)));
+
+/// As `NAMES`, for texts with control characters in them.
+static SPLIT_NAMES: LazyLock<Mutex<NamesCache>> =
     LazyLock::new(|| Mutex::new(NamesCache::new(NAMES_KEPT, NAMES_KEPT_BYTES)));
 
 /// The most recently used sets of people with their compiled names, newest
@@ -988,6 +1349,8 @@ mod tests {
         "Meet at \u{664}\u{662} Main Street today",
         "watch https://app.yoke.is/live/r1/s1#t=abc and https://yoke.is/live",
         "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
+        "split key ghp_ABCDEF\u{1}GHIJKLMNOPQRSTUVWX and API_TO\u{7f}KEN=abc123",
+        "split key ghp_ABCDEF\u{F8FF}GHIJKLMNOPQRSTUVWX, so\u{200B}ghp_ABCDEF\u{600}GHIJKLMNOPQRSTUVWX",
     ];
 
     /// Each sample the server's redactor (this module built to WebAssembly,
@@ -1121,6 +1484,225 @@ mod tests {
     }
 
     #[test]
+    fn a_key_with_a_control_character_inside_is_hidden_at_every_level() {
+        for c in [
+            '\0', '\u{1}', '\u{b}', '\u{c}', '\u{1b}', '\u{7f}', '\u{85}', '\u{9f}',
+        ] {
+            for level in [Level::Floor, Level::Full] {
+                let hide = |text: &str| redact(text, level, &People::default());
+                assert_eq!(
+                    hide(&format!("token ghp_ABCDEF{c}GHIJKLMNOPQRSTUVWX done")),
+                    "token \u{E000}s32\u{E001} done",
+                    "{c:?} {level:?}"
+                );
+                assert_eq!(
+                    hide(&format!("set API_TO{c}KEN=abc123")),
+                    format!("set API_TO{c}KEN=\u{E000}v8\u{E001}"),
+                    "{c:?} {level:?}"
+                );
+                assert_eq!(
+                    hide(&format!("join https://yoke.is/jo{c}in/r1")),
+                    "join \u{E000}k24\u{E001}",
+                    "{c:?} {level:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_after_a_control_character_is_still_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            assert_eq!(
+                redact(
+                    "so\u{1}ghp_ABCDEFGHIJKLMNOPQRSTUVWX",
+                    level,
+                    &People::default()
+                ),
+                "so\u{1}\u{E000}s28\u{E001}",
+                "{level:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_with_control_characters_inside_and_beside_it_is_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            let hide = |text: &str| redact(text, level, &People::default());
+            assert_eq!(
+                hide("so\u{1}ghp_ABCDEF\u{1}GHIJKLMNOPQRSTUVWX done"),
+                "so\u{1}\u{E000}s32\u{E001} done"
+            );
+            // A key found by its mix of letters alone, with plain runs on both sides.
+            let (a, b) = ("Zq7Lm2Xc9Vb4Nt6R", "w8Ks3Hd5Jf1Gp0Ya");
+            let run = "a".repeat(90);
+            let out = hide(&format!("{run}\u{1}{a}\u{1}{b}\u{1}{run}"));
+            assert!(!out.contains(a) && !out.contains(b), "{level:?} {out}");
+            // More of them than are read one by one: the line is hidden, the next one isn't.
+            let many = "so\u{1}ghp_ABCDEFGHIJKL".to_string() + &"\u{1}MNOP".repeat(20);
+            assert_eq!(hide(&format!("{many}\nnext")), "\u{E000}s48\u{E001}\nnext");
+        }
+    }
+
+    #[test]
+    fn a_control_character_in_plain_words_hides_nothing() {
+        for said in ["Ship\u{1}it on Friday", "\u{1b}[32mok\u{1b}[0m 12 passed"] {
+            assert_eq!(redact(said, Level::Full, &people()), said);
+        }
+    }
+
+    #[test]
+    fn a_key_with_any_unseen_character_inside_is_hidden_at_every_level() {
+        for c in [
+            '\u{F8FF}',
+            '\u{F0000}',
+            '\u{10FFFD}',
+            '\u{600}',
+            '\u{6DD}',
+            '\u{1D173}',
+            '\u{E0002}',
+            '\u{2800}',
+            '\u{180B}',
+            '\u{200D}',
+        ] {
+            for level in [Level::Floor, Level::Full] {
+                let hide = |text: &str| redact(text, level, &People::default());
+                for key in [
+                    format!("ghp_ABCDEF{c}GHIJKLMNOPQRSTUVWX"),
+                    format!("ghp_ABC{c}DE{c}{c}FGHIJKLMNOPQRSTUV"),
+                ] {
+                    assert_eq!(
+                        hide(&format!("token {key} done")),
+                        "token \u{E000}s32\u{E001} done",
+                        "{c:?} {level:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_beside_an_unseen_character_is_hidden_whatever_is_inside_it() {
+        let unseen = [
+            '\u{200B}', '\u{FEFF}', '\u{AD}', '\u{1}', '\u{F8FF}', '\u{600}', '\u{2800}',
+        ];
+        for level in [Level::Floor, Level::Full] {
+            let hide = |text: &str| redact(text, level, &People::default());
+            // A mark shows, and ends the word before the key.
+            for c in unseen.into_iter().chain(['\u{301}', '\u{20E3}']) {
+                for (a, b) in [
+                    ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                    ("AKIAABCD", "EFGHIJKLMNOP"),
+                ] {
+                    let out = hide(&format!("so{c}{a}{b} done"));
+                    assert!(!out.contains(b), "{c:?} {level:?}: {out}");
+                    for inside in unseen {
+                        for text in [
+                            format!("so{c}{a}{inside}{b} done"),
+                            format!("so{c}{a}{inside}{b}{c}more"),
+                        ] {
+                            let out = hide(&text);
+                            assert!(
+                                !out.contains(a) && !out.contains(b),
+                                "{level:?} {text:?}: {out:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_of_many_unseen_characters_is_read_and_only_control_ones_hide_it() {
+        let key = |inside: &str| format!("ghp_ABCDEF{inside}GHIJKLMNOPQRSTUVWX");
+        for (many, others) in [
+            ('\u{200B}', ["", "\u{1}", "\u{F8FF}"]),
+            ('\u{F8FF}', ["", "\u{1}", "\u{200B}"]),
+            ('\u{2800}', ["", "\u{1}", "\u{200B}"]),
+        ] {
+            let line = format!("a{many}b ").repeat(20);
+            for inside in others {
+                let len = if inside.is_empty() { 28 } else { 32 };
+                assert_eq!(
+                    redact(
+                        &format!("{line}so{many}{}", key(inside)),
+                        Level::Floor,
+                        &People::default()
+                    ),
+                    format!("{line}so{many}\u{E000}s{len}\u{E001}"),
+                    "{many:?} {inside:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_number_beside_an_unseen_character_is_hidden_whatever_is_inside_it() {
+        let unseen = ['\u{200B}', '\u{1}', '\u{F8FF}', '\u{F095}', '\u{2800}'];
+        for before in unseen {
+            for inside in unseen {
+                for number in ["+1 415 555", "(415) 555"] {
+                    let text = format!("Call me{before}{number}{inside}0123 now");
+                    let out = redact(&text, Level::Full, &People::default());
+                    let shown = out.contains("0123") || out.contains("415");
+                    assert!(!shown, "{text:?}: {out:?}");
+                }
+            }
+        }
+        // A terminal's code that names a character set isn't the start of a number.
+        let codes = "ok\u{1b}(B ".repeat(12);
+        assert_eq!(redact(&codes, Level::Full, &People::default()), codes);
+    }
+
+    #[test]
+    fn a_run_of_tag_characters_split_by_unseen_ones_is_hidden() {
+        for c in ['\u{E0002}', '\u{1}', '\u{F8FF}', '\u{200B}'] {
+            let run = format!("\u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045}{c}").repeat(4);
+            let out = redact(&format!("x {run} y"), Level::Floor, &People::default());
+            assert!(!out.contains('\u{E0041}'), "{c:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn unseen_characters_and_marks_in_plain_words_hide_nothing() {
+        let joined = "می\u{200C}روم و نمی\u{200C}خواهم ".repeat(12);
+        let shy = "in\u{AD}ter\u{AD}na\u{AD}tion\u{AD}al ".repeat(6);
+        let verses = "قل\u{6DD}١ ".repeat(12);
+        let icons = "main\u{E0B0}src ".repeat(12);
+        let blanks = "we\u{2800}all ".repeat(12);
+        for said in [
+            joined.as_str(),
+            shy.as_str(),
+            verses.as_str(),
+            icons.as_str(),
+            blanks.as_str(),
+            "Ship\u{200B}it on \u{F8FF}Friday, main\u{E0B0}src",
+            "नमस्ते, कैसे हैं आप? ปรับปรุงแล้ว",
+            "cafe\u{301} re\u{301}sume\u{301} Vie\u{323}\u{302}t",
+            "Projets/2026-Strate\u{301}gie-Marketing/Budget_Pre\u{301}visionnel_v3",
+            "1\u{FE0F}\u{20E3} First 2\u{FE0F}\u{20E3} Second",
+            "⠓⠑⠇⠇⠕\u{2800}⠺⠕⠗⠇⠙",
+        ] {
+            assert_eq!(redact(said, Level::Full, &people()), said);
+        }
+    }
+
+    /// `is_invisible` names every character Unicode calls control, format, private-use or ignorable,
+    /// and no other but the blank Braille pattern.
+    #[test]
+    fn unseen_characters_are_unicodes_own() {
+        let all: String = ('\0'..=char::MAX).collect();
+        let named = re(r"[\p{Cc}\p{Cf}\p{Co}\p{Default_Ignorable_Code_Point}\x{2800}--[\t\n\r]]+");
+        let named: HashSet<char> = named
+            .find_iter(&all)
+            .flat_map(|m| m.as_str().chars())
+            .collect();
+        for c in all.chars() {
+            assert_eq!(is_invisible(c), named.contains(&c), "{c:?}");
+        }
+    }
+
+    #[test]
     fn the_floor_hides_keys_and_links_but_not_people_or_public_urls() {
         let text = "Mail dana@example.com, see https://example.com/page, key ghp_ABCDEFGHIJKLMNOPQRSTUVWX, \
                     join https://yoke.is/join/r1#k=abc&i=x, chat https://chief.bot/shared/chat/abc123, \
@@ -1161,7 +1743,7 @@ mod tests {
             .map(|p| 1usize << p)
             .find(|l| spans_at(*l).iter().all(|(_, k)| *k != Kind::Withheld))
             .expect("a limit that fits each group");
-        assert!(names_pattern(&all, limit).is_err(), "limit {limit}");
+        assert!(names_pattern(&all, limit, false).is_err(), "limit {limit}");
         let hits = spans_at(limit);
         let found: Vec<&str> = hits.iter().map(|(r, _)| &text[r.clone()]).collect();
         assert!(found.contains(&"Dana Example"), "{found:?}");
@@ -1176,7 +1758,11 @@ mod tests {
         let mut get = |people: &People, limit: usize| {
             if cache.find(people, limit).is_none() {
                 built.set(built.get() + 1);
-                cache.keep(people, limit, Arc::new(Names::Patterns(Vec::new())));
+                cache.keep(
+                    people,
+                    limit,
+                    Arc::new(Names::Patterns(Patterns::default())),
+                );
             }
             built.get()
         };
@@ -1483,6 +2069,143 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(whole_forms(&people).len(), 200);
+    }
+
+    fn hides(names: &[&str], whole: &[&str], said: &str) -> String {
+        let people = People {
+            host: Some("Hollis Quent Jr".into()),
+            names: names.iter().map(|n| n.to_string()).collect(),
+            agents: vec!["code-review".into(), "Zoë".into()],
+            whole: whole.iter().map(|n| n.to_string()).collect(),
+        };
+        let out = redact(said, Level::Full, &people);
+        out.replace(OPEN, "<").replace(CLOSE, ">")
+    }
+
+    #[test]
+    fn a_name_is_hidden_in_every_spelling_a_reader_would_know() {
+        for (said, want) in [
+            ("ask Da\u{1}na Example now", "ask <n16> now"),
+            ("ask Dana\u{1}Example now", "ask <n12> now"),
+            ("so\u{1}Dana said", "so\u{1}<n4> said"),
+            ("ask \u{FF24}\u{FF41}\u{FF4E}\u{FF41} now", "ask <n4> now"),
+            ("ask Dana_Example now", "ask <n12> now"),
+            ("ask Rene\u{301}e Pe\u{301}rez now", "ask <n16> now"),
+            ("ask Ren\u{E9}e P\u{E9}rez now", "ask <n12> now"),
+            ("ask Ren\u{E9}e Perez now", "ask <n12> now"),
+            ("ask Rene\u{301} now", "ask Rene\u{301} now"),
+            // Control characters between the words and inside one, together.
+            ("ask Dana\u{1}Exa\u{1}mple now", "ask <n16> now"),
+            (
+                "so\u{1}Da\u{2}\u{1}na Exa\u{7f}mple\u{1}now",
+                "so\u{1}<n16>\u{1}now",
+            ),
+            ("ask Rene\u{1}\u{301}e Per\u{1}ez now", "ask <n16> now"),
+        ] {
+            let got = hides(&["Dana Example", "Ren\u{E9}e P\u{E9}rez"], &[], said);
+            assert_eq!(got, want, "{said:?}");
+        }
+        // The accent goes with the letter it is on.
+        assert_eq!(hides(&["Jose"], &[], "Jose\u{301}, hi"), "<n8>, hi");
+        // Letters of other scripts, composed or not.
+        assert_eq!(
+            hides(
+                &["\u{419}\u{43E}\u{440}\u{434}"],
+                &[],
+                "\u{418}\u{306}\u{43E}\u{440}\u{434} said"
+            ),
+            "<n8> said"
+        );
+    }
+
+    #[test]
+    fn a_plain_handle_or_an_address_hides_the_accented_full_name() {
+        for (handle, said, want) in [
+            ("jose.garcia", "Jos\u{E9} Garc\u{ED}a said", "<n12> said"),
+            (
+                "priya.natarajan@example.com",
+                "Priya Natarajan said",
+                "<n16> said",
+            ),
+            (
+                "priya.natarajan+work@example.com",
+                "priya_natarajan.1",
+                "<n16>.1",
+            ),
+            ("priya@example.com", "Priya said", "<n8> said"),
+            // The host's own address, and a mention that isn't one.
+            (
+                "hollis.quent.jr@example.com",
+                "Hollis Quent Jr said",
+                "Hollis Quent Jr said",
+            ),
+            ("a@b", "a said b", "a said b"),
+        ] {
+            assert_eq!(hides(&[], &[handle], said), want, "{handle}");
+        }
+        assert_eq!(
+            hides(&["dana.example@example.com"], &[], "Dana Example said"),
+            "<n12> said"
+        );
+    }
+
+    #[test]
+    fn a_name_with_an_apostrophe_is_hidden_as_written() {
+        for (names, whole) in [
+            (vec![], vec!["O'Neil"]),
+            (vec![], vec!["o'neil@example.com"]),
+            (vec!["O'Neil@example.com"], vec![]),
+            (vec!["O\u{2019}Neil"], vec![]),
+        ] {
+            for said in ["O'Neil", "O\u{2019}Neil", "o-neil"] {
+                let got = hides(&names, &whole, &format!("Ask {said} now"));
+                assert_eq!(got, "Ask <n8> now", "{said} for {names:?} {whole:?}");
+            }
+        }
+        assert_eq!(hides(&["Mary O'Neil"], &[], "Mary O'Neil"), "<n12>");
+    }
+
+    #[test]
+    fn a_handle_that_is_part_of_a_shown_name_leaves_that_name_in_view() {
+        let said = "Hollis Quent Jr and code-review; Hollis Quent, Quent Jr Li, code";
+        assert_eq!(
+            hides(&[], &["hollis.quent", "jr.li", "code"], said),
+            "Hollis Quent Jr and code-review; <n12>, Quent <n8>, <n4>"
+        );
+        // An accent apart, a name is still the agent's.
+        assert_eq!(hides(&[], &["zoe"], "Zo\u{EB} and zoe"), "Zo\u{EB} and zoe");
+    }
+
+    #[test]
+    fn a_sign_at_a_handles_edge_is_neither_dropped_nor_in_the_way() {
+        for handle in ["yoke-", "-yoke", "yoke.", "yoke_", "_yoke"] {
+            assert_eq!(hides(&[], &[handle], "the yoke code"), "the yoke code");
+            assert_eq!(hides(&[], &[handle], &format!("({handle})")), "(<n8>)");
+        }
+        for said in [
+            "_ana_reyes",
+            "_Ana Reyes",
+            "_ana.reyes",
+            "Ana Reyes_",
+            "_ana-reyes_",
+        ] {
+            let got = hides(&[], &["_ana.reyes", "ana.reyes_", "_ana.reyes_"], said);
+            assert_eq!(got, "<n12>", "{said}");
+        }
+        assert_eq!(
+            hides(&["@Maria Lopez"], &[], "Maria Lopez and Maria"),
+            "<n12> and <n8>"
+        );
+        // The longer match wins, whichever form is the longer to write.
+        assert_eq!(hides(&[], &["jo----", "jo.li"], "so jo----li"), "so <n8>");
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_control_character_is_searched_for_in_linear_time() {
+        let text = format!("{}x", "-".repeat(65_000));
+        let start = std::time::Instant::now();
+        assert!(hides(&["\u{1}x y"], &["\u{1}x", "\u{1}.x.y"], &text).ends_with("-<n4>"));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 
     #[test]

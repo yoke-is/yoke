@@ -40,6 +40,17 @@ pub enum LocalUser {
     Unresolved,
 }
 
+impl LocalUser {
+    /// Refused unless this is known to be `expected`.
+    fn is(&self, expected: &str) -> Result<(), AuthError> {
+        match self {
+            LocalUser::Known(id) if id == expected => Ok(()),
+            LocalUser::SignedOut => Err(AuthError::SignedOut),
+            _ => Err(AuthError::Account(ACCOUNT_CHANGED.into())),
+        }
+    }
+}
+
 /// What a saved session that no longer works reads as; the window asks the person to sign in again.
 pub const SIGNED_OUT: &str = "signed out; sign in again";
 /// How `Failed` begins when Clerk didn't answer, or answered with a failure of its own.
@@ -1025,9 +1036,6 @@ fn authorize(
         Err(AuthError::Cancelled) => handed_to(cancel).ok_or(AuthError::Cancelled),
         Err(e) => Err(e),
     };
-    if got.is_ok() {
-        *LAST_GRANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-    }
     let ended = Ended {
         grant: (String::new(), verifier, redirect),
         state,
@@ -1254,6 +1262,9 @@ impl Drop for Answered {
 
 static AUTH: Mutex<Option<Auth>> = Mutex::new(None);
 
+/// `AUTH`'s person after its last call, on a lock no request is made under.
+static KNOWN: Mutex<Option<Person>> = Mutex::new(None);
+
 /// A dev build keeps its own refresh token, so signing in or out there never
 /// replaces or deletes the installed app's.
 fn keychain_service(dev: bool) -> &'static str {
@@ -1274,7 +1285,14 @@ fn with<T>(f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Result<T, AuthE
             }),
         ));
     }
-    f(guard.as_mut().expect("set above"))
+    noting(guard.as_mut().expect("set above"), &KNOWN, f)
+}
+
+/// `f(auth)`, with whoever it leaves signed in kept in `known`.
+fn noting<T>(auth: &mut Auth, known: &Mutex<Option<Person>>, f: impl FnOnce(&mut Auth) -> T) -> T {
+    let done = f(auth);
+    *known.lock().unwrap_or_else(|e| e.into_inner()) = auth.person.clone();
+    done
 }
 
 /// The cancel flag of the sign-in waiting on a browser tab, if one is.
@@ -1371,6 +1389,10 @@ fn browser_grant(
         let open = |u: &str| open(u, relay.as_deref());
         authorize(&cfg, open, wait, &flag, done.as_deref())
     });
+    // Before the flag goes, so there is no time with neither set for a tab of an older sign-in.
+    if grant.is_ok() {
+        *LAST_GRANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
     release_pending(&flag);
     grant
 }
@@ -1393,13 +1415,19 @@ pub fn person() -> Result<Option<Person>, AuthError> {
     with(|a| a.person())
 }
 
+/// Who is signed in, if this launch has read it already: never the Keychain or a request, nor a
+/// wait for a sign-in call under way, which changes the answer only once it ends.
+pub fn last_known_person() -> Option<Person> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
 }
 
-/// The signed-in person as this launch last read them, never asking Clerk: `None` until it has.
-pub fn known_person() -> Option<Person> {
-    with(|a| Ok(a.person.clone())).ok().flatten()
+/// Refused unless `expected` is who this Mac knows is signed in, without a network call.
+pub fn is_signed_in(expected: &str) -> Result<(), AuthError> {
+    local_user().is(expected)
 }
 
 /// Who is signed in, without a network call; see `Auth::local_user`. A build without
@@ -1507,7 +1535,24 @@ pub(crate) mod tests {
             org: org_claim(token),
             org_name: None,
         });
+        noting(&mut a, &KNOWN, |_| ());
         *AUTH.lock().unwrap() = Some(a);
+    }
+
+    #[test]
+    fn only_the_person_known_to_be_signed_in_is_taken_as_them() {
+        let known = LocalUser::Known("user_ada".into());
+        assert_eq!(known.is("user_ada"), Ok(()));
+        assert_eq!(
+            known.is("user_bo"),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(
+            LocalUser::SignedOut.is("user_ada"),
+            Err(AuthError::SignedOut)
+        );
+        // Not known yet is no yes.
+        assert!(LocalUser::Unresolved.is("user_ada").is_err());
     }
 
     #[test]
@@ -3328,7 +3373,8 @@ pub(crate) mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
-    /// Held by each test that starts sign-ins through PENDING, which the whole process shares.
+    /// Held by each test that starts sign-ins through `browser_grant`: the whole process shares its
+    /// PENDING and LAST_GRANT. `Auth::sign_in` touches neither.
     static PENDING_TESTS: Mutex<()> = Mutex::new(());
 
     /// The loopback port and state an authorize URL sends the browser back with.
@@ -3419,6 +3465,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_tab_left_by_a_cancelled_sign_in_says_signed_in_once_a_newer_one_has_finished() {
+        let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (cfg, _) = clerk_ok();
+        let (first, url) = start_sign_in(&cfg);
+        let (port, state) = callback_of(&url);
+        cancel_sign_in();
+        assert_eq!(first.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        let (second, newer) = start_sign_in(&cfg);
+        let (newer_port, newer_state) = callback_of(&newer);
+        load(
+            newer_port,
+            &format!("/callback?code=c-2&state={newer_state}"),
+        )
+        .unwrap();
+        assert_eq!(second.join().unwrap().unwrap().0, "c-2");
+        let out = load(port, &format!("/callback?code=c-1&state={state}")).unwrap();
+        assert!(out.starts_with("HTTP/1.1 303"), "{out}");
+    }
+
+    #[test]
     fn a_tab_whose_sign_in_was_cancelled_says_what_to_do() {
         let _one = PENDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let (cfg, _) = clerk_ok();
@@ -3426,6 +3492,23 @@ pub(crate) mod tests {
         let (port, state) = callback_of(&url);
         cancel_sign_in();
         assert_eq!(run.join().unwrap().unwrap_err(), AuthError::Cancelled);
+        // As another test may: a sign-in of its own finishes meanwhile, outside PENDING.
+        let (other, _) = clerk_ok();
+        let mut browser = None;
+        Auth::new(other, Box::new(Mem::default()))
+            .sign_in(
+                |url| {
+                    let (port, state) = callback_of(url);
+                    browser = Some(browse(format!(
+                        "http://127.0.0.1:{port}/callback?code=c-1&state={state}"
+                    )));
+                    Ok(())
+                },
+                Duration::from_secs(5),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        browser.unwrap().join().unwrap();
         let out = load(port, &format!("/callback?code=c-2&state={state}"))
             .expect("the tab reaches Yoke, not a refused connection");
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
@@ -3499,5 +3582,36 @@ pub(crate) mod tests {
         k.clear().unwrap();
         assert_eq!(k.get().unwrap(), None);
         k.clear().unwrap();
+    }
+
+    #[test]
+    fn who_is_known_to_be_signed_in_never_waits_for_a_sign_in_under_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(dir.path().to_path_buf());
+        let (held, holding) = std::sync::mpsc::channel();
+        let sign_in = std::thread::spawn(move || {
+            let _auth = AUTH.lock().unwrap_or_else(|e| e.into_inner());
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        holding.recv().unwrap();
+        let asked = Instant::now();
+        last_known_person();
+        // Nor does a caller that asks through `owners`.
+        assert!(crate::owners::claim(&store, "user_nobody", "user_other", Some(true)).is_err());
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        sign_in.join().unwrap();
+    }
+
+    #[test]
+    fn who_is_signed_in_is_kept_after_each_call_and_dropped_on_sign_out() {
+        let (mut auth, _) = one_org((200, "{}"));
+        let known = Mutex::new(None);
+        let person = noting(&mut auth, &known, |a| a.person()).unwrap();
+        assert_eq!(person.as_ref().unwrap().name, "Jane Doe");
+        assert_eq!(*known.lock().unwrap(), person);
+        // Signed out here even when Clerk, as this fake does, refuses the revoke.
+        let _ = noting(&mut auth, &known, |a| a.sign_out());
+        assert_eq!(*known.lock().unwrap(), None);
     }
 }
