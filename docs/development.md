@@ -35,7 +35,8 @@ release's draft); a tag alone starts no run. Its secrets, listed at the top of t
 file, live in the `release` environment. It never runs on pull requests.
 
 Tests: `cd src-tauri && cargo test` (Rust) and `npm test` (UI logic). `npm run test:affected` runs only
-the ones that use what you changed and leaves the rest to CI.
+the ones that use what you changed and leaves the rest to CI. After a fix, `npm run test:affected -- --rust`
+(or `--ui`, or `--scripts`) reruns one part of them alone.
 For the web suite, use the Node major in `.nvmrc`, which web CI also reads. With nvm,
 run `nvm install` once and `nvm use` from the checkout before running `npm test`.
 
@@ -107,7 +108,7 @@ folder for a look.
 
 Voice input sits behind the cargo feature `voice` (off unless you pass `--features voice`, as the build line above does): mic capture, Silero VAD and
 Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
-The first time you use it, Yoke downloads the published model files (about 480 MB) into
+The first time you use it, Yoke downloads the published model files (about 660 MB) from Hugging Face into
 `~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
 Settings > Your voice records a short sample so Speak holds speech in other voices: it downloads a
 30 MB speaker model (CAM++ from [3D-Speaker](https://github.com/modelscope/3D-Speaker), Apache-2.0)

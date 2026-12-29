@@ -375,7 +375,8 @@ export function resumeBrowserJoin(root: HTMLElement, invite: string, joined: () 
 function joinForm(joined: (room: string) => void): HTMLElement {
   const link = linkField();
   const join = focusKeyed(h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join"), "join-project");
-  join.disabled = busy;
+  // Not disabled, which would drop its focus to the page; the submit handler ignores a press meanwhile.
+  if (busy) join.setAttribute("aria-disabled", "true");
   const form = h(
     "form",
     { class: "add-form" },
@@ -1020,6 +1021,7 @@ function forgetBrowserRoom(room: string) {
   }
   const active = !!joinedIn(room);
   void import("./components/libraryView").then((m) => m.forgetLibrary(room));
+  forgetCardDrafts(room);
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {
