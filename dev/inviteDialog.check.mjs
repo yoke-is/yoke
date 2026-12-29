@@ -38,7 +38,7 @@ try {
   const create = dialog.locator('button.share-create');
   await role(/^Collaborator/).waitFor();
   assert.equal(await dialog.locator('.btn.primary').count(), 1, 'one main action');
-  assert.deepEqual(await dialog.locator('.share-role').allInnerTexts().then((t) => t.map((x) => x.split('\n')[0].trim())), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
+  assert.deepEqual(await dialog.locator('.share-role-name').allTextContents(), ['Admin', 'Team lead', 'Collaborator', 'Viewer']);
   assert.equal(await dialog.locator('details[open]').count(), 0, 'the rest is folded');
   await dialog.screenshot({ path: `${out}/0-first.png` });
 
