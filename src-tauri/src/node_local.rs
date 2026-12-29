@@ -3468,8 +3468,6 @@ mod tests {
         assert_eq!(ids, ["unsure", "old-run", "e6", "e5", "e4", "e3", "e2"]);
     }
 
-    /// What a node installed in `h` leaves when it dies: its launchd agent, and its socket with
-    /// nothing listening on it.
     /// Leave in `dir` the socket of a node that crashed: nothing listens on it.
     fn a_dead_socket(dir: &Path) {
         let socket = dir.join(contract::CALL_SOCKET);
@@ -3485,6 +3483,8 @@ mod tests {
         }
     }
 
+    /// What a node installed in `h` leaves when it dies: its launchd agent, and its socket with
+    /// nothing listening on it.
     fn a_node_died(h: &Path) {
         let dir = contract::dir(h);
         std::fs::create_dir_all(&dir).unwrap();

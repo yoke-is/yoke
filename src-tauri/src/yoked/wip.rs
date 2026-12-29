@@ -59,6 +59,9 @@ pub struct Work<'a> {
     pub unheard: Option<&'a str>,
 }
 
+/// A setting as git said it, if it is there, or why git didn't say.
+pub type Said = Result<Option<String>, String>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
     Public,
@@ -683,8 +686,8 @@ impl Wip {
     }
 
     /// The git directory of the project in `folder`, and the address its `origin` is pushed to, if it
-    /// has one that can be.
-    pub fn project(&self, folder: &Path) -> Result<(PathBuf, Option<String>), String> {
+    /// has one that can be, or why git didn't say.
+    pub fn project(&self, folder: &Path) -> Result<(PathBuf, Said), String> {
         let dir = Self::ok(
             self.git(
                 folder,
@@ -696,7 +699,7 @@ impl Wip {
         )?;
         // Git exits with 1 for a setting that isn't there, and one that is there prints a line even
         // when it is empty. Anything else, such as a git that was ended, says nothing of it.
-        let get = |key| -> Result<Option<String>, String> {
+        let get = |key| -> Said {
             let out = self.git(folder, &[], &["config", "--local", "--get", key], LOCAL)?;
             match out.code {
                 Some(1) => Ok(None),
@@ -704,13 +707,13 @@ impl Wip {
                 _ => Err(format!("reading {key}: {}", out.stderr.trim())),
             }
         };
-        let remote = match get("remote.origin.pushurl")? {
-            Some(set) => Some(set),
-            None => get("remote.origin.url")?,
+        let remote = match get("remote.origin.pushurl") {
+            Ok(None) => get("remote.origin.url"),
+            set => set,
         };
         Ok((
             fs::canonicalize(dir).map_err(|e| e.to_string())?,
-            remote.filter(|r| self.takes(r)),
+            remote.map(|r| r.filter(|r| self.takes(r))),
         ))
     }
 
@@ -1286,7 +1289,7 @@ mod tests {
             let path = format!("{}:{path}", bin.display());
             let mut wip = Wip::open(&r.at("node"), &path).unwrap();
             wip.protocols = "file";
-            wip.project(&r.at("project")).map(|(_, remote)| remote)
+            wip.project(&r.at("project")).unwrap().1
         };
         assert_eq!(read(":"), Ok(Some(r.remote.clone())));
         assert_eq!(read("exit 1"), Ok(None), "it has none");
@@ -1765,7 +1768,7 @@ mod tests {
         let r = Rig::new();
         let project = r.at("project");
         git(&project, &["config", "remote.origin.url", "/read/here"]);
-        let to = |r: &Rig| r.wip.project(&project).unwrap().1;
+        let to = |r: &Rig| r.wip.project(&project).unwrap().1.unwrap();
         assert_eq!(to(&r).as_deref(), Some("/read/here"));
         git(&project, &["config", "remote.origin.pushurl", "/push/here"]);
         assert_eq!(to(&r).as_deref(), Some("/push/here"));

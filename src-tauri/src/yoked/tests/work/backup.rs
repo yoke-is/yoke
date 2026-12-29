@@ -1165,6 +1165,39 @@ fn a_project_that_uses_another_repositorys_objects_says_its_work_cant_be_saved()
 }
 
 #[test]
+fn a_remote_that_couldnt_be_read_once_holds_nothing_up() {
+    let mut r = project(private, NEVER_AGAIN);
+    // A git that can lose what it says of a setting.
+    let bin = r.n.dir.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = config ] && [ -e \"$0.lost\" ] && exit 0\nPATH='{path}' exec git \"$@\"\n"
+    );
+    fs::write(bin.join("git"), script).unwrap();
+    let may_run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(bin.join("git"), may_run).unwrap();
+    r.n.shared.lock().backup.open = |dir, path| {
+        let mut w = Wip::open(dir, &format!("{}:{path}", dir.join("bin").display()))?;
+        w.protocols = "file";
+        Ok(w)
+    };
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    let one = commit(&a.folder, "one");
+    s.sees(&r, "t-1", &one);
+    let remote = r.at("remote.git").to_string_lossy().into_owned();
+    fs::write(bin.join("git.lost"), "").unwrap();
+    let two = commit(&a.folder, "two");
+    s.sees_why(&mut r, "couldn't be read. It is looked for again");
+    assert_eq!(r.shown()["saved"], json!(remote), "it still goes there");
+    fs::remove_file(bin.join("git.lost")).unwrap();
+    s.sees(&r, "t-1", &two);
+    comes_to_nothing_unsaved(&mut s, &mut r);
+}
+
+#[test]
 fn a_project_that_uses_sha_256_says_its_work_cant_be_saved() {
     let mut r = project_of("sha256", private, SOON);
     let mut a = r.worker("a1");

@@ -59,6 +59,8 @@ const REFUSED: &str = "You chose not to save agents' work to the project's git r
 const NO_REPO: &str = "The project's folder isn't a git repository this Mac's node can read.";
 const NO_REMOTE: &str =
     "The project has no git remote named origin with an https or ssh address, or its address has a name or password in it.";
+const UNSAID: &str =
+    "The address of the project's git remote couldn't be read. It is looked for again.";
 const NO_FOLDER: &str = "The app hasn't told this Mac's node where the project is.";
 const MOVED: &str = "The project's folder now belongs to another git repository.";
 const SHARED: &str =
@@ -90,7 +92,7 @@ const SHA256: &str =
     "The project's git repository uses SHA-256, which Yoke can't save commits from.";
 
 /// The reasons that would have passed had there been another try.
-const PASSING: [&str; 5] = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY];
+const PASSING: [&str; 6] = [FAILED, UNREACHED, UNSAID, STOPPED, ASKED, MIDWAY];
 
 /// A project's repository and remote, as read when the app named its folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -549,7 +551,7 @@ fn pin(shared: &Arc<Shared>) {
         let until = Instant::now() + shared.lock().backup.call;
         let brief = || wip(shared, move || Instant::now() >= until);
         let read = brief().and_then(|w| w.project(Path::new(&folder)));
-        let Ok((git_dir, Some(remote))) = read else {
+        let Ok((git_dir, Ok(Some(remote)))) = read else {
             continue;
         };
         let agents: Vec<(bool, String)> = {
@@ -595,7 +597,7 @@ fn repo(shared: &Shared, wip: &Wip, project: &str) -> Result<(Repo, bool), &'sta
     let now = Repo {
         folder,
         git_dir,
-        remote: remote.ok_or(NO_REMOTE)?,
+        remote: remote.map_err(|_| UNSAID)?.ok_or(NO_REMOTE)?,
         unsure: true,
     };
     let sure = match first {
@@ -891,10 +893,12 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             return false;
         }
         Err(why) => {
-            if why == NO_REMOTE {
+            if [NO_REMOTE, UNSAID].contains(&why) {
                 // Looked for again at the next look: nothing is contacted for that.
                 let b = &mut shared.lock().backup;
-                b.goes_nowhere(&take.project);
+                if why == NO_REMOTE {
+                    b.goes_nowhere(&take.project);
+                }
                 b.tried.remove(id);
             }
             // A read ended because the task or everything was says nothing of the project.
@@ -1226,7 +1230,7 @@ fn goes_now(shared: &Arc<Shared>, project: &str, limit: Duration) -> bool {
     let folder = shared.lock().backup.saved.folders.get(project).cloned();
     let read = folder.and_then(|f| {
         let wip = wip(shared, move || Instant::now() >= until).ok()?;
-        Some(wip.project(Path::new(&f)).ok()?.1)
+        wip.project(Path::new(&f)).ok()?.1.ok()
     });
     let b = &mut shared.lock().backup;
     match &read {
