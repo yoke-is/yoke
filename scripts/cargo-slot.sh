@@ -5,6 +5,9 @@
 #   scripts/cargo-slot.sh test --features dev-tools,update-e2e
 #   scripts/cargo-slot.sh clippy --all-targets --features dev-tools,update-e2e -- -D warnings
 #   scripts/cargo-slot.sh --status     the cargo cap and the builds holding its slots
+#   scripts/cargo-slot.sh --hold       take a cargo slot, print "held", keep it until stdin closes. Builds
+#                                      run meanwhile with YOKE_CARGO_SLOT_HELD set to its PID share it
+#                                      (scripts/mutate-list.py)
 #
 # It holds one cargo slot (scripts/slot.sh, in a pool of its own) for the whole run. Each build
 # gets 4 jobs and 4 test threads unless the caller set CARGO_BUILD_JOBS or RUST_TEST_THREADS.
@@ -52,6 +55,8 @@ cargo="${YOKE_CARGO:-cargo}"
 # runs that asks slot.sh for a slot skips the wait anyway, since YOKE_SLOT_HELD is set.)
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
+# As for a build below, a general slot the caller holds doesn't stand in for a cargo one.
+if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="" pool bash "$here/slot.sh" "$@"; exit; fi
 
 # A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
 # now rather than after the slot wait.
@@ -163,6 +168,10 @@ check_floor "$@" || exit 28
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+
+if [ -n "${YOKE_CARGO_SLOT_HELD:-}" ] && kill -0 "$YOKE_CARGO_SLOT_HELD" 2>/dev/null; then
+  exec bash "$here/cargo-slot.sh" --holding-slot "$@"
+fi
 
 # The 1-minute load average, as a whole number.
 load() {

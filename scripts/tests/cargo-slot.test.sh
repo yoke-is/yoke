@@ -55,6 +55,24 @@ fresh
 out=$(CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 bash "$script" test 2>/dev/null)
 expect "settings the caller chose are kept" "jobs: 2 threads: 1" "$(echo "$out" | sed -n 2p)"
 
+# A caller that holds a slot for several builds: they share it, even with every slot taken, and still
+# check the disk. A caller that is gone shares nothing.
+fresh; export YOKE_CARGO_SLOTS=1
+mkfifo "$tmp/hold-in"
+YOKE_SLOT_HELD=$$ bash "$script" --hold --label "a list" < "$tmp/hold-in" > "$tmp/hold-out" 2>&1 & holder=$!
+exec 9> "$tmp/hold-in"
+for _ in $(seq 100); do grep -q held "$tmp/hold-out" && break; sleep 0.1; done
+expect "a held slot is a cargo slot, also for a caller with a general one" "a list" "$(sed -n 3p "$YOKE_CARGO_SLOT_DIR/0/owner" 2>/dev/null)"
+out=$(YOKE_CARGO_SLOT_HELD=$holder YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>&1)
+expect "a build shares its caller's slot" "args: test one|jobs: 4 threads: 4" "$(echo "$out" | paste -sd '|' -)"
+YOKE_CARGO_SLOT_HELD=$holder YOKE_CARGO_FREE_KIB=0 bash "$script" test one > /dev/null 2>&1
+expect "a build that shares a slot still checks the disk" 28 "$?"
+out=$(YOKE_CARGO_SLOT_HELD=999999 YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>&1)
+expect "a caller that is gone shares nothing" 1 "$(echo "$out" | grep -c 'no slot came free')"
+exec 9>&-; wait "$holder"
+expect "the held slot is given back when the caller closes it" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
+unset YOKE_CARGO_SLOTS
+
 # With every slot held and the disk full, fmt still runs at once.
 fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
 sleep 30 & live=$!
