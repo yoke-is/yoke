@@ -105,6 +105,15 @@ describe("leaving with a recording", () => {
     expect(libraryBlocksRestart()).toBe(false);
   });
 
+  it("reads the other project's Library once, however often it is drawn while the recording ends", async () => {
+    show(other);
+    await flush();
+    await startRecording();
+    app.call.mockClear();
+    for (let i = 0; i < 3; i++) libraryView(other);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "library_list")).toHaveLength(1);
+  });
+
   it("by signing out turns the microphone off, and only its maker sees it again", async () => {
     who = "ana";
     await startRecording();
