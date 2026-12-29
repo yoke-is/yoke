@@ -854,6 +854,34 @@ fn a_node_that_starts_no_session_says_why_and_never_a_raw_error() {
 }
 
 #[test]
+fn a_refusal_that_is_over_isn_t_said_of_an_account_that_still_rests() {
+    let (set, _node) = set();
+    *set.switches.lock().unwrap() = Switches { ai: false, ..ON };
+    *set.rooms.lock().unwrap() = rooms(&["a"]);
+    let pool = Pool::with(Box::new(set.clone()));
+    wait_for("the first look", || *set.looks.lock().unwrap() >= 2);
+    let mut s = pool.0.lock();
+    // Two starts were under way: one failed, and then the node was being updated.
+    let failed = |reason| Failed {
+        reason,
+        why: "zqxv".into(),
+    };
+    let then = Instant::now() - PAUSE;
+    s.book.starting = rooms(&["a", "a"]);
+    s.book
+        .started(&acc("a"), Err(&failed(Reason::Failed)), then);
+    s.book
+        .started(&acc("a"), Err(&failed(Reason::Replacing)), then);
+    s.rooms = Some(rooms(&["a"]));
+    s.node = Some(Arc::new(Fake::default()));
+    drop(s);
+    set.switches.lock().unwrap().ai = true;
+    let got = pool.take(&scope("general", Writer::Host), HANG).err();
+    let plain = "This Mac's Yoke node couldn't start an instant-reply session.";
+    assert_eq!(got, Some(NoSession::Node(plain.into())));
+}
+
+#[test]
 fn a_message_that_comes_as_ai_is_turned_on_wakes_the_accounts_too() {
     let (set, _node) = set();
     set.switches.lock().unwrap().ai = false;
