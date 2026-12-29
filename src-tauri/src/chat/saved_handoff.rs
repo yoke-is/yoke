@@ -488,7 +488,8 @@ impl Threads {
         let mut left = false;
         let asked = self.on_handoff(bridge, thread, id, now_ms(), true, |r, h| {
             let open = !r.last_turn && r.state().is_some_and(|s| !s.is_final());
-            if let Some(a) = r.handoff.as_ref().filter(|a| open && a.to.words) {
+            let out = matches!(r.state(), Some(State::Queued | State::Unconfirmed));
+            if let Some(a) = r.handoff.as_ref().filter(|a| open && out && a.to.words) {
                 started = h.latest_note(r).is_some();
                 left = h.seat(&a.to.name) == Seat::Empty;
             }
@@ -515,7 +516,13 @@ impl Threads {
                 return no("That agent has left, so it can't be asked again. Cancel the message and send it again.");
             }
             State::Queued | State::Unconfirmed if started => {
-                (false, self.remind(bridge, thread, id, &now)?)
+                let ticket = self.remind(bridge, thread, id, &now)?;
+                // Its line offered this ask, so it is written again. The next look does it too.
+                let looked = self.on_handoff(bridge, thread, id, now_ms(), true, |_, _| Ok(()));
+                if let Err(e) = looked {
+                    eprintln!("yoke: the line for {id} changes later: {e}");
+                }
+                (false, ticket)
             }
             State::Taken => (false, self.remind(bridge, thread, id, &now)?),
             // The lead was asked for the answer once more.
@@ -2543,12 +2550,13 @@ mod tests {
             assert!(w.record().unwrap().needs_attention(), "left: {left}");
             let line = w.status_line().unwrap();
             let sent = w.tickets().len();
+            let before = w.record().unwrap().asked_at;
             if !left {
                 // A reminder that couldn't go changes nothing.
                 w.flag("closed", true);
                 assert!(w.ask_again().is_err());
                 w.flag("closed", false);
-                assert_eq!(w.record().unwrap().asked_at, None);
+                assert_eq!(w.record().unwrap().asked_at, before);
                 w.later(1);
                 assert!(w.record().unwrap().needs_attention());
                 assert_eq!(w.status_line().unwrap(), line);
@@ -2561,7 +2569,7 @@ mod tests {
                 );
                 assert!(asked.unwrap_err().to_string().contains("has left"));
                 assert_eq!(w.tickets().len(), sent);
-                assert_eq!(w.record().unwrap().asked_at, None);
+                assert_eq!(w.record().unwrap().asked_at, before);
                 w.later(1);
                 assert!(w.record().unwrap().needs_attention());
                 assert_eq!(w.status_line().unwrap(), line);
@@ -2575,8 +2583,31 @@ mod tests {
             let (agent, text) = w.tickets().pop().unwrap();
             assert!(agent == "eng1" && text.contains("Reminder: msg-"), "{text}");
             let r = w.record().unwrap();
-            assert!(!r.needs_attention() && r.asked_at.is_some());
+            assert!(!r.needs_attention() && r.asked_at > before);
+            assert_eq!(w.status_line().unwrap(), "eng1 has this.");
         }
+    }
+
+    #[test]
+    fn asking_again_once_findings_are_in_asks_the_lead_again() {
+        let mut w = World::on(LOCAL);
+        let words = Target {
+            words: true,
+            ..target("researcher-1")
+        };
+        w.answers_first(Line::Handoff(words), PROMISE);
+        w.later(LOOK_MS);
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.writes(
+            &slot,
+            &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+        );
+        w.later(LOOK_MS);
+        assert_eq!(w.progress(), Some(Progress::FindingsIn));
+        let sent = w.tickets().len();
+        w.ask_again().unwrap();
+        assert_eq!(w.tickets().len(), sent + 1);
+        assert_eq!(w.tickets().pop().unwrap().0, "sous");
     }
 
     #[test]
