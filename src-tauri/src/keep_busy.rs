@@ -3,7 +3,7 @@
 //!
 //! - `idle-check`, every 5 minutes: while the work order has a task and the Mac has room
 //!   (`preamble::ROOM_OK`), each idle build agent gets a ticket with the claim command
-//!   (`preamble::pull_next`), which claims the first task it can take and queues it to that agent.
+//!   (`PULL_LINE`), which claims the first task it can take and queues it to that agent.
 //! - `backlog-drain`, every 30 minutes: while the work order has a task and the Mac has room, the
 //!   Concierge gets one ticket with the counts and the held agents, to route what the claim leaves
 //!   to it. It starts no agents: adding them is automatic staffing's, when the person turned it on.
@@ -39,7 +39,7 @@ idle=$(printf %s \"$k\" | jq -r '.agents[] | select({FREE}) | .name') || exit 2;
 n=$(printf '%s\\n' \"$order\" | grep -c .); p={pull}; \
 for c in $idle; do {kitchen} ticket \"$c\" \"$(printf '%s\\n%s' \"Scheduled check from Yoke, not a person: the work order has $n tasks, this Mac has room and you are idle. Take your next task: run exactly the command below, give it 10 minutes, then work the task it claims. If it claims nothing, end your turn with a one-line report.\" \"$p\")\" || exit 2; done",
         order = pull_order(),
-        pull = sh_quote(&pull_next()),
+        pull = sh_quote(PULL_LINE),
     )
 }
 
@@ -89,6 +89,10 @@ else {{ ! printf %s \"$s\" | jq -e {args} 'any(.[]; .name == $name)' >/dev/null 
 /// Where Yoke keeps the scripts on each agent Mac.
 const DIR: &str = "$HOME/.yoke/keep-busy";
 
+/// The command an agent runs to take its next task: `preamble::pull_next`, from the file `install`
+/// writes it to.
+pub const PULL_LINE: &str = "sh \"$HOME/.yoke/keep-busy/pull-next.sh\"";
+
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
 /// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
 /// the one named in `DIR/kitchen` when `install` wrote one and it is still there (the kitchen the
@@ -102,8 +106,10 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
     )
 }
 
-/// The script that writes the two checks and `keep.sh` to `DIR`, each through a temporary file,
-/// so a schedule running meanwhile reads the old file or the new one whole. `keep.sh FOLDER LEAD
+/// The script that writes `pull-next.sh`, the two checks and `keep.sh` to `DIR`, each through a
+/// temporary file, so a schedule running meanwhile reads the old file or the new one whole.
+/// `pull-next.sh` goes first, since the idle check names it, and has no prelude: it runs in the
+/// agent's own environment, with the `kitchen` on that agent's PATH. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
 /// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
 /// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
@@ -117,6 +123,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
     );
     let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
     for (file, body) in [
+        ("pull-next.sh", format!("{}\n", pull_next())),
         (
             "idle-check.sh",
             format!("{}{}\n", prelude(1), idle_check("kc")),
@@ -216,9 +223,73 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         let text = &sent[0].1;
         assert!(text.starts_with("Scheduled check from Yoke, not a person: the work order has 2 tasks, this Mac has room and you are idle. Take your next task: run exactly the command below, give it 10 minutes, then work the task it claims. If it claims nothing, end your turn with a one-line report.\n"), "{text}");
         assert!(
-            text.contains(&pull_next()),
-            "the ticket carries the claim command as written"
+            text.contains(&format!("\n{PULL_LINE}>")),
+            "the ticket carries the claim command as written: {text}"
         );
+    }
+
+    /// What an agent ran when the preamble spelled the whole command out is what the file holds.
+    #[test]
+    fn the_next_task_script_is_the_command_the_preamble_spells_out() {
+        let spelled = crate::preamble::render_with(
+            "01J",
+            &crate::preamble::Scope::default(),
+            &crate::chat::Author::default(),
+            "",
+            "hi",
+            0,
+        );
+        let command = spelled
+            .split_once("not queued.\n  `")
+            .and_then(|(_, rest)| rest.split_once("`\n  Pass the ticket's text"))
+            .expect("the command in its code span")
+            .0;
+        assert!(command.starts_with("( me=") && command.ends_with(" )"));
+        let home = home();
+        let file = home.path().join(".yoke/keep-busy/pull-next.sh");
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("{command}\n")
+        );
+    }
+
+    /// The short line claims the first task, queues it to the agent that ran it through the
+    /// `kitchen` on that agent's PATH, not the one `install` was given, and still checks the room.
+    #[test]
+    fn the_next_task_line_claims_for_the_agent_that_runs_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home();
+        let stand_in = |name: &str, body: &str| {
+            let f = home.path().join(name);
+            std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            f
+        };
+        stand_in("bin/kitchen", "printf '%s\\0' \"$@\"; echo");
+        let other = stand_in("other-kitchen", "echo wrong kitchen");
+        std::fs::write(
+            home.path().join(".yoke/keep-busy/kitchen"),
+            other.display().to_string(),
+        )
+        .unwrap();
+        let line = format!("YOKE_ROOM_WAIT_S=0 KITCHEN_AGENT=nova {PULL_LINE}");
+        let (ok, out) = sh(&home, &line, "", false);
+        assert!(ok, "{out:?}");
+        assert_eq!(
+            out,
+            [
+                vec!["ticket", "nova", "x-1: First (claimed from the work order)"],
+                vec!["Claimed x-1"]
+            ]
+        );
+        stand_in(
+            "bin/top",
+            "for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 5.0% idle'; done",
+        );
+        let (ok, out) = sh(&home, &line, "", false);
+        let said = out.concat().join("\n");
+        assert!(ok && said.contains("no room in 3 checks"), "{said}");
+        assert!(!said.contains("Claimed"), "{said}");
     }
 
     #[test]

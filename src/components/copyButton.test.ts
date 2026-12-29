@@ -85,7 +85,7 @@ describe("copy on hover", () => {
 
   it("copies the viewer's own message as typed", async () => {
     const el = await view();
-    const btn = el.querySelector<HTMLButtonElement>(".msg.me .bubble button.copy")!;
+    const btn = el.querySelector<HTMLButtonElement>(".msg.me .who button.copy")!;
     expect(btn.getAttribute("aria-label")).toBe("Copy message");
     expect(await copyFrom(btn)).toBe("@help why is *this* offline?");
   });
@@ -140,5 +140,31 @@ describe("copy on hover", () => {
     expect(btn.classList.contains("copied")).toBe(false);
     expect(btn.getAttribute("aria-label")).toBe("Copy message");
     expect(btn.querySelector("rect")).not.toBeNull();
+  });
+
+  it("does nothing once the page is gone, whether its check was due to go or the copy had yet to answer", async () => {
+    const { copyButton } = await import("./copyButton");
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const copied = copyButton(() => "one", "Copy one");
+    copied.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(copied.getAttribute("aria-label")).toBe("Copied");
+    let refuse!: (e: Error) => void;
+    writeText.mockImplementationOnce(() => new Promise((_, no) => (refuse = no)));
+    const waiting = copyButton(() => "two", "Copy two");
+    waiting.click();
+    await vi.advanceTimersByTimeAsync(0);
+    // As a test file's environment is torn down: what was scheduled still runs, with no page to draw on.
+    vi.stubGlobal("document", undefined);
+    try {
+      expect(() => vi.advanceTimersByTime(1500)).not.toThrow();
+      refuse(new Error("denied"));
+      await vi.advanceTimersByTimeAsync(1500);
+      expect([copied, waiting].map((b) => b.getAttribute("aria-label"))).toEqual(["Copied", "Copy two"]);
+    } finally {
+      vi.unstubAllGlobals();
+      error.mockRestore();
+    }
   });
 });

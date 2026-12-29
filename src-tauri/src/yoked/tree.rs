@@ -177,6 +177,30 @@ pub fn tag_of(pid: i32) -> Option<String> {
     ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
+#[cfg(test)]
+pub(super) type Listing = fn() -> Option<Vec<Proc>>;
+
+#[cfg(test)]
+thread_local! {
+    /// What [`listed`] answers on this test's thread, when set.
+    static LISTING: std::cell::Cell<Option<Listing>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with [`listed`] answering `listing` on this thread, and the real listing back after it
+/// even when it panics, since a test's clean-up lists processes too.
+#[cfg(test)]
+pub(super) fn with_listing(listing: Listing, f: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LISTING.set(None);
+        }
+    }
+    let _reset = Reset;
+    LISTING.set(Some(listing));
+    f();
+}
+
 /// Every process this account can see; nothing when the kernel won't list them.
 pub fn snapshot() -> Vec<Proc> {
     listed().unwrap_or_default()
@@ -184,6 +208,10 @@ pub fn snapshot() -> Vec<Proc> {
 
 /// Every process this account can see, or None when the kernel won't list them.
 pub fn listed() -> Option<Vec<Proc>> {
+    #[cfg(test)]
+    if let Some(listed) = LISTING.get() {
+        return listed();
+    }
     listing(pids()?.into_iter().filter_map(info).collect())
 }
 
@@ -219,8 +247,9 @@ fn pids() -> Option<Vec<i32>> {
     Some(pids)
 }
 
+/// `pid` as a listing holds it, or None when it has gone or can't be read.
 #[cfg(target_os = "macos")]
-fn info(pid: i32) -> Option<Proc> {
+pub fn info(pid: i32) -> Option<Proc> {
     // SAFETY: a zeroed proc_bsdinfo is valid plain data, and proc_pidinfo writes at most its size.
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -309,7 +338,7 @@ fn pids() -> Option<Vec<i32>> {
 /// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
 /// time is the 20th field after it.
 #[cfg(not(target_os = "macos"))]
-fn info(pid: i32) -> Option<Proc> {
+pub fn info(pid: i32) -> Option<Proc> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &stat[stat.rfind(')')? + 1..];
     let f: Vec<&str> = rest.split_whitespace().collect();
@@ -982,6 +1011,19 @@ int main(int argc, char **argv) {
         assert!(in_any(f.child, &[f.root()]));
         assert!(descends(&info, f.child, &[f.root()]));
         assert!(!descends(&info, std::process::id() as i32, &[f.root()]));
+    }
+
+    #[test]
+    fn a_real_child_of_an_agent_is_the_agents_while_processes_cant_be_listed() {
+        let f = Family::start();
+        with_listing(
+            || None,
+            || {
+                assert!(listed().is_none());
+                assert!(in_any(f.child, &[f.root()]));
+            },
+        );
+        assert!(listed().is_some());
     }
 
     #[cfg(target_os = "macos")]

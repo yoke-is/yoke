@@ -117,8 +117,8 @@ try {
           return [el.scrollWidth, el.clientWidth, css.overflow === 'hidden' && css.textOverflow === 'ellipsis'];
         });
         assert.ok(wide <= room + 1 || cut, `${width}px: sent pill's ${part} text is ${wide}px in ${room}px, not cut off with an ellipsis`);
-        // The long first line can't fit at either width: it is the case being checked.
-        if (part === '.paste-start') assert.ok(wide > room + 1, `${width}px: the first line was meant to be cut, ${wide}px in ${room}px`);
+        // The long first line can't fit in the narrow window: it is the case being checked.
+        if (part === '.paste-start' && width < 1000) assert.ok(wide > room + 1, `${width}px: the first line was meant to be cut, ${wide}px in ${room}px`);
       }
     } finally {
       await narrow.close().catch(() => {});
