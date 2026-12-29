@@ -9,7 +9,9 @@ use super::*;
 use crate::device::code::{Answerer, Mismatches, Newcomer};
 use crate::device::epochs::DeviceKeys;
 use crate::device::numbers::RoomNumbers;
-use crate::device::{Body, Claim, HostChains, MemberView, Statement, Vault};
+use crate::device::{
+    Body, Claim, Countersign, DevicePublic, HostChains, MemberView, Statement, Vault,
+};
 use crate::seal::RoomKey;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1321,6 +1323,58 @@ fn the_new_mac_learns_of_a_revocation_that_waits() {
     assert!(got.view.trusts(&lost.id()) && got.view.refuses(&lost.id()));
     assert_eq!(got.waiting, [s]);
     assert_eq!(m.old_held(0).waiting, got.waiting);
+}
+
+/// The countersigned addition of `d` as the host's row of the chain, with `pending` waiting on it.
+fn host_row(d: &DevicePublic, c: &Countersign, pending: &[&Statement]) -> Value {
+    json!({
+        "member": ANN, "device": d.id(),
+        "statement": B64.encode(serde_json::to_vec(&c.body).unwrap()),
+        "signature": c.sig, "signer": c.body.host, "revoked": null,
+        "pending": pending.iter().map(|s| wired(s)).collect::<Vec<_>>(),
+        "host": true, "created": 1,
+    })
+}
+
+#[test]
+fn a_removal_that_waits_counts_in_a_hand_over_after_its_signer_left_and_came_back() {
+    // What waits is the removal of the Mac being linked, then of another one.
+    for of_new in [true, false] {
+        let relay = Relay::default();
+        let mut m = Macs::started(&relay, 1);
+        let held = m.old_held(0);
+        let b = DeviceKey::random();
+        let host_adds = |m: &mut Macs, d: &DevicePublic, now: u64| {
+            let h = m.hosted.get_mut("room000").unwrap();
+            h.h.admit_device(&h.host, ANN, d.clone(), "Ann's", now)
+                .unwrap()
+        };
+        host_adds(&mut m, &b.public(), 1);
+        let target = if of_new {
+            m.new_key.public()
+        } else {
+            DeviceKey::random().public()
+        };
+        let added = host_adds(&mut m, &target, 2);
+        let waits = revoke(&m, &b, &held, &target.id());
+        let h = m.hosted.get_mut("room000").unwrap();
+        h.h.accept(&h.host, waits.clone()).unwrap();
+        h.h.host_revoke(&h.host, ANN, &b.id(), vec![], 3).unwrap();
+        let back = host_adds(&mut m, &b.public(), 4);
+        let rows = json!([
+            host_row(&target, &added, &[&waits]),
+            host_row(&b.public(), &back, &[])
+        ]);
+        relay.chains.borrow_mut().insert(name(0), rows);
+        m.run(MIN);
+        if of_new {
+            assert_eq!((m.state(0), m.copied(0).is_some()), (State::Removed, false));
+        } else {
+            let got = m.copied(0).unwrap();
+            assert!(got.view.refuses(&target.id()));
+            assert_eq!(got.waiting, [waits]);
+        }
+    }
 }
 
 #[test]

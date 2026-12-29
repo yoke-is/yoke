@@ -987,3 +987,68 @@ fn a_member_device_signs_under_its_latest_admission_and_heeds_no_revocation_from
     assert!(v.note_revocation(&gone));
     assert_eq!(v.sign(&b, add(&DeviceKey::random())), None);
 }
+
+#[test]
+fn a_removal_the_host_still_decides_on_holds_on_the_members_macs_once_its_signer_is_back() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    let c = DeviceKey::random();
+    let add_c = countersigned(w.take(w.add_stmt(&w.a, &c, 11)));
+    let waits = w.revoke_stmt(&b, &c, &[], &[]);
+    needs_confirmation(w.take(waits.clone()));
+    w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 20).unwrap();
+    // Signed while b was out: the host never took it.
+    let refused = w.revoke_stmt(&b, &w.a, &[], &[]);
+    assert_eq!(w.take(refused.clone()), Err(Refusal::SignerRevoked));
+
+    // Each time b comes back, under a new admission each time.
+    for at in [30, 40] {
+        let back =
+            w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", at)
+                .unwrap();
+        let mut v = w.view();
+        v.apply(&add_c).unwrap();
+        v.apply(&back).unwrap();
+        assert!(!v.note_revocation(&refused) && !v.note_chain_revocation(&refused));
+        assert!(v.note_revocation(&waits));
+        assert!(v.refuses(&c.id()));
+        w.h.host_revoke(&w.host, ANN, &b.id(), vec![], at + 1)
+            .unwrap();
+    }
+
+    // Once the host has declined it, b's next return names it no more.
+    w.h.decline(&w.host, &waits).unwrap();
+    let back =
+        w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", 50)
+            .unwrap();
+    let mut v = w.view();
+    v.apply(&add_c).unwrap();
+    v.apply(&back).unwrap();
+    assert!(!v.note_revocation(&waits));
+    assert!(v.accepts_from(&c.id()));
+}
+
+#[test]
+fn a_device_that_filed_many_removals_comes_back_in_a_row_the_relay_takes() {
+    let mut w = world();
+    let (b, _) = w.added_a();
+    for at in 0..60 {
+        let claim = Claim::Revoke {
+            target: w.a.id(),
+            keep: vec![],
+            listed: vec![],
+            at,
+        };
+        needs_confirmation(w.take(w.signed(&b, claim)));
+    }
+    w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 70).unwrap();
+    let name = "Ann's iMac";
+    let back = w.h.admit_device(&w.host, ANN, b.public(), name, 80);
+    let body = back.unwrap().body;
+    // CHAIN_SIZES.statement in relay/src/roomKeys.ts.
+    assert!(B64.encode(serde_json::to_vec(&body).unwrap()).len() <= 4096);
+    let Counted::Add { waiting, .. } = &body.counted else {
+        panic!("an admission is an addition");
+    };
+    assert_eq!(waiting.len(), WAITING_MAX);
+}

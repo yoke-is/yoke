@@ -269,11 +269,13 @@ impl Statement {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Counted {
     /// A device joins the chain; `added_by` is None for one the host's Admit or a K4 code put
-    /// there. `admission` is what the device names in all it signs from here on.
+    /// there. `admission` is what the device names in all it signs from here on. `waiting` are the
+    /// revocations, by hash, it signed under an earlier one that still wait for the host.
     Add {
         device: DevicePublic,
         added_by: Option<String>,
         admission: String,
+        waiting: Vec<String>,
     },
     /// These devices are revoked from this countersignature on.
     Revoke {
@@ -440,6 +442,16 @@ pub struct MemberChain {
 }
 
 impl MemberChain {
+    /// The newest waiting revocations `signer` signed under another admission than `admission`.
+    fn waiting_from_before(&self, signer: &str, admission: &str) -> Vec<String> {
+        let earlier = self.pending.iter().rev().map(|p| &p.statement);
+        earlier
+            .filter(|s| s.signer_id() == Some(signer) && s.body.admission != admission)
+            .take(WAITING_MAX)
+            .map(Statement::hash)
+            .collect()
+    }
+
     /// The waiting revocation of device `id`, if there is one.
     fn pending_on(&self, id: &str) -> Option<usize> {
         self.pending.iter().position(
@@ -483,6 +495,10 @@ pub enum Accepted {
 pub struct Confirmation {
     pub keep: Vec<String>,
 }
+
+/// The most earlier revocations an addition names, so it fits the relay's row for it
+/// (`CHAIN_SIZES` in `relay/src/roomKeys.ts`).
+const WAITING_MAX: usize = 32;
 
 fn new_admission() -> String {
     B64.encode(random::<16>())
@@ -700,6 +716,7 @@ impl HostChains {
         // Admitted again while still trusted, it never left.
         let stays = mc.devices.get(&device.id()).filter(|r| r.revoked.is_none());
         let admission = stays.map_or_else(new_admission, |r| r.admission.clone());
+        let waiting = mc.waiting_from_before(&device.id(), &admission);
         mc.devices.insert(
             device.id(),
             Record {
@@ -722,6 +739,7 @@ impl HostChains {
                 device,
                 added_by: None,
                 admission,
+                waiting,
             },
         ))
     }
@@ -840,6 +858,7 @@ impl HostChains {
                     device: device.clone(),
                     added_by: Some(signer),
                     admission,
+                    waiting: Vec::new(),
                 };
                 let hash = s.hash();
                 Ok(Accepted::Countersigned(self.countersign(
@@ -1108,9 +1127,11 @@ pub enum Ignored {
 struct Trusted {
     public: DevicePublic,
     admission: String,
+    /// Its revocations from an earlier admission that the host still decides on, by hash.
+    waiting: Vec<String>,
     /// The number of the countersignature that says so: an earlier addition changes nothing. A
     /// revocation counts whatever its number, so one from before a readmission, delivered late,
-    /// drops the device here until the host has a new key.
+    /// drops the device here.
     number: u64,
 }
 
@@ -1182,7 +1203,10 @@ impl MemberView {
         }
         match &b.counted {
             Counted::Add {
-                device, admission, ..
+                device,
+                admission,
+                waiting,
+                ..
             } => {
                 let id = device.id();
                 let newer = self.trusted.get(&id).is_none_or(|t| t.number <= b.number);
@@ -1190,6 +1214,7 @@ impl MemberView {
                     let trusted = Trusted {
                         public: device.clone(),
                         admission: admission.clone(),
+                        waiting: waiting.clone(),
                         number: b.number,
                     };
                     self.trusted.insert(id, trusted);
@@ -1239,11 +1264,14 @@ impl MemberView {
         ok
     }
 
-    /// Whether `s` is `signer`'s own, signed under the admission this view knows.
+    /// Whether `s` is `signer`'s own, signed under the admission this view knows, or a revocation
+    /// from before it that the host said still waits.
     pub(crate) fn signed(&self, s: &Statement, signer: &str) -> bool {
         s.signer_id() == Some(signer)
-            && (self.trusted.get(signer))
-                .is_some_and(|t| t.admission == s.body.admission && s.verify(&t.public))
+            && self.trusted.get(signer).is_some_and(|t| {
+                let current = t.admission == s.body.admission;
+                (current || t.waiting.contains(&s.hash())) && s.verify(&t.public)
+            })
     }
 
     /// `me`'s statement for this chain, under its current admission; None when this view takes
