@@ -2095,7 +2095,8 @@ fn rehire(
         Ok(None) => {}
         Ok(Some(problem)) => return Err(stays(problem)),
         Err(e) => {
-            eprintln!("yoke: couldn't confirm the hire of {name}: {e}");
+            let why = hire_failure(&e);
+            eprintln!("yoke: couldn't confirm the hire of {name}: {why}");
             return Err(failed(&format!(
                 "the agent {} \"{}\": the swarm didn't confirm the new agent. Yoke checks for it before trying again",
                 self::stays(m),
@@ -2308,6 +2309,18 @@ pub fn free_name(cook: &str, taken: &[String]) -> String {
 /// The error a failed step gives the banner, without raw output.
 pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
+}
+
+/// What kind of failure `e` is, for the log. Never its own text: Kitchen's can list every login
+/// name on the Mac it runs on.
+fn hire_failure(e: &BridgeError) -> String {
+    match e {
+        BridgeError::Failed(d) if d.contains("no account ") && d.contains(" in kitchen.json") => {
+            "the login isn't in that Mac's kitchen.json".into()
+        }
+        e if *e == failed("Stop is on") => "Stop is on".into(),
+        e => crate::UiError::from(e.clone()).kind,
+    }
 }
 
 /// A project's agents as the planner sees them. The lead never moves: a Claude conversation
@@ -6480,6 +6493,36 @@ mod tests {
             );
             assert!(!e.contains("ssh"), "{e}");
             assert_eq!(*h.steps.borrow(), ["hire eng-moved"]);
+        }
+    }
+
+    #[test]
+    fn the_log_says_how_a_hire_failed_and_names_no_login() {
+        const CHILD: &str = "YOKE_TEST_HIRE_LOG";
+        let kitchen = "kitchen hire on box: ERR_KITCHEN no account gone in kitchen.json; accounts there: maple, birch@example.com";
+        if std::env::var_os(CHILD).is_some() {
+            rehire(&hands(Err(kitchen.into())), &eng_to_work(), &[], &[]).unwrap_err();
+            return;
+        }
+        // The line goes to stderr, so a run of this test alone is read from outside.
+        let test = "limit_move::tests::the_log_says_how_a_hire_failed_and_names_no_login";
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture", test])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stderr);
+        let line = "yoke: couldn't confirm the hire of eng-moved: the login isn't in that Mac's kitchen.json";
+        assert!(log.lines().any(|l| l == line), "{log}");
+        for text in ["gone", "maple", "birch", "accounts there", "ERR_"] {
+            assert!(!log.contains(text), "{text}: {log}");
+        }
+        for (e, kind) in [
+            (BridgeError::Failed("maple".into()), "failed"),
+            (BridgeError::Timeout("maple".into()), "timeout"),
+            (failed("Stop is on"), "Stop is on"),
+        ] {
+            assert_eq!(hire_failure(&e), kind);
         }
     }
 
