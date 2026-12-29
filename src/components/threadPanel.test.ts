@@ -592,6 +592,32 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  it("keeps the keyboard on a pasted text's button in the copy it was pressed in, the thread's or the channel's", async () => {
+    const { chat, to } = await start();
+    const { keepingFocus } = await import("../dom");
+    const thread = [sent("a", 1, "Sort these\n\n```pasted\nRow 1\nRow 2\n```"), answer("a", 2, "Sorted.")];
+    chat.threads.set("p", thread as never);
+    await to("a");
+    for (const [n, place] of [".thread-panel", ".thread"].entries()) {
+      const inPlace = (button: string) => document.querySelector<HTMLButtonElement>(`${place} [data-msg="a"] ${button}`);
+      // A reaction to the message has it made again.
+      const react = (on: boolean) => {
+        chat.threads.set("p", [...chat.threads.get("p")!, { type: "reaction", id: `r${n}${on}`, at: 10 + n, target: "message|a", emoji: "👍", on }] as never);
+        keepingFocus(() => app.render());
+      };
+      inPlace(".paste-open")!.click();
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+      const fold = inPlace(".paste-fold");
+      expect(document.activeElement, place).toBe(fold);
+      react(true);
+      expect(fold!.isConnected, place).toBe(false);
+      expect(document.activeElement, place).toBe(inPlace(".paste-fold"));
+      inPlace(".paste-fold")!.click();
+      react(false);
+      expect(document.activeElement, place).toBe(inPlace(".paste-open"));
+    }
+  });
+
   it("holds its own words, apart from the channel's and another thread's", async () => {
     const { to } = await start();
     write("for the channel");

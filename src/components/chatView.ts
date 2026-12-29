@@ -1188,6 +1188,12 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
   const drawn = kept.get(place);
   const last = drawn?.world === world ? drawn.turns : undefined;
   const now = new Map<string, Kept>();
+  const make = (t: Turn, group: TurnGroup, after: Replay[]) => {
+    const fresh = turn(p, t, known, after, group);
+    // The channel can show this message too: the buttons of its page cards and pasted texts are told apart by place.
+    if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(":is(.page-preview, .paste-sent) [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+    return fresh;
+  };
   return {
     draw(t, group) {
       const keeps = keepTurns.on && settled(t);
@@ -1197,13 +1203,11 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
       if (k?.made.keeps && same(k.t, t) && same(k.sends, sends) && stillTrue(k.made) && (drawn!.events === events || eventCame(k.made))) {
         repaintAgentPills(p, k.nodes, roster, projectRoster);
         repaintPersonPills(p, k.nodes);
-        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...turn(p, t, known, [], group).childNodes]);
+        if (import.meta.env.DEV && keepTurns.check) mustMatch(t.id, k.nodes, [...make(t, group, []).childNodes]);
       } else {
         const after: Replay[] = [];
         keepTurns.made++;
-        const { value: fresh, made } = noting(keeps, () => turn(p, t, known, after, group));
-        // The channel can show this message too: its page cards' buttons are told apart by place.
-        if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
+        const { value: fresh, made } = noting(keeps, () => make(t, group, after));
         const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
         // Drawn the same as last time, but for its clocks: the nodes on the page stay, so the message
