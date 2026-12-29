@@ -738,10 +738,8 @@ echo "Connection to box closed by remote host." >&2; exit 255
 
     /// The codes a start can be refused with, which the window's own test has words for.
     fn refusals() -> Vec<String> {
-        let all: Vec<String> = serde_json::from_str(include_str!(
-            "../../test-fixtures/start-agents-refusals.json"
-        ))
-        .unwrap();
+        let json = include_str!("../../test-fixtures/start-agents-refusals.json");
+        let all: Vec<String> = serde_json::from_str(json).unwrap();
         assert!(all.len() > 10);
         all
     }
