@@ -171,7 +171,8 @@ jobs:
       - name: Record a voice note on the simulator
         run: |
           cd src-tauri-ios/ui-tests
-          args=(-project YokeUITests.xcodeproj -scheme NoteUITests -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -derivedDataPath "$RUNNER_TEMP/note-build")
+          xcodegen --quiet --spec note.yml
+          args=(-project YokeNoteUITests.xcodeproj -scheme NoteUITests -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -derivedDataPath "$RUNNER_TEMP/note-build")
           xcodebuild "${args[@]}" build-for-testing CODE_SIGNING_ALLOWED=NO
           xcrun simctl install "$SIMULATOR_UDID" "$RUNNER_TEMP/note-build/Build/Products/Debug-iphonesimulator/NoteHost.app"
           xcrun simctl privacy "$SIMULATOR_UDID" grant microphone is.yoke.notehost

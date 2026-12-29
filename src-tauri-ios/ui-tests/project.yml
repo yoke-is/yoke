@@ -1,7 +1,6 @@
 # UI tests on a simulator (.github/workflows/ios.yml). YokeUITests taps the installed app, which it
 # finds by its bundle id; ClipUITests drives the video picker in ClipHost, a small app of its own,
-# since the real one shows it only once it is paired with a Mac. NoteUITests does the same for the
-# voice note recorder, in NoteHost.
+# since the real one shows it only once it is paired with a Mac.
 name: YokeUITests
 options:
   deploymentTarget:
@@ -9,8 +8,6 @@ options:
 packages:
   Clip:
     path: ../plugins/clip/ios
-  Voice:
-    path: ../plugins/voice/ios
 targets:
   YokeUITests:
     type: bundle.ui-testing
@@ -44,29 +41,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.yoke.cliphost.uitests
         GENERATE_INFOPLIST_FILE: YES
-  NoteHost:
-    type: application
-    platform: iOS
-    sources: [NoteHost]
-    dependencies:
-      - package: Voice
-        product: VoiceNote
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.notehost
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Records a voice note.
-  NoteUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources: [NoteRecorderTests.swift]
-    dependencies:
-      - target: NoteHost
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.notehost.uitests
-        GENERATE_INFOPLIST_FILE: YES
 schemes:
   YokeUITests:
     build:
@@ -81,10 +55,3 @@ schemes:
         ClipUITests: [test]
     test:
       targets: [ClipUITests]
-  NoteUITests:
-    build:
-      targets:
-        NoteHost: [test]
-        NoteUITests: [test]
-    test:
-      targets: [NoteUITests]

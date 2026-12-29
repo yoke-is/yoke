@@ -76,6 +76,10 @@ final class ClipTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path) && kept() == [clip.file])
         store.drop(clip.file)
         XCTAssertEqual(kept(), [])
+        // A voice note's sound is kept there too, and goes the same way.
+        try Data("sound".utf8).write(to: store.dir.appendingPathComponent("note.m4a"))
+        store.drop("note.m4a")
+        XCTAssertEqual(kept(), [])
     }
 
     func testForgottenRecordingsGoAndOneThatFailsLaterIsNotKept() throws {
