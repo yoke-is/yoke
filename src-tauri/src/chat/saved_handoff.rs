@@ -920,11 +920,10 @@ impl<'a> Reach<'a> {
     /// The agent the lead passed the message on to, and its reply file without the ending, until
     /// the thread shows what it found.
     fn passed_on(&self) -> io::Result<Option<(String, String)>> {
-        let helper = front_desk::queued_helper(self.bridge, self.id).map_err(io_error)?;
-        let Some(name) = helper else {
+        let helper = front_desk::helper_now(self.bridge, &self.project.id, self.id);
+        let Some((name, slot)) = helper.map_err(io_error)? else {
             return Ok(None);
         };
-        let slot = front_desk::helper_slot(self.bridge, self.id).map_err(io_error)?;
         let slot = slot.unwrap_or_else(|| self.id.into());
         let found = slot != self.id && shows(&self.events()?, &format!("{slot}.md"));
         Ok((!found).then_some((name, slot)))
@@ -2369,6 +2368,24 @@ mod tests {
         assert_eq!(w.typed_to().len(), 1);
         w.later(6 * MINUTE);
         assert_eq!(w.status_line().unwrap(), "P has this.", "it wrote no note");
+    }
+
+    #[test]
+    fn one_the_lead_passed_on_is_followed_through_a_usage_limit_move() {
+        let mut w = given_on_by_the_lead();
+        w.later(LOOK_MS);
+        let route = crate::limit_move::TicketRoute {
+            ticket: "m9".into(),
+            cook: "researcher-2".into(),
+            at: now_ms(),
+        };
+        let store = w.rig.bridge.store();
+        crate::limit_move::record_ticket_move(store, &w.project.id, "t9", route).unwrap();
+        w.later(MINUTE);
+        assert_eq!(w.status_line().unwrap(), "P passed this to researcher-2.");
+        w.later(15 * MINUTE);
+        let to: Vec<_> = w.typed_to().into_iter().map(|(agent, _)| agent).collect();
+        assert_eq!(to, ["researcher-2"]);
     }
 
     #[test]

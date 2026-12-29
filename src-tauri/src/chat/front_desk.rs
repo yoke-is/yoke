@@ -456,14 +456,25 @@ pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String
     }))
 }
 
-/// The reply file of the agent message `id` was handed on to, without its ending.
-pub(super) fn helper_slot(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
+/// The agent of `project` that has message `id`, which was handed on, as a move off a usage limit
+/// has left it, and its reply file without the ending.
+pub(super) fn helper_now(
+    b: &KitchenBridge,
+    project: &str,
+    id: &str,
+) -> Result<Option<(String, Option<String>)>> {
     let Ok(path) = record_path(b, id, "handoff") else {
         return Ok(None);
     };
-    Ok(read_json::<Dispatch>(&path)?
-        .and_then(|dispatch| dispatch.completion)
-        .map(|completion| completion.reply_id))
+    let Some(dispatch) = read_json::<Dispatch>(&path)? else {
+        return Ok(None);
+    };
+    let Outcome::Queued { ticket } = &dispatch.outcome else {
+        return Ok(None);
+    };
+    let route = crate::limit_move::ticket_route(b.store(), project, ticket);
+    let slot = dispatch.completion.map(|completion| completion.reply_id);
+    Ok(Some((route.map_or(dispatch.helper, |r| r.cook), slot)))
 }
 
 pub(super) fn desk_prompt(
