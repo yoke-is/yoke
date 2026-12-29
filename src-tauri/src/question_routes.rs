@@ -569,6 +569,12 @@ pub fn asked_in_private(
     )
 }
 
+/// The channel a message is filed in, where a second copy of it is looked for: its question's
+/// when that was asked in private, else the `channel` it was sent in.
+pub fn filed_in<'a>(asked: Option<&'a AskedIn>, channel: Option<&'a str>) -> Option<&'a str> {
+    asked.map(|asked| asked.channel.as_str()).or(channel)
+}
+
 /// The open question a message's context names.
 fn answered(events: &[Event], context: &str) -> Option<Route> {
     let mut named = named(events, context)?.into_iter().rev();
@@ -1024,6 +1030,55 @@ mod tests {
         let both = |on: &str| (on.to_string(), on.to_string());
         assert_eq!(on("m8"), both("host: no_access"));
         assert_eq!(on("m7"), both("m7: accountable"));
+    }
+
+    #[test]
+    fn a_second_copy_of_an_answer_is_dropped_where_its_question_is_filed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let (plans, _) =
+            channels::add(d, "p1", "Plans", None, Some(vec!["m7".into()]), "Dana").unwrap();
+        let threads = crate::chat::Threads::new(d);
+        // Typed in the question's Inbox card, which names General once its channel is open.
+        let send = |asked: Option<&AskedIn>, id: &str| {
+            let sent = threads.send_host_once(
+                "p1",
+                "p1",
+                None,
+                "The first",
+                None,
+                filed_in(asked, None),
+                None,
+                || {
+                    if let Some(asked) = asked {
+                        asked.place(d, "p1", Some(id.into())).unwrap();
+                    }
+                    let now = crate::chat::now_ms();
+                    let e: Event = serde_json::from_value(
+                        json!({"type": "sent", "id": id, "at": now, "to": "p1", "label": "AP", "text": "The first"}),
+                    )
+                    .unwrap();
+                    threads
+                        .add_from_server("p1", std::slice::from_ref(&e))
+                        .unwrap();
+                    Ok(e)
+                },
+            );
+            match sent.unwrap() {
+                Event::Sent { id, .. } => id,
+                e => panic!("{e:?}"),
+            }
+        };
+        let asked = AskedIn {
+            channel: plans.id,
+            nth: 0,
+            people: vec!["m7".into()],
+        };
+        assert_eq!(send(Some(&asked), "a1"), "a1");
+        assert_eq!(send(Some(&asked), "a2"), "a1");
+        // The same words that answer nothing private are another message, once.
+        assert_eq!(send(None, "g1"), "g1");
+        assert_eq!(send(None, "g2"), "g1");
     }
 
     #[test]

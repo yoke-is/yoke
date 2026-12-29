@@ -3778,16 +3778,13 @@ async fn chat_send(
             placed(None)?
         } else {
             let to_id = to.id.clone();
-            // An answer is looked for where it is filed: with its question.
-            let filed =
-                (private.as_ref().map(|asked| asked.channel.as_str())).or(channel.as_deref());
             t.send_host_once(
                 &id,
                 &to_id,
                 cook.as_deref(),
                 &text,
                 context.as_deref(),
-                filed,
+                question_routes::filed_in(private.as_ref(), channel.as_deref()),
                 message.as_deref(),
                 || placed(message.clone()),
             )?
