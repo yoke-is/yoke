@@ -360,6 +360,22 @@ def one_swarm(folder, which):
     return folders, waiting
 
 
+def messaged():
+    """The folders of this Mac's node agents that a message from a joined project isn't over for. One that
+    ended has no process and is in no swarm, but the message starts it there again."""
+    app, roster = Path.home() / "Library/Application Support/is.yoke.app", Path.home() / ".yoke/yoked/agents/agents.json"
+    more = app / "guest-rooms"
+    try:
+        rooms = [app / "guest.json", *(more / name for name in (os.listdir(more) if there(more) else ()) if name.endswith(".json"))]
+        asks = [ask for room in rooms if there(room) for ask in json.loads(room.read_text("utf-8")).get("asks", ())]
+        asked = {ask["node"] for ask in asks if ask["step"]["step"] != "ended" and ask.get("node")}
+        # Each message that wakes an agent gives it a new id.
+        agents = json.loads(roster.read_text("utf-8")) if asked and there(roster) else {}
+        return [os.fspath(row["folder"]) for key, row in agents.items() if asked & {key, *row.get("was", ())}]
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        raise ValueError(f"a message may wait for an agent, but Yoke's files can't be read: {error}") from error
+
+
 def listed(folder, cwd):
     """The worktrees of the checkout a folder is in, or was in if it's gone; none if it's in no
     checkout. One git can't list raises: what it holds isn't known."""
@@ -410,6 +426,7 @@ class ProjectReader(Reader):
         others, closed, homes = on_this_mac(self.root)
         self.swarms = [*self.own, *others]
         folders, waiting = swarm(self.root, self.swarms)
+        folders += messaged()
         seen = super().snapshot()
         for why, places in (("a swarm that isn't open", closed), ("a project Yoke can't tell enough about", self.unsure)):
             for place in places:
