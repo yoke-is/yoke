@@ -56,14 +56,9 @@ async function run(engine, who) {
       await page.locator('.channel-row', { hasText: 'launch' }).click();
       await page.locator('.channels .channel-settings').click();
       await page.locator('.channel-settings-panel').waitFor();
-      if (who === 'narrow') {
-        // A side panel can cover the channels in a narrow window; its close button stays in reach.
-        if (out) await page.screenshot({ path: `${out}/settings-open-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
-        await page.getByRole('button', { name: 'Close launch settings', exact: true }).click();
-        await page.locator('.channel-settings-panel').waitFor({ state: 'detached' });
-      }
     }
-    await row.click({ timeout: 10_000 });
+    // In a narrow window the settings cover the row's right end, so press its start, still in reach.
+    await row.click({ timeout: 10_000, position: { x: 40, y: 12 } });
     await page.locator('.threads-list').waitFor();
     if (out) await page.screenshot({ path: `${out}/settings-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
     assert.equal(await page.locator('.channel-settings-panel').count(), 0, "a channel's settings close when the list of threads opens");
