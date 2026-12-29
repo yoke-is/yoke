@@ -422,7 +422,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: sleep 280
+      - uses: actions/checkout@v4
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
