@@ -1,4 +1,4 @@
-//! A project's Library: the files, pasted text, links and voice recordings people keep for it.
+//! A project's Library: the files, pasted text, links and voice recordings people and agents keep for it.
 //!
 //! The Library is stored on the host Mac as plain files under the store folder:
 //! `library/<project id>/items.json` lists the items, and each item's content is
@@ -9,7 +9,7 @@ use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -166,6 +166,13 @@ pub(crate) const SKETCHES: &str = "sketch";
 
 /// An artifact from a successful action on this Mac.
 pub(crate) enum Artifact<'a> {
+    /// A short, source-verified conversation excerpt selected by an agent.
+    Moment {
+        key: &'a str,
+        title: &'a str,
+        text: &'a str,
+        kind: &'a str,
+    },
     Preview {
         url: &'a str,
         title: &'a str,
@@ -258,6 +265,11 @@ struct Index {
     /// An app-generated filename within its source identifies the capture after Remove expires.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     kept_pictures: BTreeSet<String>,
+    /// Stable conversation excerpt keys, retained after a person removes their captures.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    kept_moments: BTreeSet<String>,
+    #[serde(default)]
+    moment_memories: BTreeMap<String, bool>,
 }
 
 /// An item's content for previewing.
@@ -615,6 +627,33 @@ impl Library {
         self.write_added(index, item, false)
     }
 
+    /// A source excerpt already captured, including one a person removed. Its marker outlives
+    /// Remove's undo window, so replaying the agent's request never brings it back.
+    pub(crate) fn has_moment(&self, key: &str) -> io::Result<bool> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self.read()?.kept_moments.contains(key))
+    }
+
+    /// Reserve the checkpoint before a Memory write, then mark it saved. A later deletion
+    /// from Memory must survive a retry that is still waiting to finish the Library write.
+    pub(crate) fn moment_memory(
+        store: &Store,
+        project: &str,
+        key: &str,
+        saved: bool,
+    ) -> io::Result<bool> {
+        let library = Self::of(store.dir(), project)?;
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.get_project(project)?;
+        let mut index = library.read()?;
+        if index.moment_memories.get(key) == Some(&true) {
+            return Ok(true);
+        }
+        index.moment_memories.insert(key.to_string(), saved);
+        library.write(index, crate::chat::now_ms())?;
+        Ok(saved)
+    }
+
     /// One automatic add. The existence check shares the lock with Forget's Library deletion,
     /// so a late capture can't recreate a forgotten project's files.
     pub(crate) fn keep_artifact(
@@ -633,6 +672,23 @@ impl Library {
         }
         let mut index = library.read()?;
         let (mut item, bytes) = match artifact {
+            Artifact::Moment {
+                key,
+                title,
+                text,
+                kind,
+            } => {
+                if !index.kept_moments.insert(key.to_string()) {
+                    return Ok(None);
+                }
+                let mut item = Item::new(Kind::Text, title, by, now, false);
+                item.host_added = false;
+                item.inline_text = false;
+                item.labels = vec!["Conversation".into(), kind.into()];
+                item.mime = "text/plain".into();
+                item.excerpt = clip(text, EXCERPT);
+                (item, text.as_bytes().to_vec())
+            }
             Artifact::Preview { url, title } => {
                 let safe = is_web_address(url)
                     && tauri::Url::parse(url).is_ok_and(|url| {
@@ -691,8 +747,13 @@ impl Library {
                 (item, bytes)
             }
         };
-        // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
-        library.write_item_file(&mut item, &bytes, "png")?;
+        // Excerpts stay plain text; a picture is a PNG whatever its title ends in.
+        let ext = if item.kind == Kind::Text {
+            "txt"
+        } else {
+            "png"
+        };
+        library.write_item_file(&mut item, &bytes, ext)?;
         library.write_added(index, item, true).map(Some)
     }
 

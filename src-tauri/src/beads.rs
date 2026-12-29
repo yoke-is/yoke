@@ -1745,6 +1745,57 @@ pub struct SavedMemory {
     pub said: Option<Said>,
 }
 
+/// Save a verified conversation excerpt with its source attribution, as the requesting
+/// agent. An existing key is left alone, including its text, priority and attribution.
+pub(crate) fn remember_excerpt(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    text: &str,
+    source: &Said,
+    actor: &str,
+) -> Result<()> {
+    reaching(b, |moved| {
+        remember_excerpt_with(b, project, key, text, source, actor, moved)
+    })
+}
+
+fn remember_excerpt_with(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    text: &str,
+    source: &Said,
+    actor: &str,
+    moved: &Moved,
+) -> Result<()> {
+    let server = memory_server(b, project, moved.servers)?;
+    if saved(b, project, server.as_deref())?
+        .iter()
+        .any(|m| m.key == key)
+    {
+        return Ok(());
+    }
+    let args = remember_args(key, text, None, Some(source), actor)?;
+    if let Some(server) = server.as_deref() {
+        use sha2::Digest;
+        let id = format!("capture-{:x}", sha2::Sha256::digest(key.as_bytes()));
+        project_tasks::remember(server, &id[..48], Some(actor), key, Some(&args[6])).map_err(
+            |r| {
+                if r.code.is_some() {
+                    BridgeError::Invalid(r.why)
+                } else {
+                    BridgeError::Failed(r.why)
+                }
+            },
+        )?;
+        (moved.catch_up)(project);
+    } else {
+        save_memory_args(b, project, None, &args)?;
+    }
+    Ok(())
+}
+
 /// The project's saved memories, highest priority first, then by key.
 pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>> {
     if let Some(items) = storage::read_memories(b.store(), &project.id)? {
@@ -1810,6 +1861,16 @@ fn remember_on(
 ) -> Result<()> {
     let said = credit(&saved(b, project, server)?, key, host, now);
     let args = remember_args(key, text, priority, Some(&said), host)?;
+    save_memory_args(b, project, server, &args)
+}
+
+fn save_memory_args(
+    b: &KitchenBridge,
+    project: &Project,
+    server: Option<&dyn project_tasks::Server>,
+    args: &[String],
+) -> Result<()> {
+    let key = &args[2];
     if let Some(server) = server {
         return project_tasks::board::remember(server, key, Some(&args[6]))
             .map_err(BridgeError::Refused);
@@ -4734,6 +4795,174 @@ mod tests {
             matches!(&refused, Err(BridgeError::Refused(why)) if why == "Someone else kept changing this task at the same time. Try again in a moment."),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_moved_projects_captured_excerpt_names_its_agent_writer_but_host_edits_do_not() {
+        use crate::project_tasks::Server;
+        use serde_json::Value;
+        use std::{cell::RefCell, rc::Rc};
+        struct Recorded {
+            inner: Rc<project_tasks::tests::Fake>,
+            writes: Rc<RefCell<Vec<Value>>>,
+        }
+        impl Server for Recorded {
+            fn ask(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<Value>,
+            ) -> std::result::Result<Value, project_tasks::Refusal> {
+                if method == "POST" && path == "/memories" {
+                    self.writes.borrow_mut().push(body.clone().unwrap());
+                }
+                self.inner.ask(method, path, body)
+            }
+        }
+        let (rig, p, server) = on_server(true);
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let servers = |_: &str| {
+            Ok(Box::new(Recorded {
+                inner: server.clone(),
+                writes: writes.clone(),
+            }) as Box<dyn Server>)
+        };
+        let moved = reach(&servers);
+        let source = Said {
+            by: "Invited person Pat".into(),
+            at: 60_000,
+            message: Some("01PLAN".into()),
+        };
+        remember_excerpt_with(
+            &rig.bridge,
+            &p,
+            "moment-plan",
+            "A pilot first",
+            &source,
+            "atlas",
+            &moved,
+        )
+        .unwrap();
+        assert_eq!(writes.borrow()[0]["agent"], "atlas");
+        assert!(server.memories()["moment-plan"].contains("yoke message 01PLAN"));
+        remember_excerpt_with(
+            &rig.bridge,
+            &p,
+            "moment-plan",
+            "Changed words",
+            &source,
+            "atlas",
+            &moved,
+        )
+        .unwrap();
+        assert_eq!(writes.borrow().len(), 1, "an existing memory is preserved");
+        remember_with(
+            &rig.bridge,
+            &p,
+            "host-note",
+            "Pat's own note",
+            None,
+            "Pat",
+            60_000,
+            &moved,
+        )
+        .unwrap();
+        assert!(
+            writes.borrow()[1].get("agent").is_none(),
+            "the host still writes as themselves"
+        );
+        server.refuse("viewer");
+        let refused = remember_excerpt_with(
+            &rig.bridge,
+            &p,
+            "moment-refused",
+            "A pilot",
+            &source,
+            "atlas",
+            &moved,
+        );
+        assert!(matches!(refused, Err(BridgeError::Invalid(_))));
+        assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn a_capture_taken_without_an_answer_does_not_restore_a_later_server_deletion() {
+        use crate::project_tasks::{Refusal, Server};
+        use serde_json::{json, Value};
+        use std::{cell::RefCell, collections::HashSet, rc::Rc};
+        struct Lost {
+            inner: Rc<project_tasks::tests::Fake>,
+            ids: Rc<RefCell<Vec<String>>>,
+            taken: Rc<RefCell<HashSet<String>>>,
+        }
+        impl Server for Lost {
+            fn ask(
+                &self,
+                method: &str,
+                path: &str,
+                body: Option<Value>,
+            ) -> std::result::Result<Value, Refusal> {
+                if method == "POST" && path == "/memories" {
+                    let id = body.as_ref().unwrap()["id"].as_str().unwrap().to_string();
+                    self.ids.borrow_mut().push(id.clone());
+                    if !self.taken.borrow_mut().insert(id) {
+                        return Ok(json!({}));
+                    }
+                    self.inner.ask(method, path, body)?;
+                    return Err(Refusal {
+                        code: None,
+                        why: "The answer was lost.".into(),
+                    });
+                }
+                self.inner.ask(method, path, body)
+            }
+        }
+        let (rig, p, server) = on_server(true);
+        let ids = Rc::new(RefCell::new(Vec::new()));
+        let taken = Rc::new(RefCell::new(HashSet::new()));
+        let servers = |_: &str| {
+            Ok(Box::new(Lost {
+                inner: server.clone(),
+                ids: ids.clone(),
+                taken: taken.clone(),
+            }) as Box<dyn Server>)
+        };
+        let moved = reach(&servers);
+        let source = Said {
+            by: "Pat".into(),
+            at: 60_000,
+            message: Some("01PLAN".into()),
+        };
+        let first = remember_excerpt_with(
+            &rig.bridge,
+            &p,
+            "moment-plan",
+            "A pilot first",
+            &source,
+            "atlas",
+            &moved,
+        );
+        assert!(matches!(first, Err(BridgeError::Failed(_))));
+        assert!(server.memories().contains_key("moment-plan"));
+        server.remember("moment-plan", None);
+        remember_excerpt_with(
+            &rig.bridge,
+            &p,
+            "moment-plan",
+            "A pilot first",
+            &source,
+            "atlas",
+            &moved,
+        )
+        .unwrap();
+        assert!(
+            server.memories().is_empty(),
+            "a retry must not resurrect the forgotten memory"
+        );
+        let ids = ids.borrow();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1]);
+        assert!(ids[0].len() <= 64);
     }
 
     #[test]

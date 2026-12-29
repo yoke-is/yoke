@@ -216,11 +216,12 @@ pub struct Reply {
 }
 
 /// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, that it was
-/// not sent, or the secret link it asked for, for its sender alone.
+/// not sent, a completed capture, or the secret link it asked for, for its sender alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxNote {
     Held,
     Refused,
+    Receipt,
     Link,
 }
 
@@ -2133,6 +2134,7 @@ impl KitchenBridge {
         let text = self.guest_images_for(project, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.capture_moments = thread == project.id;
         scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
@@ -2949,6 +2951,7 @@ impl KitchenBridge {
         let kind = match note {
             OutboxNote::Held => "held",
             OutboxNote::Refused => "why",
+            OutboxNote::Receipt => "receipt",
             OutboxNote::Link => "link",
         };
         let script = format!(
@@ -3486,6 +3489,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         hand_off: false,
         owner: false,
         next_task_script: false,
+        capture_moments: false,
     }
 }
 
@@ -3737,7 +3741,7 @@ fn presence_script(json: &str) -> String {
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
 /// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
-/// `mktemp` makes it. The ack removes a `held` note and moves a `why` or `link` note into `sent/`
+/// `mktemp` makes it. The ack removes a `held` note and moves a `why`, `receipt` or `link` note into `sent/`
 /// with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
@@ -3756,6 +3760,12 @@ mkdir -p "$d/sent" || exit 1
 while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
+  # Completion receipts must survive acknowledgement; unlike advice they cannot be dropped.
+  if [ -e "$d/claimed/$n.receipt" ]; then
+    mv -f "$d/claimed/$n.receipt" "$d/sent/$n.receipt" || exit 1
+  else
+    rm -f "$d/sent/$n.receipt"
+  fi
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
   rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/claimed/$n.held"
   # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
@@ -4958,6 +4968,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_same_project_human_delivery_offers_automatic_moment_capture() {
+        let rig = Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let other = rig.project("box", "ap", "/");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        for (recipient, offered) in [(&source, true), (&other, false)] {
+            let (body, _) = rig
+                .bridge
+                .message_body(
+                    recipient,
+                    CHIEF_OF_STAFF,
+                    "01PLAN",
+                    "We decided to start a pilot.",
+                    None,
+                    &Author::default(),
+                    &source.id,
+                    &threads,
+                    false,
+                )
+                .unwrap();
+            assert_eq!(body.contains("<!-- yoke:moments -->"), offered);
+        }
+    }
+
+    #[test]
     fn outbox_notes_sit_beside_a_claimed_file_and_go_with_it() {
         let home = tempfile::tempdir().unwrap();
         let d = home.path().join(".yoke/outbox").join(ID);
@@ -4988,6 +5023,8 @@ pub(crate) mod tests {
         // A file that isn't claimed gets no note.
         note("b.md", "why", "nobody wrote this");
         assert!(!d.join("claimed/b.md.why").exists());
+        note("a.md", "receipt", "completed");
+        fs::write(d.join("sent/c.md.receipt"), "old completion").unwrap();
         note("a.md", "held", "held for now");
         note("a.md", "why", "not sent");
         assert_eq!(
@@ -5008,7 +5045,12 @@ pub(crate) mod tests {
             fs::read_to_string(d.join("sent/a.md.why")).unwrap(),
             "not sent\n"
         );
+        assert_eq!(
+            fs::read_to_string(d.join("sent/a.md.receipt")).unwrap(),
+            "completed\n"
+        );
         ack("c.md");
+        assert!(!d.join("sent/c.md.receipt").exists());
         assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
         // A post that failed for two agents keeps both reasons, each once.
         fs::write(d.join("f.md"), "to two").unwrap();
