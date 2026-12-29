@@ -191,6 +191,7 @@ pub(crate) struct Verdict {
     human_only: Option<crate::hands::Need>,
     #[serde(default)]
     urgent: bool,
+    /// Not read: reviews were once asked for it, so saved ones and a late answer can carry it.
     #[serde(default)]
     routine: bool,
 }
@@ -270,7 +271,7 @@ Return only a JSON array with one verdict for each candidate, each with review_i
 [{{"review_id":"{id}","candidate_hash":"the candidate's","allow":true,"reason":"brief reason"}}]
 If rejecting one, set its allow=false and include "replacement":"a concise corrected reply". Preserve the candidate's facts and actual completion status; never invent work or tool results. If no faithful correction is possible, omit replacement and explain why in reason. Yoke publishes the original with the objection when no faithful correction is possible. Reviewer edits are labelled and retain the original.
 
-For every permitted human-only action, add "human_only":{{"title":"short action","steps":["exact steps"]}} to its verdict. Also add "urgent":true when a warning or decision cannot wait for the daily list; urgent warnings without an action can omit human_only. Only positively identified routine reports add "routine":true. Missing routine classification keeps normal attention; do not classify a direct answer or uncertain warning as routine. human_only is for the owner of this swarm; another person's steps must stay in that person's conversation.
+For every permitted human-only action, add "human_only":{{"title":"short action","steps":["exact steps"]}} to its verdict. Also add "urgent":true when a warning or decision cannot wait for the daily list; urgent warnings without an action can omit human_only. human_only is for the owner of this swarm; another person's steps must stay in that person's conversation.
 
 Do not execute work, edit source files, post an outbox message or grant authority.
 {delivery}
@@ -2453,7 +2454,7 @@ mod objection_tests {
 mod attention_defaults_tests {
     use super::*;
     #[test]
-    fn an_allowed_text_without_routine_metadata_keeps_attention() {
+    fn an_allowed_text_comes_back_as_written() {
         let rig = crate::bridge::tests::Rig::new();
         rig.review_replies();
         let project = rig.project("box", "chef", "/work/chef");
