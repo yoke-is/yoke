@@ -19,6 +19,7 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
+import { whenNear } from "./messageImage";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
 import { chat } from "../chat";
@@ -1051,16 +1052,17 @@ function drawnUnasked(i: LibraryItem, kind: "pdf" | "image"): boolean {
   return !!i.host_added || kind === "image";
 }
 
-/** `now`: read the picture at once rather than when the card scrolls into view, for a view that
- *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
+/** `now`: a tile outside the Library, whose own observer stops when the Library leaves the screen:
+ *  its picture is read once the tile comes near the view. */
 function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
+  const drawn = (src: string) => h("img", { src, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
   const show = async (requested = false) => {
     const key = thumbnailKey(p.id, i, requested);
     const picture = await readThumbnail(p, i, requested);
     if (!picture?.startsWith("data:image/png;base64,")) return offer();
-    const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
+    const img = drawn(picture);
     try { await img.decode(); } catch {
       if (thumbnails.get(key) === picture) thumbnails.set(key, null);
       return offer();
@@ -1091,12 +1093,18 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = fals
     offer();
     return box;
   }
+  if (now && typeof seen === "string") {
+    // Drawn before, so a redraw shows it at once.
+    box.classList.replace("none", "image");
+    box.replaceChildren(drawn(seen));
+    return box;
+  }
   if (seen !== undefined) {
     void show();
     return box;
   }
   if (now) {
-    void show();
+    whenNear(box, () => void show());
     return box;
   }
   if (typeof IntersectionObserver === "undefined") return box;
