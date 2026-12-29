@@ -138,4 +138,7 @@ it('tells the host the project is in front, saying nothing else, and reads who c
   expect(second.ask).toEqual({ op: 'check_ins' });
   g.answer(second.req, { op: 'check_ins', ages: { host: null, people: { ana: 12 } } })[0]();
   await expect(read).resolves.toEqual({ host: null, people: { ana: 12 } });
+  const other = expect(g.bridge.invoke('check_ins', { id: room })).rejects.toThrow("The owner's Yoke answered with something else; try again.");
+  g.answer((await g.nextAsk(3)).req, { op: 'checked_in' })[0]();
+  await other;
 });

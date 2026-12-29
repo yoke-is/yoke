@@ -325,7 +325,7 @@ it("says when each other member checked in, by account, and that it isn't known 
     expect(said()).toEqual([null, "No recent check-in known", "Checked in 2 min ago"]);
     const lines = [...directoryView().querySelectorAll<HTMLElement>(".dir-checked-in")];
     expect(lines.map((l) => l.classList.contains("recent"))).toEqual([false, true]);
-    expect(lines[1].title).toBe("When Ana Lee last used Yoke with this project open, if that was in the last hour. It doesn't mean they read a message or are free.");
+    expect(lines[1].title).toBe("When Ana Lee last used Yoke with this project open on a Mac or the web, if that was in the last hour. It doesn't mean they read a message or are free.");
     checkIns.read = null;
     expect(said()).toEqual([null, "No recent check-in known", "No recent check-in known"]);
     // An Owner's window has the host's too, and none for itself.

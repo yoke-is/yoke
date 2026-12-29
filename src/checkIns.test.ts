@@ -119,6 +119,57 @@ it("checks in from the browser, where nothing reads whether everything is stoppe
   } finally { platform.browserGuest = false; }
 });
 
+it("counts coming back to the window, a click that opens the project, and use of People itself", async () => {
+  vi.setSystemTime(T + 9_000_000);
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls("check_in")).toEqual([{ id: "p" }]);
+  // The click's own handler, which runs after the page's, opens the project.
+  app.state.joined = joined();
+  const open = document.body.appendChild(document.createElement("button"));
+  open.addEventListener("click", () => { app.state.selected = "q"; });
+  open.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls("check_in")).toEqual([{ id: "p" }, { id: "q" }]);
+  open.remove();
+  app.state.mode = { kind: "people" };
+  await vi.advanceTimersByTimeAsync(60_000);
+  await use();
+  expect(calls("check_in")).toHaveLength(3);
+  // A clock set back an hour doesn't hold the next one for that hour.
+  vi.setSystemTime(T + 5_460_000);
+  await use();
+  expect(calls("check_in")).toHaveLength(4);
+});
+
+it("asks one at a time, and dates the answer from when it asked", async () => {
+  app.state.mode = { kind: "people" };
+  let answer!: (v: unknown) => void;
+  app.call.mockReturnValue(new Promise((r) => (answer = r)));
+  mod.checkIns("p");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(calls("check_ins")).toHaveLength(1);
+  answer({ host: 1, people: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mod.checkIns("p")).toMatchObject({ at: T });
+});
+
+it("doesn't ask while the window is hidden, and draws and asks at once when it is back", async () => {
+  app.state.mode = { kind: "people" };
+  app.call.mockResolvedValue({ host: 1, people: {} });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    mod.checkIns("p");
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(calls("check_ins")).toHaveLength(1);
+    app.render.mockClear();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(app.render).toHaveBeenCalled();
+    expect(calls("check_ins")).toHaveLength(2);
+  } finally { hidden.mockRestore(); }
+});
+
 it("reads the answers every 30 seconds while People is open, and no longer", async () => {
   app.state.mode = { kind: "people" };
   app.call.mockResolvedValue({ host: 4, people: { ana: 9 } });

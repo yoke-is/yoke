@@ -119,7 +119,7 @@ function checkInLine(p: Person): HTMLElement | null {
   if (read === undefined || !who) return null;
   const said = checkedIn(read, who, Date.now());
   const line = h("span", { class: `dir-checked-in${said.recent ? " recent" : ""}` }, said.words);
-  line.title = `When ${p.name} last used Yoke with this project open, if that was in the last hour. It doesn't mean they read a message or are free.`;
+  line.title = `When ${p.name} last used Yoke with this project open on a Mac or the web, if that was in the last hour. It doesn't mean they read a message or are free.`;
   return line;
 }
 

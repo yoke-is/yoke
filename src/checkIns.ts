@@ -44,6 +44,12 @@ export function startCheckIns() {
   const later = () => void setTimeout(used, 0);
   for (const does of ["click", "keyup", "wheel", "touchend"]) document.addEventListener(does, later, { capture: true, passive: true });
   window.addEventListener("focus", later);
+  // What People says stood still while the window was hidden.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || state.mode.kind !== "people") return;
+    render(SOON);
+    poll();
+  });
 }
 
 /** What the host's app last said, by project; null when it couldn't be asked or didn't know. */
@@ -69,9 +75,11 @@ async function read(id: string) {
   // A host slow to answer is asked again only once it has.
   if (reading.has(id)) return;
   reading.add(id);
+  // From before the ask, so an answer held up on the way (this Mac slept) reads as older, not newer.
+  const at = Date.now();
   try {
     const ages = reachable(id) ? agesOf(await call("check_ins", { id })) : null;
-    reads.set(id, ages && { ages, at: Date.now() });
+    reads.set(id, ages && { ages, at });
   } catch {
     // A failed ask leaves the last answer to run out.
     if (!reads.has(id)) reads.set(id, null);

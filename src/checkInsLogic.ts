@@ -8,7 +8,7 @@ export interface Ages {
   people: Record<string, number>;
 }
 
-/** The answer, and when this window got it. */
+/** The answer, and when this window asked for it. */
 export interface Read { ages: Ages; at: number }
 
 /** A check-in goes at most this often for each project. */

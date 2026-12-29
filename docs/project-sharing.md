@@ -8,7 +8,7 @@ Invite people continues directly into the Share dialog after authorization. Pick
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
-People shows the owner and Admins when each other person last used Yoke with the project open: Checked in 2 min ago, say. It is kept for an hour, in the owner's app only while that runs, and is forgotten when the person leaves or the connection drops; People then says No recent check-in known. It doesn't say someone read a message, where in the project they are, or that they are free. A project on an older Yoke, or an invited person's older Yoke, says nothing, so it reads as not known.
+People shows the owner and Admins when each other person last used Yoke with the project open, on a Mac or the web (not yet on an iPhone): Checked in 2 min ago, say. It is kept for an hour, in the owner's app only while that runs, and is forgotten when the person leaves or the connection drops; People then says No recent check-in known. It doesn't say someone read a message, where in the project they are, or that they are free. A project on an older Yoke, or an invited person's older Yoke, says nothing, so it reads as not known.
 
 ## Project details
 

@@ -2077,8 +2077,12 @@ fn session(
                             // An ask for the room key has no answer before Admit, but whoever sent
                             // it now waits for one.
                             let sent = f.kind == "send" || f.kind == crate::dm::KIND;
-                            let replies = lock().on_frame(f, sous, members);
-                            if sent || !replies.is_empty() {
+                            let (replies, check_in) = {
+                                let mut h = lock();
+                                let replies = h.on_frame(f, sous, members);
+                                (replies, h.take_answered_check_in())
+                            };
+                            if sent || (!replies.is_empty() && !check_in) {
                                 changed();
                             }
                             out.add(replies);
@@ -4011,6 +4015,67 @@ mod tests {
             relay.join().unwrap()
         });
         assert_eq!(to.as_deref(), Some("m1"));
+    }
+
+    #[test]
+    fn a_check_in_is_answered_without_having_the_window_read_the_room_again() {
+        use crate::library_room::Ask;
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        let asks = [Ask::List {}, Ask::CheckIn {}, Ask::List {}].map(|a| library_ask(&h, "m1", &a));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let told = std::sync::atomic::AtomicUsize::new(0);
+        let sous = FakeSous::default();
+        // How often the window had been told by the time each ask was answered.
+        let counts = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99, "libraryUnicast": true});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                ws.get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(60)))
+                    .unwrap();
+                let counts = asks.each_ref().map(|ask| {
+                    ws.send(Message::text(serde_json::to_string(ask).unwrap()))
+                        .unwrap();
+                    while let Ok(Message::Text(t)) = ws.read() {
+                        let f: Frame = serde_json::from_str(&t).unwrap();
+                        if f.kind == crate::library_room::REPLY_KIND {
+                            return Some(told.load(Ordering::Relaxed));
+                        }
+                    }
+                    None
+                });
+                stop.store(true, Ordering::Relaxed);
+                counts
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {
+                    told.fetch_add(1, Ordering::Relaxed);
+                },
+            );
+            relay.join().unwrap()
+        });
+        let [first, check_in, last] = counts.map(|c| c.expect("no answer"));
+        assert_eq!((check_in - first, last - check_in), (0, 1));
     }
 
     /// A project whose tasks are read once `go` says what they are.

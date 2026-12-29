@@ -1805,6 +1805,8 @@ pub struct HostRoom {
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
     check_ins: check_ins::CheckIns,
+    /// The last ask answered was about check-ins.
+    answered_check_in: bool,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// The host's own member id, as the relay's hello named it: who its direct messages are from.
@@ -2021,6 +2023,7 @@ impl HostRoom {
             registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             check_ins: check_ins::CheckIns::default(),
+            answered_check_in: false,
             library_budget: std::collections::HashMap::new(),
             pictures: Vec::new(),
             me: None,
@@ -4092,6 +4095,7 @@ impl HostRoom {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             // Neither needs the Library, so they don't wait on whether it can be read.
+            self.answered_check_in = matches!(ask, lr::Ask::CheckIn {} | lr::Ask::CheckIns {});
             match ask {
                 lr::Ask::CheckIn {} => return self.check_in(member).map(Some),
                 lr::Ask::CheckIns {} => return self.check_ins_for(member, members).map(Some),
@@ -4229,6 +4233,12 @@ impl HostRoom {
         frames
     }
 
+    /// Whether the frame just handled was only about check-ins, which change nothing the window
+    /// shows but what People reads for itself.
+    pub(crate) fn take_answered_check_in(&mut self) -> bool {
+        std::mem::take(&mut self.answered_check_in)
+    }
+
     /// The host has the project in front of them now.
     pub fn host_checked_in(&mut self, now: u64) {
         self.check_ins.host(now);
@@ -4262,7 +4272,7 @@ impl HostRoom {
     /// How long ago the host and each person let in checked in.
     pub fn check_in_ages(&mut self, now: u64) -> CheckInAges {
         let here: BTreeSet<String> = (self.room.members.iter())
-            .filter(|m| self.let_in(&m.id) && !self.unchecked_leaves.contains(&m.id))
+            .filter(|m| self.let_in(&m.id))
             .map(|m| m.id.clone())
             .collect();
         self.check_ins.ages(now, |id| here.contains(id))
@@ -4319,7 +4329,7 @@ impl HostRoom {
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(guest_library_error)?;
         // Charged before the work: what answering costs the host, not what the ask weighs.
         let cost = match &ask {
-            Ask::List {} | Ask::CheckIn {} | Ask::CheckIns {} => crate::library_room::LIST_COST,
+            Ask::List {} => crate::library_room::LIST_COST,
             Ask::Get { item } => lib
                 .list()
                 .map_err(guest_library_error)?
@@ -4329,6 +4339,10 @@ impl HostRoom {
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } => 0,
             Ask::Memory {} | Ask::Pictures { .. } => crate::library_room::LIST_COST,
+            // `on_library` answers these.
+            Ask::CheckIn {} | Ask::CheckIns {} => {
+                return Err(crate::library_room::OTHER_REPLY.into())
+            }
         };
         self.spend_library(member, cost)?;
         // After the charge, so a refused ask still costs what checking it does.
@@ -4357,9 +4371,7 @@ impl HostRoom {
         match ask {
             // `read_pictures` takes these, as reading them can be slow.
             Ask::Pictures { .. } => Err(crate::library_room::PICTURES_UNREADY.into()),
-            Ask::CheckIn {} | Ask::CheckIns {} => {
-                unreachable!("answered before the Library is opened")
-            }
+            Ask::CheckIn {} | Ask::CheckIns {} => Err(crate::library_room::OTHER_REPLY.into()),
             Ask::Memory {} => {
                 self.confirm_role(
                     member,
@@ -6605,6 +6617,8 @@ impl HostRoom {
     /// still lists as let in stays. When it can't be read they stay too, their messages waiting
     /// until a list is read (`unchecked_leaves`).
     fn left(&mut self, id: &str, members: &dyn Members) {
+        // Even if they are found to be in after all: they went, so it is from before.
+        self.check_ins.forget(id);
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
                 Ok(list) => {
@@ -11998,12 +12012,19 @@ pub(crate) mod tests {
         use crate::library_room::Ask;
         let d = tempfile::tempdir().unwrap();
         type Change = fn(&mut HostRoom, &FakeMembers);
-        let one: [(&str, Change); 4] = [
+        let one: [(&str, Change); 6] = [
             ("removed", |h, relay| h.revoke("m2", relay).unwrap()),
             ("left", |h, _| {
                 h.left("m2", &FakeMembers(vec![sam().0.remove(0)]))
             }),
-            ("left, unconfirmed", |h, _| leave_unchecked(h, "m2")),
+            ("left, unconfirmed", |h, _| {
+                h.left("m2", &FakeMembers(Vec::new()))
+            }),
+            ("left and already back", |h, relay| h.left("m2", relay)),
+            ("left, confirmed by a later list", |h, relay| {
+                leave_unchecked(h, "m2");
+                h.take_in(vec![relay.0[0].clone()], true, true);
+            }),
             ("back, waiting for Admit", |h, _| h.came_back("m2")),
         ];
         for (how, change) in one {
@@ -12021,12 +12042,7 @@ pub(crate) mod tests {
                 h.room.members.push(relay.0[1].clone());
             }
             h.room.members[1].admitted = true;
-            let kept: &[&str] = if how == "left, unconfirmed" {
-                &["m1", "m2"]
-            } else {
-                &["m1"]
-            };
-            assert_eq!(checked_in(&mut h), kept, "{how}");
+            assert_eq!(checked_in(&mut h), ["m1"], "{how}");
         }
         let hello = Frame {
             kind: "hello".into(),
