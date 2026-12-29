@@ -1,3 +1,4 @@
+import { catchUpShown, openCatchUp } from "./components/catchUpView";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
@@ -27,6 +28,7 @@ import { openShortClip } from "./components/shortClip";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
+import { spelled } from "./spelledName";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
@@ -70,7 +72,7 @@ function destinations(): PaletteEntry[] {
         const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push({ id: `person:${p.id}:${key}`, label: m.label, detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
+        entries.push({ id: `person:${p.id}:${key}`, label: spelled(m.label), detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
       }
     }
     if (hasChannels(p.id)) {
@@ -79,6 +81,7 @@ function destinations(): PaletteEntry[] {
     }
     action("chat", "Open Chat", p.name, "discuss"); action("board", "Open Board", p.name, "tasks build");
     action("library", "Open Library", p.name, "files links recordings");
+    if (catchUpShown(p)) action("catchup", "Open Catch up", p.name, "waiting on you decisions updates");
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
@@ -165,6 +168,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const previousFirst = current.results[0]?.id;
+  const previousSelected = current.selected;
   const selectedId = keepSelection && current.explicitSelection ? current.results[current.selected]?.id : undefined;
   const ranked = byKind(paletteMatches(current.entries, current.input.value));
   const messages = messageResults(current.input.value);
@@ -193,7 +197,8 @@ function draw(current: Palette, keepSelection = true) {
     container.append(row);
   }
   highlight(current);
-  if (!keepSelection || selectedId !== undefined || current.results[0]?.id !== previousFirst) {
+  // A chosen result that kept its place leaves the list where the person scrolled it.
+  if (!keepSelection || (selectedId !== undefined ? selected !== previousSelected : current.results[0]?.id !== previousFirst)) {
     if (current.selected === 0) current.list.scrollTop = 0;
     else current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
@@ -229,7 +234,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report" || t.action === "record-short"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
@@ -242,6 +247,7 @@ function activate(entry: PaletteEntry) {
   else {
     const p = selectedProject();
     if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
+    else if (t.action === "catchup") openCatchUp();
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();

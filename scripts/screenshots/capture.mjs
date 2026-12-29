@@ -19,7 +19,7 @@ try {
   const page = await browser.newPage({viewport:{width:1440,height:960}, deviceScaleFactor:1, reducedMotion:'reduce', timezoneId:'UTC'});
   page.setDefaultTimeout(15000);
   await page.route('**/dev/mock.html*', async route => {
-    const response = await route.fetch();
+    const response = await route.fetch({ maxRetries: 2 });
     await route.fulfill({response, headers:{...response.headers(), 'content-security-policy':config.app.security.csp}});
   });
   await page.goto(url.href + '?hooli=1&signedin=1&silent=1&update=none');

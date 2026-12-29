@@ -6,6 +6,10 @@
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>Yoke uses the camera only to scan the pairing code your Mac shows.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Yoke listens only while you hold Push to Talk or have Speak on, to turn what you say into a message.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Your iPhone turns what you say into words by itself. The sound never leaves it.</string>
 	<key>YokeAPNsEnvironment</key>
 	<string>$(YOKE_APNS_ENVIRONMENT)</string>
 </dict>
