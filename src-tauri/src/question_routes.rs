@@ -297,9 +297,7 @@ pub fn moves(n: &Now) -> Moves {
             let Some(question) = question_of(e).filter(|x| !latest.contains_key(x)) else {
                 continue;
             };
-            if crate::chat::host_only(e, &private)
-                || question_count::answered_at(events, q.at).is_some()
-            {
+            if crate::chat::host_only(e, &private) || q.over(events) {
                 continue;
             }
             match first(n, question, q.at, q.text) {
@@ -388,8 +386,7 @@ fn next(n: &Now, r: &Route, unasked: bool) -> Option<Route> {
             .filter(|(a, _)| a.question == r.question && (a.by == OWNER || r.waits_on(&a.by)))
     };
     if !n.stopped {
-        if unasked || place.is_some_and(|at| question_count::settled_at(look.events, at).is_some())
-        {
+        if unasked || place.is_some_and(|at| question_count::settled(look.events, at)) {
             return Some(r.end(AGENT, "resolved", now));
         }
         for (a, became) in answers() {
@@ -815,6 +812,7 @@ mod tests {
                     member_names: &NONE,
                     view: &self.view,
                     written: &self.written,
+                    reachable: &HashSet::new(),
                 },
                 tasks: match self.read {
                     true => Tasks::Read(&self.beads),

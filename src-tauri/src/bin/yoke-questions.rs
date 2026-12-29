@@ -1,15 +1,15 @@
 //! Counts the questions agents asked in a shared project's chat, whom each would go to if it went
 //! to one person, and how long each waited (`question_count.rs`). For the Owner's Mac. Read-only,
-//! and prints counts only: no names, titles or words.
+//! and prints counts only: no names, titles or words. It refuses a project on another Mac, or one
+//! whose tasks aren't in its own folder here.
 //!
 //! Usage: yoke-questions --project NAME [--days N]
 
-use yoke_lib::bridge::KitchenBridge;
 use yoke_lib::chat::{now_ms, Threads};
-use yoke_lib::question_count::{count, Look};
+use yoke_lib::question_count::{count, read_local, Look};
 use yoke_lib::room::HostRoom;
 use yoke_lib::store::Store;
-use yoke_lib::{accountable, beads, channels, stop};
+use yoke_lib::{accountable, channels, stop};
 
 const USAGE: &str = "usage: yoke-questions --project NAME [--days N]";
 
@@ -53,17 +53,21 @@ fn main() {
         .unwrap_or_else(|e| fail(&e))
         .through(&view, &events);
     let chosen = accountable::saved(&dir, &project.id).unwrap_or_else(|e| fail(&e));
-    let bridge = KitchenBridge::open_read_only(store).unwrap_or_else(|e| fail(&e));
-    let beads = beads::list(&bridge, &project).unwrap_or_else(|e| fail(&e));
+    let local = read_local(store, &project).unwrap_or_else(|e| fail(&e));
+    let reachable = local.reachable.unwrap_or_else(|| {
+        eprintln!("yoke-questions: couldn't read the project's agents, so each counts as retired");
+        Default::default()
+    });
     let look = Look {
         events: &events,
-        beads: &beads,
+        beads: &local.beads,
         chosen: &chosen,
-        host: &bridge.host_author().name,
+        host: &local.host,
         members: &room.members,
         member_names: &room.member_names,
         view: &view,
         written: &written,
+        reachable: &reachable,
     };
     print!("{}", count(&look, now_ms(), days).text());
 }

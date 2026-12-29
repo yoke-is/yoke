@@ -7052,6 +7052,8 @@ impl HostRoom {
                     member_names: &self.room.member_names,
                     view: &view,
                     written: &written.clone().through(&view, events),
+                    // Only a question in the agents' chat turns on this, and none of those has a route.
+                    reachable: &HashSet::new(),
                 },
                 tasks,
                 from,
