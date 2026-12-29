@@ -183,16 +183,30 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
 /// ends in a letter, which joins the word after it.
 fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // `ESC (B`, which names a character set, is half of what `tput sgr0` writes to end a colour. The
-    // escape can be written out, as JSON, source code and `cat -v` do, and a copy can lose it: then
-    // only a colour counts, with the `[K` that `grep --color` writes after each.
+    // escape can be written out, as JSON, source code, `cat -v`, `less` and a link's address do, and a
+    // copy can lose it: then only what tools write most counts, a colour, an erased line and a move to
+    // the line's start.
+    const ESCAPE: &str = r"(?: \x1b | \x{241b} | ESC | \^\[ | %1[bB]
+        | \\+ (?: u001[bB] | U0000001[bB] | x1[bB] | [ux]\{0*1[bB]\} | 0{0,2}33 | [eE] ) )";
+    const EIGHT_BIT: &str = r"\\+ (?: u009[bB] | u\{9[bB]\} | x9[bB] )";
+    static STARTS_CODE: LazyLock<Regex> = LazyLock::new(|| {
+        re(&format!(
+            r"(?x) ^ (?: {ESCAPE} [\[\]()*+\\] | {EIGHT_BIT} )"
+        ))
+    });
     static CODE: LazyLock<Regex> = LazyLock::new(|| {
-        re(
-            r"(?x) (?: (?: \x1b | \\+ (?: u001[bB] | u\{1[bB]\} | x1[bB] | 0?33 | [eE] ) | \^\[ )
-                       (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                     | (?: \x{9b} | \\+ (?: u009[bB] | u\{9[bB]\} | x9[bB] ) ) [0-?]* [\x20-/]* [@-Z\\-~]
-                     | (?: \(B )? \[ [0-9;]* m )
-                   (?: \[ [0-2]? K )*",
-        )
+        const BELL: &str = r"(?: \x07 | \x{2407} | \^G | %07
+            | \\+ (?: u0007 | U00000007 | x07 | [ux]\{0*7\} | 0{0,2}7 | a ) )";
+        // A window's title and a link hold text of their own, up to a bell or an escape and a backslash.
+        re(&format!(
+            r"(?x) (?P<open> {ESCAPE} (?: \] | %5[dD] ) [0-9]+ (?: ; | %3[bB] ) )
+                 | (?P<close> {BELL} | %1[bB]%5[cC] | (?P<escape> {ESCAPE} ) (?P<slashes> \\+ ) )
+                 | {ESCAPE} (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
+                 | %1[bB] (?: \[ | %5[bB] ) (?: [0-?] | %3[bB] )* [@-Z\\-~]
+                 | (?: \x{{9b}} | {EIGHT_BIT} ) [0-?]* [\x20-/]* [@-Z\\-~]
+                 | (?: \(B )? \[ [0-9;]* m (?: \(B )?
+                 | \[ (?: [0-2]? K | 1G )"
+        ))
     });
     // One of `is_other`: a line of many control characters is hidden whole, and one of many colours
     // is ordinary.
@@ -200,12 +214,38 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     let mut coded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     let mut at = 0;
-    for code in CODE.find_iter(text) {
-        coded.push_str(&text[at..code.start()]);
-        map.extend((at..code.start()).map(|b| b..b + 1));
+    let (mut open, mut from): (Option<Range<usize>>, usize) = (None, 0);
+    while let Some(found) = CODE.captures_at(text, from) {
+        let mut code = found.get(0).map_or(0..0, |m| m.range());
+        // Another code or a new line before its end cuts a title short: what follows is on the screen.
+        let title = open
+            .take()
+            .filter(|title| !text[title.end..code.start].contains('\n'));
+        if let (Some(escape), Some(slashes)) = (found.name("escape"), found.name("slashes")) {
+            // Written out, the backslash is doubled as often as the escape's own, or was left as it is. Any
+            // more start the next code, and so do these without a title to end.
+            let own = escape.as_str().bytes().take_while(|b| *b == b'\\').count();
+            let single = slashes.len() == own && !STARTS_CODE.is_match(&text[slashes.start()..]);
+            code.end = escape.end() + if single { own } else { (2 * own).max(1) };
+            if title.is_none() || code.end > slashes.end() {
+                from = escape.end();
+                continue;
+            }
+        }
+        from = code.end;
+        if found.name("open").is_some() {
+            open = Some(code);
+            continue;
+        }
+        if found.name("close").is_some() {
+            let Some(title) = title else { continue };
+            code.start = title.start;
+        }
+        coded.push_str(&text[at..code.start]);
+        map.extend((at..code.start).map(|b| b..b + 1));
         coded.push(CODE_READ_AS);
-        map.extend(std::iter::repeat_n(code.range(), CODE_READ_AS.len_utf8()));
-        at = code.end();
+        map.extend(std::iter::repeat_n(code.clone(), CODE_READ_AS.len_utf8()));
+        at = code.end;
     }
     if at == 0 {
         return None;
@@ -1665,6 +1705,64 @@ mod tests {
         "(B[m",
     ];
 
+    /// Rarer codes, and rarer ways a copy writes one's escape.
+    const RARER_CODES: [&str; 49] = [
+        // `less` without `-R`, with grep's own colours.
+        "ESC[01;31mESC[K",
+        "ESC(BESC[m",
+        "\u{241b}[31m",
+        "\u{241b}[2K",
+        r"\U0000001b[31m",
+        r"\U0000001B[31m",
+        r"\x{1b}[31m",
+        r"\x{1B}[31m",
+        r"\u{001b}[31m",
+        r"\u{1B}[31m",
+        r"\x1B[31m",
+        r"\0033[31m",
+        r"\\x9b31m",
+        r"\\u009b31m",
+        // In a link's address, where the rest can be written the same way.
+        "%1B[31m",
+        "%1b%5b1%3b31m",
+        "%1B%5B2K",
+        // The escapes lost.
+        "[K",
+        "[2K",
+        "[1G",
+        "[m(B",
+        "[1;31m[K[K",
+        "\u{1b}[m[K[2K",
+        // Other character sets, and a cursor's shape, which has a space before its letter.
+        "\u{1b}*0",
+        "\u{1b}+B",
+        "\u{1b}[2 q",
+        "\u{9b}2 q",
+        // A window's title and a link, ended by a bell or by an escape and a backslash.
+        "\u{1b}]0;my window\u{7}",
+        "\u{1b}]2;my window\u{1b}\\",
+        "\u{1b}]8;;http://a.b/c\u{1b}\\",
+        "\u{1b}]8;id=x;http://a.b/c\u{7}",
+        r"\u001b]8;;http://a.b/c\u001b\\",
+        r"\u001b]8;;http://a.b/c\u001b\",
+        r"\\x1b]8;;http://a.b/c\\x1b\\",
+        r"\u001b]0;my window\u0007",
+        r"\U0000001b]0;my window\U00000007",
+        r"\u{1b}]0;my window\u{7}",
+        r"\x{1b}]0;my window\x{07}",
+        r"\x1b]0;my window\x07",
+        r"\033]0;my window\007",
+        r"\e]0;my window\a",
+        "^[]0;my window^G",
+        "ESC]8;;http://a.b/cESC\\",
+        "\u{241b}]0;my window\u{2407}",
+        "%1B]0;my%20window%07",
+        "%1b%5d8%3b%3bhttp://a.b/c%1b%5c",
+        "\u{1b}]8;;http://a.b/c\u{1b}\\\u{1b}[31m",
+        r"\u001b]8;;http://a.b/c\u001b\\\u001b[31m",
+        r"\\u001b]8;;http://a.b/c\\u001b\\\\\\u001b[31m",
+    ];
+
     #[test]
     fn a_key_beside_a_terminal_code_is_hidden_whatever_code_is_inside_it() {
         for level in [Level::Floor, Level::Full] {
@@ -1739,6 +1837,72 @@ mod tests {
                 );
                 assert!(!out.contains("ABCDEFGH"), "{code:?} {level:?}: {out:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_key_beside_or_split_by_a_rarer_code_is_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            for code in RARER_CODES {
+                for (a, b) in [
+                    ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                    ("AKIAABCD", "EFGHIJKLMNOP"),
+                ] {
+                    for text in [
+                        format!("so {code}{a}{b} done"),
+                        format!("so {a}{code}{b} done"),
+                        format!("so{code}{a}{b}{code}more"),
+                        format!("so{code}{a}\u{1b}[7m{b}{code}more"),
+                    ] {
+                        let out = redact(&text, level, &People::default());
+                        assert!(
+                            !out.contains(a) && !out.contains(b),
+                            "{level:?} {text:?}: {out:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_title_cut_short_hides_no_key_from_the_screen() {
+        let key = "AKIAABCDEFGHIJKLMNOP";
+        for text in [
+            // Its end is missing, or comes only after another code or on another line.
+            format!("\u{1b}]0;so\u{1b}[31m{key}"),
+            format!("\u{1b}]0;so\u{1b}[31m{key}\u{1b}[0m\u{7}"),
+            format!("\u{1b}]0;so[31m{key}\u{7}"),
+            format!("\u{1b}]0;so\n\u{1b}]8;;x\u{7}{key}\u{7}"),
+            format!(r"\x1b]0;so\x1b\x1b[3G{key}"),
+            format!(r"\x1b]0;so\x1b\x9b31m{key}"),
+            // An escape and a backslash that end none.
+            format!(r"so \u001b\\\u001b[31m{key}"),
+            format!("so \u{1b}\\\\x9b31m{key}"),
+            format!("\u{1b}]0;so\n\u{1b}\\x9b31m{key}"),
+            // The key is in the title or the address itself.
+            format!("\u{1b}]0;{key}\u{7}"),
+            format!("\u{1b}]8;;http://a.b/{key}\u{1b}\\here"),
+        ] {
+            let out = redact(&text, Level::Floor, &People::default());
+            assert!(!out.contains(key), "{text:?}: {out:?}");
+        }
+        // One line's title doesn't end on the next.
+        let (a, b) = ("AKIAABCD", "EFGHIJKLMNOP");
+        let said = format!("{a}\u{1b}]0;so\nand\u{7}{b}");
+        assert_eq!(redact(&said, Level::Floor, &People::default()), said);
+    }
+
+    #[test]
+    fn ordinary_text_like_a_rarer_code_is_unchanged() {
+        for said in [
+            "impl<K, V> Index<K> for Map[K, V] and a[K] = b[2K], [1G] of disk, [Key]",
+            "ORDER BY name DESC[0], press ESC[1] or ESC (B)",
+            "100%1B[a] and %1Bx, [m(B)] and [m(Bar)]",
+            r"C:\apps\events]8;;x and x];8;;y\z and \a \7 ^G",
+            "\u{1b}]0;~/projects\u{7}$ make",
+        ] {
+            assert_eq!(redact(said, Level::Full, &people()), said, "{said:?}");
         }
     }
 

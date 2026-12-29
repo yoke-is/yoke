@@ -11,8 +11,9 @@ import { type Level, type People, placeholder, redact } from "./redact";
 
 /** What a withheld item says in place of its text. */
 export const WITHHELD = "Not shown in the live stream";
-/** The longest field the redactor is given, in UTF-16 units. The redactor's memory grows to about 12
- *  times its input and never shrinks, so a longer field is withheld whole instead. */
+/** The longest field the redactor is given, in UTF-16 units. On the fullest fields of this length its
+ *  memory grew by 5 to 7 MB, about 100 times the field, and never shrinks, so a longer field is withheld
+ *  whole instead. */
 export const FIELD_MAX = TEXT_MAX;
 /** Projected events kept per stream, and about how many characters of them; the one used longest
  *  ago goes first. A field may hold 64 KB, so the count alone would let a stream keep 64 MB. */
