@@ -43,6 +43,9 @@ pub struct FollowUp {
     /// `Record::asked_at` when it began: a person who asks again starts the wait over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<u64>,
+    /// The agent that the one with it passed it on to. The wait starts over with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped_at: Option<u64>,
     /// The agent Yoke took it back from, to give it to one that was free. Done once a stage.
@@ -152,6 +155,9 @@ impl Record {
 
     /// Who owes the next step.
     fn holder(&self, h: &mut dyn Hands) -> String {
+        if let Some(to) = self.follow.as_ref().and_then(|f| f.passed_to.clone()) {
+            return to;
+        }
         match &self.handoff {
             Some(a) if a.state != State::FindingsIn => a.to.name.clone(),
             _ => h.lead().name,
@@ -182,20 +188,30 @@ impl Record {
             return Ok(None);
         };
         let before = self.follow.clone();
-        let same = |f: &&mut FollowUp| f.stage == stage && f.asked_at == self.asked_at;
+        let passed_to = match stage {
+            Stage::Working => h.passed_to().unwrap_or_else(|e| {
+                eprintln!("yoke: who has message {} can't be read: {e}", self.id);
+                before.as_ref().and_then(|f| f.passed_to.clone())
+            }),
+            _ => None,
+        };
+        let same = |f: &&mut FollowUp| {
+            f.stage == stage && f.asked_at == self.asked_at && f.passed_to == passed_to
+        };
         if self.follow.as_mut().filter(same).is_none() {
             let a = self.handoff.as_ref();
             let began = match stage {
                 Stage::Waiting if before.as_ref().is_none_or(|f| f.stage != Stage::Held) => {
                     a.and_then(|a| a.at)
                 }
-                Stage::Working => a.and_then(|a| a.taken_at).or(noted),
+                Stage::Working if passed_to.is_none() => a.and_then(|a| a.taken_at).or(noted),
                 _ => None,
             };
             self.follow = Some(FollowUp {
                 stage,
                 since: began.unwrap_or(now).max(self.asked_at.unwrap_or(0)),
                 asked_at: self.asked_at,
+                passed_to,
                 stopped_at: None,
                 moved_from: None,
                 moved_up: false,
@@ -406,7 +422,10 @@ impl Record {
                 "Yoke can't tell whether {name} is still on this. Ask again or cancel it."
             );
         }
-        let mut line = format!("{name} has this.");
+        let mut line = match &f.passed_to {
+            Some(to) => format!("{name} passed this to {}.", h.name(to)),
+            None => format!("{name} has this."),
+        };
         if waited < EXPLAIN_AFTER {
             return line;
         }

@@ -456,6 +456,16 @@ pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String
     }))
 }
 
+/// The reply file of the agent message `id` was handed on to, without its ending.
+pub(super) fn helper_slot(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
+    let Ok(path) = record_path(b, id, "handoff") else {
+        return Ok(None);
+    };
+    Ok(read_json::<Dispatch>(&path)?
+        .and_then(|dispatch| dispatch.completion)
+        .map(|completion| completion.reply_id))
+}
+
 pub(super) fn desk_prompt(
     b: &KitchenBridge,
     thread: &str,

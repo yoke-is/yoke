@@ -1360,14 +1360,27 @@ impl Hands for Reach<'_> {
         if self.stopped() {
             return Told::No;
         }
+        // One the lead passed on is asked of the agent that has it, in that agent's own file.
+        let passed = record.follow.as_ref().and_then(|f| f.passed_to.clone());
+        let slot = match &passed {
+            Some(_) => match front_desk::helper_slot(self.bridge, self.id) {
+                Ok(slot) => slot,
+                Err(e) => {
+                    eprintln!("yoke: the reply file for {} can't be read: {e}", self.id);
+                    return Told::No;
+                }
+            },
+            None => a.slot.clone(),
+        };
         // A ticket would wait until the turn it asks about is over.
         let line = format!(
             "[Yoke] msg-{} has had no answer for 15 minutes. Write one line on where it stands to ~/.yoke/replies/{}.N.md, with N the next number you haven't used (temporary file, then rename), and go on with it. If you have answered it, there is nothing to do.",
             self.id,
-            a.slot.as_deref().unwrap_or(self.id)
+            slot.as_deref().unwrap_or(self.id)
         );
-        let moved = self.ticket().and_then(|(_, cook)| cook);
-        let agent = moved.unwrap_or_else(|| a.to.name.clone());
+        let agent = passed
+            .or_else(|| self.ticket().and_then(|(_, cook)| cook))
+            .unwrap_or_else(|| a.to.name.clone());
         let typing = crate::agents::Typing::Unseen;
         match crate::agents::type_line(self.bridge, self.project, &agent, &line, typing) {
             Ok(typed) if typed.sent => Told::Yes,
@@ -1401,6 +1414,10 @@ impl Hands for Reach<'_> {
             researcher: false,
             words: true,
         }))
+    }
+
+    fn passed_to(&mut self) -> io::Result<Option<String>> {
+        front_desk::queued_helper(self.bridge, self.id).map_err(io_error)
     }
 
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent {
@@ -2161,6 +2178,29 @@ mod tests {
                 .map(|(agent, _)| agent)
                 .collect()
         }
+    }
+
+    #[test]
+    fn an_update_on_one_the_lead_passed_on_is_asked_of_who_has_it() {
+        let mut w = given_on_by_the_lead();
+        let file = (w.rig.bridge.store().dir())
+            .join("front-desk")
+            .join(format!("{}.handoff.json", w.id));
+        let mut given: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        given["completion"] = serde_json::json!({"reply_id": "HELPERSLOT", "requester": {"name": "Sam", "role": "host"}, "receipt_seq": null});
+        fs::write(&file, given.to_string()).unwrap();
+        w.later(LOOK_MS);
+        assert_eq!(w.status_line().unwrap(), "P passed this to researcher-1.");
+        w.later(15 * MINUTE);
+        let typed = w.typed_to();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(typed[0].0, "researcher-1");
+        assert!(
+            typed[0].1.contains("replies/HELPERSLOT.N.md"),
+            "{}",
+            typed[0].1
+        );
     }
 
     #[test]

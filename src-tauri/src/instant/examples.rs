@@ -98,6 +98,8 @@ struct World {
     counts: BTreeSet<(String, String)>,
     thread: Vec<String>,
 
+    /// The agent the lead passed it on to.
+    passed_to: Option<String>,
     /// The researchers with nothing to do.
     free: Vec<Target>,
     ahead: Ahead,
@@ -174,6 +176,7 @@ impl World {
             stops: Vec::new(),
             counts: BTreeSet::new(),
             thread: Vec::new(),
+            passed_to: None,
             free: Vec::new(),
             ahead: Ahead::Nothing,
             note: None,
@@ -649,6 +652,10 @@ impl Hands for World {
 
     fn lead_can_be_steered(&mut self) -> bool {
         true
+    }
+
+    fn passed_to(&mut self) -> io::Result<Option<String>> {
+        Ok(self.passed_to.clone())
     }
 
     fn is_stopped(&mut self) -> bool {
@@ -2489,6 +2496,26 @@ fn an_agent_with_the_words_that_stopped_after_a_note_needs_a_person() {
         w.later(1);
         assert!(!w.record().needs_attention());
     }
+}
+
+#[test]
+fn one_the_lead_passed_on_waits_on_the_agent_that_has_it_now() {
+    let (_d, mut w) = waiting_on(LEAD);
+    w.takes();
+    w.turns.insert(1, Turn::Running);
+    w.later(14 * MINUTE);
+    assert_eq!(w.says().unwrap(), "Dragon has this.");
+    w.passed_to = Some("researcher-1".into());
+    w.later(MINUTE);
+    assert_eq!(w.says().unwrap(), "Dragon passed this to researcher-1.");
+    w.later(14 * MINUTE);
+    assert!(w.updates.is_empty(), "it hasn't had it for 15 minutes");
+    w.later(MINUTE);
+    assert_eq!(w.updates, [1]);
+    let asked = "Dragon passed this to researcher-1. Yoke asked for an update.";
+    assert_eq!(w.says().unwrap(), asked);
+    w.later(30 * MINUTE);
+    assert_eq!(w.updates, [1], "once");
 }
 
 #[test]

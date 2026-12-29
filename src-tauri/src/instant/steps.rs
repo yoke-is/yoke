@@ -124,6 +124,9 @@ pub trait Hands {
     fn free_researcher(&mut self, not: &[String]) -> Option<Target>;
     /// What keeps `agent` from a message in its queue.
     fn ahead(&mut self, agent: &str) -> Ahead;
+    /// The agent the message's agent passed it on to by itself, by name. Unlike `given_on`, one on
+    /// its way out may be missed: the next look sees it.
+    fn passed_to(&mut self) -> io::Result<Option<String>>;
     /// Whether the lead's turn on the findings is still to start, as far as Yoke can tell.
     fn lead_waits(&mut self, record: &Record) -> bool;
     /// Put the findings the lead was asked to answer from ahead of its other tickets. Fine to
