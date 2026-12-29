@@ -27,6 +27,7 @@ import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
+import { taskSession } from "./taskSession";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 import "./projectDialog.css";
@@ -90,6 +91,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     cardFiles: (id, epic) => cardFiles(p, id, epic),
     cardFilesKey: (id) => cardFilesKey(p, id),
     cardTiles: (id) => cardTiles(p, id),
+    session: (b) => taskSession(p, b),
     discuss: async (id, words, epic, holder) => {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
