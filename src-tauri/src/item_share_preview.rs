@@ -268,6 +268,39 @@ mod tests {
     }
 
     #[test]
+    fn no_part_of_a_key_beside_or_split_by_a_terminal_code_shows() {
+        for code in [
+            "\u{1b}[31m",
+            "\u{1b}[0m",
+            "\u{1b}[1;38;2;255;178;0m",
+            "\u{1b}[2K",
+            "\u{1b}[K",
+            "\u{1b}(B",
+            "\u{9b}32m",
+        ] {
+            for (a, b) in [
+                ("ghp_ABCDEF", "GHIJKLMNOPQRSTUVWX"),
+                ("AKIAABCD", "EFGHIJKLMNOP"),
+            ] {
+                for text in [
+                    format!("so{code}{a}{b} done"),
+                    format!("so {a}{code}{b} done"),
+                    format!("so{code}{a}{code}{b} done"),
+                ] {
+                    let Preview { name, text: shown } =
+                        build(&text, &text, people(), &no_ids()).unwrap();
+                    let key = format!("{a}{b}");
+                    for card in [name, shown] {
+                        let part = (4..=key.len()).find(|&end| card.contains(&key[end - 4..end]));
+                        assert_eq!(part, None, "{text:?}: {card:?}");
+                        assert!(card.ends_with("[hidden] done"), "{card:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_secret_just_after_an_unseen_character_is_still_hidden() {
         // Short keys: a pattern that needs no word boundary before it finds a long one anyway.
         let secrets = [
