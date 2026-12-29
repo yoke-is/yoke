@@ -4175,8 +4175,9 @@ mockIPC(async (cmd, args) => {
         attachFailed = true;
         throw { kind: "unreachable", message: "Couldn't reach imac." };
       }
-      // As capture.rs `local_picture`: a joined project takes pictures only, inside the message.
-      if (guestIn(a.id) && !/\.(png|jpe?g|gif|heic|webp)$/i.test(path)) throw { kind: "invalid", message: "Only pictures can be attached in a project you joined." };
+      // As capture.rs `for_message`: a joined project takes pictures and text files, inside the message.
+      if (guestIn(a.id) && /\.(md|txt|csv)$/i.test(path)) return { path, name: path.split("/").pop(), text: "# Launch plan\n\n1. Send the invites on Monday.\n2. Open sign-ups on Wednesday.\n3. Post the demo on Friday.\n\nWho checks the welcome email before it goes?\n" };
+      if (guestIn(a.id) && !/\.(png|jpe?g|gif|heic|webp)$/i.test(path)) throw { kind: "invalid", message: "Only pictures and text files can be attached in a project you joined." };
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       // A PDF: a picture of its first page, as sips draws one.

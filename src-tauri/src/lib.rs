@@ -9843,7 +9843,7 @@ async fn chat_attach(
 ) -> R<capture::Attachment> {
     if g.mode_in(&id) != guest::Mode::Host {
         return blocking(&b, move |_| {
-            Ok(capture::local_picture(std::path::Path::new(&path))?)
+            Ok(capture::for_message(std::path::Path::new(&path))?)
         })
         .await;
     }

@@ -68,6 +68,9 @@ pub struct Attachment {
     /// A readable PNG stored with the chat message, independent of the picked file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// A text file's words, for a message that carries the file inside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// The longest side of a thumbnail in pixels: sharp at the composer's size on a Retina screen.
@@ -602,42 +605,80 @@ pub fn safe_name(name: &str) -> String {
     }
 }
 
-/// The media type of a picture on this Mac for a message in a project joined from another Mac,
-/// which takes only pictures.
-pub fn picture_mime(file: &Path) -> Result<&'static str> {
-    let mime = crate::library::mime_of(&file.to_string_lossy());
-    if !mime.starts_with("image/") {
-        return Err(BridgeError::Invalid(
-            "Only pictures can be attached in a project you joined.".into(),
-        ));
-    }
-    Ok(mime)
-}
+/// The most a text file inside a message may hold: a message to an agent has to stay under what one
+/// command argument can on Linux (128 KiB), with what Yoke tells the agent around it.
+pub const MAX_MESSAGE_TEXT: u64 = 96 << 10;
 
-/// A picture on this Mac for a message in a project joined from another Mac: it travels inside
-/// the message, as a pasted one does, so `image` holds it and the path stays here.
-pub fn local_picture(file: &Path) -> Result<Attachment> {
-    picture_mime(file)?;
+/// A picture or text file on this Mac for a message in a project joined from another Mac: it
+/// travels inside the message, as a pasted one does, so `image` or `text` holds it and the path
+/// stays here.
+pub fn for_message(file: &Path) -> Result<Attachment> {
     let name = file
         .file_name()
-        .map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned());
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
     if !file.is_file() {
         return Err(BridgeError::Invalid(format!(
             "{name} isn't there any more."
         )));
     }
-    let (thumb, image) = previews(file);
-    let Some(image) = image else {
-        return Err(BridgeError::Invalid(format!(
-            "Couldn't read {name} as a picture."
-        )));
-    };
-    Ok(Attachment {
+    let mut attachment = Attachment {
         path: file.to_string_lossy().into_owned(),
         name,
-        thumb,
-        image: Some(image),
-    })
+        thumb: None,
+        image: None,
+        text: None,
+    };
+    if crate::library::mime_of(&attachment.path).starts_with("image/") {
+        (attachment.thumb, attachment.image) = previews(file);
+        if attachment.image.is_none() {
+            return Err(BridgeError::Invalid(format!(
+                "Couldn't read {} as a picture.",
+                attachment.name
+            )));
+        }
+    } else {
+        attachment.text = Some(message_text(file, &attachment.name)?);
+    }
+    Ok(attachment)
+}
+
+/// The words of the text file at `file`, whatever its extension: UTF-8 with no control characters
+/// but line breaks, tabs and page breaks.
+fn message_text(file: &Path, name: &str) -> Result<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(file)?
+        .take(MAX_MESSAGE_TEXT + 1)
+        .read_to_end(&mut bytes)?;
+    let cut = bytes.len() as u64 > MAX_MESSAGE_TEXT;
+    let words = match std::str::from_utf8(&bytes) {
+        Ok(words) => Some(words),
+        // Reading only the start can split its last character.
+        Err(e) if cut && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).ok()
+        }
+        Err(_) => None,
+    };
+    let words = words
+        .filter(|t| {
+            !t.chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}'))
+        })
+        .ok_or_else(|| {
+            BridgeError::Invalid(
+                "Only pictures and text files can be attached in a project you joined.".into(),
+            )
+        })?;
+    if cut {
+        return Err(BridgeError::Invalid(format!(
+            "{name} is too big: a message can carry about {} KB of text files.",
+            MAX_MESSAGE_TEXT >> 10
+        )));
+    }
+    let words = words.trim_start_matches('\u{feff}');
+    if words.trim().is_empty() {
+        return Err(BridgeError::Invalid(format!("{name} is empty.")));
+    }
+    Ok(words.to_string())
 }
 
 /// Make `file` readable by `project`'s agents. On this Mac that's the file where it is; for a
@@ -672,6 +713,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             name,
             thumb,
             image,
+            text: None,
         });
     }
     let too_big = || {
@@ -704,6 +746,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         name,
         thumb,
         image,
+        text: None,
     })
 }
 
@@ -1220,7 +1263,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        let a = local_picture(&png).unwrap();
+        let a = for_message(&png).unwrap();
         assert_eq!(a.name, "shot.png");
         assert_eq!(
             png_size(a.image.as_deref().expect("the picture itself")),
@@ -1229,17 +1272,59 @@ mod tests {
     }
 
     #[test]
-    fn a_joined_project_takes_only_a_picture_that_is_there() {
+    fn a_text_file_for_a_joined_project_comes_with_its_words_for_the_message() {
         let d = tempfile::tempdir().unwrap();
-        let pdf = d.path().join("Report.pdf");
-        // Any file that isn't a picture; the two-page PDF above is built only on macOS.
-        fs::write(&pdf, "%PDF-1.4\n%%EOF\n").unwrap();
-        let refused = local_picture(&pdf).unwrap_err().to_string();
-        assert!(refused.contains("Only pictures"), "{refused}");
-        let gone = local_picture(&d.path().join("gone.png"))
-            .unwrap_err()
-            .to_string();
-        assert!(gone.contains("isn't there any more"), "{gone}");
+        for (name, bytes, words) in [
+            (
+                "launch plan.md",
+                "# Plan\n\n- café ✓\n",
+                "# Plan\n\n- café ✓\n",
+            ),
+            ("notes.TXT", "a\tb\r\nc\u{c}", "a\tb\r\nc\u{c}"),
+            ("data.csv", "\u{feff}a,b\n1,2", "a,b\n1,2"),
+            ("Makefile", "all:\n\ttrue\n", "all:\n\ttrue\n"),
+        ] {
+            let file = d.path().join(name);
+            fs::write(&file, bytes).unwrap();
+            let a = for_message(&file).unwrap();
+            assert_eq!((a.name.as_str(), a.text.as_deref()), (name, Some(words)));
+            assert_eq!((a.thumb, a.image), (None, None));
+        }
+        let full = d.path().join("full.md");
+        fs::write(&full, "x".repeat(MAX_MESSAGE_TEXT as usize)).unwrap();
+        assert!(for_message(&full).is_ok());
+        // Past the limit it says so, also when the limit falls inside a character.
+        for long in [
+            "x".repeat(MAX_MESSAGE_TEXT as usize + 1),
+            "€".repeat(40_000),
+        ] {
+            fs::write(&full, long).unwrap();
+            let refused = for_message(&full).unwrap_err().to_string();
+            assert!(refused.contains("full.md is too big"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_joined_project_takes_only_a_picture_or_text_that_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        let refused = |name: &str, bytes: &[u8]| {
+            let file = d.path().join(name);
+            fs::write(&file, bytes).unwrap();
+            for_message(&file).unwrap_err().to_string()
+        };
+        // What a file is called doesn't make it text.
+        for (name, bytes) in [
+            ("Report.pdf", &b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n%%EOF\n"[..]),
+            ("tool.md", &b"\x7fELF\x02\x00\x00"[..]),
+        ] {
+            let said = refused(name, bytes);
+            assert!(said.contains("Only pictures and text files"), "{said}");
+        }
+        assert!(refused("blank.md", b" \n").contains("blank.md is empty"));
+        for gone in ["gone.png", "gone.md"] {
+            let said = for_message(&d.path().join(gone)).unwrap_err().to_string();
+            assert!(said.contains("isn't there any more"), "{said}");
+        }
     }
 
     #[cfg(target_os = "macos")]

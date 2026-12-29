@@ -10,7 +10,7 @@ import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchI
 import { connectionsRunning } from "../stopSignal";
 import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
-import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
+import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture, type RoomText } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
 import { dmPeople, sketchSender, sketchSent } from "../sketchDm";
@@ -22,7 +22,7 @@ import { attachmentTile } from "./attachmentTile";
 import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
-import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
+import { fitRoomImages, roomRefusal, roomTextSize } from "../roomImage";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -96,25 +96,26 @@ function holding(p: Project, to: Spot): string {
 }
 
 /** Attach `path` to the project's next message from `to`; throws when it can't be. In a joined
- *  project the picture goes inside the message, as a pasted one does. */
+ *  project the picture or text goes inside the message, as a pasted one does. */
 async function attach(p: Project, path: string, to: Spot, name?: string, onPasteChain = false, unknownChannel = false) {
-  const a = await call<Attachment>("chat_attach", { id: p.id, path });
+  const a = await call<Omit<Attachment, "text"> & { text?: string }>("chat_attach", { id: p.id, path });
   if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name, to, onPasteChain, unknownChannel);
-  keepAttachment(p, name ? { ...a, name } : a, to);
+  const { text: _, ...file } = a;
+  keepAttachment(p, name ? { ...file, name } : file, to);
 }
 
-/** Attach `a`'s picture as it travels in a joined project's room: inside the message, fitted with
+/** Attach `a` as it travels in a joined project's room: inside the message, its picture fitted with
  *  the others to one room message, as a pasted one is. Nothing is attached once the project is
  *  gone or this window no longer joins it. */
-async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, to: Spot, onPasteChain = false, unknownChannel = false) {
-  if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
-  const picture = { name, thumb: "", image: "", source: a.image };
-  if (unknownChannel) unplaced.add(picture);
+async function keepInRoom(p: Project, a: { image?: string; text?: string }, name: string, to: Spot, onPasteChain = false, unknownChannel = false) {
+  if (!a.image && !a.text) throw new Error("Only pictures and text files can be attached in a project you joined.");
+  const file: RoomPicture | RoomText = a.image ? { name, thumb: "", image: "", source: a.image } : { name, text: a.text! };
+  if (unknownChannel) unplaced.add(file);
   const still = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id);
   // Pictures from a paste and from here are fitted one batch at a time, on the paste chain; a call
   // already running on it fits now, as waiting on the chain would wait on itself.
-  if (onPasteChain) return keepRoomPictures(p, [picture], still, to);
-  pasting = pasting.catch(() => {}).then(() => keepRoomPictures(p, [picture], still, to));
+  if (onPasteChain) return keepRoomFiles(p, [file], still, to);
+  pasting = pasting.catch(() => {}).then(() => keepRoomFiles(p, [file], still, to));
   return pasting;
 }
 
@@ -176,7 +177,7 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
   }
   if (added.length && stillInProject()) {
     try {
-      await keepRoomPictures(p, added, stillInProject, to);
+      await keepRoomFiles(p, added, stillInProject, to);
     } catch (e) {
       // One note at a time: a file that couldn't be read is named over the five-picture limit.
       failed ??= { error: e };
@@ -185,14 +186,25 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
   if (failed && stillInProject()) attachError(p, failed.error, to);
 }
 
-/** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
- *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
-async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean, to: Spot) {
-  const kept = attached(heldAt(p.id, to.thread)).filter((f): f is RoomPicture => f.path === undefined);
-  const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
-  const pictures = [...kept, ...taken];
+/** Every file goes in the one room message, so all of an invited member's pictures, kept and `added`,
+ *  are fitted again to their share of what its text files leave, once per paste. What doesn't
+ *  fit is refused (`roomRefusal`). */
+async function keepRoomFiles(p: Project, added: (RoomPicture | RoomText)[], stillInProject: () => boolean, to: Spot) {
+  const kept = attached(heldAt(p.id, to.thread)).filter((f) => f.path === undefined);
+  const pictures = kept.filter((f) => f.text === undefined);
+  const texts = kept.flatMap((f) => f.text ?? []);
+  let refused = "";
+  const taken = added.filter((f) => {
+    // A text file picked again is attached already.
+    if (f.text !== undefined && kept.some((k) => k.name === f.name && k.text === f.text)) return false;
+    const why = roomRefusal(texts, pictures.length, f);
+    if (why) refused = why;
+    else if (f.text === undefined) pictures.push(f);
+    else texts.push(f.text);
+    return !why;
+  });
   if (taken.length) {
-    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image));
+    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image), undefined, texts.reduce((size, text) => size + roomTextSize(text), 0));
     if (!stillInProject()) return;
     const refit = new Map(pictures.map((f, i) => {
       const again = { ...f, thumb: fitted[i], image: fitted[i] };
@@ -201,11 +213,11 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
     }));
     const id = holding(p, to);
     // One removed while fitting stays removed.
-    files.set(id, [...attached(id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    files.set(id, [...attached(id).map((f) => (f.text === undefined && f.path === undefined && refit.get(f)) || f), ...taken.map((f) => (f.text === undefined && refit.get(f)) || f)]);
     notes.delete(id);
     render();
   }
-  if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
+  if (refused) throw new Error(refused);
 }
 
 export async function attachFile(p: Project) {
@@ -216,7 +228,10 @@ export async function attachFile(p: Project) {
   }
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
-  for (const path of paths) await add(p, path, to);
+  let failed: { error: unknown } | undefined;
+  for (const path of paths) await attach(p, path, to).catch((error) => (failed ??= { error }));
+  // Said once every file has had its turn: one attached after it would clear the note.
+  if (failed) attachError(p, failed.error, to);
 }
 
 /** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
