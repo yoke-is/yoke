@@ -16,6 +16,40 @@ final class ClipTests: XCTestCase {
 
     private func kept() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: store.dir.path)) ?? [] }
 
+    func testARecordingIsKeptUntilItIsReadyAndNoOtherIsTouched() throws {
+        let recordings = Recordings(folder: store.dir)
+        func film(_ name: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try Data(name.utf8).write(to: url)
+            return url
+        }
+        let there = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+        let a = recordings.add(try film("a.mov")), b = recordings.add(try film("b.mov"))
+        XCTAssertNil(recordings.last)
+        XCTAssertTrue(recordings.finished(with: a, ready: false))
+        // B fails while A is tried again, then A does too.
+        XCTAssertTrue(recordings.finished(with: b, ready: false))
+        XCTAssertEqual(recordings.last, b)
+        XCTAssertTrue(recordings.finished(with: a, ready: false))
+        XCTAssertTrue(there(a) && there(b))
+        XCTAssertEqual(recordings.last, a)
+        XCTAssertFalse(recordings.finished(with: a, ready: true))
+        XCTAssertFalse(there(a))
+        XCTAssertEqual(recordings.last, b)
+        // A chosen video is a copy: it goes either way.
+        let chosen = try film("chosen.mov")
+        XCTAssertFalse(recordings.finished(with: chosen, ready: false))
+        XCTAssertFalse(there(chosen))
+        store.empty()
+        XCTAssertNil(recordings.last)
+        // One that couldn't be moved is kept where it is.
+        let blocked = try film("blocked")
+        let left = Recordings(folder: blocked)
+        let c = left.add(try film("c.mov"))
+        XCTAssertTrue(left.finished(with: c, ready: false))
+        XCTAssertTrue(there(c))
+    }
+
     func testLeavingTheAppIsToldFromAVideoThatCantBeRead() {
         XCTAssertTrue(ClipStore.interrupted(NSError(domain: AVFoundationErrorDomain, code: -11847)))
         XCTAssertFalse(ClipStore.interrupted(AVError(.decodeFailed)))

@@ -18,7 +18,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class Screen: UIViewController {
     private let store = ClipStore(dir: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("clips"))
-    private lazy var picker = ClipPicker(folder: store.dir)
+    private lazy var picker = ClipPicker(recordings: Recordings(folder: store.dir))
     private let said = UILabel()
     private let picture = UIImageView()
 

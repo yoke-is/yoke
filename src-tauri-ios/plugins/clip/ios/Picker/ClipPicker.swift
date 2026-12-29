@@ -15,14 +15,10 @@ public enum PickError: Error {
 @MainActor
 public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate {
     private var done: ((Result<URL, Error>) -> Void)?
-    /// The last recording that couldn't be made ready: iOS keeps no other copy of it.
-    private var recording: URL?
-    private let folder: URL
-    private static let recorded = "recording-"
+    public let recordings: Recordings
 
-    /// `folder` holds a recording until it is made ready; its owner empties it when the app starts.
-    public init(folder: URL) {
-        self.folder = folder
+    public init(recordings: Recordings) {
+        self.recordings = recordings
         super.init()
     }
 
@@ -30,10 +26,9 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
     public func pick(over screen: UIViewController, _ done: @escaping (Result<URL, Error>) -> Void) {
         finish(.failure(PickError.cancelled))
         self.done = done
-        if let recording, !FileManager.default.fileExists(atPath: recording.path) { self.recording = nil }
         guard UIImagePickerController.isSourceTypeAvailable(.camera) else { return open(.photoLibrary, over: screen) }
         let ask = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        if let recording {
+        if let recording = recordings.last {
             ask.addAction(UIAlertAction(title: "Use last recording", style: .default) { _ in self.finish(.success(recording)) })
         }
         ask.addAction(UIAlertAction(title: "Record video", style: .default) { _ in self.open(.camera, over: screen) })
@@ -46,19 +41,6 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
             pop.permittedArrowDirections = []
         }
         screen.present(ask, animated: true)
-    }
-
-    /// The video at `url` was made ready, or couldn't be. True when it is kept to try again.
-    public func finished(with url: URL, ready: Bool) -> Bool {
-        let recorded = url.lastPathComponent.hasPrefix(Self.recorded)
-        if ready || !recorded {
-            if url == recording { recording = nil }
-            try? FileManager.default.removeItem(at: url)
-            return false
-        }
-        if let recording, recording != url { try? FileManager.default.removeItem(at: recording) }
-        recording = url
-        return true
     }
 
     private func open(_ source: UIImagePickerController.SourceType, over screen: UIViewController) {
@@ -87,13 +69,7 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
 
     public func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         var url = info[.mediaURL] as? URL
-        if let from = url, picker.sourceType == .camera {
-            let files = FileManager.default
-            // A name of its own: one for another project may still be being made ready.
-            let to = folder.appendingPathComponent(Self.recorded + UUID().uuidString).appendingPathExtension(from.pathExtension)
-            try? files.createDirectory(at: folder, withIntermediateDirectories: true)
-            if (try? files.moveItem(at: from, to: to)) != nil { url = to }
-        }
+        if let made = url, picker.sourceType == .camera { url = recordings.add(made) }
         picker.dismiss(animated: true)
         finish(url.map(Result.success) ?? .failure(ClipError.unreadable))
     }

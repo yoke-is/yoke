@@ -23,7 +23,7 @@ class ClipPlugin: Plugin {
     @objc public func pick(_ invoke: Invoke) {
         Task { @MainActor in
             guard let screen = self.manager.viewController else { return invoke.reject("There is no screen to show it on.", code: "failed") }
-            let picker = self.picker ?? ClipPicker(folder: self.store.dir)
+            let picker = self.picker ?? ClipPicker(recordings: Recordings(folder: self.store.dir))
             self.picker = picker
             picker.pick(over: screen) { result in
                 Task { @MainActor in
@@ -34,10 +34,10 @@ class ClipPlugin: Plugin {
                         do {
                             clip = try await self.ready(source)
                         } catch {
-                            kept = picker.finished(with: source, ready: false)
+                            kept = picker.recordings.finished(with: source, ready: false)
                             throw error
                         }
-                        _ = picker.finished(with: source, ready: true)
+                        _ = picker.recordings.finished(with: source, ready: true)
                         var answer: JsonObject = ["file": clip.file, "size": clip.size, "seconds": clip.seconds]
                         if let poster = clip.poster { answer["poster"] = "data:image/jpeg;base64," + poster.base64EncodedString() }
                         invoke.resolve(answer)
