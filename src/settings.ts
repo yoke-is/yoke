@@ -21,6 +21,7 @@ import { agentLimits, agentLimitsList, codexElsewhere } from "./agentLimits";
 import { state } from "./app";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
+import { listedMacsSection } from "./components/listedMacs";
 import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
@@ -353,6 +354,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   const yourMacs = yourMacsSection(call, Date.now, () => signedInPerson()?.user_id ?? null);
   redrawYourMacs = yourMacs.redraw;
+  // Part of Macs rather than an entry of its own in the index.
+  macs.element.append(listedMacsSection(call));
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);

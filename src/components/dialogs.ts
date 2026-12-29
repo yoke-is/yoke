@@ -38,6 +38,7 @@ import { jobsForm } from "./jobsDialog";
 import { auditForm, refreshAudit } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
 import { macOverChat } from "./macOverChat";
+import { listedMacsSection } from "./listedMacs";
 
 /** `over`: the project on screen when an agent's dialog opened, which another Mac's stays over. */
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean; over: string | null };
@@ -47,6 +48,7 @@ type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: 
   | { kind: "linear"; project: string }
   | { kind: "jobs"; project: string }
   | { kind: "audit"; project: string }
+  | { kind: "my-macs"; project: string }
   | { kind: "autonomy"; project: string; cook: string; shown: string; over: string | null }
   | Instructions | null;
 let open: Open = null;
@@ -59,6 +61,7 @@ let sessionEl: HTMLElement | null = null;
 let linearEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
 let auditEl: HTMLElement | null = null;
+let myMacsEl: HTMLElement | null = null;
 let autonomyEl: HTMLElement | null = null;
 let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 /** The control that opened the dialog, which gets focus back when it closes. */
@@ -121,6 +124,17 @@ export function openJobs(project: string) {
   noteOpener();
   open = { kind: "jobs", project };
   jobsEl = null;
+  invite = null;
+  render();
+}
+
+/** The Macs the person lists as theirs, for someone who only joined projects: their Yoke has no
+ *  Settings, where the list is otherwise. */
+export function openMyMacs() {
+  if (!state.selected || browserGuest) return;
+  noteOpener();
+  open = { kind: "my-macs", project: state.selected };
+  myMacsEl = null;
   invite = null;
   render();
 }
@@ -210,7 +224,7 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
   // Everyone in a project may read its jobs; the form itself says who may change them. An
   // admitted Owner also invites people and adds agents, through the host's app.
-  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
+  if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && open.kind !== "my-macs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
     opener = null;
     linearEl = null;
@@ -242,6 +256,7 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     })));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
+  if (open.kind === "my-macs") return (myMacsEl ??= modal("Macs your projects see", listedMacsSection(call, false)));
   if (open.kind === "audit") {
     if (auditEl) refreshAudit();
     return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));

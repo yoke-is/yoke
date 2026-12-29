@@ -6,6 +6,7 @@ import { button, focusKeyed, h } from "../dom";
 import { avatar } from "../photos";
 import { openProfile, ownPhoto } from "../profile";
 import { clearWelcome, openAccount, askSignOut, recheckSignIn, shownName, signedInPerson, signInUnchecked, startSignIn, welcomeLine, type Person } from "../signin";
+import { openMyMacs } from "./dialogs";
 import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
 import { menuFocusKey, menuKey } from "./menuFocus";
@@ -65,7 +66,7 @@ function item(label: string, onClick: () => void): HTMLButtonElement {
   return menuFocusKey(b, label);
 }
 
-/** An invited person has no Settings, so the key that sends is picked here. */
+/** An invited person has no Settings, so the key that sends is picked here, and their Macs are listed in a dialog. */
 function sendKeyItem(): HTMLButtonElement {
   const on = cmdReturnSends();
   const b = button([h("span", { class: "tick" }, on ? icon(Check, 14) : null), `Send messages with ${cmdReturn()}`], () => {
@@ -105,6 +106,7 @@ function menu(p: Person | null): HTMLElement {
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
     guestWindow() ? sendKeyItem() : item("Settings", then(() => setMode({ kind: "settings" }))),
+    guestWindow() && !browserGuest && state.selected ? item("Your Macs", then(openMyMacs)) : null,
     guestWindow() ? h("div", { class: "menu-theme" }, h("span", {}, "Theme"), themeChoices()) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,

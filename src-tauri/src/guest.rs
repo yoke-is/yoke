@@ -37,6 +37,8 @@ pub const HOST_GONE_AFTER: Duration = Duration::from_secs(45);
 /// How long before a guest tells the host again that its Yoke reads private channels: the relay
 /// keeps a `dm` a day, so one said to a host that was away longer is lost.
 const READS_RESEND_MS: u64 = 6 * 60 * 60 * 1000;
+/// How often this person's Macs are looked at for something new to tell the host's app.
+const MACS_LOOK_MS: u64 = 10_000;
 /// A connection that ends this soon after it was said may have lost it, so it is said again.
 const READS_SURE_MS: u64 = 10_000;
 /// How many private channels' frames a guest keeps unopened for keys handed later, and their
@@ -666,6 +668,10 @@ pub struct GuestRoom {
     dm_out: std::collections::VecDeque<Frame>,
     /// The connected relay said it carries direct messages.
     dm_relay: bool,
+    /// When this person's Macs were last looked at to tell the host's app, and what it was told
+    /// last, and when. Kept in memory only: it is told again after a restart.
+    macs_looked: Option<u64>,
+    macs_said: Option<(u64, Vec<crate::member_macs::Mac>)>,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -1096,6 +1102,8 @@ impl GuestRoom {
             dir: dir.to_path_buf(),
             dm_out: Default::default(),
             dm_relay: false,
+            macs_looked: None,
+            macs_said: None,
         };
         // An unanswered offer nobody is known to have picked is never sent again, so the project
         // doesn't hear of an agent its person didn't add. One the host said it holds stays
@@ -2155,6 +2163,43 @@ impl GuestRoom {
         ))
     }
 
+    /// Tell the host's app this person's Macs, when they or their agents' counts changed, and now
+    /// and then so it knows the counts still hold. Only while that app is there to take it.
+    fn say_macs(&mut self, now: u64) -> Option<Frame> {
+        use crate::member_macs;
+        if !self.dm_relay || !self.host_online(Instant::now()) {
+            return None;
+        }
+        if (self.macs_looked).is_some_and(|at| now.abs_diff(at) < MACS_LOOK_MS) {
+            return None;
+        }
+        self.macs_looked = Some(now);
+        let to = self.j.host.clone()?;
+        let (yoke, macs) = member_macs::own(&self.dir, None, now);
+        // Not read yet.
+        if yoke.is_empty() {
+            return None;
+        }
+        let said = (self.macs_said.as_ref())
+            .is_some_and(|(at, was)| *was == macs && now.abs_diff(*at) < member_macs::SAY_AGAIN_MS);
+        if said {
+            return None;
+        }
+        self.macs_said = Some((now, macs.clone()));
+        let said = crate::dm::Sealed::Macs {
+            from: self.j.member.clone(),
+            to,
+            yoke,
+            macs,
+        };
+        Some(crate::dm::seal(
+            &self.key,
+            Sender::Guest,
+            &self.j.room,
+            &said,
+        ))
+    }
+
     /// A direct message or receipt for this person, from the host or another person let in.
     fn on_dm(&mut self, f: &Frame) {
         use crate::dm;
@@ -2232,7 +2277,7 @@ impl GuestRoom {
                 )
             }
             // Said to the host's app alone.
-            Ok(dm::Sealed::Reads { .. } | dm::Sealed::Stands { .. }) => {}
+            Ok(dm::Sealed::Reads { .. } | dm::Sealed::Stands { .. } | dm::Sealed::Macs { .. }) => {}
             // This app can't join a call yet.
             Ok(dm::Sealed::CallKey(_)) => {}
             Ok(dm::Sealed::Channels { .. }) => {
@@ -2829,6 +2874,7 @@ impl GuestRoom {
             .collect();
         if self.let_in().is_ok() {
             out.extend(self.say_reads().map(|f| (None, f)));
+            out.extend(self.say_macs(now_ms()).map(|f| (None, f)));
             out.extend(self.dm_out.drain(..).map(|f| (None, f)));
             out.extend(self.asks_out().into_iter().map(|f| (None, f)));
         }
@@ -3637,6 +3683,11 @@ impl Guest {
             loops: Mutex::new(Vec::new()),
             joining: Arc::default(),
         }
+    }
+
+    /// Whether this Mac has joined someone else's project.
+    pub fn any(&self) -> bool {
+        !self.rooms.lock().unwrap().is_empty()
     }
 
     pub fn mode(&self) -> Mode {
@@ -5509,6 +5560,105 @@ pub(crate) mod tests {
         h.broadcast(&[]);
         h.room.revoked.clear();
         assert_eq!(h.channel_readers(), Some(vec![]));
+    }
+
+    #[test]
+    fn a_persons_macs_reach_everyone_let_in_under_their_name_until_they_are_out() {
+        let d = tempfile::tempdir().unwrap();
+        // A Viewer too: every member's Macs show.
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Viewer);
+        let members = role(RoomRole::Viewer);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let now = now_ms();
+        let read = |working: usize| {
+            let swarms =
+                serde_json::json!({"k": {"working": working, "idle": 1, "blocked": 0, "other": 0}});
+            let kept = serde_json::json!({"yoke": "y1", "at": now, "macs": [
+                {"host": "sam@attic.local", "name": "Attic", "swarms": swarms}
+            ]});
+            std::fs::write(
+                d.path().join("guest").join("macs-read.json"),
+                kept.to_string(),
+            )
+            .unwrap();
+        };
+        read(2);
+        g.host_seen = None;
+        g.macs_looked = None;
+        assert!(g.say_macs(now).is_none(), "nobody there to take it");
+        g.host_seen = Some(Instant::now());
+        let said = g.say_macs(now).unwrap();
+        assert_eq!(said.to.as_deref(), Some("host-1"));
+        for f in relayed(vec![said], "m1", &mut seq) {
+            assert!(h.on_frame(f, &sous, &members).is_empty());
+        }
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": [], "macs": [{"name": "Studio", "here": true}]});
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], "host-1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            g.agents().unwrap()["macs"],
+            serde_json::json!([
+                {"name": "Studio", "here": true},
+                {"member": "m1", "owner": "Sam", "name": "Attic",
+                 "agents": {"working": 2, "idle": 1, "blocked": 0, "other": 0}},
+            ])
+        );
+        // Not said again until something changes or a while passes.
+        let soon = now + MACS_LOOK_MS;
+        assert!(g.say_macs(soon).is_none());
+        read(3);
+        assert!(g.say_macs(soon + 1).is_none(), "looked a moment ago");
+        assert!(g.say_macs(soon + MACS_LOOK_MS).is_some());
+        assert!(g.say_macs(soon + 2 * MACS_LOOK_MS).is_none());
+        let later = soon + MACS_LOOK_MS + crate::member_macs::SAY_AGAIN_MS;
+        assert!(g.say_macs(later).is_some());
+
+        // What a Yoke said a month ago leaves the saved room, and only that.
+        let mut old = h.room.member_macs["m1"][0].clone();
+        old.yoke = "zqxv".into();
+        old.at = 1;
+        h.room.member_macs.get_mut("m1").unwrap().push(old);
+        h.tick(&sous, false);
+        let saved = |word: &str| {
+            let rooms = std::fs::read_dir(d.path().join("host/rooms")).unwrap();
+            let mut files = rooms.map(|f| f.unwrap().path()).filter(|f| f.is_file());
+            files.any(|f| std::fs::read_to_string(f).unwrap().contains(word))
+        };
+        assert_eq!(h.room.member_macs["m1"].len(), 1);
+        assert!(saved("Attic") && !saved("zqxv"));
+
+        // Someone removed takes their Macs with them.
+        assert_eq!(h.shared_member_macs(now).len(), 1);
+        h.revoke("m1", &members).unwrap();
+        assert!(h.shared_member_macs(now).is_empty());
+        assert!(!saved("Attic"));
+    }
+
+    #[test]
+    fn macs_from_someone_not_let_in_are_not_taken() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let members = role(RoomRole::Collaborator);
+        h.room.revoked.push("m1".into());
+        let said = crate::dm::seal(
+            &g.key,
+            Sender::Guest,
+            &g.j.room,
+            &crate::dm::Sealed::Macs {
+                from: "m1".into(),
+                to: "host-1".into(),
+                yoke: "y1".into(),
+                macs: vec![serde_json::from_value(serde_json::json!({"name": "Attic"})).unwrap()],
+            },
+        );
+        for f in relayed(vec![said], "m1", &mut 0) {
+            h.on_frame(f, &FakeSous::default(), &members);
+        }
+        h.room.revoked.clear();
+        assert!(h.shared_member_macs(now_ms()).is_empty());
     }
 
     #[test]

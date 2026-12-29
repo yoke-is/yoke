@@ -55,13 +55,36 @@ describe("leads view", () => {
     ]);
   });
 
-  async function panel(after?: (m: typeof import("./leadsView")) => Promise<void>) {
+  async function panel(after?: (m: typeof import("./leadsView")) => Promise<void>, of: { kitchen: unknown } = p) {
     const view = await import("./leadsView");
     await view.readLeads("p");
     await after?.(view);
     const { agentsPanel } = await import("./agentsPanel");
-    return agentsPanel(p as never);
+    return agentsPanel(of as never);
   }
+
+  it("lists the project's own Mac to the host with the others' Macs", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const none = { working: 0, idle: 0, blocked: 0, other: 0 };
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: [{ name: "Studio", here: true, role: "ci", agents: none }, { name: "Bravo", by_hand: true }] }]]);
+    const el = await panel();
+    expect([...el.querySelectorAll(".mac-head")].map((r) => r.textContent)).toEqual(["This MacRuns CINo agents", "BravoYoke can't see its agents"]);
+  });
+
+  it("gives the project's own Mac no second row, and none while no other Mac is listed", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const macs = [{ name: "Studio", here: true }];
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs }], ["attic", { kitchen_id: "a", agents: [] }]]);
+    expect((await panel()).querySelectorAll(".mac-head")).toHaveLength(0);
+    const there = { ...p, kitchen: { host: "attic.local", name: "yoke" } };
+    app.state.status.set("p", { kitchen_id: "k", agents: [], macs: [{ name: "Studio" }, { name: "Attic", here: true }] });
+    app.state.projects = [there, { id: "attic", name: "Attic", folder: "/a", kitchen: { host: "attic.local", name: "a" }, remote_agent: true }];
+    const rows = [...(await panel(undefined, there)).querySelectorAll(".mac-head .name")].map((n) => n.textContent);
+    app.state.projects = [];
+    expect(rows).toEqual(["Attic", "Studio"]);
+  });
 
   it("lists the agents as before, without the control, in a project with no job on", async () => {
     answers.jobs_list = { jobs: { marketing: { on: false, version: 0 } }, changes: {} };

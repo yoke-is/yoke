@@ -82,6 +82,14 @@ pub enum Sealed {
         #[serde(default)]
         asks: bool,
     },
+    /// To the host's app, from an invited person's: their Macs, as `yoke`, one of their Yokes,
+    /// knows them. The whole list each time.
+    Macs {
+        from: String,
+        to: String,
+        yoke: String,
+        macs: Vec<crate::member_macs::Mac>,
+    },
     /// From the host's app, to the person whose own agent it names: a message for that agent.
     Ask(Ask),
     /// Back to the host's app: how message `id` to their agent `agent` stands.
@@ -223,6 +231,7 @@ impl Sealed {
             | Sealed::Moved { from, to, .. }
             | Sealed::Channels { from, to, .. }
             | Sealed::Reads { from, to, .. }
+            | Sealed::Macs { from, to, .. }
             | Sealed::Stands { from, to, .. }
             | Sealed::Heard { from, to, .. }
             | Sealed::Halt { from, to, .. } => (from, to),
@@ -278,6 +287,7 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Moved { .. } => new_id("dv-"),
         Sealed::Channels { .. } => new_id("dk-"),
         Sealed::Reads { .. } => new_id("dc-"),
+        Sealed::Macs { .. } => new_id("dq-"),
         Sealed::CallKey(_) => new_id("dl-"),
         Sealed::Ask(_) => new_id("da-"),
         Sealed::Stands { .. } => new_id("ds-"),

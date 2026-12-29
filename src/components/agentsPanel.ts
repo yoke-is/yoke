@@ -19,7 +19,7 @@ import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } f
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { callOwner, featuresIn, isGuestIn, onServer, seesPictures } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn, onServer, seesPictures } from "../role";
 import { BotPlus, ChevronRight, Images, Monitor, PanelRightClose, PanelRightOpen, Pencil } from "lucide";
 import { isFolded, isOpen, setFolded, setOpen } from "../agentOpen";
 import { icon, iconButton } from "./icons";
@@ -34,6 +34,8 @@ import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
 import { ownerAgentsGroup } from "./ownerAgents";
+import { ownRoleChip, sharedMacRow, sharedMacs } from "./memberMacs";
+import { agentsElsewhere, macsByMember, otherHostMacs, sharedCounts, type SharedMac } from "../memberMacsLogic";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -74,6 +76,12 @@ export function agentsPanel(p: Project): HTMLElement {
   return panel;
 }
 
+/** The id of `p`'s swarm; empty while its agents can't be read. */
+function swarmId(p: Project): string {
+  const st = state.status.get(p.id);
+  return st && typeof st === "object" && "agents" in st ? st.kitchen_id : "";
+}
+
 function swarmAgents(p: Project): HTMLElement {
   const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
@@ -83,8 +91,27 @@ function swarmAgents(p: Project): HTMLElement {
   let listed = false;
   // Another Mac's agents, and the jobs below, are the project's, never a channel's.
   const macs = only ? [] : otherMacs(p);
+  // Everyone's Macs are the project's too: those of the viewer and of the host that this window doesn't
+  // list with their agents, and each other person's.
+  const everyMac = only ? [] : sharedMacs(p);
+  const guest = isGuestIn(p.id);
+  const myId = guest ? joinedIn(p.id)?.member : undefined;
+  const members = macsByMember(everyMac, myId);
+  const hostMacs = otherHostMacs(everyMac, guest ? [] : macs.map((r) => r.name));
+  const myMacs = guest ? everyMac.filter((m) => !!m.member && m.member === myId) : hostMacs;
+  /** The Mac the project's agents run on, and it as a row of its own, for when it heads none of them:
+   *  not in the host's window when it has a row there already, or when no other Mac is listed. */
+  const here = everyMac.find((m) => !m.member && m.here);
+  const hostLists = !guest && (macs.length > 0 || myMacs.length > 0 || members.length > 0);
+  const hereRow = !here || (!guest && (!hostLists || macs.some((r) => r.name === here.name))) ? [] : [!guest && p.kitchen.host === "local" ? { ...here, name: "This Mac" } : here];
+  const macRole = (r: Project) => ownRoleChip(everyMac, r.name);
   /** Whether the note only says to wait: the agents are being read, or are starting again. */
   const passing = st === undefined || st === "loading" || restartOf(st)?.state === "starting";
+  /** The Macs without agents listed here, below the jobs: the viewer's own, then each person's. */
+  const macsAlone = () => {
+    const head = (key: string, name: string, theirs: SharedMac[]) => theirs.length ? [personHead(p, { key, owner: { name, this_mac: false }, you: false, agents: [] }), ...(isFolded(p.id, `person:${key}`) ? [] : theirs.map((m) => sharedMacRow(m)))] : [];
+    return [...(guest ? myMacs : [...hereRow, ...myMacs]).map((m) => sharedMacRow(m)), ...(guest ? head("host", hostsName(p), [...hereRow, ...hostMacs]) : []), ...members.flatMap((m) => head(`id:${m.member}`, m.name, m.macs))];
+  };
   /** The project's own agents by person and Mac, or `note` in their place while they can't be listed. */
   const everyone = (ordered: AgentState[], note: Node | null = null) => {
     const ul = h("ul", { class: "agents" });
@@ -96,18 +123,46 @@ function swarmAgents(p: Project): HTMLElement {
     const owned = ownerGroups(ordered, me, isGuestIn(p.id));
     const groups = only ? owned : withViewerFirst(owned, !!me || isGuestIn(p.id));
     // An Owner who joined has a row of their own on top, to add agents from, before they have any.
-    const ownRow = macs.length > 0 || (!only && isGuestIn(p.id) && canAddAgents(p));
+    const ownRow = macs.length > 0 || myMacs.length > 0 || (!guest && members.length > 0) || (!only && guest && canAddAgents(p));
     if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
+    /** The Macs drawn as rows under each person, by group. */
+    const macsOf = new Map<string, SharedMac[]>([["you", myMacs]]);
+    /** In someone else's project, the group of the person whose Mac the project's agents run on. */
+    let hosts: string | null = null;
+    if (guest && everyMac.some((m) => !m.member)) {
+      const theirs = groups.filter((g) => !g.you && g.key);
+      const g = theirs.find((g) => g.agents.some((a) => a.role === "sous")) ?? theirs[0];
+      hosts = g?.key ?? "host";
+      if (!g) groups.push({ key: hosts, owner: { name: hostsName(p), this_mac: false }, you: false, agents: [] });
+      macsOf.set(hosts, hostMacs);
+    }
+    for (const m of members) {
+      // The host's window knows the account an agent was added under; a member's id is theirs.
+      const key = `id:${m.member}`;
+      if (!groups.some((g) => g.key === key)) groups.push({ key, owner: { name: m.name, user_id: m.member, this_mac: false }, you: false, agents: [] });
+      macsOf.set(key, m.macs);
+    }
+    // The agents of other projects on that Mac, without those the person's other Macs' rows count.
+    const project = agentCounts(p, ordered);
+    const swarms = macs.filter((r) => r.kitchen.host === p.kitchen.host).map(swarmId).filter((id) => id !== swarmId(p));
+    const elsewhere = agentsElsewhere(here, swarms);
+    // With the host's Yoke away an invited person's list is the last one sent, which counts nothing now.
+    const away = guest && !joinedIn(p.id)?.host_online;
     for (const g of groups) {
-      const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
+      const person = groups.length > 1 || ownRow || !!macsOf.get(g.key)?.length ? personHead(p, g) : null;
       if (person) ul.append(person);
       // Each person's group, and each of their Macs, folds from its caret. Folded, it keeps its
       // counts; a person's keeps the rows that need them too, except those on a folded Mac, which hides every
       // agent on it.
       const personShut = !!person && isFolded(p.id, `person:${g.key}`);
-      const onMacs = g.you && macs.length > 0;
-      const mac = onMacs && (g.agents.length || note) ? thisMacHead(p) : null;
-      if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", "the agents on this Mac", person ? `person:${g.key}` : undefined));
+      // The Mac the project's agents run on heads them once anyone's Macs are listed.
+      const hostsHere = hostLists && g.you;
+      const onMacs = hostsHere || (g.key === hosts && !!here);
+      const heads = g.agents.length > 0 || !!note;
+      const alone = onMacs && !heads ? hereRow : [];
+      const theirMacs = macsOf.get(g.key) ?? [];
+      const mac = !onMacs || !heads ? null : hostsHere ? thisMacHead(p, here?.role) : sharedMacRow(here!, false);
+      if (mac) mac.querySelector(":scope > .kind")?.after(foldCaret(p, "mac:this", hostsHere ? "the agents on this Mac" : `the agents on ${here!.name}`, person ? `person:${g.key}` : undefined));
       const macShut = !!mac && isFolded(p.id, "mac:this");
       const shown = macShut ? [] : personShut ? g.agents.filter((a) => needsPerson(p, a)) : g.agents;
       // A kept row nests only under a lead that is drawn.
@@ -125,14 +180,17 @@ function swarmAgents(p: Project): HTMLElement {
       ul.append(...rows);
       // Each other Mac is counted once, for its own row and for the person's.
       const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
-      const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`)) : [];
+      const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id)), macFold(p, personShut, `person:${g.key}`), macRole) : [];
       ul.append(...others);
-      // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
-      const counts = agentCounts(p, g.agents);
-      const here = countsBadge(counts);
-      if (mac && here) mac.append(here);
+      if (!personShut) ul.append(...[...alone, ...theirMacs].map((m) => sharedMacRow(m)));
+      // Each Mac's row counts its own agents, whatever project they are in; the person's row counts
+      // theirs across their Macs, and not another person's in this project.
+      const theirs = away ? countMarks([]) : agentCounts(p, g.agents);
+      const counts = onMacs && elsewhere ? addCounts(theirs, elsewhere) : theirs;
+      const onIt = countsBadge(!here?.agents ? counts : elsewhere ? addCounts(project, elsewhere) : project);
+      if (mac && onIt) mac.append(onIt);
       // With one person listed, the header's total is theirs, so their row doesn't repeat it.
-      const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
+      const all = groups.length > 1 ? countsBadge([...macCount.values(), ...theirMacs.map(sharedCounts)].reduce(addCounts, counts)) : null;
       if (person && all) person.append(all);
     }
     return ul;
@@ -152,12 +210,12 @@ function swarmAgents(p: Project): HTMLElement {
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone(ordered) : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, () => everyone(ordered), () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false))) ?? everyone(ordered);
+    const ul = only ? (ordered.length ? everyone(ordered) : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, () => everyone(ordered), () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)), macFold(p, false), macRole).concat(macsAlone())) ?? everyone(ordered);
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's Macs keep their places.
-  if (!listed && macs.length) body = everyone([], body);
+  if (!listed && (macs.length || members.length)) body = everyone([], body);
   const { heading, head } = panelHead(`Agents in ${only ? `#${only.name}` : p.name}`);
   const add = canAddAgents(p) ? focusKeyed(iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "panel-add-agent"), "panel-add-agent") : null;
   if (add) withShortcut(add, "add-agent");
@@ -308,6 +366,9 @@ function serverAgents(p: Project): HTMLElement {
 function canAddAgents(p: Project): boolean {
   return featuresIn(p.id).addAgents && !browserGuest;
 }
+
+/** The name of the person whose project this window joined, as their Yoke shares it. */
+const hostsName = (p: Project): string => joinedIn(p.id)?.host?.name ?? "";
 
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
  *  whichever names their agents were recorded under. */

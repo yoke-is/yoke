@@ -695,6 +695,9 @@ pub struct Room {
     /// for one it heard this is unknown.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     ask_refusers: BTreeSet<String>,
+    /// What each member's Yokes last said of that person's Macs (`dm::Sealed::Macs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) member_macs: BTreeMap<String, Vec<crate::member_macs::Told>>,
     /// The messages to Owners' own agents whose answers haven't come (`owner_asks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asked: Vec<owner_asks::Asked>,
@@ -3831,6 +3834,31 @@ impl HostRoom {
         approved.chain(offered).collect()
     }
 
+    /// The Macs of each person let in, as their own Yokes said them, in the order people joined.
+    pub fn shared_member_macs(&self, now: u64) -> Vec<crate::member_macs::SharedMac> {
+        let members = self.room.members.iter().filter(|m| self.let_in(&m.id));
+        members
+            .flat_map(|m| {
+                let told = self.room.member_macs.get(&m.id);
+                let macs = told.map(|t| crate::member_macs::of_member(t, now));
+                let of = |mac| crate::member_macs::SharedMac {
+                    member: Some(m.id.clone()),
+                    owner: m.name.clone(),
+                    mac,
+                };
+                macs.unwrap_or_default().into_iter().map(of)
+            })
+            .collect()
+    }
+
+    /// When some of the counts in `shared_member_macs` stop holding with no more word: its reader
+    /// asks again then.
+    pub fn member_macs_until(&self, now: u64) -> Option<u64> {
+        let told = self.room.member_macs.values();
+        told.filter_map(|t| crate::member_macs::holds_until(t, now))
+            .min()
+    }
+
     /// The host's Remove of `member`'s agent `name`, the undo of its joining: it leaves
     /// the project's agents for everyone, and a line in `room-owner-actions.jsonl` says so. The
     /// Owner can offer it again, which asks the host again.
@@ -3928,6 +3956,8 @@ impl HostRoom {
                 .iter()
                 .any(|m| m.id == a.member && m.role == RoomRole::Owner)
         });
+        // Nor are the Macs of someone who is out kept.
+        (self.room.member_macs).retain(|id, _| members.iter().any(|m| &m.id == id));
     }
 
     /// Whether everything is running: not while the host pressed Stop. A room with no folder
@@ -4826,6 +4856,12 @@ impl HostRoom {
             Ok(dm::Sealed::Stands {
                 id, agent, state, ..
             }) => self.on_stands(from, &id, &agent, state, sous),
+            Ok(dm::Sealed::Macs { yoke, macs, .. }) => {
+                let told = self.room.member_macs.entry(from.into()).or_default();
+                crate::member_macs::hear(told, &yoke, macs, crate::chat::now_ms());
+                self.persist();
+                Vec::new()
+            }
             // Only the host's app sends these.
             Ok(
                 dm::Sealed::Moved { .. }
@@ -7135,14 +7171,25 @@ impl HostRoom {
             }
             fitted = v;
             &fitted
-        } else if kind == "agents" && !self.room.owner_agents.is_empty() {
-            // Owners' approved agents, each under its person, for every member's panel.
+        } else if kind == "agents" {
+            // Owners' approved agents and everyone's Macs, each under its person, for every
+            // member's panel.
             let mut v = value.clone();
+            let theirs = self.shared_member_macs(crate::chat::now_ms());
             if let Some(o) = v.as_object_mut() {
-                o.insert(
-                    "owner_agents".into(),
-                    serde_json::json!(self.shared_owner_agents(false)),
-                );
+                if !self.room.owner_agents.is_empty() {
+                    o.insert(
+                        "owner_agents".into(),
+                        serde_json::json!(self.shared_owner_agents(false)),
+                    );
+                }
+                if !theirs.is_empty() {
+                    let mut macs = (o.remove("macs"))
+                        .and_then(|m| m.as_array().cloned())
+                        .unwrap_or_default();
+                    macs.extend(theirs.iter().map(|m| serde_json::json!(m)));
+                    o.insert("macs".into(), macs.into());
+                }
             }
             fitted = v;
             &fitted
@@ -7175,6 +7222,14 @@ impl HostRoom {
     pub fn apply(&mut self, g: Gathered) -> Vec<Frame> {
         if self.closed {
             return Vec::new();
+        }
+        let (now, mut gone) = (crate::chat::now_ms(), false);
+        for told in self.room.member_macs.values_mut() {
+            gone |= crate::member_macs::forget_old(told, now);
+        }
+        if gone {
+            self.room.member_macs.retain(|_, told| !told.is_empty());
+            self.persist();
         }
         // A thread read before a slow look at the tasks can be behind one already broadcast.
         let news = (g.events.as_ref()).filter(|e| !g.looked || e.len() >= self.room.shown);
@@ -7719,6 +7774,13 @@ impl Sous for AppSous<'_> {
             o.insert("jobs".into(), serde_json::json!(jobs));
             o.insert("job_status".into(), serde_json::json!(status));
         }
+        let dir = self.bridge.store().dir();
+        let swarm = v["kitchen_id"].as_str().unwrap_or_default().to_string();
+        let here = Some((p.kitchen.host.as_str(), swarm.as_str()));
+        let (_, macs) = crate::member_macs::own(dir, here, crate::chat::now_ms());
+        if let (false, Some(o)) = (macs.is_empty(), v.as_object_mut()) {
+            o.insert("macs".into(), serde_json::json!(macs));
+        }
         Ok(v)
     }
     fn jobs(&self) -> Option<crate::jobs::View> {
@@ -8163,6 +8225,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
         ask_refusers: BTreeSet::new(),
+        member_macs: BTreeMap::new(),
         asked: Vec::new(),
         placed_before: Some(BTreeMap::new()),
     }

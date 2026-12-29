@@ -142,3 +142,13 @@
 .fleet-mac h3 { margin: 0 0 2px; font-size: 13px; }
 .settings .fleet-mac p { margin: 0; }
 .fleet-claims { margin: 2px 0 0; padding-left: 18px; font-size: 12.5px; }
+/* The Macs a person lists by name: each with what it does and Remove on one line. */
+.listed-macs { list-style: none; margin: 0 0 10px; padding: 0; }
+.listed-macs[hidden] { display: none; }
+.listed-macs li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.listed-macs li strong { min-width: 0; overflow-wrap: anywhere; }
+.listed-macs li .btn { margin-inline-start: auto; }
+/* The same in a dialog, which has none of Settings' form styles. */
+.dialog .listed-macs-section form { display: flex; align-items: center; gap: 10px; }
+.dialog .listed-macs-section form input[type="text"] { flex: 1; min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: inherit; font: inherit; }
+.dialog .listed-macs-section form label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }

@@ -6,7 +6,7 @@
 
 use crate::bridge::{AgentState, KitchenBridge, KitchenStatus};
 use crate::store::LOCAL;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
@@ -16,9 +16,12 @@ const PER_MAC: Duration = Duration::from_secs(60);
 /// The load probe's share of it.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How `BridgeError::MissingTool` begins.
+const NO_TOOL: &str = "tool not found: ";
+
 /// How many of a Mac's agents are in each state, in the words and colours the agents panel
 /// uses (`agentTone` in `src/agentLogic.ts`), so the counts match what the window shows.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     pub working: usize,
     pub idle: usize,
@@ -96,6 +99,22 @@ fn tally(c: &mut Counts, a: &AgentState) {
 /// room read too low sends one task elsewhere, room read too high sends it to a full Mac.
 fn holds_a_place(a: &AgentState) -> bool {
     a.state != "exited"
+}
+
+/// How many of each swarm's agents on `host` are in each state, by the swarm's id; none when that
+/// couldn't be read. This Mac without the swarm engine runs no swarm, so it has none.
+pub fn agents(r: &dyn Reach, host: &str) -> Option<BTreeMap<String, Counts>> {
+    let rosters = match r.rosters(host, Instant::now() + PER_MAC) {
+        Ok(rosters) => rosters,
+        Err(e) if host == LOCAL && e.starts_with(NO_TOOL) => Vec::new(),
+        Err(_) => return None,
+    };
+    let mut swarms: BTreeMap<String, Counts> = BTreeMap::new();
+    for k in &rosters {
+        let counts = swarms.entry(k.kitchen_id.clone()).or_default();
+        k.agents.iter().for_each(|a| tally(counts, a));
+    }
+    Some(swarms)
 }
 
 fn read_mac(r: &dyn Reach, host: String) -> Mac {
@@ -268,6 +287,10 @@ impl Reach for Live<'_> {
     }
 
     fn rosters(&self, host: &str, by: Instant) -> Result<Vec<KitchenStatus>, String> {
+        // Yoke runs no swarm on a Mac that only joined other people's projects, nor asks for one.
+        if host == LOCAL && self.0.guest_on() {
+            return Ok(Vec::new());
+        }
         let kitchens = self
             .0
             .list_kitchens_by(host, left(host, by)?)

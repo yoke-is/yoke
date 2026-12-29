@@ -21,6 +21,7 @@ import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 import { isGuestIn } from "../role";
 import { openLive } from "./liveView";
+import { roleChip } from "./memberMacs";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
@@ -46,12 +47,14 @@ export function otherMacs(here: Project): Project[] {
   return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
 }
 
-/** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
+/** Each other Mac's row, with `role`, what it is for, and `counts` of its agents (how many are working and idle), then its lead
  *  with its agents nested under it. */
-export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null, fold?: MacFold): HTMLElement[] {
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null, fold?: MacFold, role?: (r: Project) => HTMLElement | null): HTMLElement[] {
   return otherMacs(here).flatMap((r) => {
     const head = remoteRow(r, here);
     const who = head.querySelector(":scope > .who");
+    const chip = role?.(r);
+    if (chip) who?.append(chip);
     const badge = counts?.(r);
     if (badge) who?.append(badge);
     // A row being renamed has no caret to show its agents again, so it folds nothing meanwhile.
@@ -65,9 +68,9 @@ export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Projec
 }
 
 /** The heading over this Mac's own agents, when the person has other Macs too. */
-export function thisMacHead(p: Project): HTMLElement {
+export function thisMacHead(p: Project, role?: string): HTMLElement {
   const where = isRemote(p.kitchen.host) ? p.kitchen.host : "This Mac";
-  return h("li", { class: "mac-head" }, h("span", { class: "kind" }, icon(Monitor)), h("span", { class: "name" }, where));
+  return h("li", { class: "mac-head" }, h("span", { class: "kind" }, icon(Monitor)), h("span", { class: "name" }, where), roleChip(role));
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */

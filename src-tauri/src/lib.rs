@@ -90,6 +90,7 @@ pub mod links;
 mod local_web;
 pub mod log_copy;
 pub mod machines;
+pub mod member_macs;
 mod memory_credits;
 pub mod memory_store;
 mod mention;
@@ -634,6 +635,10 @@ const GUEST_SAFE: &[&str] = &[
     "guest_offer_agent",
     "guest_withdraw_agent",
     "owner_agent_ask",
+    // The Macs a person lists as theirs: a file on this Mac.
+    "mac_list",
+    "mac_unlist",
+    "macs_listed",
     // Writes a file the person picked on their own Mac.
     "canvas_export",
     // Reads pixels already visible in the person's own Yoke window.
@@ -3057,6 +3062,37 @@ async fn orphan_previews(
     .await
 }
 
+/// The Macs the person listed by hand, for Settings.
+#[tauri::command]
+async fn macs_listed(b: State<'_, Bridge>) -> R<Vec<member_macs::Listed>> {
+    blocking(&b, |b| {
+        member_macs::listed(b.store().dir()).map_err(|e| BridgeError::Store(e.to_string()).into())
+    })
+    .await
+}
+
+/// List a Mac of the person's that Yoke has no connection to, or say what one of theirs is for.
+#[tauri::command]
+async fn mac_list(
+    b: State<'_, Bridge>,
+    name: String,
+    role: Option<String>,
+) -> R<Vec<member_macs::Listed>> {
+    blocking(&b, move |b| {
+        member_macs::list(b.store().dir(), &name, role).map_err(|e| BridgeError::Refused(e).into())
+    })
+    .await
+}
+
+/// Take a Mac off that list.
+#[tauri::command]
+async fn mac_unlist(b: State<'_, Bridge>, name: String) -> R<Vec<member_macs::Listed>> {
+    blocking(&b, move |b| {
+        member_macs::unlist(b.store().dir(), &name).map_err(|e| BridgeError::Refused(e).into())
+    })
+    .await
+}
+
 /// Every Mac's agents, room, queue and claimed tasks, read once when the person asks
 /// (`fleet::read`). Read-only, over the connections the app already has to each Mac.
 #[tauri::command]
@@ -3163,6 +3199,13 @@ async fn kitchen_status(
         remote_limits::stamp(&limits, &mut st);
         let dir = b.store().dir();
         agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
+        // The person's own Macs, as the room is sent them: the window lists those Yoke has no
+        // connection to, and says what each is for.
+        let swarm = st["kitchen_id"].as_str().unwrap_or_default();
+        let macs = member_macs::for_window(dir, (&project.kitchen.host, swarm), chat::now_ms());
+        if let (false, Some(o)) = (macs.is_empty(), st.as_object_mut()) {
+            o.insert("macs".into(), serde_json::json!(macs));
+        }
         Ok(st)
     })
     .await
@@ -10677,6 +10720,19 @@ pub fn run() {
             }
         })
     };
+    // Counts the agents on each of the person's Macs, for the people they share a project with.
+    let member_macs_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g, r) = (Arc::clone(&stop), Arc::clone(&guest), Arc::clone(&rooms));
+        presence::PresenceLoop::new(member_macs::LOOK, move || {
+            if s.is_stopped() || !(r.any() || g.any()) {
+                return;
+            }
+            if let Err(e) = member_macs::tick(&b) {
+                applog::write(&format!("Counting agents on your Macs: {e}"));
+            }
+        })
+    };
     // Posts and reads the chat of each moved project on its project server, and tells the window,
     // once there is one, when its channels change.
     let chat_window = Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
@@ -10898,6 +10954,8 @@ pub fn run() {
             bd_mirror_loop.start();
             stop.govern(Arc::clone(&tracker_upkeep_loop) as Arc<dyn stop::Halt>);
             tracker_upkeep_loop.start();
+            stop.govern(Arc::clone(&member_macs_loop) as Arc<dyn stop::Halt>);
+            member_macs_loop.start();
             stop.govern(Arc::clone(&project_chat_loop) as Arc<dyn stop::Halt>);
             drop(chat_window.set(app.handle().clone()));
             project_chat_loop.start();
@@ -11100,10 +11158,13 @@ pub fn run() {
             has_beads,
             bd_init,
             kitchens_overview,
+            mac_list,
+            mac_unlist,
             machine_pair,
             machine_state,
             machine_unpair,
             machine_update,
+            macs_listed,
             worker_setup,
             worker_contact,
             worker_trust,
