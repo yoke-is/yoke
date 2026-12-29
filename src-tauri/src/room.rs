@@ -1502,6 +1502,9 @@ pub enum OwnerAsk {
         runtime: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mac: Option<crate::agent_mac::Mac>,
+        /// Refresh only a joined agent's location; never join or hold an agent again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        location_only: bool,
     },
     /// Take back the asker's agent `name`: a waiting offer is dropped, an approved agent removed.
     WithdrawAgent {
@@ -3719,11 +3722,38 @@ impl HostRoom {
                 OwnerAsk::OfferAgent { .. } if !self.running() => {
                     (Vec::new(), Err(OFFER_STOPPED.into()))
                 }
+                OwnerAsk::OfferAgent {
+                    name,
+                    runtime,
+                    mac,
+                    location_only: true,
+                } => {
+                    let done = match self.room.owner_agents.iter_mut().find(|a| {
+                        a.member == member
+                            && a.name.eq_ignore_ascii_case(name)
+                            && a.runtime == *runtime
+                    }) {
+                        Some(a) => {
+                            // A stale report from another Mac cannot take over the location.
+                            if let Some(mac) = mac
+                                .as_ref()
+                                .filter(|mac| a.mac.as_ref().is_none_or(|kept| kept.id == mac.id))
+                            {
+                                a.mac = Some(mac.clone());
+                            }
+                            Ok(Answer::AgentJoined(a.name.clone()))
+                        }
+                        None => Err(NO_OFFERED_AGENT.into()),
+                    };
+                    self.persist();
+                    (Vec::new(), done)
+                }
                 // Already in, as this kind: answered from the record.
-                OwnerAsk::OfferAgent { name, runtime, mac }
-                    if self
-                        .owner_agent(member, name)
-                        .is_some_and(|a| &a.runtime == runtime) =>
+                OwnerAsk::OfferAgent {
+                    name, runtime, mac, ..
+                } if self
+                    .owner_agent(member, name)
+                    .is_some_and(|a| &a.runtime == runtime) =>
                 {
                     if let Some(mac) = mac {
                         if let Some(a) = self
@@ -3754,12 +3784,12 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(OWNER_AGENTS_FULL.into()))
                 }
-                OwnerAsk::OfferAgent { name, runtime, mac } if !self.host_removed(member, name) => {
-                    (
-                        Vec::new(),
-                        self.join_unasked(member, name, runtime, mac.clone()),
-                    )
-                }
+                OwnerAsk::OfferAgent {
+                    name, runtime, mac, ..
+                } if !self.host_removed(member, name) => (
+                    Vec::new(),
+                    self.join_unasked(member, name, runtime, mac.clone()),
+                ),
                 OwnerAsk::OfferAgent { .. }
                     if (self.room.held.iter())
                         .filter(|h| h.member == member && h.offer.is_some())
@@ -3768,12 +3798,12 @@ impl HostRoom {
                 {
                     (Vec::new(), Err(OFFERS_WAITING_FULL.into()))
                 }
-                OwnerAsk::OfferAgent { name, runtime, mac } => {
-                    match self.hold_offer(member, id, &reply, name, runtime, mac.clone()) {
-                        Ok(frames) => return frames,
-                        Err(e) => (Vec::new(), Err(e)),
-                    }
-                }
+                OwnerAsk::OfferAgent {
+                    name, runtime, mac, ..
+                } => match self.hold_offer(member, id, &reply, name, runtime, mac.clone()) {
+                    Ok(frames) => return frames,
+                    Err(e) => (Vec::new(), Err(e)),
+                },
                 OwnerAsk::WithdrawAgent { name } => self.withdraw_agent(member, name),
                 OwnerAsk::JoinChannel { channel } => {
                     (Vec::new(), self.set_joined(member, channel, true))
@@ -4029,6 +4059,7 @@ impl HostRoom {
             name: x.name.clone(),
             runtime: x.runtime.clone(),
             mac: x.mac.clone(),
+            location_only: false,
         };
         let done = if m.role != RoomRole::Owner {
             Err(OWNERS_OFFER.to_string())
@@ -6830,6 +6861,7 @@ impl HostRoom {
                 name: x.name,
                 runtime: x.runtime,
                 mac: x.mac,
+                location_only: false,
             };
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }

@@ -236,6 +236,39 @@ fn pair_of(role: &str, text: &str) -> (String, String) {
 }
 
 #[test]
+fn a_refused_agent_mac_report_does_not_stop_messages_to_the_agent() {
+    let mut t = Two::new();
+    {
+        let mut g = t.g.lock().unwrap();
+        let mac = crate::agent_mac::Mac::for_project("zqxv-device-one", &g.j.room, "Studio");
+        g.note_local_mac(mac);
+    }
+    let f =
+        t.h.snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+    t.deliver(vec![f]);
+    assert!(
+        t.g.lock().unwrap().j.offers[0]
+            .ask
+            .as_ref()
+            .unwrap()
+            .location_only
+    );
+    let stopped = t.d.path().join("host").join(crate::stop::FILE);
+    std::fs::write(&stopped, "{}").unwrap();
+    t.trade();
+    std::fs::remove_file(stopped).unwrap();
+    let node = FakeNode::new(true);
+    t.kim_asks("Still able to answer?", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.messages.borrow().len(), 1);
+    assert_eq!(node.messages.borrow()[0].1, "node-1");
+    assert!(node.messages.borrow()[0]
+        .2
+        .ends_with("Still able to answer?"));
+}
+
+#[test]
 fn a_message_reaches_an_owners_agent_and_its_answer_comes_back_under_its_name() {
     let mut t = Two::new();
     let node = FakeNode::new(true);
@@ -1234,6 +1267,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     g.with(ROOM, |r| {
         r.j.access = Owner;
         r.j.offers.push(Offer {
+            mac: None,
             name: "scout".into(),
             runtime: "claude".into(),
             state: OfferState::Approved,
