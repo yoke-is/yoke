@@ -260,7 +260,12 @@ fn locking_pauses_a_link_and_unlocking_brings_it_back() {
 #[test]
 fn a_maker_who_stops_being_an_admin_of_the_source_ends_the_link_for_good() {
     type Out = fn(&mut HostRoom);
-    let ways: [(&str, Out); 3] = [
+    let ways: [(&str, Out); 4] = [
+        ("removed, and invited again", |r| {
+            let mut all = ana_as(RoomRole::Owner).0;
+            all[0].admitted = false;
+            r.merge(all)
+        }),
         ("another role", |r| r.merge(ana_as(RoomRole::Lead).0)),
         ("removed", |r| {
             r.revoke("ana", &ana_as(RoomRole::Owner)).unwrap()
@@ -291,6 +296,56 @@ fn a_maker_who_stops_being_an_admin_of_the_source_ends_the_link_for_good() {
 }
 
 #[test]
+fn a_maker_the_saved_room_doesnt_have_as_an_admin_ends_the_link() {
+    let mut waiting = member("ana", RoomRole::Owner);
+    waiting.admitted = false;
+    for saved in [
+        member("bo", RoomRole::Owner),
+        waiting,
+        member("ana", RoomRole::Lead),
+    ] {
+        let desk = Desk::new();
+        desk.link("ana").unwrap();
+        let file = room::path(desk.dir(), &desk.plans);
+        let mut room: Value = read_json(&file).unwrap().unwrap();
+        room["members"] = json!([saved]);
+        write_json(&file, &room).unwrap();
+        assert!(!desk.reads() && desk.makers().is_empty(), "{saved:?}");
+    }
+}
+
+#[test]
+fn a_lost_role_ends_the_link_even_if_the_history_couldnt_say_so_then() {
+    let mut desk = Desk::new();
+    desk.link("ana").unwrap();
+    // A folder where the history goes.
+    let log = desk.dir().join(LOG);
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    desk.plans_room.merge(ana_as(RoomRole::Lead).0);
+    desk.plans_room = open_room(&desk.rig, &desk.plans);
+    assert_eq!(desk.may_read().err(), Some(Refused::Unread));
+    std::fs::remove_dir(&log).unwrap();
+    assert!(!desk.reads() && desk.makers().is_empty());
+    let line = &desk.log()[0];
+    assert_eq!(
+        [&line["action"], &line["after"]["ended"]],
+        ["end", NOT_ADMIN]
+    );
+}
+
+#[test]
+fn the_owner_linking_a_pair_whose_link_is_paused_gets_one_that_works() {
+    let desk = Desk::new();
+    desk.link("ana").unwrap();
+    let old = desk.saved()["links"][0].clone();
+    desk.set("owner").unwrap();
+    desk.link("").unwrap();
+    assert!(desk.reads() && desk.makers() == [""]);
+    assert_eq!(desk.log().last().unwrap()["before"], old);
+}
+
+#[test]
 fn while_the_room_cant_say_who_is_in_it_an_admins_link_waits_and_the_owners_holds() {
     let mut desk = Desk::new();
     desk.link("ana").unwrap();
@@ -303,6 +358,11 @@ fn while_the_room_cant_say_who_is_in_it_an_admins_link_waits_and_the_owners_hold
     assert!(desk.links().may_read(&desk.plans, &desk.notes).is_ok());
     desk.plans_room.refresh(&ana_as(RoomRole::Owner)).unwrap();
     assert!(desk.reads(), "it wasn't ended");
+    // Nor by a list that raced a change here, which may leave out someone who is in it.
+    let raced = desk.plans_room.changes() + 1;
+    (desk.plans_room).merge_read(vec![member("zed", RoomRole::Viewer)], raced);
+    desk.plans_room.refresh(&ana_as(RoomRole::Owner)).unwrap();
+    assert!(desk.reads(), "nor then");
     // While the room moves to another relay, one missing there may not have come yet.
     let moved_from = room::MovedFrom {
         relay: "https://old.invalid".into(),
@@ -359,6 +419,10 @@ fn a_project_removed_or_moved_to_its_server_ends_its_links_on_either_side() {
         std::fs::remove_file(&synced).unwrap();
         std::fs::write(bd, crate::project_tasks::LOCK).unwrap();
         assert!(!desk.reads() && desk.makers() == [""], "{side} read-only");
+        let view = desk.view(&desk.notes);
+        assert_eq!(view["links"][0]["paused"], "elsewhere", "{side}");
+        let offers = view["offers"].as_array().unwrap().len();
+        assert_eq!(offers, usize::from(side == "source"), "{side}: Launch");
         write_json(&synced, &json!({})).unwrap();
         assert!(!desk.reads() && desk.makers().is_empty(), "{side} moved");
         assert_eq!(desk.link(""), Err(Refused::No), "{side} moved");
@@ -511,6 +575,14 @@ fn each_change_is_in_the_history_with_its_undo_and_none_is_made_without_it() {
         ticks,
         "what this version doesn't read stays"
     );
+
+    // A crash tore the last line: the next change is on one of its own.
+    let torn = std::fs::read_to_string(desk.dir().join(LOG)).unwrap() + "{\"at\":1,\"b";
+    std::fs::write(desk.dir().join(LOG), torn).unwrap();
+    desk.set("owner").unwrap();
+    let text = std::fs::read_to_string(desk.dir().join(LOG)).unwrap();
+    let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last["after"], set("owner"));
 
     // A folder where the history goes.
     std::fs::remove_file(desk.dir().join(LOG)).unwrap();

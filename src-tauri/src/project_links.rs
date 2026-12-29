@@ -10,7 +10,7 @@
 //! goes through [`ProjectLinks::may_read`] and [`Grant::answer`].
 
 use std::collections::BTreeMap;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -44,6 +44,9 @@ struct Link {
     by: String,
     by_name: String,
     at: u64,
+    /// Why it is over, from when that couldn't be added to the history until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -81,20 +84,27 @@ impl Saved {
         (self.links.iter()).find(|l| l.reader == reader && l.source == source)
     }
 
-    /// End for good each link that `over` gives a reason for.
+    /// End for good each link that `over` gives a reason for. One the history can't take yet is
+    /// marked, and nothing is read until it does: it ends then, whatever has changed back.
     fn end(&mut self, dir: &Path, over: impl Fn(&Link) -> Option<&'static str>) -> io::Result<()> {
-        let before = self.links.len();
-        for link in self.links.clone() {
-            if let Some(why) = over(&link) {
-                let why = json!({ "ended": why });
-                log(dir, "Yoke", "end", json!(link), why, AGAIN)?;
-                self.links.retain(|l| l.id != link.id);
+        let before = self.links.clone();
+        let mut done = Ok(());
+        self.links.retain_mut(|link| {
+            let marked = link.ended.take();
+            let Some(why) = marked.or_else(|| over(link).map(String::from)) else {
+                return true;
+            };
+            let now = json!({ "ended": why });
+            if let Err(e) = log(dir, "Yoke", "end", json!(link), now, AGAIN) {
+                link.ended = Some(why);
+                done = Err(e);
             }
+            link.ended.is_some()
+        });
+        if self.links != before {
+            self.save(dir)?;
         }
-        if self.links.len() == before {
-            return Ok(());
-        }
-        self.save(dir)
+        done
     }
 
     fn save(&self, dir: &Path) -> io::Result<()> {
@@ -111,8 +121,16 @@ fn log(dir: &Path, by: &str, action: &str, was: Value, now: Value, undo: &str) -
     let line = json!({
         "at": at, "by": by, "action": action, "before": was, "after": now, "undo": undo,
     });
-    let mut f = (std::fs::OpenOptions::new().create(true).append(true)).open(dir.join(LOG))?;
-    f.write_all(format!("{line}\n").as_bytes())
+    let mut open = std::fs::OpenOptions::new();
+    let mut f = (open.create(true).read(true).append(true)).open(dir.join(LOG))?;
+    // A crash can leave a torn last line: this one starts on its own.
+    let mut last = *b"\n";
+    if f.metadata()?.len() > 0 {
+        f.seek(io::SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    f.write_all(format!("{start}{line}\n").as_bytes())
 }
 
 /// Whether `m` is an Admin who was let in.
@@ -250,11 +268,15 @@ impl<'a> ProjectLinks<'a> {
         by.is_empty() || room::is_admitted_owner(self.dir(), project, by)
     }
 
+    /// Whether project `id` is one that `runs_here`.
+    fn here(&self, all: &[Project], id: &str) -> bool {
+        (all.iter()).any(|p| p.id == id && runs_here(self.dir(), p))
+    }
+
     /// Whether a link made by `by` lets `reader` read `source` now.
     fn holds(&self, saved: &Saved, all: &[Project], reader: &str, source: &str, by: &str) -> bool {
-        let here = |id: &str| (all.iter()).any(|p| p.id == id && runs_here(self.dir(), p));
-        here(reader)
-            && here(source)
+        self.here(all, reader)
+            && self.here(all, source)
             && self.stands(by, source)
             && saved.paused(source, by).is_none()
     }
@@ -319,7 +341,10 @@ impl<'a> ProjectLinks<'a> {
             let name = &all.iter().find(|p| p.id == *other)?.name;
             let other = if self.stands(by, other) { other } else { "" };
             let offline = || (!self.stands(&l.by, &l.source)).then_some("offline");
-            let paused = saved.paused(&l.source, &l.by).or_else(offline);
+            let here = self.here(&all, &l.reader) && self.here(&all, &l.source);
+            let paused = (saved.paused(&l.source, &l.by))
+                .or((!here).then_some("elsewhere"))
+                .or_else(offline);
             Some(json!({
                 "id": l.id, "way": way, "project": other, "name": name, "by_name": l.by_name,
                 "at": l.at, "paused": paused, "may_remove": true,
@@ -360,7 +385,7 @@ impl<'a> ProjectLinks<'a> {
     }
 
     /// Let `reader`'s agents read `source`, as the Admin with member id `by`, or the Owner when
-    /// that is empty. A link already there stays as it is.
+    /// that is empty. A link already there stays as it is, or is replaced if it is paused.
     pub fn add(&self, reader: &str, source: &str, by: &str, name: &str) -> Result<(), Refused> {
         let _writing = writing();
         let (mut saved, all) = self.load()?;
@@ -371,16 +396,19 @@ impl<'a> ProjectLinks<'a> {
             by: by.into(),
             by_name: name.into(),
             at: crate::chat::now_ms(),
+            ended: None,
         };
         let holds = self.holds(&saved, &all, reader, source, by);
         if reader == source || !self.stands(by, reader) || !holds {
             return Err(Refused::No);
         }
-        if saved.between(reader, source).is_some() {
+        let old = saved.between(reader, source).cloned();
+        if (old.iter()).any(|l| self.holds(&saved, &all, reader, source, &l.by)) {
             return Ok(());
         }
         let undo = "remove the link";
-        let logged = log(self.dir(), name, "link", Value::Null, json!(link), undo);
+        let logged = log(self.dir(), name, "link", json!(old), json!(link), undo);
+        saved.links.retain(|l| Some(l) != old.as_ref());
         saved.links.push(link);
         (logged.and_then(|_| saved.save(self.dir()))).map_err(or(Refused::Unsaved))
     }
