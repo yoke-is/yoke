@@ -8,7 +8,8 @@ const call = vi.fn(async (cmd: string, _a?: unknown) => {
   if (cmd === "report_send") return sendResult();
   return null;
 });
-vi.mock("../app", () => ({ call, render: vi.fn() }));
+const render = vi.hoisted(() => vi.fn());
+vi.mock("../app", () => ({ call, render }));
 const platform = vi.hoisted(() => ({ browserGuest: false }));
 vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 const store = new Map<string, string>();
@@ -37,6 +38,30 @@ describe("report a problem", () => {
     sendResult = async () => "https://yoke.is/support/t/#abc";
   });
 
+  it("puts focus in the first empty field as it opens, and gives it back as it closes", async () => {
+    const mod = await import("./reportProblem");
+    // A redraw makes the control that opened it anew, as the sidebar's is.
+    const draw = () => {
+      const help = Object.assign(document.createElement("button"), { textContent: "Help" });
+      help.dataset.focusKey = "help";
+      document.body.replaceChildren(help, ...[mod.reportModal()].filter((x) => x !== null));
+    };
+    render.mockImplementation(draw);
+    try {
+      for (const [email, field] of [["", "email"], ["pat@example.com", "subject"]]) {
+        store.set("yoke.report.email", email);
+        draw();
+        document.querySelector("button")!.focus();
+        mod.openReport();
+        expect(document.activeElement!.getAttribute("name")).toBe(field);
+        mod.escapeReport();
+        expect(document.activeElement!.textContent).toBe("Help");
+      }
+    } finally {
+      render.mockReset();
+    }
+  });
+
   it("sends exactly the previewed diagnostics, then links to the ticket", async () => {
     const { mod, el } = await open();
     submit(el);
@@ -45,6 +70,22 @@ describe("report a problem", () => {
     expect(localStorage.getItem("yoke.report.email")).toBe("pat@example.com");
     el.querySelector<HTMLButtonElement>(".status .link")!.click();
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/support/t/#abc" });
+  });
+
+  it("once sent, is only the confirmation and its X, and a click outside closes it", async () => {
+    const { mod, el } = await open();
+    document.body.replaceChildren(el);
+    el.querySelector<HTMLButtonElement>("button[type=submit]")!.focus();
+    const status = el.querySelector(".status")!;
+    submit(el);
+    await vi.waitFor(() => expect(status.textContent).toContain("Sent."));
+    const form = mod.reportModal()!.querySelector("form")!;
+    expect(form.textContent).toBe("Sent. We'll reply by email and on your ticket's page.");
+    expect([...form.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close", "your ticket's page"]);
+    // The live line itself stayed, and a held Enter lands on it, not on the X.
+    expect([form.querySelector(".status"), document.activeElement]).toEqual([status, status]);
+    el.dispatchEvent(new MouseEvent("click"));
+    expect(mod.reportModal()).toBeNull();
   });
 
   it("unticking diagnostics shows only the version and sends no diagnostics", async () => {

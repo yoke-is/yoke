@@ -4,16 +4,17 @@ import { chat, replaceThread } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { PageMedia } from "../pageMediaLogic";
+import { read } from "../messageReads";
 import { publishedPages } from "../pagePublicationLogic";
 import { connectionsRunning, connectionPauseReason, onStop } from "../stopSignal";
 import type { ChatEvent } from "../thread";
 import { packLine } from "./deployPackLogic";
-import { readSite, type DeployEntry, type SiteState } from "./sitePreview";
+import { noteDeployed, readSite, type DeployEntry, type SiteState } from "./sitePreview";
 import type { PageAccess } from "./pagePreview";
 
 export function pageDeployAccess(id: string | null, guest: boolean): Pick<PageAccess, "deploy" | "publications"> {
   if (!id) return {};
-  const publications = publishedPages(chat.threads.get(id) ?? []);
+  const publications = read(() => publishedPages(chat.threads.get(id) ?? []));
   const project = state.projects?.find(p => p.id === id);
   return { publications, ...(!guest && roleIn(id) === "host" && project?.kitchen.host === "local"
     ? { deploy: (page: PageMedia) => deployPage(project, page) } : {}) };
@@ -68,7 +69,8 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       busy = true; controls(); status.textContent = "Sharing the preview…";
       try {
         if (!deployed) {
-          const entry = await call<DeployEntry>("site_deploy", { id: project.id });
+          // Even a deploy that failed may have reached the relay: other copies read it again.
+          const entry = await call<DeployEntry>("site_deploy", { id: project.id }).finally(() => noteDeployed(project.id));
           if (cancelled) return;
           if (!entry.ok || !entry.url) throw new Error(entry.reason ?? "The preview wasn't deployed.");
           deployed = entry.url;

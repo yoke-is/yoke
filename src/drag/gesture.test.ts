@@ -4,13 +4,13 @@ import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), state: { status: new Map<string, unknown>(), role: "host", joined: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
-vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
+vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element, _x: number, _y: number, altKey = false) => Boolean(target.closest(altKey ? ".plain" : ".plain, .beside")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
 beforeEach(() => {
@@ -95,6 +95,19 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   document.querySelector(".screen-video-bar")?.remove();
 });
 
+it("a drag beside words draws no box, and one with Option held does", async () => {
+  await installed();
+  const space = document.createElement("div");
+  space.className = "beside";
+  document.body.append(space);
+  for (const altKey of [false, true]) {
+    space.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, altKey, clientX: 10, clientY: 20 }));
+    space.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, altKey, clientX: 60, clientY: 60 }));
+    expect(document.querySelectorAll(".yk-box").length, `Option=${altKey}`).toBe(altKey ? 1 : 0);
+    window.dispatchEvent(new Event("pointercancel"));
+  }
+});
+
 it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
   const { chat } = await import("../chat");
   await installed();
@@ -156,6 +169,25 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2), 2000);
   expect(ask.mock.calls[1]?.[2]).toContain('"text":"A control in the Yoke window"');
   chat.threads.delete("p");
+});
+
+it("asks about the whole address of a link that draws it in short", async () => {
+  await installed();
+  const { markdown } = await import("../components/markdownView");
+  const { askAbout } = await import("./askAbout");
+  const long = "https://docs.example.com/guides/getting-started/installing-on-a-mac";
+  const [p] = markdown(`See ${long}`);
+  const help = document.createElement("button");
+  help.textContent = "Help with this";
+  document.body.append(p, help);
+  const drawn = [...p.querySelector("a")!.childNodes].find((n) => n.nodeType === Node.TEXT_NODE)!;
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  for (const el of [p, p.querySelector("a")!, help]) vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect);
+  // The parts at no size have boxes of no width.
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return [drawn.contains(this.startContainer) ? rect : { ...rect, right: 10, width: 0 }]; } });
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
+  expect(ask.mock.calls[0]?.[2]).toContain(`"text":"${long}"`);
 });
 
 it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
@@ -233,14 +265,55 @@ it("a box drawn in someone else's project says nothing of this Mac's own: not th
   row("own", "Harbor", "/Users/me/harbor", document.body);
   const drawn = () => collect({ left: 10, top: 10, right: 90, bottom: 30 }).map((c) => (c as { name: string }).name);
   expect(drawn()).toEqual(["Demo", "Harbor"]);
-  app.state.joined = { room: "p" };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(drawn()).toEqual(["Demo"]);
     app.state.mode = { kind: "settings" };
     expect(drawn()).toEqual([]);
   } finally {
     app.state.mode = { kind: "view" };
-    app.state.joined = null;
+    app.state.joined = [];
+  }
+});
+
+it("offers Help while a Concierge can answer and Bug once something files it, each about what was boxed", async () => {
+  const { provideBugReport } = await import("../help");
+  await installed();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "Save is greyed out" });
+  document.body.append(blank);
+  vi.spyOn(blank, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  type Actions = { chat: (p: string) => void; help?: (p: string) => void; bug?: (p: string) => void };
+  const box = async (): Promise<Actions> => {
+    view.mockClear();
+    for (const [type, x, y] of [["pointerdown", 205, 205], ["pointermove", 280, 250], ["pointerup", 280, 250]] as const) {
+      blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+    }
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    return view.mock.calls[0][2] as Actions;
+  };
+  const bug = vi.fn();
+  try {
+    const none = await box();
+    expect([none.help, none.bug]).toEqual([undefined, undefined]);
+    app.state.status.set("p", { agents: [{ role: "sous" }] });
+    provideBugReport(bug);
+    const actions = await box();
+    actions.help!(picture);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][2]).toContain("Save is greyed out");
+    expect(ask.mock.calls[0].at(-1)).toBe("help");
+    actions.chat(picture);
+    expect(ask.mock.calls[1].at(-1)).toBe("concierge");
+    actions.bug!(picture);
+    expect(bug).toHaveBeenCalledExactlyOnceWith(project, { context: expect.stringContaining("Save is greyed out"), picture });
+    // Another project came on screen since: nothing is filed for it.
+    app.state.selected = "other";
+    actions.bug!(picture);
+    expect(bug).toHaveBeenCalledTimes(1);
+  } finally {
+    provideBugReport(null);
+    app.state.selected = "p";
+    app.state.status.clear();
   }
 });
 

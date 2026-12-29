@@ -9,9 +9,10 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
-import { callOwner, isGuestIn } from "../role";
+import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
+import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
@@ -24,8 +25,8 @@ export function listedOwnerAgents(p: Project): SharedOwnerAgent[] {
 /** This Mac's own agents offered to joined project `p`, and who this person is there; null
  *  anywhere else, and from a Yoke that doesn't offer them. */
 function mine(p: Project): { member: string; name: string; offers: OwnerOffer[] } | null {
-  const j = state.joined;
-  if (!isGuestIn(p.id) || j?.room !== p.id || !j.offers?.length) return null;
+  const j = joinedIn(p.id);
+  if (!j?.offers?.length) return null;
   return { member: j.member, name: j.name, offers: sortedOffers(j.offers) };
 }
 
@@ -45,12 +46,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
       { class: "owner-agents" },
       ...(own
         ? [
-            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${own.name} (you)`)),
+            h("li", { class: "owner-agents-head own", title: "Your own agents, on this Mac" }, avatar(own.name, null), h("span", { class: "owner-name" }, `${spelled(own.name)} (you)`)),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        h("li", { class: "owner-agents-head", title: `${g.name}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, g.name)),
+        h("li", { class: "owner-agents-head", title: `${spelled(g.name)}'s own agents, on their Mac` }, avatar(g.name, null), h("span", { class: "owner-name" }, spelled(g.name))),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
@@ -70,14 +71,14 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
       halt.disabled = true;
       const why = await stopOwnerAgent(p, a);
       halt.disabled = false;
-      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Messages from ${p.name} give ${a.name} nothing more to do for now. Anything under way ends once ${a.owner || "its person"}'s Mac hears. ${a.name} stays in the project.`);
+      showNotice(why ? `Couldn't stop ${a.name}: ${why}` : `Messages from ${p.name} give ${a.name} nothing more to do for now. Anything under way ends once ${spelled(a.owner ?? "") || "its person"}'s Mac hears. ${a.name} stays in the project.`);
     }, "btn owner-agent-stop");
     halt.title = `End what messages from ${p.name} have ${a.name} doing. It stays in the project.`;
     actions = h(
       "span",
       { class: "owner-offer-actions" },
-      withContext(halt, controlContext(`Stop ${a.name}, ${a.owner || "an Admin"}'s agent, in ${p.name}`, p)),
-      withContext(ask, controlContext(`Remove ${a.name}, ${a.owner || "an Admin"}'s agent, from ${p.name}`, p)),
+      withContext(halt, controlContext(`Stop ${a.name}, ${spelled(a.owner ?? "") || "an Admin"}'s agent, in ${p.name}`, p)),
+      withContext(ask, controlContext(`Remove ${a.name}, ${spelled(a.owner ?? "") || "an Admin"}'s agent, from ${p.name}`, p)),
     );
   }
   return h(
@@ -95,7 +96,8 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const act = (cmd: "guest_withdraw_agent" | "guest_offer_agent", verb: string) => async () => {
     try {
       const offers = await call<OwnerOffer[]>(cmd, { id: p.id, name: o.name });
-      if (state.joined?.room === p.id) state.joined.offers = offers;
+      const joined = joinedIn(p.id);
+      if (joined) joined.offers = offers;
       render();
     } catch (e) {
       showNotice(`Couldn't ${verb} ${o.name}: ${(e as { message?: string })?.message || "try again."}`);
