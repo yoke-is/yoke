@@ -1240,8 +1240,8 @@ mod tests {
         );
         let now = b.store().get_project(&p.id).unwrap();
         assert_eq!(now.kitchen.name, "garden");
-        let targets = b.project_kitchens().unwrap();
-        assert_eq!(targets, [now.kitchen.clone()]);
+        let own = std::slice::from_ref(&now.kitchen);
+        assert_eq!(b.project_kitchens().unwrap(), own);
         // Undo leaves the project with no agents again, and Stop still reaches the ones that ran.
         assert_eq!(
             crate::team::last_undoable(b, &p.id).unwrap(),
@@ -1249,7 +1249,7 @@ mod tests {
         );
         crate::team::undo(b, &action.id).unwrap();
         assert_eq!(b.store().get_project(&p.id).unwrap().kitchen, p.kitchen);
-        assert_eq!(b.project_kitchens().unwrap(), [now.kitchen.clone()]);
+        assert_eq!(b.project_kitchens().unwrap(), own);
         // Opening its folder for a lead agent, in setup, asks for them too.
         let opened = super::open_with_storage(b, LOCAL, folder, "", Default::default()).unwrap();
         assert_eq!((&opened.id, &opened.kitchen), (&p.id, &now.kitchen));

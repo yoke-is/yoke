@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { kitchenLabel, peopleOnly, withoutAgents, type Project } from "./logic";
+import { waitingOnOthers } from "./catchUpLogic";
 import { undoHint } from "./teamLogic";
 import { turns, type ChatEvent } from "./thread";
 
@@ -27,6 +28,9 @@ it("an invited person knows it from what the host's Yoke says, and not from an o
 it("a message with no agent to go to is to the project's people, so nobody's answer is awaited", () => {
   const sent = (label: string): ChatEvent => ({ type: "sent", id: "m1", at: 1, text: "shall we start?", to: "g", label, unwatched: true });
   expect(turns([sent("")])[0].toPeople).toBe(true);
+  // So Catch up doesn't list it as waiting on an agent.
+  expect(waitingOnOthers(turns([sent("")]), { name: "DROdio", role: "host" })).toEqual([]);
+  expect(waitingOnOthers(turns([sent("Concierge")]), { name: "DROdio", role: "host" })).toHaveLength(1);
   // Yoke's own setup message, to the Concierge, is not.
   expect(turns([sent("Concierge")])[0].toPeople).toBeFalsy();
 });

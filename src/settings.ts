@@ -2,6 +2,7 @@
 import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
+import { usageSection } from "./usage";
 import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
@@ -895,6 +896,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       onePassword,
       blogs,
       orphanPreviews(call),
+      usageSection(),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
