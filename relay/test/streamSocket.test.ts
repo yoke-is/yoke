@@ -21,7 +21,7 @@ async function stream(p: Project, visibility = "anyone") {
   };
   const read = async (path: string, { token: shown = token as string | null, who = null as Someone | null, method = "GET" } = {}) => {
     const res = await SELF.fetch(`${BASE}/api/projects/${p.room}/streams/${id}/${path}`, {
-      method, headers: { ...(shown && { "x-yoke-stream": shown }), ...(who && { authorization: `Bearer ${who.token}` }) },
+      method, headers: { ...(shown && { "x-yoke-stream-token": shown }), ...(who && { authorization: `Bearer ${who.token}` }) },
     });
     return { status: res.status, body: (await res.json()) as Msg };
   };
@@ -310,7 +310,7 @@ it("takes nothing from a viewer but watch, attach and a ping, and changes nothin
   for (const method of ["POST", "PATCH", "DELETE", "PUT"]) for (const path of READS) expect((await s.read(path, { method })).status).toBe(405);
   // The token opens none of the project's own routes, as itself or as a sign-in.
   for (const [method, path] of [["GET", "/tasks"], ["POST", "/messages"], ["POST", "/tasks"], ["GET", "/events"]]) {
-    const res = await SELF.fetch(`${BASE}/api/projects/${p.room}${path}`, { method, headers: { "x-yoke-stream": s.token, authorization: `Bearer ${s.token}` }, ...(method === "POST" && { body: JSON.stringify({ id: requestId(), text: "hi", title: "hi" }) }) });
+    const res = await SELF.fetch(`${BASE}/api/projects/${p.room}${path}`, { method, headers: { "x-yoke-stream-token": s.token, authorization: `Bearer ${s.token}` }, ...(method === "POST" && { body: JSON.stringify({ id: requestId(), text: "hi", title: "hi" }) }) });
     expect(res.status, path).toBe(401);
   }
   for (const path of ["events", "requests", "leases", "memories", "invites"]) expect((await s.read(path)).status, path).toBe(404);
@@ -370,8 +370,8 @@ it("opens to the web app alone in a browser", async () => {
   ok.webSocket!.close();
   const asked = await SELF.fetch(`${at}/tasks`, { method: "OPTIONS", headers: { origin: "https://app.yoke.is" } });
   expect(asked.headers.get("access-control-allow-methods")).toBe("GET");
-  expect(asked.headers.get("access-control-allow-headers")).toBe("authorization, x-yoke-stream");
-  const read = await SELF.fetch(`${at}/tasks`, { headers: { origin: "https://app.yoke.is", "x-yoke-stream": s.token } });
+  expect(asked.headers.get("access-control-allow-headers")).toBe("authorization, x-yoke-stream-token");
+  const read = await SELF.fetch(`${at}/tasks`, { headers: { origin: "https://app.yoke.is", "x-yoke-stream-token": s.token } });
   expect(read.headers.get("access-control-allow-origin")).toBe("https://app.yoke.is");
   expect(read.headers.get("cache-control")).toBe("no-store");
 });
@@ -422,6 +422,15 @@ it("closes a viewer whose check fails or never ends", async () => {
     (room as unknown as { ownerDeleted(): Promise<boolean> }).ownerDeleted = async () => { throw new Error("directory down"); };
   });
   expect(await (await viewer(p.room, s.id, { token: s.token })).closed).toBe(1011);
+});
+
+it("doesn't wake the room for someone watching past the time they had to show a token", async () => {
+  const p = await project();
+  await watching(p, await stream(p));
+  await kept(p, (att) => { att.deadline = Date.now() - 1000; });
+  await runDurableObjectAlarm(p.stub);
+  const next = await runInDurableObject(p.stub, (_, state) => state.storage.getAlarm());
+  expect(next).toBeGreaterThan(Date.now() + 1000);
 });
 
 it("tells a viewer to read the channels again when one turned private while it was paused or away", async () => {

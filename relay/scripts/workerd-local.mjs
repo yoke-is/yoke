@@ -186,7 +186,7 @@ export async function twoPeopleAcrossRestart({ base, host, guest, start, call })
   const [stream, token] = [randomBytes(16).toString("hex"), randomBytes(32).toString("hex")];
   await write(host, "POST", "/messages", { text: "Write to zoe@example.com" });
   await call(host, "PUT", `/api/rooms/${room}/streams/${stream}`, { visibility: "anyone", hide: true, token_hash: createHash("sha256").update(Buffer.from(token, "hex")).digest("hex") });
-  const read = await fetch(`${base}/api/projects/${room}/streams/${stream}/channels/general/messages`, { headers: { "x-yoke-stream": token } });
+  const read = await fetch(`${base}/api/projects/${room}/streams/${stream}/channels/general/messages`, { headers: { "x-yoke-stream-token": token } });
   const shown = await read.text();
   assert.equal(read.status, 200, shown);
   assert.match(shown, /Write to /);

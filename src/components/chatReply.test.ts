@@ -82,4 +82,13 @@ it("names a long inline screenshot in a quote instead of showing its encoded dat
 it("offers no Reply where nobody can write", () => {
   const thread = { project: "p", events: () => events, choose: vi.fn(), show: vi.fn(), readOnly: true };
   expect(replyActions("original", () => "The original question", thread).map((x) => x.className)).toEqual(["msg-menu"]);
+  const items = (readOnly: boolean) => {
+    const menu = replyActions("original", () => "The original question", { ...thread, readOnly }).at(-1) as HTMLDetailsElement;
+    menu.open = true;
+    menu.dispatchEvent(new Event("toggle"));
+    return [...menu.querySelectorAll('[role="menuitem"]')].map((x) => x.getAttribute("aria-label"));
+  };
+  expect(items(false).slice(-2)).toEqual(["Draft in Grok", "Draft in Codex"]);
+  expect(items(true)).toEqual(items(false).slice(0, -2));
+  expect(items(true).at(-1)).toBe("Copy message id");
 });

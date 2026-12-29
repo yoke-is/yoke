@@ -69,7 +69,7 @@ it('says hello before it reads, asks with the token alone, and goes on from what
   f.hello();
   await vi.waitFor(() => expect(f.p.shown).toBe(true));
   expect(f.asked.map((a) => a.path).sort()).toEqual(['/channels', '/channels/general/messages', '/members', '/tasks']);
-  for (const a of f.asked) expect(a).toMatchObject({ method: 'GET', headers: { 'x-yoke-stream': TOKEN } });
+  for (const a of f.asked) expect(a).toMatchObject({ method: 'GET', headers: { 'x-yoke-stream-token': TOKEN } });
   expect(f.asked.some((a) => 'authorization' in a.headers)).toBe(false);
   expect(f.token).not.toHaveBeenCalled();
   expect(f.p.view()).toMatchObject({ stream: true, access: 'viewer', connected: true, omitted_beads: 0 });
@@ -186,6 +186,22 @@ it('says who is watching only once the server asks, and with a new sign-in once 
   expect(f.p.state).toBe('sign-in');
 });
 
+it('stops saying who is watching once the stream is for anyone again', async () => {
+  const f = fixture({ signIn: true }); await f.p.open(); await f.socket(1);
+  f.sockets[0].onclose({ code: 4012 });
+  await f.socket(2);
+  f.hello({ level: 'none', visibility: 'members' });
+  await vi.waitFor(() => expect(f.p.shown).toBe(true));
+  expect(f.asked.at(-1)!.headers).toHaveProperty('authorization');
+  const n = f.asked.length;
+  f.say({ type: 'state', state: 'live', visibility: 'anyone', level: 'full' });
+  await vi.waitFor(() => expect(f.asked.length).toBeGreaterThan(n + 3));
+  for (const a of f.asked.slice(n)) expect(a.headers).not.toHaveProperty('authorization');
+  f.sockets[1].onclose({ code: 1006 });
+  await f.socket(3);
+  expect(f.first(2)).not.toHaveProperty('auth');
+});
+
 it('waits out a pause: before anything was read, and while someone scrolls up', async () => {
   const f = fixture();
   await f.p.open(); await f.socket(1);
@@ -200,13 +216,22 @@ it('waits out a pause: before anything was read, and while someone scrolls up', 
   f.hello();
   await vi.waitFor(() => expect(f.p.state).toBe('live'));
   await vi.waitFor(() => expect(f.p.shown).toBe(true));
-  f.answers['/channels/general/messages?before=20'] = { error: 'paused', status: 423 };
-  await f.p.older('general');
-  expect(f.p.state).toBe('paused');
-  expect(f.texts()).toEqual(['b', 'c']);
+  let late!: (a: object) => void;
+  f.answers['/channels/general/messages?before=20'] = () => new Promise((done) => { late = done; });
+  f.say({ type: 'state', state: 'paused', visibility: 'anyone', level: 'full' });
+  await vi.waitFor(() => expect(f.p.state).toBe('paused'));
+  const older = f.p.older('general');
+  await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+  // The Resume comes before the answer from during the pause.
   f.say({ type: 'state', state: 'live', visibility: 'anyone', level: 'full' });
   await vi.waitFor(() => expect(f.p.state).toBe('live'));
+  late({ error: 'paused', status: 423 });
+  await older;
+  expect(f.p.state).toBe('live');
   expect(f.texts()).toEqual(['b', 'c']);
+  f.answers['/channels/general/messages?before=20'] = { messages: [said(10, 'a')], more: false };
+  await f.p.older('general');
+  expect(f.texts()).toEqual(['a', 'b', 'c']);
 });
 
 it('is full until its person tries again, but gets back by itself once it has shown the project', async () => {

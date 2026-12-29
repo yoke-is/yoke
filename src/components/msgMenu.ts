@@ -29,7 +29,7 @@ export interface MessageMenuDelete {
   cancels?: { label: string; title: string };
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null, drafts = true): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -47,13 +47,15 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
+  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, ...(drafts ? [item("grok"), item("codex")] : []));
+  let built = false;
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     if (!menu.open) return;
-    if (!items.querySelector(".draft-label")) {
-      items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
+    if (!built) {
+      built = true;
+      if (drafts) items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
         const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");

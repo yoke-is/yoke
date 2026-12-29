@@ -165,7 +165,7 @@ export class StreamSockets {
   /** `GET …/streams/<id>/<path>`: one of the stream's reads. */
   async read(request: Request, id: string, path: string): Promise<Response> {
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
-    const admitted = await this.admit(id, request.headers.get("x-yoke-stream"), request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1]);
+    const admitted = await this.admit(id, request.headers.get("x-yoke-stream-token"), request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1]);
     if ("code" in admitted) return json({ error: admitted.error }, admitted.status);
     const view = this.view(id);
     const ctx = this.context(admitted.row);

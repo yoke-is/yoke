@@ -866,7 +866,7 @@ at the stream's level: anyone with the link sees it with Hide sensitive data on,
 Private channels are in none of it (`src/streamView.ts`, `src/streamSocket.ts`).
 
 `GET /api/projects/<room id>/streams/<stream id>/` and one of `tasks`, `tasks/<id>`, `channels`,
-`channels/<id>/messages?before=<seq>` and `members`. The token goes in `X-Yoke-Stream`; a members' stream also
+`channels/<id>/messages?before=<seq>` and `members`. The token goes in `X-Yoke-Stream-Token`, whose name has Cloudflare hide its value in the Worker's logs; a members' stream also
 takes a member's Clerk access token in `Authorization`. 404 `ended` for a stream that is over, was never
 there or has another token; then 423 `paused`, 401 `sign_in`, 403 `members_only`, 503 `identity_unavailable`.
 

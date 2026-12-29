@@ -64,7 +64,7 @@ export class StreamApi extends ProjectApi {
     let r: Response;
     try {
       r = await this.env.fetch(`${this.relay}/api/projects/${this.link.room}/streams/${this.link.stream}/${part}`, {
-        method, headers: { 'x-yoke-stream': this.link.token, ...(auth && { authorization: `Bearer ${auth}` }) },
+        method, headers: { 'x-yoke-stream-token': this.link.token, ...(auth && { authorization: `Bearer ${auth}` }) },
       });
     } catch { throw new ApiError('unreachable', false, true); }
     const said = await r.json().catch(() => ({}));
@@ -165,8 +165,8 @@ export class StreamProject extends ServerProject {
       if (era !== this.era || !this.channels.some((c) => c.id === channel)) return;
       for (const e of messages) this.hear(e);
       this.env.changed();
-    } catch (e) {
-      if (e instanceof ApiError && e.code === 'paused') { this.set('paused'); this.env.changed(); }
+    } catch {
+      // Asked for again at the next scroll. The socket says whether the stream is paused: this answer can come after its Resume.
     } finally { this.pagingBack.delete(channel); }
   }
 
@@ -185,10 +185,12 @@ export class StreamProject extends ServerProject {
           this.connected = true; this.backoff = 1000; this.renewed = false;
           this.listed = { ...this.listed, name: m.name };
           this.set('live');
+          this.seenBy(m.visibility);
           await this.at(m.level);
           break;
         case 'state':
           this.set(m.state === 'paused' ? 'paused' : 'live');
+          this.seenBy(m.visibility);
           await this.at(m.level);
           break;
         case 'channels': await this.takeChannels((await this.call('GET', '/channels')).channels); break;
@@ -208,6 +210,8 @@ export class StreamProject extends ServerProject {
     }
     this.env.changed();
   }
+  /** Who is watching is told only while the stream is for members. */
+  private seenBy(visibility: string) { if (visibility === 'anyone') this.stream.signedIn = false; }
   /** Everything held was redacted at one level. At another its ids and words are others, so it is read again. */
   private async at(level: string) {
     if (this.level && level !== this.level) { this.forget(); this.loaded = false; this.env.changed(); }

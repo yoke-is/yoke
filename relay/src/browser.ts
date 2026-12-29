@@ -25,7 +25,7 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
   if (allowed && (methods.includes(request.method) || request.method === "OPTIONS")) {
     headers.set("access-control-allow-origin", origin!);
     headers.set("access-control-allow-methods", methods.join(", "));
-    headers.set("access-control-allow-headers", stream ? "authorization, x-yoke-stream" : "authorization, content-type");
+    headers.set("access-control-allow-headers", stream ? "authorization, x-yoke-stream-token" : "authorization, content-type");
   }
   return result;
 }

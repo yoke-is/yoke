@@ -234,7 +234,7 @@ async function anyone(name, type, viewport, host, visitor) {
     // The token writes nothing, on any route or over the socket.
     for (const [method, path] of [['POST', 'messages'], ['POST', 'tasks'], ['PATCH', `tasks/${p.seeds}`]])
       for (const at of [`${p.at}/streams/${s.id}/${path}`, `${p.at}/${path}`]) {
-        const r = await fetch(`${local}/api/${at}`, { method, headers: { 'x-yoke-stream': s.token, 'content-type': 'application/json' }, body: JSON.stringify({ id: randomUUID(), text: 'x', title: 'x', channel: 'general' }) });
+        const r = await fetch(`${local}/api/${at}`, { method, headers: { 'x-yoke-stream-token': s.token, 'content-type': 'application/json' }, body: JSON.stringify({ id: randomUUID(), text: 'x', title: 'x', channel: 'general' }) });
         assert.ok(r.status >= 400, `${method} ${at}: ${r.status}`);
       }
 
@@ -314,7 +314,7 @@ async function crowded(name, type, viewport, host, visitor) {
   const size = `${viewport.width}x${viewport.height}`;
   const p = await project(host, visitor, 1200), s = await stream(host, p.room);
   for (let i = 1; i <= 230; i++) await p.say(host, `Line ${i} of the day.`);
-  const { omitted } = await (await fetch(`${local}/api/${p.at}/streams/${s.id}/tasks`, { headers: { 'x-yoke-stream': s.token } })).json();
+  const { omitted } = await (await fetch(`${local}/api/${p.at}/streams/${s.id}/tasks`, { headers: { 'x-yoke-stream-token': s.token } })).json();
   assert.ok(omitted > 0, 'some tasks are left out');
   const b = await browserFor(type, viewport, visitor), { page, problems } = b, watching = [];
   try {
