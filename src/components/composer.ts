@@ -35,7 +35,7 @@ import type { DraftAttachment } from "../attachLogic";
 import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
-import { answersAgent } from "../chat";
+import { answersAgent, answersFindings } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
@@ -636,10 +636,10 @@ function label(b: Built, p: Project) {
   // its people: it has no Concierge.
   const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
-  // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
-  // be refused.
+  // Words that answer an agent and name none can go to the Concierge instead, or be refused: an
+  // invited person's, or anyone's to a researcher's findings.
   const answers = answered?.source.startsWith("reply|") ? encodeReply(answered) : undefined;
-  const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
+  const name = (guest ? answersAgent : answersFindings)(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
   b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread…${alone ? "" : ` @ to ask ${guest ? "one agent" : "several agents"}`}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
