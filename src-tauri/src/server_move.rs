@@ -706,4 +706,4 @@ pub(crate) fn keep_moved(dir: &Path, project: &str) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

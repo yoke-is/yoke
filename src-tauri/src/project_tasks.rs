@@ -1034,10 +1034,10 @@ fn take_back(bd: &Bd, server: &dyn Server, unsure: bool, why: String) -> Failed 
         Err(r) => match r.gone() {
             Some(why) => return gone(bd, why),
             None if unsure => {
-                // Someone else signed in is refused here too, maybe in words that don't say so.
-                let why = match why == NOT_THEIRS {
-                    true => why,
-                    false => of_move(r.why, UNREAD),
+                // Refused for a viewer's role before whose project it is: a viewer is never its owner.
+                let why = match r.code.as_deref() {
+                    Some("viewer") => NOT_THEIRS.into(),
+                    _ => of_move(r.why, UNREAD),
                 };
                 return keep_shut(bd, Failed::Unknown(why));
             }

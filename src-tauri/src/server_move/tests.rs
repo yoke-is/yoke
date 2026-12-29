@@ -74,8 +74,9 @@ struct Rig {
     _alone: std::sync::MutexGuard<'static, ()>,
 }
 
-/// Held by each test that moves: a move that finds another under way is refused.
-static MOVES: Mutex<()> = Mutex::new(());
+/// Held by each test that moves, or that changes the folder of a project with a move's record: either is
+/// refused while a move is under way.
+pub(crate) static MOVES: Mutex<()> = Mutex::new(());
 
 fn room() -> Room {
     Room {
@@ -734,11 +735,15 @@ fn a_viewer_who_finishes_a_move_is_told_who_can() {
         };
         Some(Err(said))
     });
-    assert_eq!(
-        rig.run(&server).unwrap_err(),
-        format!("{UNSURE} {}", project_tasks::NOT_THEIRS)
-    );
-    assert!(!rig.bd_takes_writes());
+    // So when the move can only be settled, which asks nothing first.
+    for refused in [None, Some("Blue uses the same bd.".to_string())] {
+        rig.refused.replace(refused);
+        assert_eq!(
+            rig.run(&server).unwrap_err(),
+            format!("{UNSURE} {}", project_tasks::NOT_THEIRS)
+        );
+        assert!(!rig.bd_takes_writes());
+    }
 }
 
 #[test]
