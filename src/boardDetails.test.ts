@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
 import { room, beads, hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import { h, stillShown } from "./dom";
 import { observeStop } from "./stopSignal";
 
 afterEach(() => stopBoard());
@@ -229,6 +230,29 @@ describe("a card's Secret link button", () => {
     expect(link.nextElementSibling).toBe(head.querySelector("button.refer"));
     link.click();
     expect(share).toHaveBeenCalledExactlyOnceWith({ kind, id: bead.id, title: bead.title, text: bead.description });
+  });
+
+  it.each(["task", "epic"])("stays the open %s's button, focus too, through a redraw, but not once another card opens", async (kind) => {
+    const both = ["demo-1", "demo-2"].map((id) => ({ ...beads[0], id, issue_type: kind }));
+    const call = async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === "beads_list" ? both : { bead: both.find((b) => b.id === args?.bead), comments: [] };
+    const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, {
+      mentions: () => [], show: vi.fn(), secretLink: () => h("button", { class: "secret" }),
+    });
+    document.body.replaceChildren(el);
+    openBead("demo-1");
+    const secret = () => el.querySelector<HTMLElement>(".secret");
+    await vi.waitFor(() => expect(secret()).not.toBeNull());
+    // Opened again, the card is drawn at once from its last read, and once more when that read ends.
+    openBead("demo-1");
+    const pressed = secret()!;
+    pressed.focus();
+    await vi.waitFor(() => expect(pressed.isConnected).toBe(false));
+    expect(document.activeElement).toBe(secret());
+    expect(stillShown(pressed)).toBe(true);
+    openBead("demo-2");
+    await vi.waitFor(() => expect(el.querySelector('[data-card="demo-2"] .secret')).not.toBeNull());
+    expect(stillShown(pressed)).toBe(false);
   });
 
   it("does not offer the publisher on a guest's card", async () => {
