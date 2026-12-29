@@ -24,8 +24,12 @@ export const conciergeOff = (st: KitchenStatus | UiError | "loading" | undefined
 export const RESTART_STARTING = "This project's agents are starting again.";
 export const RESTART_FAILED = "Yoke couldn't start this project's agents again.";
 export const NOT_RUNNING = "This project's agents aren't running.";
-/** Why there is no button to start them: `kitchen open --resume` can replace a saved agent with a new one. */
+/** Why there is no button to start them, where that Mac's Kitchen has no `resume-only`: `kitchen open
+ *  --resume` can replace a saved agent with a new one. */
 export const NO_SAFE_RESTART = "This version of Yoke can't restart them safely yet.";
+
+/** Where asking that Mac failed; it is asked again. */
+export const START_UNCHECKED = "Yoke couldn't check whether it can start them. It will check again in a few seconds.";
 
 /** The same, for another Mac's agents as a project's panel lists them. */
 export const macRestartSays = (r: Restart, host: string): string =>

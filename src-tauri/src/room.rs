@@ -11390,6 +11390,7 @@ pub(crate) mod tests {
     #[test]
     fn the_agents_snapshot_carries_what_the_host_calls_its_concierge() {
         let st = || crate::bridge::KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: vec![],
         };
@@ -11445,6 +11446,7 @@ pub(crate) mod tests {
         );
 
         let st = crate::bridge::KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: vec![],
         };
@@ -11456,6 +11458,7 @@ pub(crate) mod tests {
     #[test]
     fn guests_see_whose_agent_each_one_is() {
         let st = crate::bridge::KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: vec![crate::bridge::AgentState {
                 name: "eng".into(),
@@ -11487,6 +11490,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let st = crate::bridge::KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: vec![
                 owned("dan@example.com", "user_1"),
@@ -11528,6 +11532,7 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let st = crate::bridge::KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: vec![
                 agent("app", Some("T1")),
@@ -11692,6 +11697,7 @@ pub(crate) mod tests {
             }))
             .unwrap();
             crate::bridge::KitchenStatus {
+                awaiting_release: None,
                 kitchen_id: "k".into(),
                 agents: vec![a],
             }
