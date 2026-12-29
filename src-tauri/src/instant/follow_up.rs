@@ -159,7 +159,7 @@ impl Record {
             return to;
         }
         match &self.handoff {
-            Some(a) if a.state != State::FindingsIn => has_it(a, h),
+            Some(a) if a.state != State::FindingsIn => h.has_it(&a.to.name),
             _ => h.lead().name,
         }
     }
@@ -351,7 +351,7 @@ impl Record {
     /// The line for how it stands. None while it has only just gone.
     fn describe(&self, waited: u64, h: &mut dyn Hands) -> Option<String> {
         let (a, f) = (self.handoff.as_ref()?, self.follow.as_ref()?);
-        let agent = has_it(a, h);
+        let agent = h.has_it(&a.to.name);
         let name = h.name(&agent);
         match f.stage {
             Stage::Held => None,
@@ -393,7 +393,7 @@ impl Record {
         if waited >= EXPLAIN_AFTER {
             add(&mut line, &h.ahead(agent).words(name));
         }
-        if let Some(from) = f.moved_from.as_ref().filter(|from| *from != agent) {
+        if let Some(from) = f.moved_from.as_ref().filter(|from| **from != a.to.name) {
             let from = h.name(from);
             add(
                 &mut line,
@@ -472,14 +472,6 @@ impl Record {
 /// A ticket is out, or may be, and nothing shows that its agent has it.
 fn is_out(a: &Handoff) -> bool {
     matches!(a.state, State::Queued | State::Unconfirmed)
-}
-
-/// The agent with `a`: a move off a usage limit can have given it to another than it went to.
-fn has_it(a: &Handoff, h: &mut dyn Hands) -> String {
-    match h.seat(&a.to.name) {
-        Seat::Replaced(to) => to.name,
-        _ => a.to.name.clone(),
-    }
 }
 
 /// Its agent has had a minute to take it.

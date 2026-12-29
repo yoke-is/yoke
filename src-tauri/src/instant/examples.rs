@@ -658,6 +658,10 @@ impl Hands for World {
         Ok(self.passed_to.clone())
     }
 
+    fn has_it(&mut self, to: &str) -> String {
+        to.into()
+    }
+
     fn is_stopped(&mut self) -> bool {
         self.stopped
     }

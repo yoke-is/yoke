@@ -118,6 +118,8 @@ pub trait Hands {
 
     /// Everything is stopped.
     fn is_stopped(&mut self) -> bool;
+    /// The agent that has what went to `to`: a move off a usage limit can have given it to another.
+    fn has_it(&mut self, to: &str) -> String;
     /// What a person calls `agent`.
     fn name(&mut self, agent: &str) -> String;
     /// A researcher that isn't in `not`, with nothing in hand or waiting.

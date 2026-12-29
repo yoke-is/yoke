@@ -446,6 +446,7 @@ impl Threads {
         let project = bridge.store().get_project(&r.scope.project)?;
         let mut reach = Reach::new(self, bridge, &project, thread, id, &locked, now);
         reach.roster = Some(None);
+        reach.last = Some(r.clone());
         Ok(r.out_of_reach(&mut reach)?)
     }
 
@@ -832,7 +833,8 @@ impl<'a> Reach<'a> {
     fn answer_ask(&self, record: &Record) -> Option<Result<(String, Option<u64>)>> {
         let a = record.handoff.as_ref()?;
         let findings = format!("{}.md", a.slot.as_ref()?);
-        let ask = front_desk::ask_to_answer(self.id, &self.label(&a.to.name), &findings, self.id);
+        let from = self.label(&self.now_with(&a.to.name));
+        let ask = front_desk::ask_to_answer(self.id, &from, &findings, self.id);
         let words = self.own_words(record, LEAD, false);
         Some(words.map(|(body, read)| {
             let ask = format!("Yoke, not a person, asks: {ask}");
@@ -856,7 +858,7 @@ impl<'a> Reach<'a> {
             return Ok(());
         };
         let (slot, name, notes_only) = match &a.slot {
-            Some(slot) => (slot.clone(), a.to.name.clone(), false),
+            Some(slot) => (slot.clone(), self.now_with(&a.to.name), false),
             None => match self.passed_on()? {
                 Some((name, slot)) => (slot, name, true),
                 None => return Ok(()),
@@ -1000,6 +1002,11 @@ impl<'a> Reach<'a> {
             Some(route) => (Some(route.ticket), Some(route.cook)),
             None => (a.ticket.clone(), a.reminded.clone()),
         }
+    }
+
+    /// The agent that has what went to `to`, as moves off a usage limit have left it.
+    fn now_with(&self, to: &str) -> String {
+        self.ticket().1.unwrap_or_else(|| to.into())
     }
 
     /// How a ticket that Yoke itself wrote went.
@@ -1309,6 +1316,10 @@ impl Hands for Reach<'_> {
         pickup::turn_of(self.bridge, self.project, LEAD, None)
     }
 
+    fn has_it(&mut self, to: &str) -> String {
+        self.now_with(to)
+    }
+
     fn is_stopped(&mut self) -> bool {
         self.stopped()
     }
@@ -1377,7 +1388,7 @@ impl Hands for Reach<'_> {
         let notice = format!(
             "msg-{}, a person's message, has waited 15 minutes for @{}, which hasn't picked it up. It is still that agent's: don't answer it or give it to anyone else. Look at what keeps that agent from it.",
             self.id,
-            self.label(&self.ticket().1.unwrap_or_else(|| a.to.name.clone()))
+            self.label(&self.now_with(&a.to.name))
         );
         let sent = self.bridge.send_notice(self.project, LEAD, &notice);
         match self.asked(sent, "telling the lead it waits") {
@@ -1409,9 +1420,7 @@ impl Hands for Reach<'_> {
             self.id,
             slot.as_deref().unwrap_or(self.id)
         );
-        let agent = passed
-            .or_else(|| self.ticket().1)
-            .unwrap_or_else(|| a.to.name.clone());
+        let agent = passed.unwrap_or_else(|| self.now_with(&a.to.name));
         let typing = crate::agents::Typing::Unseen;
         match crate::agents::type_line(self.bridge, self.project, &agent, &line, typing) {
             Ok(typed) if typed.sent => Told::Yes,
@@ -2243,28 +2252,75 @@ mod tests {
         }
     }
 
+    /// Attempt 1's ticket moves to `to`, which is all that is left of its agent.
+    fn moved(w: &World, to: &str, status: &str) {
+        let route = crate::limit_move::TicketRoute {
+            ticket: "m1".into(),
+            cook: to.into(),
+            at: now_ms(),
+        };
+        let store = w.rig.bridge.store();
+        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        w.says(&["sous", to], &[("m1", to, status)]);
+    }
+
     #[test]
     fn one_moved_off_a_usage_limit_is_followed_up_with_the_agent_that_has_it_now() {
         let mut w = World::on(LOCAL);
         w.hand_to("eng1");
         w.agents_run();
         w.later(LOOK_MS);
-        let route = crate::limit_move::TicketRoute {
-            ticket: "m1".into(),
-            cook: "eng1-moved".into(),
-            at: now_ms(),
-        };
-        let store = w.rig.bridge.store();
-        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
-        w.says(
-            &["sous", "eng1-moved"],
-            &[("m1", "eng1-moved", "delivered")],
-        );
+        moved(&w, "eng1-moved", "delivered");
         w.later(MINUTE);
         assert_eq!(w.status_line().unwrap(), "eng1-moved has this.");
         w.later(15 * MINUTE);
         let to: Vec<_> = w.typed_to().into_iter().map(|(agent, _)| agent).collect();
         assert_eq!(to, ["eng1-moved"]);
+        // Its Mac stops answering, so there is no roster to go by.
+        let now = now_ms() + w.ahead;
+        w.threads
+            .out_of_reach(&w.rig.bridge, &w.project.id, &w.id, now)
+            .unwrap();
+        let line = w.status_line().unwrap();
+        assert!(line.contains("the Mac eng1-moved runs on"), "{line}");
+    }
+
+    #[test]
+    fn one_moved_before_it_was_picked_up_names_the_agent_it_waits_for() {
+        let mut w = World::on(LOCAL);
+        let words = Target {
+            words: true,
+            ..target("eng1")
+        };
+        w.answers_first(Line::Handoff(words), PROMISE);
+        moved(&w, "eng1-moved", "queued");
+        w.later(5 * MINUTE);
+        let line = w.status_line().unwrap();
+        let waits = "Yoke can't tell whether eng1-moved has started on this. ";
+        assert!(line.starts_with(waits), "{line}");
+        assert!(line[waits.len()..].contains("eng1-moved"), "{line}");
+    }
+
+    #[test]
+    fn findings_from_a_researcher_it_was_moved_to_carry_its_name() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        moved(&w, "researcher-2", "delivered");
+        w.writes(
+            &slot,
+            &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+        );
+        w.later(LOOK_MS);
+        let from = w.replies().pop().unwrap().0;
+        assert_eq!(from.as_deref(), Some("researcher-2"));
+        let ask = w.tickets().pop().unwrap().1;
+        assert!(
+            ask.contains("researcher-2") && !ask.contains("researcher-1"),
+            "{ask}"
+        );
     }
 
     #[test]
