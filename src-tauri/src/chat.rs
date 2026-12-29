@@ -604,6 +604,8 @@ pub struct Polled {
     pub still_asking: Vec<String>,
     /// Those of `still_asking` that wait for their agent's prompt to be answered.
     pub at_prompt: Vec<String>,
+    /// Those of `still_asking` that their agent is at work on, so Yoke isn't asking now.
+    pub at_work: Vec<String>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -616,6 +618,12 @@ pub struct Polled {
 }
 
 impl Polled {
+    fn asks(&mut self, still: ask_again::StillAsking) {
+        self.still_asking = still.asking;
+        self.at_prompt = still.at_prompt;
+        self.at_work = still.at_work;
+    }
+
     /// The whole thread, with no cursor to resume from.
     pub fn whole(events: Vec<Event>) -> Polled {
         Polled {
@@ -624,6 +632,7 @@ impl Polled {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -1009,7 +1018,7 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
 
 /// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
 /// three or more marks closes on a line starting with at least as many.
-fn page_references(text: &str) -> String {
+pub(crate) fn page_references(text: &str) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();
@@ -1423,6 +1432,7 @@ impl Threads {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1476,6 +1486,7 @@ impl Threads {
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1872,7 +1883,12 @@ impl Threads {
                 "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Send to send it as a message.".into(),
             ));
         }
-        let here = bridge.status(to)?;
+        // Their room counts the steer unless it certainly wasn't typed.
+        let unsent = |e: BridgeError| match author.role {
+            Role::Guest => BridgeError::NotDelivered(e.to_string()),
+            _ => e,
+        };
+        let here = bridge.status(to).map_err(unsent)?;
         let Some(agent) = here
             .agents
             .iter()
@@ -1883,7 +1899,7 @@ impl Threads {
                 to.name
             )));
         };
-        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let label = crate::agents::cook_label(bridge, to, cook).map_err(unsent)?;
         // A guest's line is marked once, at its start, so it stays one line.
         if author.role == Role::Guest && text.contains(line_break) {
             return Err(BridgeError::Invalid(format!(
@@ -2324,7 +2340,7 @@ impl Threads {
             .insert(thread.to_string())
         {
             let mut polled = self.snapshot(thread, since, Vec::new())?;
-            (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+            polled.asks(self.still_asking(bridge, thread, now_ms()));
             return Ok(polled);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -2371,7 +2387,7 @@ impl Threads {
             }
         }
         let mut polled = self.snapshot(thread, since, errors)?;
-        (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+        polled.asks(self.still_asking(bridge, thread, now_ms()));
         Ok(polled)
     }
 
@@ -3075,6 +3091,39 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
         }
         _ => false,
     })
+}
+
+/// The ids of messages their sender deleted, which no one sees any more. One that went to several
+/// agents is gone only once every send of it is deleted, as in the window.
+pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
+    let mut gone: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let grouped = || {
+        events.iter().filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } => Some((id, g)),
+            _ => None,
+        })
+    };
+    let kept_groups: HashSet<&String> = (grouped())
+        .filter(|(id, _)| !gone.contains(*id))
+        .map(|(_, g)| g)
+        .collect();
+    for (id, g) in grouped() {
+        if kept_groups.contains(g) {
+            gone.remove(id);
+        }
+    }
+    gone
 }
 
 /// (message id, target project id) of messages with no final reply, sent
