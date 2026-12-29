@@ -20,6 +20,9 @@ export interface SharedOwnerAgent {
 export interface OwnerAgentGroup {
   member: string;
   name: string;
+  /** Their heading: `name` may be cut to fit; `rest` never is, since it holds what tells two people
+   *  of one name apart, the end of their id, as the Accountable picker shows it. */
+  heading: { name: string; rest: string };
   agents: SharedOwnerAgent[];
 }
 
@@ -31,25 +34,20 @@ const NO_NAME = "Someone who joined";
 export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentGroup[] {
   const groups = new Map<string, OwnerAgentGroup>();
   for (const a of list) {
-    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, agents: [] };
+    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, heading: { name: "", rest: "" }, agents: [] };
     g.agents.push(a);
     groups.set(a.member, g);
   }
   const all = [...groups.values()];
-  for (const g of all) g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
-  return all.sort((x, y) => x.name.localeCompare(y.name));
-}
-
-/** Each group's heading. `name` may be cut to fit; `rest` never is, since it holds what tells two
- *  people of one name apart: the end of their id, as the Accountable picker shows it. */
-export function ownerAgentHeadings(groups: readonly OwnerAgentGroup[]): { name: string; rest: string }[] {
-  const people = groups.map((g) => ({ id: g.member, name: g.name }));
+  const people = all.map((g) => ({ id: g.member, name: g.name }));
   const label = arciLabeller(people, () => undefined);
-  return people.map((p) => {
-    const name = spelled(p.name);
-    const apart = label(p).slice(name.length);
-    return p.name === NO_NAME ? { name: "", rest: `Agents of someone who joined${apart}` } : { name, rest: `'s agents${apart}` };
+  all.forEach((g, i) => {
+    g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
+    const name = spelled(g.name);
+    const apart = label(people[i]).slice(name.length);
+    g.heading = g.name === NO_NAME ? { name: "", rest: `Agents of someone who joined${apart}` } : { name, rest: `'s agents${apart}` };
   });
+  return all.sort((x, y) => x.name.localeCompare(y.name));
 }
 
 /** The line under an Owner's agent. Its person's Yoke doesn't say yet what it is doing, so the

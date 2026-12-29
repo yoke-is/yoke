@@ -80,13 +80,13 @@
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
-//   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them;
-//                       owneragent=several: four Admins have one each: two named Sam Ortiz, one with a long name, one with none
+//   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
 //   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
+//   manyowners          with members: four Admins' own agents: two named Sam Ortiz, one with a long name, one with none
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -449,10 +449,10 @@ if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"
     ...(params.has("owneragent") ? [{ member: "m0", owner, name: "finch", runtime: "codex" }] : []),
     ...(params.has("heldoffer") ? [{ member: "m0", owner, name: "scout", runtime: "gemini", waiting: true }] : []),
   ];
-  if (params.get("owneragent") === "several")
-    r.owner_agents = [["user_2bq7Kd", "Sam Ortiz", "finch"], ["user_2bq9Xw", "Sam Ortiz", "wren"], ["user_2bq4Lm", "Maximiliana Featherstonehaugh-Villanueva", "heron"], ["user_2bq5Rt", "", "lark"]]
-      .map(([member, owner, name]) => ({ member, owner, name, runtime: "codex" }));
 }
+if (params.has("members") && params.has("manyowners"))
+  (rooms.get("01SEEDLOCAL") as { owner_agents?: unknown[] }).owner_agents = [["user_2bq7Kd", "Sam Ortiz", "finch"], ["user_2bq9Xw", "Sam Ortiz", "wren"], ["user_2bq4Lm", "Maximiliana Featherstonehaugh-Villanueva", "heron"], ["user_2bq5Rt", "", "lark"]]
+    .map(([member, owner, name]) => ({ member, owner, name, runtime: "codex" }));
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },

@@ -7,7 +7,7 @@ import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { offerActions, offerLine, ownerAgentGroups, ownerAgentHeadings, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
+import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
 import { callOwner, isGuestIn, joinedIn } from "../role";
 import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
@@ -36,7 +36,6 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
   // The person's own group comes from their offers, which say more than the host's copy.
   const groups = ownerAgentGroups(listedOwnerAgents(p).filter((a) => a.member !== own?.member));
   if (!groups.length && !own) return null;
-  const headings = ownerAgentHeadings(groups);
   // Their own agents, from the host's copy, where this window has no offers (the web app).
   const me = joinedIn(p.id)?.member;
   const host = !isGuestIn(p.id);
@@ -52,18 +51,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
-      ...groups.flatMap((g, i) => [
-        g.member === me ? head(g.name, { name: "", rest: "Your agents" }, "Your own agents, on your Mac", " own") : head(g.name, headings[i], `${headings[i].name}${headings[i].rest}, on their Mac`),
+      ...groups.flatMap((g) => [
+        g.member === me ? head(g.name, { name: "", rest: "Your agents" }, "Your own agents, on your Mac", " own") : head(g.name, g.heading, `${g.heading.name}${g.heading.rest}, on their Mac`),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
   );
-}
-
-/** A person's heading over their agents. The name shortens to fit; the rest stays whole. */
-function head(person: string, { name, rest }: { name: string; rest: string }, title: string, own = ""): HTMLElement {
-  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null),
-    h("h2", { "aria-label": name + rest }, name ? h("span", { class: "owner-name" }, name) : null, h("span", { class: "owner-rest" }, rest)));
 }
 
 function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
@@ -126,4 +119,10 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, add, withdraw, again)),
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
   );
+}
+
+/** A person's heading over their agents. The name shortens to fit; the rest stays whole. */
+function head(person: string, { name, rest }: { name: string; rest: string }, title: string, own = ""): HTMLElement {
+  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null),
+    h("h2", { "aria-label": name + rest }, name ? h("span", { class: "owner-name" }, name) : null, h("span", { class: "owner-rest" }, rest)));
 }

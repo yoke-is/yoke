@@ -64,12 +64,13 @@ try {
   assert.deepEqual((await group.locator('.owner-agent .name').allInnerTexts()), ['scout']);
 
   // Several people: a heading each, on one line inside the panel, with only a long name cut short.
-  mockUrl.searchParams.set('owneragent', 'several');
+  mockUrl.searchParams.set('manyowners', '1');
   await page.goto(mockUrl.href);
   for (const width of [1280, 700]) {
     await page.setViewportSize({ width, height: 820 });
     const heads = await page.waitForFunction(() => {
       const all = [...document.querySelectorAll('.owner-agents-head')];
+      all.at(-1)?.scrollIntoView({ block: 'end' });
       return all.length === 4 && all.every((x) => x.offsetWidth) && all.map((x) => {
         const [name, rest] = ['.owner-name', '.owner-rest'].map((s) => x.querySelector(s));
         return { text: x.querySelector('h2').textContent, cut: !!name && name.scrollWidth > name.clientWidth, height: x.offsetHeight,
@@ -79,7 +80,8 @@ try {
     console.log(`At ${width}px: ${JSON.stringify(heads)}`);
     assert.deepEqual(heads.map((x) => [x.text, x.cut]), [["Maximiliana Featherstonehaugh-Villanueva's agents", true], ["Sam Ortiz's agents (…q7Kd)", false], ["Sam Ortiz's agents (…q9Xw)", false], ['Agents of someone who joined', false]]);
     assert.ok(heads.every((x) => x.fits && x.height <= 28), 'each heading keeps to one line in the panel');
-    await group.screenshot({ path: join(output, `owner-agents-several-${width}-${tag}.png`), animations: 'disabled' });
+    // Of the page: a redraw can replace the group while a shot of it is taken.
+    await page.screenshot({ path: join(output, `owner-agents-several-${width}-${tag}.png`) });
   }
   assert.deepEqual(errors, []);
   console.log('ok');
