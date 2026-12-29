@@ -709,7 +709,10 @@ impl Threads {
                 "no such message in this thread".into(),
             ));
         };
-        let (at, author) = (original.at, original.author);
+        let (to, at, author) = (original.to, original.at, original.author);
+        let private = sent_with_id(events, message)
+            .filter(|e| private_to_host(e))
+            .and_then(|_| words_of(events, message));
         let theirs =
             (asker.as_ref()).is_some_and(|a| author.role == Role::Guest && author.id == a.member);
         if !theirs && (asker.is_some() || author.role != Role::Host) {
@@ -727,11 +730,11 @@ impl Threads {
                 "that message is already answered or cancelled".into(),
             ));
         }
-        let mut project = bridge.store().get_project(original.to)?;
-        let private = sent_with_id(events, message)
-            .filter(|e| private_to_host(e))
-            .and_then(|_| words_of(events, message));
-        let (text, context) = private.unwrap_or((text, context));
+        let mut project = bridge.store().get_project(to)?;
+        let (text, context) = match private {
+            Some(stored) => stored,
+            None => (text, context),
+        };
         // The latest ticket its words went with, and the agent holding it after any move.
         let went_with = ticket_of(events, message).map(str::to_owned);
         let (agent, ticket) = held_by(bridge, events, message, &original);
@@ -913,13 +916,10 @@ impl Threads {
             bridge.send_reminder_in_thread(&project, &agent, &words, by, message, thread, self)
         };
         // Lost after the ticket command ran, the words may have been queued.
-        let maybe = match &sent {
-            Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => true,
-            // A connection can drop after the swarm took it, and an invited person's next ask
-            // waits as if it had.
-            Err(BridgeError::Unreachable(_)) => theirs,
-            _ => false,
-        };
+        let maybe = matches!(
+            sent,
+            Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_))
+        );
         if resent && maybe {
             self.may_have_arrived(thread, message);
         }
@@ -965,9 +965,7 @@ impl Threads {
                 cook: agent.clone(),
                 at: now,
             };
-            if let Err(e) =
-                crate::limit_move::record_ticket_move(bridge.store(), original.to, old, route)
-            {
+            if let Err(e) = crate::limit_move::record_ticket_move(bridge.store(), to, old, route) {
                 eprintln!("yoke: couldn't record that {message} went again: {e}");
             }
         }
@@ -1014,7 +1012,7 @@ impl Threads {
         }
         // An answer recorded while it was being sent found no reminder to take back.
         if !resent && self.is_over(thread, message) {
-            self.take_back_or_say(bridge, thread, message, original.to);
+            self.take_back_or_say(bridge, thread, message, to);
         }
         Ok(Some(e))
     }
@@ -1168,19 +1166,23 @@ fn member_may(events: &[Event], message: &str, member: &str, now: u64) -> Result
     {
         return invalid("That message is already answered, cancelled or more than a day old.");
     }
-    let asked = events.iter().filter_map(|e| match e {
-        Event::AskedAgain { id, at, .. } if id == message => Some(*at),
-        // Saved while its swarm was down or Yoke was closed, it first went later than it was sent.
+    // Saved while its swarm was down or Yoke was closed, it first went later than it was sent. A
+    // later such line can be about the copy that had gone, put back as an ask failed; so is any on
+    // a message that went before these were kept, whose ticket is on its own line.
+    let went = events.iter().find_map(|e| match e {
         Event::Delivery {
             id,
             at,
-            attempt: 1,
             state: Delivered::Queued | Delivered::Unconfirmed,
             ..
-        } if id == message => Some(*at),
+        } if id == message && sent.ticket.is_none() => Some(*at),
         _ => None,
     });
-    if now.saturating_sub(asked.fold(sent.at, u64::max)) < MEMBER_WAIT_MS {
+    let asked = events.iter().filter_map(|e| match e {
+        Event::AskedAgain { id, at, .. } if id == message => Some(*at),
+        _ => None,
+    });
+    if now.saturating_sub(asked.chain(went).fold(sent.at, u64::max)) < MEMBER_WAIT_MS {
         return invalid("That message went, or was asked again, less than 10 minutes ago. Give its agent a little longer.");
     }
     Ok(())
@@ -4178,12 +4180,11 @@ mod tests {
             group_id: None,
             unwatched: false,
         });
-        s.add(deliver::delivery(
-            "m1",
-            1,
-            Delivered::Queued,
-            Some("t0".into()),
-        ));
+        let mut went = deliver::delivery("m1", 1, Delivered::Queued, Some("t0".into()));
+        if let Event::Delivery { at, .. } = &mut went {
+            *at = now_ms() - 31 * 60_000;
+        }
+        s.add(went);
         let route = crate::limit_move::TicketRoute {
             ticket: "t0b".into(),
             cook: "app2".into(),
@@ -4217,19 +4218,79 @@ mod tests {
         assert_eq!(may.unwrap().agent, "app2");
     }
 
+    /// Sam's message `m1`, sent `ago` minutes ago, whose thread has since recorded `went`: each
+    /// attempt, how it stood, its ticket and how many minutes ago.
+    fn from_sam_as(s: &Swarm, ago: u64, went: &[(u32, Delivered, Option<&str>, u64)]) {
+        s.add(Event::Sent {
+            id: "m1".into(),
+            at: now_ms() - ago * 60_000,
+            text: "Fix the login page".into(),
+            to: s.project.id.clone(),
+            label: "AP".into(),
+            cook: None,
+            context: None,
+            author: Author::guest("g1", "Sam"),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+        });
+        for (attempt, state, ticket, ago) in went {
+            let ticket = ticket.map(str::to_owned);
+            let mut line = deliver::delivery("m1", *attempt, *state, ticket);
+            if let Event::Delivery { at, .. } = &mut line {
+                *at = now_ms() - ago * 60_000;
+            }
+            s.add(line);
+        }
+    }
+
     #[test]
     fn a_message_that_went_later_than_it_was_sent_waits_ten_minutes_from_then() {
-        for (minutes, asks) in [(5, false), (11, true)] {
+        use Delivered::{Queued, Saved};
+        let t0 = Some("t0");
+        for (went, asks) in [
+            (vec![(1, Queued, t0, 5)], false),
+            (vec![(1, Queued, t0, 11)], true),
+            // Asked again while its swarm was down, it went as a later attempt.
+            (vec![(1, Saved, None, 30), (2, Queued, t0, 5)], false),
+            // An ask that failed put back the copy that had gone: that is no new one.
+            (vec![(1, Queued, t0, 29), (2, Queued, t0, 1)], true),
+        ] {
             let s = Swarm::on(LOCAL);
-            from_sam(&s, 30);
+            from_sam_as(&s, 30, &went);
             s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
-            let mut went = deliver::delivery("m1", 1, Delivered::Queued, Some("t0".into()));
-            if let Event::Delivery { at, .. } = &mut went {
-                *at = now_ms() - minutes * 60_000;
-            }
-            s.add(went);
-            assert_eq!(sam_asks(&s).is_ok(), asks, "{minutes}");
+            assert_eq!(sam_asks(&s).is_ok(), asks, "{went:?}");
         }
+        // One from before those lines were kept has its ticket on its own.
+        let s = Swarm::on(LOCAL);
+        from_sam(&s, 30);
+        s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+        s.add(deliver::delivery("m1", 2, Queued, Some("t0".into())));
+        assert!(sam_asks(&s).is_ok());
+    }
+
+    #[test]
+    fn a_members_ask_that_never_reached_the_mac_changes_nothing_and_can_go_at_once() {
+        let s = Swarm::on("box");
+        from_sam_as(&s, 11, &[(1, Delivered::Saved, None, 11)]);
+        s.says(&[("sous", idle())], &[]);
+        let back = s.rig.unreachable_for_tickets();
+        for _ in 0..2 {
+            let failed = sam_asks(&s);
+            assert!(
+                matches!(failed, Err(BridgeError::Unreachable(_))),
+                "{failed:?}"
+            );
+        }
+        let events = s.threads.load(&s.project.id).unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::AskedAgain { .. })));
+        // Still saved, so it goes by itself once that Mac is back.
+        let last = deliver::handoff_of(&events, "m1").unwrap();
+        assert_eq!(last.state, Delivered::Saved);
+        back();
+        assert!(resent(&sam_asks(&s).unwrap()));
+        let sent = tickets(&s);
+        assert!(!sent.last().unwrap().contains(MAYBE_SENT), "{sent:?}");
     }
 
     #[test]

@@ -780,7 +780,7 @@ impl Threads {
         if to_people {
             return self.note(thread, &[refused]);
         }
-        // Only the host's own can be asked again.
+        // Not every invited person can ask again about theirs: a Viewer can't.
         let (what, next) = match author.role {
             Role::Guest => ("an invited person's message", "They can send it again."),
             _ => ("a message", "Ask again on that message, or send it again."),
