@@ -177,6 +177,15 @@ export function previewOf(i: LibraryItem): Preview {
   return "none";
 }
 
+/** Sound files by their extension, for one the window gives no media type. */
+const SOUND: Record<string, string> = { m4a: "audio/mp4", m4b: "audio/mp4", mp3: "audio/mpeg", wav: "audio/wav", aac: "audio/aac", aif: "audio/aiff", aiff: "audio/aiff", caf: "audio/x-caf", flac: "audio/flac", oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/ogg" };
+
+/** The media type of a recording made in another app; null for a file that isn't sound. */
+export function soundType(file: { name: string; type: string }): string | null {
+  if (file.type) return file.type.startsWith("audio/") ? file.type : null;
+  return SOUND[/\.([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase() ?? ""] ?? null;
+}
+
 /** Whether Expanded reads the item's saved content to show it. */
 export function loadsContent(i: LibraryItem): boolean {
   const p = previewOf(i);

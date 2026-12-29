@@ -18,6 +18,8 @@ Follow tasks, owners and progress together.
 
 Every item shows its labels. Yoke labels sketches, images and HTML files by itself. Choose the tag on an item to give it labels of your own, separated by commas. Choose a label, or **Labels** beside the views, to show only the items that have it. With several chosen, an item must have them all. The host, and an invited Admin, can also rename a label there or take it off every item, and Undo puts it back. A Team lead can too, when every item it was given to is one that neither an Admin nor the owner added.
 
+Made a recording in another app? Drop the audio file on the chat, up to 25 MB. Yoke adds it to the Library and names it in your message, so you can say what to do with it. In a private channel, attach the file instead: everyone in the project can see the Library.
+
 Normal and Expanded Library cards show images and the first page of PDFs. Yoke draws the thumbnails on the Mac where the files are kept. Images show on their own whoever added them. For a PDF added through a shared room or with no recorded origin, or an image too large to draw on its own (over 64 megapixels), choose **Preview** on that Mac to show it.
 
 ## Memory

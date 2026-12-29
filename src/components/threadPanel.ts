@@ -11,7 +11,7 @@ import { closeThreadList, dropThread, markThreadRead, openThread } from "../thre
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
 import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
-import { composer } from "./composer";
+import { composer, dropRecordings } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
 
@@ -120,6 +120,7 @@ function make(key: string, beside: string): Drawn {
   more.hidden = true;
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, h("div", { class: "thread-new-slot" }, more), box);
   panel.classList.add("thread-panel");
+  panel.addEventListener("drop", dropRecordings);
   // The box has had the key by now: an open @ menu or a recording took it for itself.
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;

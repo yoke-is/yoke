@@ -20,7 +20,7 @@ import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { DRAFT_REPLACED } from "../voice/draftReplaced";
-import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments } from "./attachments";
+import { addRecordings, attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, sketchPlace, swapAttachments, type Spot } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
@@ -756,6 +756,39 @@ export function addLibraryRef(p: Project, ref: string) {
   applyDraft(p, text, text.length);
 }
 
+/** Name a Library item at the end of what is drafted in `to`, on screen or kept for later, without
+ *  bringing it on screen. */
+function mentionItem(p: Project, ref: string, to: Spot) {
+  const held = heldAt(p.id, to.thread);
+  wroteIn(held, to.channel);
+  // While the box moves, its words are on their way to `drafts`.
+  if (!built || switching || current?.id !== p.id || held !== p.id) {
+    drafts.set(held, withLibraryRef(drafts.get(held) ?? "", ref));
+    return;
+  }
+  const { text, vc } = built;
+  const [from, end] = [text.selectionStart, text.selectionEnd];
+  const atEnd = end === null || end === text.value.length;
+  // The channel on screen by now may be another than the one it was dropped in.
+  puttingBack(() => setDraft(built!, withLibraryRef(text.value, ref)));
+  showTo(built);
+  vc.refresh();
+  // Focus the person moved elsewhere meanwhile stays there.
+  if (document.activeElement !== text && document.activeElement !== document.body) return;
+  text.focus();
+  if (atEnd) text.setSelectionRange(text.value.length, text.value.length);
+  else text.setSelectionRange(from ?? end, end);
+}
+
+/** Take the recordings dropped on the chat or its message box; what they are named in is the box on
+ *  screen. */
+export function dropRecordings(e: DragEvent) {
+  const p = current;
+  // The message box took what was dropped on it before the chat around it hears the same drop.
+  if (e.defaultPrevented || !p || p.id !== shown?.id || switching || !built || built.text.disabled) return;
+  if (addRecordings(p, Array.from(e.dataTransfer?.files ?? []), (item, to) => mentionItem(p, libraryRef(item.id), to))) e.preventDefault();
+}
+
 /** Words chosen from a message, as a Markdown quote: one `>` line for each of their lines. */
 export function quoteLines(text: string): string {
   return text.trim().split(/\r?\n/).map((line) => (line.trim() ? `> ${line.trimEnd()}` : ">")).join("\n");
@@ -1355,6 +1388,8 @@ function build(): Built {
     e.dataTransfer.dropEffect = "copy";
   });
   vc.el.addEventListener("drop", (e) => {
+    // Pictures and recordings dropped together both go.
+    dropRecordings(e);
     if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {

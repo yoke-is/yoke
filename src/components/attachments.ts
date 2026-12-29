@@ -8,6 +8,8 @@ import { loadAdapter, type CanvasAdapter } from "../canvas/adapter";
 import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type RemovedSketch, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { keepAttachedSketch } from "./keepInLibrary";
+import { keptInLibrary } from "./libraryView";
+import { libraryRights, MAX_BYTES, soundType, type LibraryItem } from "../libraryLogic";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
@@ -18,9 +20,10 @@ import { toast } from "./toast";
 import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
-import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
+import { UNPLACED, channelsOf, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
-import { isGuestIn, joinedIn } from "../role";
+import { isGuestIn, joinedIn, roleIn } from "../role";
+import { browserGuest } from "../platform";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
 
@@ -85,7 +88,7 @@ export function dropAttachments(keep: Set<string>) {
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
  *  attaching takes a while, and the chat can show another by then. */
-interface Spot { channel: string; thread: string }
+export interface Spot { channel: string; thread: string }
 const here = (p: Project): Spot => ({ channel: currentChannel(p.id), thread: placeOf(p.id) });
 /** Where the box at `to` keeps what is attached, which is about to change. */
 function holding(p: Project, to: Spot): string {
@@ -205,6 +208,52 @@ async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject
     render();
   }
   if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
+}
+
+/** Put the recordings among `picked` in the Library, one at a time, and have `mention` name each kept
+ *  one in the message box they were dropped on. The window isn't told where a dropped file is, so it
+ *  can't be attached by its path. False when none of them is a recording. */
+export function addRecordings(p: Project, picked: File[], mention: (item: LibraryItem, to: Spot) => void): boolean {
+  const sounds = picked.flatMap((file) => {
+    const mime = soundType(file);
+    return mime ? [{ file, mime }] : [];
+  });
+  if (!sounds.length) return false;
+  void keepRecordings(p, sounds, mention, here(p));
+  return true;
+}
+
+async function keepRecordings(p: Project, sounds: { file: File; mime: string }[], mention: (item: LibraryItem, to: Spot) => void, to: Spot) {
+  const say = (problems: string[]) => {
+    const id = heldAt(p.id, to.thread);
+    if (problems.length) notes.set(id, { kind: "error", text: problems.join(" ") });
+    else if (notes.get(id)?.kind === "error") notes.delete(id);
+    render();
+  };
+  if (browserGuest || !libraryRights(roleIn(p.id), joinedIn(p.id)?.access).add) return say(["You can't add recordings to this project's Library."]);
+  // Everyone in the project sees its Library, whoever the channel is for.
+  if (channelsOf(p.id).channels.some((c) => c.id === to.channel && c.people)) {
+    return say([`Recordings are kept in the Library, which everyone in the project can see, so one can't be added from a private channel.${isGuestIn(p.id) ? "" : " Use Attach a file instead."}`]);
+  }
+  say([]);
+  const problems: string[] = [];
+  for (const { file, mime } of sounds) {
+    if (file.size > MAX_BYTES) {
+      problems.push(`${file.name} is too big for the Library (25 MB at most).`);
+      continue;
+    }
+    toast(`Adding ${file.name} to the Library…`, { plain: true });
+    try {
+      const item = await call<LibraryItem>("library_add", { id: p.id, item: { kind: "file", title: file.name, mime, data: await blobToBase64(file) } });
+      if (!state.projects.some(({ id }) => id === p.id)) return;
+      keptInLibrary(p.id, item);
+      mention(item, to);
+      toast(`Added ${item.title} to the Library.`, { plain: true });
+    } catch (e) {
+      problems.push(`Couldn't add ${file.name}: ${why(e)}`);
+    }
+  }
+  if (state.projects.some(({ id }) => id === p.id)) say(problems);
 }
 
 export async function attachFile(p: Project) {
