@@ -447,6 +447,7 @@ impl Rooms {
             token.clone(),
             Arc::clone(&links_seen),
         );
+        h.keep_private();
         let (outbox, rx) = mpsc::channel();
         let live = Live {
             room: Arc::new(Mutex::new(h)),
@@ -4564,6 +4565,51 @@ mod tests {
 
     fn untouched(l: &TcpListener) -> bool {
         matches!(l.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
+    #[test]
+    fn what_an_older_yoke_held_in_private_is_known_for_good_once_its_room_starts() {
+        use crate::stop::Halt;
+        // Started at launch, or opened later, as when the project list couldn't be read then.
+        for at_launch in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let r = rooms(d.path());
+            r.bridge.store().save_projects(&[project("P")]).unwrap();
+            let people = Some(vec!["m1".to_string()]);
+            let (c, _) = crate::channels::add(d.path(), "P", "Plans", None, people, "Dan").unwrap();
+            // As a Yoke that noted nothing of what was private left both files.
+            let file = d.path().join("channels/P.json");
+            let read = std::fs::read(&file).unwrap();
+            let mut channels: serde_json::Value = serde_json::from_slice(&read).unwrap();
+            channels.as_object_mut().unwrap().remove("private");
+            std::fs::write(&file, channels.to_string()).unwrap();
+            let mut room = room::new_room("P", NOWHERE, ROOM, "org_1", 0);
+            let held = serde_json::json!({"member": "m1", "id": "a", "text": "x", "channel": c.id});
+            room.held.push(serde_json::from_value(held).unwrap());
+            std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+            let file = room::path(d.path(), "P");
+            std::fs::write(&file, serde_json::to_string(&room).unwrap()).unwrap();
+
+            if at_launch {
+                r.connect_saved();
+            } else {
+                r.create("P").unwrap();
+            }
+            assert!(r.running("P"));
+            // Opened, and the app quits before anything else of the room is saved.
+            crate::channels::set_people(d.path(), "P", &c.id, None, "Dan").unwrap();
+            let again = HostRoom::load(d.path(), "P").unwrap().unwrap();
+            assert!(again.room.held[0].in_private, "at launch {at_launch}");
+            assert_eq!(again.room.held[0].spell, Some(0));
+
+            // The file of a room that runs is its own to write.
+            let mut own = std::fs::read(&file).unwrap();
+            own.push(b'\n');
+            std::fs::write(&file, &own).unwrap();
+            r.connect_saved();
+            assert_eq!(std::fs::read(&file).unwrap(), own);
+            r.halt();
+        }
     }
 
     #[test]

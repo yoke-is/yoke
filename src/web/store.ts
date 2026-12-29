@@ -33,6 +33,10 @@ export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a
 export class RoomChangedError extends Error {
   constructor() { super('This browser no longer has this project open. Open it again or ask the owner for a new link.'); }
 }
+/** `to`: its channel was private when it was written, as the host's app is told (`toPeople`), so it
+ *  stays that channel's people's though the channel is opened, or is for others, before it gets there. Empty
+ *  when it was open; none from an app that didn't note it. */
+export interface Pending { to?: string }
 const fingerprint = (record: BrowserRecord | undefined, rooms: RoomRecord[]) =>
   JSON.stringify({ record, rooms: rooms.map(r => [r.room, r.relay, r.join_id, r.secret, r.outbox]) });
 const unsent = (rooms: RoomRecord[]) =>

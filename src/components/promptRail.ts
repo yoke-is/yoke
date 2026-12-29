@@ -194,7 +194,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     let y = -gap / 2;
     // The line fades out by the top of its lowest mark when that is near the end of the chat, so the
     // mark stands below it on its own. In a short chat the lowest mark can be far up: the line passes it.
-    // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
+    // Each mark that shows at rest, a prompt's or an answer's, is at most an 8 px dot tall. The back
     // mark fades away by itself, so the line doesn't stop short for it.
     let end = dots.length ? dots[dots.length - 1].y - 4 : -Infinity;
     for (let i = 0; i < answers.length; i++) {
@@ -202,7 +202,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
-      end = Math.max(end, y - 1.5);
+      end = Math.max(end, y - 4);
     }
     if (backMark && backEl) backEl.style.top = `${position(backTop, view, total)}px`;
     if (end >= view - LINE_FADE) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
