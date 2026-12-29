@@ -16,6 +16,7 @@ pub mod move_in;
 #[cfg(any(test, feature = "dev-tools"))]
 pub mod power_loss;
 pub mod second;
+pub mod tracker;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

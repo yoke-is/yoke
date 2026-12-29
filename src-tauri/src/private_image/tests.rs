@@ -1149,6 +1149,7 @@ fn a_link_where_an_image_opens_is_refused() {
 
 mod moving;
 mod shared;
+mod tracker;
 
 mod power_loss;
 mod second;

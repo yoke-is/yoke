@@ -21,7 +21,7 @@ pub(super) const INCOMING: &str = "incoming";
 
 /// Where in an image the files in use are. A copy never touches one that is there: by then it may
 /// be the only one.
-const FILES: &str = "files";
+pub(super) const FILES: &str = "files";
 
 /// The folders on this Mac a project's files are in.
 pub struct Roots<'a> {
