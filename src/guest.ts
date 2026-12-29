@@ -40,6 +40,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { followDms } from "./components/dmPanel";
 import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
@@ -712,6 +713,11 @@ async function rereadRooms() {
   const came = m.rooms.filter((v) => !joinedIn(v.room));
   if (!gone.length && !came.length) return;
   const from = gone.find((v) => v.room === state.selected)?.room;
+  for (const { room } of gone) {
+    // Only when it can't be another project's: direct messages are for one person there.
+    const to = m.rooms.find((v) => v.moved_from?.includes(room)) ?? (gone.length === 1 && came.length === 1 ? came[0] : undefined);
+    if (to) followDms(room, to.room);
+  }
   for (const v of gone) forgetGuestRoom(v.room);
   for (const v of came) becomeGuest(v);
   // It moved to a room this Mac was already in, or to a new one.
