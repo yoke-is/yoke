@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "../app";
 
@@ -743,9 +744,16 @@ describe("toolbar", () => {
     const blocked = { id: "a", title: "a", description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
     noteBeads("p", [blocked]);
     const { toolbar } = await import("./toolbar");
-    const opened = vi.spyOn(await import("../board"), "openBead");
+    const board = await import("../board");
+    const opened = vi.spyOn(board, "openBead");
+    const listed = vi.spyOn(board, "landOnBlocked");
+    toolbar().querySelector<HTMLElement>(".view-toggle button[aria-label^=Build]")!.click();
+    expect(listed).not.toHaveBeenCalled();
+    // The count itself lists the tasks it counts.
     toolbar().querySelector<HTMLElement>(".view-toggle .badge.waiting")!.click();
-    expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
+    expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length, listed.mock.calls]).toEqual(["board", 0, [["p"]]]);
+    // A real press reaches the count: other badges let it through to the tab.
+    expect(readFileSync("src/styles.css", "utf8")).toMatch(/\.view-toggle \.badge\.waiting \{[^}]*pointer-events: auto/);
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {

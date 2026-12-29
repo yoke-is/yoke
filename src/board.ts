@@ -59,6 +59,7 @@ import {
   NEEDS_YOU,
   laneSummary,
   summarizeEpic,
+  blockedTasks,
   blockedWhy,
   needsYou,
   buildBoard,
@@ -265,6 +266,8 @@ class Board {
   private ranks: string[] = [];
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
+  /** Only the tasks a blocked count counts are listed, whatever the filters. */
+  private onlyBlocked = false;
   /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
   private staleFilter: StaleFilter = { key: "any" };
   /** Which kinds of card the lanes show: epics, tasks or both. */
@@ -1861,7 +1864,8 @@ class Board {
     if (this.error && !this.presentation && (!this.beads || isNoBeads(this.error.message))) return [this.errorState(this.error)];
     if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
     const known = this.beads ?? [];
-    const model = buildBoard(known, this.labelFilter);
+    const model = buildBoard(known, this.onlyBlocked ? null : this.labelFilter);
+    if (this.onlyBlocked) model.columns.blocked = blockedTasks(model);
     const now = Date.now();
     const working = model.columns.in_progress;
     // Until the comment times arrive, an age is a guess: the filter waits for them. An epic is
@@ -1875,7 +1879,8 @@ class Board {
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
-    if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    if (this.onlyBlocked) nodes.push(this.filterBar(["Showing blocked tasks only"], () => { this.onlyBlocked = false; }));
+    else if (this.labelFilter !== null && !this.presentation) nodes.push(this.filterBar(["Showing tasks labelled", h("span", { class: "label-chip" }, this.labelFilter)], () => { this.labelFilter = null; }));
     const byId = new Map(known.map((b) => [b.id, b]));
     // A guest's work waits in the same line as the host's: their cards say where.
     // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
@@ -1888,12 +1893,12 @@ class Board {
         h(
           "div",
           { class: "lanes" },
-          ...COLUMNS.map(({ key, title }) => {
-            const ofKind = model.columns[key].filter((b) => keptByKind(b, this.kinds));
-            const all = ofKind.filter((b) => keptByFacets(b, this.facets, known));
+          ...COLUMNS.filter(({ key }) => !this.onlyBlocked || key === "blocked").map(({ key, title }) => {
+            const ofKind = model.columns[key].filter((b) => this.onlyBlocked || keptByKind(b, this.kinds));
+            const all = ofKind.filter((b) => this.onlyBlocked || keptByFacets(b, this.facets, known));
             const facetHidden = hiddenByFacetsText(ofKind.length - all.length);
             // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
-            const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
+            const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !this.onlyBlocked && !keptByKind(b, this.kinds)));
             const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
             return this.helped(h(
               "section",
@@ -1939,18 +1944,26 @@ class Board {
 
   filterLabel(label: string) {
     this.returningTo = null;
+    this.onlyBlocked = false;
     this.labelFilter = label;
     this.render();
   }
 
-  /** Says which label the lanes are narrowed to, with the button that shows every task again. */
-  private labelFilterBar(label: string): HTMLElement {
+  /** List the blocked tasks alone, with no card open over them. */
+  showBlocked() {
+    this.onlyBlocked = true;
+    void this.closeTask();
+    this.render();
+  }
+
+  /** Says what the lanes are narrowed to, with the button that shows every task again. */
+  private filterBar(says: (Node | string)[], showAll: () => void): HTMLElement {
     const clear = h("button", { type: "button", class: "clear", title: "Show every task" }, icon(X, 13), "Clear");
     clear.addEventListener("click", () => {
-      this.labelFilter = null;
+      showAll();
       this.render();
     });
-    return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
+    return h("div", { class: "board-filter" }, ...says, clear);
   }
 
   /** When the task last moved, its newest comment counted. On a guest's board that is as the host
@@ -2174,7 +2187,7 @@ class Board {
     // A poll redraws the filters too: what is half typed in the custom amount stays, with the focus.
     const typing = inside && active instanceof HTMLInputElement && active.name ? { name: active.name, value: active.value } : null;
     const caret = typing && active instanceof HTMLInputElement && active.type === "text" ? [active.selectionStart, active.selectionEnd] as const : null;
-    this.filtersEl.replaceChildren(...(this.presentation ? [] : [...this.filterButtons(), ...(this.addable ? [this.addButtons()] : [])]));
+    this.filtersEl.replaceChildren(...(this.presentation ? [] : [...(this.onlyBlocked ? [] : this.filterButtons()), ...(this.addable ? [this.addButtons()] : [])]));
     if (typing) {
       const again = this.filtersEl.querySelector<HTMLInputElement>(`input[name="${typing.name}"]`);
       if (again) {
@@ -3729,6 +3742,12 @@ export function landOn(bead: string, invite = true, canvas: string | null = null
   landingCanvasId = canvas;
 }
 
+/** The project whose next Board draw lists its blocked tasks alone. */
+let landingBlocked: string | null = null;
+export function landOnBlocked(project: string) {
+  landingBlocked = project;
+}
+
 let taskMoved: () => void = () => {};
 /** Tell `fn` when the shown board opens or closes a card (⌘← records it as a place). */
 export function onBoardTask(fn: () => void) {
@@ -3768,6 +3787,10 @@ export function boardView(
     if (left) current.comeBack(landing === null ? left.card : null, left.label);
     current.start();
   } else current.chatChanged();
+  if (landingBlocked === project.id && !presentation) {
+    landingBlocked = null;
+    current.showBlocked();
+  }
   return current.el;
 }
 

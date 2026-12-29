@@ -1,5 +1,5 @@
 import { availabilityControl } from "./availability";
-import { boardFilters } from "../board";
+import { boardFilters, landOnBlocked } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { backToCatchUp, catchUpShown } from "./catchUpView";
@@ -93,7 +93,12 @@ function boardTab(p: Project, tab: HTMLElement): HTMLElement {
   }
   // Amber counts tasks waiting on work. Tasks a person must act on get no count here: the Inbox
   // lists them, and the tab's label still says how many.
-  if (blocked && !needs) tab.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
+  if (blocked && !needs) {
+    const count = h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked));
+    // The tab's own press, which follows, shows the Board.
+    count.addEventListener("click", () => landOnBlocked(p.id));
+    tab.append(count);
+  }
   return tab;
 }
 

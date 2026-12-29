@@ -536,12 +536,14 @@ export const NEEDS_YOU = "needs-you";
 /** Why a task held for one reading is in Blocked. */
 export const ONE_READING_WHY = "Two people's asks need one reading";
 
+/** The tasks a blocked count counts, and the list it opens shows: the Blocked lane without its epics. */
+export const blockedTasks = (model: BoardModel): Bead[] => model.columns.blocked.filter((b) => !isEpic(b));
+
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
  *  board shows them, and open beads (epics too) labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
-  const { columns } = buildBoard(all);
-  const tasks = (c: Bead[]) => c.filter((b) => !isEpic(b)).length;
-  return { blocked: tasks(columns.blocked), inProgress: tasks(columns.in_progress), needsYou: all.filter(needsYou).length };
+  const model = buildBoard(all);
+  return { blocked: blockedTasks(model).length, inProgress: model.columns.in_progress.filter((b) => !isEpic(b)).length, needsYou: all.filter(needsYou).length };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */

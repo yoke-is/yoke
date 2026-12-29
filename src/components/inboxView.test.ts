@@ -13,9 +13,9 @@ const app = vi.hoisted(() => ({
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
-const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
+const board = vi.hoisted(() => ({ landOn: vi.fn(), landOnBlocked: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
-const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), priorities: new Map<string, number | null>(), beadMarks: new Map<string, Map<string, { epic: boolean }>>() }));
+const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadIds: new Map<string, Set<string>>(), priorities: new Map<string, number | null>(), beadMarks: new Map<string, Map<string, { epic: boolean }>>(), blocked: new Map<string, number>() }));
 vi.mock("../chat", () => ({
   chat,
   savedThread: (id: string) => chat.threads.get(id),
@@ -741,12 +741,18 @@ it("lists a joined project for its own tasks and questions too, which have no ot
   const why = () => [...inboxView().querySelectorAll("section[aria-label='Projects that need you'] .inbox-text")].map((t) => t.textContent);
   wholeLights.set("p", { color: "red", why: "1 question waits on your answer" });
   expect(why()).toEqual([]);
-  const app = (await import("../app")) as unknown as { state: { joined?: { room: string }[] } };
-  app.state.joined = [{ room: "p" }];
+  const state = app.state as { joined?: { room: string }[] };
+  state.joined = [{ room: "p" }];
   try {
     expect(why()).toEqual(["1 question waits on your answer"]);
+    // Its blocked tasks have a count of their own, which opens the list of them.
+    chat.blocked.set("p", 3);
+    const count = [...inboxView().querySelectorAll<HTMLButtonElement>("section[aria-label='Projects that need you'] button")].find((b) => b.textContent === "3 blocked")!;
+    count.click();
+    expect([board.landOnBlocked.mock.calls, app.select.mock.lastCall, app.setView.mock.lastCall]).toEqual([[["p"]], ["p"], ["board"]]);
   } finally {
-    delete app.state.joined;
+    chat.blocked.clear();
+    delete state.joined;
   }
 });
 

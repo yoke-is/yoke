@@ -30,10 +30,11 @@ const timeouts = new Map<string, number>();
  *  with no Inbox to list it: the card is in that project's chat, which may not be the one on screen. */
 const askingMyAgents = (p: Project): string[] => (state.role === "guest" ? [...new Set(waitingAgentAsks(p).map(askedBy))] : []);
 
-export function lightOf(p: Project): Light | null {
+/** `blocked` 0 leaves its blocked tasks out of the words, for a place that counts them on their own. */
+export function lightOf(p: Project, blocked = chat.blocked.get(p.id) ?? 0): Light | null {
   if (p.on_mac) return null;
   return lightFrom(p, [...waitingNames(p), ...askingMyAgents(p)], {
-    blockedTasks: chat.blocked.get(p.id) ?? 0,
+    blockedTasks: blocked,
     blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
     questions: openAsksIn(p.id, chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).length,
