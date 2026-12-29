@@ -9444,7 +9444,8 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
 /// shows that by itself.
 fn bd_shut_by(b: &KitchenBridge, project: &Project, own: Option<&str>) -> Option<String> {
     let plan = b.store().storage(&project.id).ok()?;
-    if !project.is_local() || plan.tasks != storage::Tasks::Beads {
+    let dir = b.store().dir();
+    if !project.is_local() || plan.tasks != storage::Tasks::Beads || !server_move::any(dir) {
         return None;
     }
     let path = b.local_search_path().ok()?;
@@ -9457,7 +9458,7 @@ fn bd_shut_by(b: &KitchenBridge, project: &Project, own: Option<&str>) -> Option
     let mut projects = b.store().load_projects().ok()?.unwrap_or_default();
     projects.retain(Project::is_local);
     let home = |p: &Project| bd(p).home();
-    server_move::shut_by(b.store().dir(), project, &room, own, &projects, &home)
+    server_move::shut_by(dir, project, &room, own, &projects, &home)
 }
 
 /// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
@@ -13369,12 +13370,24 @@ mod tests {
             "{own}"
         );
 
-        // One whose settings file is a link to the moved one's, or a copy, has tasks of its own.
+        // With the same name, the folder tells them apart.
+        let mut alike = blue.clone();
+        alike.name = "Site".into();
+        let site_at = site.path().to_str().unwrap();
+        let said = board(&alike).flatten().unwrap();
+        assert!(
+            said.starts_with(&format!(
+                "This project uses the same bd as Site ({site_at}), whose move"
+            )),
+            "{said}"
+        );
+
+        // One whose settings file is a link to the moved one's, or a copy: whose tasks it has isn't known.
         let Some((green, _)) = tracker() else { return };
         let config = |at: &std::path::Path| at.join(".beads/config.yaml");
         let green_at = green.path().to_str().unwrap();
         let green_project = rig.project(crate::store::LOCAL, "saucier", green_at);
-        let theirs = "bd in this project's folder is read-only: its settings file has the line that the move of Site to its project server put in the settings of Site. The tasks here are this project's own. Give its bd a config.yaml of its own, without the readonly line, to change them.";
+        let theirs = "bd in this project's folder is read-only: the move of Site to its project server made it so.";
         std::fs::copy(config(site.path()), config(green.path())).unwrap();
         assert_eq!(board(&green_project).flatten().as_deref(), Some(theirs));
         std::fs::remove_file(config(green.path())).unwrap();

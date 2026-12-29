@@ -341,7 +341,7 @@ impl Bd {
             timeout: BD_TIMEOUT,
         })
         .map_err(|e| {
-            crate::applog::write(&format!("bd in {}: {e}", self.folder.display()));
+            log_failure(&format!("bd in {}: {e}", self.folder.display()));
             match e {
                 exec::ExecError::Spawn(_) => format!(
                     "Yoke couldn't run bd in {}. Check that the folder is there.",

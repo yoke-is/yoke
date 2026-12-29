@@ -454,7 +454,8 @@ pub fn unsettled(dir: &Path, project: &str) -> Option<&'static str> {
 /// What the Board says of `project`, which has no record of a move, when its bd is shut for `room`.
 /// `own` is the project's own room. For any other, another project's move did it, which is named when
 /// it is one of `projects`; `home` says where a project's bd is, since the line that shuts bd can also
-/// be in a settings file two projects share or have copies of. Nothing while a move is under way.
+/// be in a settings file two projects share or have copies of. Whose tasks are in such a bd isn't
+/// known: two folders can keep theirs in one database. Nothing while a move is under way.
 pub fn shut_by(
     dir: &Path,
     project: &Project,
@@ -486,17 +487,28 @@ pub fn shut_by(
         };
         return Some(format!("bd in this project's folder is read-only: the move of another project to its project server made it so{settled}. That project isn't in Yoke on this Mac any more."));
     };
-    let name = &by.name;
-    let same = match (home(project), home(by)) {
-        (Ok(Some(a)), Ok(Some(b))) => Some(a.folder == b.folder),
-        _ => None,
+    let name = match by.name == project.name {
+        true => format!("{} ({})", by.name, by.folder),
+        false => by.name.clone(),
     };
+    let same =
+        matches!((home(project), home(by)), (Ok(Some(a)), Ok(Some(b))) if a.folder == b.folder);
     Some(match (same, moved) {
-        (Some(true), true) => format!("This project uses the same bd as {name}, which moved to its project server. bd here is a read-only copy of the tasks of {name}, so change them in {name}."),
-        (Some(true), false) => format!("This project uses the same bd as {name}, whose move to its project server isn't settled, so bd here is read-only. Press Finish the move in Project details of {name}."),
-        (Some(false), _) => format!("bd in this project's folder is read-only: its settings file has the line that the move of {name} to its project server put in the settings of {name}. The tasks here are this project's own. Give its bd a config.yaml of its own, without the readonly line, to change them."),
-        (None, _) => format!("bd in this project's folder is read-only: the move of {name} to its project server made it so."),
+        (true, true) => format!("This project uses the same bd as {name}, which moved to its project server. bd here is a read-only copy of the tasks of {name}, so change them in {name}."),
+        (true, false) => {
+            let finish = match OFFERED {
+                true => format!(" Press Finish the move in Project details of {name}."),
+                false => String::new(),
+            };
+            format!("This project uses the same bd as {name}, whose move to its project server isn't settled, so bd here is read-only.{finish}")
+        }
+        (false, _) => format!("bd in this project's folder is read-only: the move of {name} to its project server made it so."),
     })
+}
+
+/// Whether any project here has a record of a move, or could get one in this build.
+pub fn any(dir: &Path) -> bool {
+    OFFERED || std::fs::read_dir(dir.join(DIR)).is_ok_and(|mut files| files.next().is_some())
 }
 
 /// Opens each bd that a move left shut though the server holds nothing, once it can be: its folder
