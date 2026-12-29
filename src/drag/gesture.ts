@@ -25,6 +25,9 @@ import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn, roleIn } from "../role";
 import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rectOf, selectionFor, startsAsk, textUnder, type Point, type Rect } from "./selection";
 
+/** Why neither a box nor selected words over something only the host sees can be asked about. */
+const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
+
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
@@ -140,14 +143,16 @@ export function installDragToChat(): void {
   let box: HTMLElement | null = null;
   let popover: Popover | null = null;
   let capture: Rect | null = null;
-  /** Esc ended a drag with the button still down: its release mustn't click. */
+  /** Esc or a right-click ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
-    if (!project || !inAskScope(origin, project.id) || selectsHostOnly(origin, text)) return null;
+    if (!project) return "Open a project to ask about this";
+    if (!inAskScope(origin, project.id)) return "Yoke can't tell if this is from the project, so it can't go in a message";
+    if (selectsHostOnly(origin, text)) return HOST_ONLY_REFUSED;
     const block = contextBlock([{ kind: "region", text }], where());
     return () => {
       if (selectedProject()?.id !== project.id || !inAskScope(origin, project.id)) return;
@@ -233,7 +238,7 @@ export function installDragToChat(): void {
   }
 
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
-    if (coversHostOnly(sel)) return captureFailed(outline, "Only you see some of this, so it can't go in a message");
+    if (coversHostOnly(sel)) return captureFailed(outline, HOST_ONLY_REFUSED);
     const items = collect(sel);
     const picked = selectionFor(items, items.length ? "" : visibleText(sel));
     const location = where();
@@ -299,7 +304,7 @@ export function installDragToChat(): void {
     "pointerdown",
     (e) => {
       const target = e.target instanceof Element ? e.target : null;
-      // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
+      // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       capture = null;
       drawing?.remove();
@@ -354,6 +359,18 @@ export function installDragToChat(): void {
       swallowClick();
       const p = selectedProject();
       if (p?.id === project) void showSelection(p, sel, kept);
+    },
+    true,
+  );
+
+  // A right-click during the drag. WebKit's context menu takes the release, so no pointerup ends it; a
+  // release that does come does nothing, as after Esc.
+  window.addEventListener(
+    "contextmenu",
+    () => {
+      if (!start) return;
+      endDrag();
+      cancelled = true;
     },
     true,
   );

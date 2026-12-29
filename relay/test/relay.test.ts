@@ -1263,6 +1263,28 @@ describe("a link's full copy for members", () => {
     expect((await read(r, admitted.token)).status).toBe(403);
   });
 
+  it("isn't given to someone removed, or gone from the team, while Clerk is asked about them", async () => {
+    for (const how of ["removed", "gone"]) {
+      const r = await createRoom();
+      const admitted = await guest(r);
+      expect((await publish(r)).status).toBe(201);
+      expect((await put(r)).status).toBe(204);
+      expect((await read(r, admitted.token)).status).toBe(200);
+      await ageCache(r.room, admitted.member);
+      const release = holdClerk(admitted.member);
+      const checking = lookupOf(admitted.member);
+      const reading = read(r, admitted.token);
+      try {
+        await checking;
+        if (how === "gone") clerk.orgs.get(r.org)!.delete(admitted.member);
+        else expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+      } finally {
+        release();
+      }
+      expect((await reading).status, how).toBe(403);
+    }
+  });
+
   it("is written by the host alone, keeps one half per link, and goes with a revoke", async () => {
     const r = await createRoom();
     const admitted = await guest(r);
