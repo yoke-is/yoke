@@ -805,6 +805,12 @@ fn an_image_left_unlocked_and_busy_for_a_moment_still_opens_and_is_still_found_m
     left_unlocked();
     assert_eq!(open(&p, &keys, &disk), Ok(()));
     close(&p, &disk, false).unwrap();
+    // For longer than macOS was seen to hold one, 10 seconds.
+    disk.attached.borrow_mut().insert(p.bundle.clone());
+    disk.held.set(40);
+    assert_eq!(open(&p, &keys, &disk), Ok(()));
+    assert_eq!(disk.held.get(), 0);
+    close(&p, &disk, false).unwrap();
     // One that stays busy is a program's.
     disk.attached.borrow_mut().insert(p.bundle.clone());
     disk.busy.set(true);
