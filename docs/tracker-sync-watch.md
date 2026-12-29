@@ -29,6 +29,22 @@ It is for the project's maintainers and needs `dolt`, `bd` and a signed-in `gh`.
 
 A Mac that is off or runs no schedule reports nothing.
 
+## Asking the lead of all the Macs
+
+A Mac's lead sends a question from the folder that holds `.beads`:
+
+```
+python3 -I /path/to/yoke/scripts/tracker-sync-watch.py --ask <<'EOF'
+May I give back the task that both Macs claimed?
+EOF
+```
+
+`SENT` means it is an open issue, "Question from the lead on: MAC", in the same private repository.
+The lead of all the Macs gets it as a ticket from their next `--fleet-lead` run, and again hourly
+until they close the issue with their answer as its comment; the ticket has the command. This Mac's
+next run then tickets its lead with the answer. Both leads need the schedule below. It works while
+the task list itself is stuck.
+
 ## Setup
 
 On each Mac there are two paths to fill in: the folder that holds the task list's `.beads`, and a
