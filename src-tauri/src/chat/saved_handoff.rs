@@ -1377,7 +1377,7 @@ impl Hands for Reach<'_> {
         let notice = format!(
             "msg-{}, a person's message, has waited 15 minutes for @{}, which hasn't picked it up. It is still that agent's: don't answer it or give it to anyone else. Look at what keeps that agent from it.",
             self.id,
-            self.label(&a.to.name)
+            self.label(&self.ticket().1.unwrap_or_else(|| a.to.name.clone()))
         );
         let sent = self.bridge.send_notice(self.project, LEAD, &notice);
         match self.asked(sent, "telling the lead it waits") {
@@ -2241,6 +2241,30 @@ mod tests {
                 .map(|(agent, _)| agent)
                 .collect()
         }
+    }
+
+    #[test]
+    fn one_moved_off_a_usage_limit_is_followed_up_with_the_agent_that_has_it_now() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let route = crate::limit_move::TicketRoute {
+            ticket: "m1".into(),
+            cook: "eng1-moved".into(),
+            at: now_ms(),
+        };
+        let store = w.rig.bridge.store();
+        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        w.says(
+            &["sous", "eng1-moved"],
+            &[("m1", "eng1-moved", "delivered")],
+        );
+        w.later(MINUTE);
+        assert_eq!(w.status_line().unwrap(), "eng1-moved has this.");
+        w.later(15 * MINUTE);
+        let to: Vec<_> = w.typed_to().into_iter().map(|(agent, _)| agent).collect();
+        assert_eq!(to, ["eng1-moved"]);
     }
 
     #[test]
