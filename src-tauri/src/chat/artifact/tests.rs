@@ -14,12 +14,16 @@ const PNG: &str =
 struct Tracker {
     stopped: Arc<AtomicBool>,
     stops_on_find: Arc<AtomicBool>,
+    unread: Arc<AtomicBool>,
 }
 
 impl Links for Tracker {
     fn find(&self, _: &str, kind: Kind, named: &str) -> std::result::Result<Target, String> {
         if self.stops_on_find.load(Relaxed) {
             self.stopped.store(true, Relaxed);
+        }
+        if self.unread.load(Relaxed) {
+            return Err(TASKS_UNREAD.into());
         }
         let id = match (kind, named) {
             (Kind::Task, "task-1") => "yoke-1",
@@ -43,6 +47,7 @@ struct Desk {
     told: Arc<Mutex<Vec<String>>>,
     stopped: Arc<AtomicBool>,
     stops_on_find: Arc<AtomicBool>,
+    unread: Arc<AtomicBool>,
 }
 
 fn said(id: &str, text: &str, author: Author) -> Event {
@@ -76,9 +81,11 @@ fn desk() -> Desk {
     let t = Threads::new(rig.bridge.store().dir());
     let stopped = Arc::new(AtomicBool::new(false));
     let stops_on_find = Arc::new(AtomicBool::new(false));
+    let unread = Arc::new(AtomicBool::new(false));
     t.make_links_with(Arc::new(Tracker {
         stopped: Arc::clone(&stopped),
         stops_on_find: Arc::clone(&stops_on_find),
+        unread: Arc::clone(&unread),
     }));
     let told = Arc::new(Mutex::new(Vec::new()));
     let tell = Arc::clone(&told);
@@ -120,6 +127,7 @@ fn desk() -> Desk {
         told,
         stopped,
         stops_on_find,
+        unread,
     }
 }
 
@@ -289,7 +297,12 @@ fn nothing_is_kept_of_a_request_yoke_refuses_and_its_agent_reads_why() {
         (
             "jpeg",
             json!({"document": Null, "sketch": "/9j/4AAQ"}),
-            "isn't a PNG",
+            "isn't a whole PNG",
+        ),
+        (
+            "cut",
+            json!({"document": Null, "sketch": &PNG[..PNG.len() - 8]}),
+            "isn't a whole PNG",
         ),
         (
             "extra",
@@ -316,8 +329,16 @@ fn nothing_is_kept_of_a_request_yoke_refuses_and_its_agent_reads_why() {
 fn a_sketch_is_kept_up_to_its_limit() {
     let d = desk();
     let png = |size: usize| {
-        let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
-        b.resize(size, 7);
+        // A small picture, with a chunk of filler before its last.
+        let mut b = base64::engine::general_purpose::STANDARD
+            .decode(PNG)
+            .unwrap();
+        let end = b.split_off(b.len() - 12);
+        let filler = size - b.len() - end.len() - 12;
+        b.extend((filler as u32).to_be_bytes());
+        b.extend(b"teSt");
+        b.resize(size - end.len(), 7);
+        b.extend(end);
         let data = base64::engine::general_purpose::STANDARD.encode(b);
         framework(serde_json::json!({"document": null, "sketch": data}))
     };
@@ -327,6 +348,77 @@ fn a_sketch_is_kept_up_to_its_limit() {
     assert!(d.items().is_empty());
     d.hand("most.md", png(4 * 1024 * 1024));
     assert_eq!(d.items()[0].size, 4 * 1024 * 1024);
+}
+
+/// A Stop while the task is looked up, for a request that will be refused.
+#[test]
+fn a_refusal_waits_out_a_stop_so_its_reason_is_left() {
+    let d = desk();
+    d.stops_on_find.store(true, Relaxed);
+    d.hand("no.md", framework(serde_json::json!({"epic": "epic-9"})));
+    assert!(d.stopped.load(Relaxed), "the lookup ran");
+    assert!(d.dir().join("claimed/no.md").exists());
+    d.stops_on_find.store(false, Relaxed);
+    d.stopped.store(false, Relaxed);
+    d.read();
+    let why = d.beside("no.md.why").unwrap_or_default();
+    assert!(why.contains("there is no \"epic-9\""), "{why}");
+}
+
+#[test]
+fn an_agent_hears_to_send_it_again_when_the_tasks_cant_be_read() {
+    let d = desk();
+    d.unread.store(true, Relaxed);
+    d.hand("wait.md", framework(serde_json::json!({})));
+    let why = d.beside("wait.md.why").unwrap_or_default();
+    assert!(
+        why.contains("Send it again in a few minutes under a new file name"),
+        "{why}"
+    );
+    assert!(d.items().is_empty());
+}
+
+#[test]
+fn a_file_name_used_again_leaves_only_its_newest_answer() {
+    let d = desk();
+    d.hand("same.md", framework(serde_json::json!({})));
+    assert!(d.beside("same.md.kept").is_some());
+    d.hand("same.md", framework(serde_json::json!({"title": " "})));
+    assert!(d.beside("same.md.why").is_some());
+    assert_eq!(d.beside("same.md.kept"), None);
+}
+
+/// What quotes the host's iMessage stays with the host; a message taken back before an agent
+/// answered is still in the chat for everyone.
+#[test]
+fn a_quoted_imessage_is_refused_and_a_cancelled_message_is_not() {
+    let d = desk();
+    let quoted = format!("{IMESSAGE_QUOTED} -->\nabout my text");
+    let cancel = Event::Cancelled {
+        id: "back".into(),
+        at: now_ms(),
+        deleted: false,
+    };
+    d.t.append(
+        &d.p.id,
+        &[
+            said("quoted", &quoted, pat()),
+            said("back", "Steps, then", pat()),
+            cancel,
+        ],
+    )
+    .unwrap();
+    d.hand(
+        "quoted.md",
+        framework(serde_json::json!({"said": "msg-quoted"})),
+    );
+    let why = d.beside("quoted.md.why").unwrap_or_default();
+    assert!(why.contains("only the owner sees"), "{why}");
+    d.hand(
+        "back.md",
+        framework(serde_json::json!({"said": "msg-back"})),
+    );
+    assert!(d.beside("back.md.kept").is_some());
 }
 
 #[test]

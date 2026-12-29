@@ -57,7 +57,7 @@ What comes out of a conversation first is often a framework, an outline or a qui
 
 `"task":"task-xxxx"` takes the place of `"epic"`. For a sketch, `"sketch"`, a PNG in base64, takes the place of `"document"`, which is Markdown. A document can be up to 256 KB and a sketch up to 4 MB.
 
-Yoke keeps it in the project's Library and shows it on that task or epic, under **Files**. Choose it there to read it in the Library. Everyone in the project can open the Library, so Yoke keeps nothing that looks like it holds a password or key, or that came from a message in a private channel, one only you see, or a deleted one. It can't recognize private words an agent repeats, so agents are told to leave them out. The Audit log lists each one, and **Remove** in the Library takes it back.
+Yoke keeps it in the project's Library and shows it on that task or epic, under **Files**. Choose it there to read it in the Library. Someone invited to the project finds it in the Library, and on the card once they have opened the Library. Everyone in the project can open the Library, so Yoke keeps nothing that looks like it holds a password or key, or that came from a message in a private channel, one only you see, or a deleted one. It can't recognize private words an agent repeats, so agents are told to leave them out. The Audit log lists each one, and **Remove** in the Library takes it back.
 
 Yoke leaves the item's `lib-<id>` in `~/.yoke/outbox/PROJECT_ID/sent/<file>.kept`, or the reason it kept nothing in `<file>.why`. While everything is stopped, the request waits for Resume.
 

@@ -5,6 +5,7 @@
 //! Remove in the Library is its undo.
 
 use super::*;
+use crate::item_share_snapshots::TASKS_UNREAD;
 use crate::item_shares::Kind;
 use crate::library::{Artifact, Library, Made};
 use base64::Engine;
@@ -19,6 +20,10 @@ const AUDITED: &str = "artifact";
 const MAX_DOCUMENT: usize = 256 * 1024;
 /// The largest sketch, as a PNG's bytes.
 const MAX_SKETCH: usize = 4 * 1024 * 1024;
+
+/// Refused rather than held: looking a card up again at each read of the outbox could take minutes
+/// each time, with the project's other posts waiting behind it.
+const NO_TASKS: &str = "Yoke couldn't read this project's tasks to find the card. Send it again in a few minutes under a new file name";
 
 const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"said\" (the message it came from, as msg-<id>), one of \"task\" or \"epic\", a \"title\", and one of \"document\" (Markdown) or \"sketch\" (a PNG in base64)";
 
@@ -72,6 +77,31 @@ fn secret_line(text: &str) -> Option<usize> {
     )
 }
 
+/// Whether `bytes` is a PNG from its header to its last chunk, so one cut short isn't kept.
+fn whole_png(bytes: &[u8]) -> bool {
+    let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    let mut first = true;
+    // Each chunk: its data's length, its name, the data and a checksum.
+    while let Some((length, after)) = rest.split_first_chunk::<4>() {
+        let name = after.get(..4).unwrap_or_default();
+        if first && name != b"IHDR" {
+            return false;
+        }
+        first = false;
+        let size = u32::from_be_bytes(*length) as usize + 8;
+        let Some(next) = after.get(size..) else {
+            return false;
+        };
+        if name == b"IEND" {
+            return true;
+        }
+        rest = next;
+    }
+    false
+}
+
 impl Request {
     /// The title on one line.
     fn title(&self) -> String {
@@ -96,7 +126,7 @@ impl Request {
                     return Err("the document is over 256 KB. Shorten it or split it".into());
                 }
                 if let Some(line) = secret_line(d) {
-                    return Err(format!("line {line} of the document looks like it holds a password, key or invite link. Take it out, or reword the line if it holds none, and send it again under a new file name"));
+                    return Err(format!("line {line} of the document looks like it holds a password, key or invite link. Take it out with its label (such as \"password:\", which can be on a line above), or reword both if it holds none, and send it again under a new file name"));
                 }
                 Ok(Made::Document(d.clone()))
             }
@@ -106,8 +136,8 @@ impl Request {
                 let png = base64::engine::general_purpose::STANDARD
                     .decode(s)
                     .ok()
-                    .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
-                    .ok_or("the sketch isn't a PNG in base64")?;
+                    .filter(|b| whole_png(b))
+                    .ok_or("the sketch isn't a whole PNG in base64")?;
                 if png.len() > MAX_SKETCH {
                     return Err("the sketch is over 4 MB. Make the picture smaller".into());
                 }
@@ -191,19 +221,24 @@ impl Threads {
             (None, _) => Err(UNREADABLE.into()),
         };
         let refuse = |why: &str| {
+            // Asked once, so the reason is left and the file is done with, or neither.
+            if !deliver() {
+                return Ok(false);
+            }
             let why = format!("Nothing was kept: {}.", why.trim_end_matches('.'));
-            agent::tell_session(bridge, project, &from, (&post.file, None), &why, deliver);
+            agent::tell_session(bridge, project, &from, (&post.file, None), &why, &|| true);
             Ok(true)
         };
+        // Checking can take a read of the tracker or of another Mac. A Stop meanwhile holds a refusal
+        // too, whose reason wouldn't be left now.
+        if !deliver() {
+            return Ok(false);
+        }
         let (request, checked) = match (request, checked) {
             (Some(request), Ok(checked)) => (request, checked),
             (_, Err(why)) => return refuse(&why),
             (None, Ok(_)) => return refuse(UNREADABLE),
         };
-        // Checking can take a read of the tracker or of another Mac.
-        if !deliver() {
-            return Ok(false);
-        }
         let title = request.title();
         if let Some(Checked {
             card,
@@ -311,13 +346,17 @@ impl Threads {
             Err(why) => return Ok(Err(why)),
         };
         let Some(links) = self.links.get() else {
-            return Ok(Err("Yoke can't look up tasks right now".into()));
+            return Ok(Err(NO_TASKS.into()));
         };
-        Ok(links.find(&project.id, kind, named).map(|found| Checked {
-            card: found.id,
-            made,
-            from_guest,
-        }))
+        Ok(match links.find(&project.id, kind, named) {
+            Ok(found) => Ok(Checked {
+                card: found.id,
+                made,
+                from_guest,
+            }),
+            Err(why) if why == TASKS_UNREAD => Err(NO_TASKS.into()),
+            Err(why) => Err(why),
+        })
     }
 }
 
