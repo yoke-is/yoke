@@ -1742,6 +1742,21 @@ pub(crate) fn replacement(
     (now != cook).then_some(now)
 }
 
+/// Seconds a handover can take. One that fails is logged at once: this is for one cut off by a quit.
+const HANDOVER_WITHIN: u64 = 5 * 60;
+
+/// Whether `cook` is being replaced at `now_ms`: its last line in the log says only that the
+/// handover started. It may have left already.
+pub(crate) fn being_replaced(store: &Store, project: &str, cook: &str, now_ms: u64) -> bool {
+    let log = move_log(store).unwrap_or_default();
+    let last = (log.lines().rev())
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|l| l["project"] == project && l["cook"] == cook);
+    last.filter(|l| l["how"] == HANDOFF_PENDING)
+        .and_then(|l| l["at"].as_u64())
+        .is_some_and(|at| at.abs_diff(now_ms / 1000) < HANDOVER_WITHIN)
+}
+
 /// The reported ids of `project`'s tickets that have gone again as a new ticket: a move's, a
 /// reset's, or a message asked again.
 fn handed_over(store: &Store, project: &str) -> Result<BTreeSet<String>> {

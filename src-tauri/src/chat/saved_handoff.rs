@@ -882,6 +882,14 @@ impl<'a> Reach<'a> {
         (ticket, Some(agent))
     }
 
+    /// Whether the agent that has it, `to` unless it moved, is being replaced. Asked once the swarm
+    /// has said who is there: an agent leaves only after the move log says its handover started.
+    fn being_replaced(&self, to: &str) -> bool {
+        let agent = self.ticket().1.unwrap_or_else(|| to.into());
+        let (store, project) = (self.bridge.store(), &self.project.id);
+        crate::limit_move::being_replaced(store, project, &agent, self.now)
+    }
+
     /// How a ticket that Yoke itself wrote went.
     fn asked(&self, sent: Result<Option<String>>, what: &str) -> Sent {
         match sent {
@@ -1128,6 +1136,9 @@ impl Hands for Reach<'_> {
         if turn != Turn::Over {
             return turn;
         }
+        if self.being_replaced(to) {
+            return Turn::Unknown;
+        }
         let a = self.last.as_ref().and_then(|r| r.handoff.as_ref());
         let since = a.and_then(|a| a.taken_at.or(a.at)).unwrap_or(self.now);
         let last_turn = self.last.as_ref().is_some_and(|r| r.last_turn);
@@ -1141,6 +1152,9 @@ impl Hands for Reach<'_> {
     }
 
     fn seat(&mut self, to: &str) -> Seat {
+        self.roster();
+        // Before who has it now is read: a move that ends in between is then seen there.
+        let leaving = self.being_replaced(to);
         let (_, moved) = self.ticket();
         let researcher = (self.last.as_ref())
             .and_then(|r| r.handoff.as_ref())
@@ -1156,6 +1170,7 @@ impl Hands for Reach<'_> {
                 words: false,
             }),
             None if to == LEAD || here(to) => Seat::Here,
+            None if leaving => Seat::Unknown,
             None => Seat::Empty,
         }
     }
@@ -1360,7 +1375,7 @@ mod tests {
         fn on(host: &str) -> World {
             let rig = Rig::new();
             rig.kitchen_cases(
-                r#"  status) d=$(dirname "$0")
+                r#"  status) d=$(dirname "$0"); [ -e "$d/first" ] && { . "$d/first"; rm "$d/first"; }
     [ -e "$d/down" ] && { echo "supervisor did not answer" >&2; exit 1; }
     case "$*" in *--full*) exec cat "$d/full.json" ;; *) exec cat "$d/plain.json" ;; esac ;;
   ticket) d=$(dirname "$0"); echo x >> "$d/count"
@@ -1420,6 +1435,14 @@ mod tests {
             let line = serde_json::json!({"at": at, "project": project, "cook": "eng1", "renamed": "eng1-moved"});
             let log = self.rig.bridge.store().dir().join("limit-moves.jsonl");
             fs::write(log, format!("{line}\n")).unwrap();
+        }
+
+        /// The swarm's next answer comes just after eng1's move is logged as `how`, `at` then.
+        fn move_is(&self, how: &str, at: i64) {
+            let line = serde_json::json!({"at": at, "how": how, "project": self.project.id, "cook": "eng1"});
+            let log = self.rig.bridge.store().dir().join("limit-moves.jsonl");
+            let script = format!("cat >> '{}' <<'E'\n{line}\nE\n", log.display());
+            fs::write(self.rig.dir.path().join("first"), script).unwrap();
         }
 
         fn flag(&self, name: &str, on: bool) {
@@ -1953,6 +1976,41 @@ mod tests {
         w.message("sous", false);
         w.later(AGAIN_MS);
         assert!(w.record().unwrap().attention && w.tickets().len() == 1);
+    }
+
+    #[test]
+    fn a_look_while_its_agent_is_being_replaced_waits_and_the_message_goes_on_once() {
+        let now = crate::limit_move::now_secs();
+        for case in 0..6 {
+            let (taken, ends) = (case % 2 == 1, ["moved", "failed", "never"][case / 2]);
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            if taken {
+                w.agents_run();
+                w.later(LOOK_MS);
+            }
+            w.move_is("handoff_pending", now);
+            w.says(&["sous", "eng1-moved"], &[]);
+            w.later(2 * MINUTE);
+            let n = w.record().unwrap().handoff.unwrap().n;
+            assert_eq!((n, w.tickets().len()), (1, 1), "it waits: {taken} {ends}");
+            let mut next = "sous";
+            match ends {
+                "moved" => {
+                    w.logs_move(&w.project.id, now + 1);
+                    next = "eng1-moved";
+                }
+                "failed" => w.move_is(ends, now + 1),
+                _ => w.ahead += 2 * MINUTE,
+            }
+            for _ in 0..2 {
+                w.later(MINUTE);
+                w.agents_run();
+            }
+            let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+            assert_eq!(to, ["eng1", next], "{taken} {ends}");
+            assert_eq!(w.read.len(), 1 + usize::from(taken), "only {next} reads it");
+        }
     }
 
     #[test]
