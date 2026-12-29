@@ -3757,7 +3757,7 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
         if r.moving()
             .is_some_and(|m| m.relay.trim_end_matches('/') != o.j.relay.trim_end_matches('/'))
         {
-            return Beside::No;
+            return Beside::Apart("the new room id is joined on another relay");
         }
         if o.j.key.is_empty() || o.left {
             return Beside::NotYet;
@@ -14275,6 +14275,23 @@ pub(crate) mod tests {
         again.connect_saved();
         assert_eq!(rooms_of(&again), [NEW_ROOM]);
         assert_eq!(outbox(&again, NEW_ROOM), ["not gone yet"]);
+    }
+
+    #[test]
+    fn agent_mac_fold_does_not_cross_a_relay_namespace() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        g.with(NEW_ROOM, |r| r.j.relay = "https://other.test".into())
+            .unwrap();
+        let relay = MoveRelay::default();
+        assert!(follow_first(&g, &relay).is_none());
+        assert!(relay.redeemed.borrow().is_empty());
+        assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
+        assert_eq!(outbox(&g, ROOM), ["not gone yet"]);
+        assert!(outbox(&g, NEW_ROOM).is_empty());
+        for room in [ROOM, NEW_ROOM] {
+            assert!(g.with(room, |r| r.j.mac_before.is_empty()).unwrap());
+        }
     }
 
     #[test]
