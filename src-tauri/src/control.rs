@@ -190,6 +190,10 @@ pub struct Record {
     /// dropped socket keeps it for the next connection and for the phone's retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stop_report: Option<serde_json::Value>,
+    /// The chat message id of each send not yet answered (command id, message id), saved before
+    /// the message goes: a replay after a crash finds the same message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sending: Vec<(String, String)>,
 }
 
 pub fn path(app_dir: &Path) -> PathBuf {
@@ -774,6 +778,7 @@ impl Control {
             ack.clone()
         };
         self.rec.done.push_back((id.clone(), remembered));
+        self.rec.sending.retain(|(command, _)| *command != id);
         while self.rec.done.len() > DONE_MAX {
             self.rec.done.pop_front();
         }
@@ -811,6 +816,18 @@ impl Control {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
+    /// The chat message id for command `id`. The phone's own ids aren't ULIDs, which links to a
+    /// message and its send time need.
+    fn message_id(&mut self, id: &str) -> io::Result<String> {
+        if let Some((_, message)) = self.rec.sending.iter().find(|(c, _)| c == id) {
+            return Ok(message.clone());
+        }
+        let message = crate::store::new_id();
+        self.rec.sending.push((id.to_string(), message.clone()));
+        self.save()?;
+        Ok(message)
+    }
+
     fn apply(&mut self, op: Op, id: &str, host: &dyn Host) -> (Ack, Vec<Wire>) {
         let refuse = |e: &str| {
             (
@@ -837,7 +854,13 @@ impl Control {
                 if !known(&project) {
                     return refuse("No such project on this Mac.");
                 }
-                done(host.send(&project, text.trim(), id))
+                let message = match self.message_id(id) {
+                    Ok(message) => message,
+                    Err(e) => {
+                        return done(Err(format!("Not sent: Yoke couldn't save its place: {e}")))
+                    }
+                };
+                done(host.send(&project, text.trim(), &message))
             }
             Op::Move { project, bead, to } => {
                 if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
@@ -1443,25 +1466,19 @@ impl Host for AppHost {
     }
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
         // Yoke quit after the thread had it and before the phone was told.
-        // Phone command ids are base64url; chat ids also name files and allow only letters and digits.
-        let id = if crate::bridge::check_id(id).is_ok() {
-            id.to_string()
-        } else {
-            crate::canvas::scene_sha(&format!("phone-message/{id}"))
-        };
-        match self.threads.fate(project, &id) {
+        match self.threads.fate(project, id) {
             Some(crate::chat::Fate::Sent) => return Ok(()),
             Some(crate::chat::Fate::NotSent) => return Err(NOT_SENT.into()),
             None => {}
         }
         // Or after it failed: under this id its answer would stay hidden with it.
-        let gone = self.threads.taken_back(project, &id);
+        let gone = self.threads.taken_back(project, id);
         if gone.map_err(|e| e.to_string())? {
             return Err(NOT_SENT.into());
         }
         let author = self.bridge.host_author();
         let target = self.project(project)?;
-        let text = photo::prepare(&self.bridge, &target, &id, text, &author.name)?;
+        let text = photo::prepare(&self.bridge, &target, id, text, &author.name)?;
         self.threads
             .send_from_room(
                 &self.bridge,
@@ -1472,7 +1489,7 @@ impl Host for AppHost {
                 None,
                 &author,
                 true,
-                Some(id),
+                Some(id.to_string()),
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -1752,6 +1769,7 @@ impl Controls {
                             stop_pending: false,
                             stop_ids: Vec::new(),
                             stop_report: None,
+                            sending: Vec::new(),
                         },
                     )
                     .map_err(|e| e.to_string())?;
@@ -2176,6 +2194,7 @@ mod tests {
             stop_pending: false,
             stop_ids: Vec::new(),
             stop_report: None,
+            sending: Vec::new(),
         };
         cs.start(Control::new(d.path(), rec()).unwrap());
         assert!(cs.running().is_some());
@@ -2214,6 +2233,7 @@ mod tests {
                 stop_pending: false,
                 stop_ids: Vec::new(),
                 stop_report: None,
+                sending: Vec::new(),
             },
         )
         .unwrap();
@@ -2486,6 +2506,10 @@ mod tests {
         fail_press: RefCell<bool>,
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
+        /// The message id each send was given.
+        sent_ids: RefCell<Vec<String>>,
+        /// Yoke dies during the next send.
+        dies: RefCell<bool>,
         agents_error: RefCell<Option<String>>,
     }
 
@@ -2545,7 +2569,11 @@ mod tests {
         fn thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(self.thread.borrow().clone())
         }
-        fn send(&self, p: &str, text: &str, _: &str) -> Result<(), String> {
+        fn send(&self, p: &str, text: &str, id: &str) -> Result<(), String> {
+            self.sent_ids.borrow_mut().push(id.to_string());
+            if self.dies.replace(false) {
+                panic!("Yoke died");
+            }
             self.calls.borrow_mut().push(format!("send {p} {text}"));
             Ok(())
         }
@@ -2620,6 +2648,7 @@ mod tests {
                 stop_pending: false,
                 stop_ids: Vec::new(),
                 stop_report: None,
+                sending: Vec::new(),
             },
         )
         .unwrap();
@@ -3513,6 +3542,33 @@ mod tests {
         let out = again.on_frame(cmd(&again, 5, "c1", op), &h);
         assert_eq!(acks(&again, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["send P once"]);
+    }
+
+    #[test]
+    fn a_send_replayed_after_yoke_died_keeps_its_message_id_which_links_work_with() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let op = serde_json::json!({"op": "send", "project": "P", "text": "once"});
+        // As the phone makes them: base64url, not a ULID.
+        let command = "QpXo-z_pE3RrkL8MnSw4dg";
+        let frame = cmd(&c, 5, command, op.clone());
+        *h.dies.borrow_mut() = true;
+        let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.on_frame(frame, &h)));
+        assert!(died.is_err());
+
+        let mut again = Control::load(d.path()).unwrap().unwrap();
+        again.on_frame(hello(), &h);
+        let out = again.on_frame(cmd(&again, 5, command, op.clone()), &h);
+        assert_eq!(acks(&again, &out)[0]["status"], "done");
+        again.on_frame(cmd(&again, 6, "another", op), &h);
+
+        let ids = h.sent_ids.borrow();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], ids[1], "the replay is the same message");
+        assert_ne!(ids[1], ids[2]);
+        let project = crate::store::new_id();
+        assert!(crate::shared_item_link::message_url(&project, &ids[0]).is_some());
+        assert!(again.rec.sending.is_empty(), "forgotten once answered");
     }
 
     #[test]

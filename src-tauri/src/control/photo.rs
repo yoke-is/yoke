@@ -109,6 +109,39 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .ends_with(".jpg"));
+        let named = format!("Look at lib-{}", items[0].id);
+        assert!(
+            library.with_refs(&named).contains(path.to_str().unwrap()),
+            "an agent told of the item gets its file"
+        );
+    }
+
+    #[test]
+    fn sending_a_photo_again_after_a_failure_keeps_one_library_item() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let keep = |photo: &str, bytes: &[u8]| {
+            Library::keep_phone_photo(store, &project.id, photo, bytes, "Sam", 1)
+        };
+        let bytes = b"\xff\xd8\xff\xe0one";
+        let first = keep("first-0", bytes).unwrap();
+        assert_eq!(keep("again-0", bytes).unwrap(), first);
+        assert_ne!(keep("other-0", b"\xff\xd8\xff\xe0two").unwrap(), first);
+        let library = Library::of(store.dir(), &project.id).unwrap();
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 2);
+        let one = items
+            .iter()
+            .find(|i| library.openable(&i.id).unwrap() == first)
+            .unwrap();
+        library.remove(&one.id, "Sam", 2).unwrap();
+        assert!(
+            keep("first-0", bytes).is_err(),
+            "a replay leaves it removed"
+        );
+        assert!(keep("again-0", bytes).is_err());
+        assert_ne!(keep("new-0", bytes).unwrap(), first, "a new send keeps it");
     }
 
     #[test]
@@ -130,7 +163,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD
                 .encode(include_bytes!("../../icons/32x32.png"))
         );
-        let id = "QpXo-z_pE3RrkL8MnSw4dg";
+        let id = &crate::store::new_id();
         host.send(&project.id, &text, id).unwrap();
         // The relay replays after the Mac quit before acknowledging the command.
         let host = AppHost {

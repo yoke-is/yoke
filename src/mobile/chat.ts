@@ -3,8 +3,8 @@
 
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
-import { preparePhoto, withPhoto } from "./photo";
 import { phoneMarkdown } from "./phoneMarkdown";
+import { preparePhoto, withPhoto } from "./photo";
 import { prepareSpeech } from "../speech/prepare";
 import { createTalk, type TalkView, type Voice } from "./talk";
 import { linkLine, type Link } from "./shellLogic";
@@ -53,14 +53,14 @@ export function createChat(deps: ChatDeps): Chat {
   let pending: Pending[] = [];
   let count = 0;
   const drafts = new Map<string, string>();
+  /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
+  const unsure = new Set<string>();
+  const drawn = new Map<string, { sig: string; el: HTMLElement }>();
   const photos = new Map<string, string>();
   const preparing = new Map<string, number>();
   const photoErrors = new Map<string, string>();
   let photoSerial = 0;
   let pickedFor: string | null = null;
-  /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
-  const unsure = new Set<string>();
-  const drawn = new Map<string, { sig: string; el: HTMLElement }>();
 
   const head = h("header", { class: "phone-head chat-head" });
   const list = h("ol", { class: "chat-lines", "aria-label": "Messages" });
@@ -100,7 +100,9 @@ export function createChat(deps: ChatDeps): Chat {
   const holdButton = h("button", { type: "button", class: "chat-talk" }, "Push to Talk");
   const speakButton = button("Speak", () => talk.toggleSpeak(), "chat-talk");
   const heard = h("div", { class: "chat-heard", role: "status" });
-  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, photoView, photoInput, box, h("div", { class: "chat-buttons" }, photoButton, sendButton, holdButton, speakButton)));
+  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
+  box.before(photoView, photoInput);
+  sendButton.before(photoButton);
 
   const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
   /** Agents' messages already here, or already read, while this chat is open. */

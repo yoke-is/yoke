@@ -9,7 +9,7 @@ use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -258,6 +258,10 @@ struct Index {
     /// An app-generated filename within its source identifies the capture after Remove expires.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     kept_pictures: BTreeSet<String>,
+    /// The item each photo sent from the phone was kept as, by the photo's place in its message.
+    /// An entry outlives its item, so a replayed send doesn't bring a removed photo back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    phone_photos: BTreeMap<String, String>,
 }
 
 /// An item's content for previewing.
@@ -434,13 +438,12 @@ impl Library {
         self.add_item(new, by, now, None, &|| Ok(true))
     }
 
-    /// A bounded camera picture from the owner's phone. Its command identifies the Library copy
-    /// across reconnects and a crash between saving it and sending its message. Keeping it inside
-    /// the Library also gives Forget the same lifetime as any other project file.
+    /// Keeps a camera picture sent from the owner's phone. `photo` names it across replays of its
+    /// message; sending the same picture again after a failure uses the item already here.
     pub(crate) fn keep_phone_photo(
         store: &Store,
         project: &str,
-        command: &str,
+        photo: &str,
         bytes: &[u8],
         by: &str,
         now: u64,
@@ -459,45 +462,37 @@ impl Library {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         store.get_project(project)?;
         let mut index = library.read()?;
-        let id = crate::canvas::scene_sha(&format!("phone-photo/{project}/{command}"));
-        let key = format!("phone/{id}");
-        if index.kept_pictures.contains(&key) {
-            // Remove stays removed, including after its Undo period expires.
-            let (_, path) = library.find_stored(&id)?;
+        if let Some(item) = index.phone_photos.get(photo) {
+            let (_, path) = library.find_stored(item)?;
             if fs::read(&path)? != bytes {
-                return Err(invalid("That photo command names another picture."));
+                return Err(invalid("That message already has another photo."));
             }
             return Ok(path);
         }
-        let mut item = Item::new(
-            Kind::File,
-            &format!("Photo from iPhone.{ext}"),
-            by,
-            now,
-            false,
-        );
-        item.id = id;
+        let same = index.items.iter().find_map(|i| {
+            if i.size != bytes.len() as u64 || !index.phone_photos.values().any(|id| *id == i.id) {
+                return None;
+            }
+            let path = library.file_path(i.file.as_deref()?)?;
+            (fs::read(&path).ok()? == bytes).then(|| (i.id.clone(), path))
+        });
+        if let Some((item, path)) = same {
+            index.phone_photos.insert(photo.to_string(), item);
+            library.write(index, now)?;
+            return Ok(path);
+        }
+        let title = format!("Photo from iPhone.{ext}");
+        let mut item = Item::new(Kind::File, &title, by, now, false);
         item.mime = mime.into();
+        item.size = bytes.len() as u64;
         let name = format!("{}.{ext}", item.id);
         let path = library.files().join(&name);
         fs::create_dir_all(library.files())?;
-        let mut staged = tempfile::NamedTempFile::new_in(library.files())?;
-        use std::io::Write;
-        staged.write_all(bytes)?;
-        staged.as_file().sync_all()?;
-        match staged.persist_noclobber(&path) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                // A crash after the file was saved but before the index was saved.
-                if fs::read(&path)? != bytes {
-                    return Err(invalid("That photo command names another picture."));
-                }
-            }
-            Err(error) => return Err(error.error),
-        }
+        fs::write(&path, bytes)?;
         item.file = Some(name);
-        item.size = bytes.len() as u64;
-        index.kept_pictures.insert(key);
+        index
+            .phone_photos
+            .insert(photo.to_string(), item.id.clone());
         library.write_added(index, item, true)?;
         Ok(path)
     }
