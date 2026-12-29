@@ -340,7 +340,7 @@ describe("the rail", () => {
     const rail = mount();
     pointer(rail, "pointerdown", 105);
     pointer(rail, "pointerup", 105);
-    // The dot at 104 px is prompts 26–27; the jump puts 26 just under the top.
+    // The dot at 104 px is prompts 26–27; the thumb lands on 26 at the reading place.
     expect(thread.scrollTop).toBe(26 * 400 / 40_000 * 39_600);
   });
 
@@ -376,11 +376,12 @@ describe("the rail", () => {
     mount();
     const key = (k: string, target: EventTarget = document.body) => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, altKey: true, bubbles: true }));
     key("ArrowDown");
-    expect(thread.scrollTop).toBe(400 - 16);
+    expect(thread.scrollTop).toBe(396);
+    expect(parseFloat(document.querySelector<HTMLElement>("i.reading")!.style.top)).toBe(4);
     key("ArrowDown");
-    expect(thread.scrollTop).toBe(800 - 16);
+    expect(thread.scrollTop).toBe(792);
     key("ArrowUp");
-    expect(thread.scrollTop).toBe(400 - 16);
+    expect(thread.scrollTop).toBe(396);
     key("ArrowUp");
     expect(thread.scrollTop).toBe(0);
     // Multi-line text in the composer keeps Option+arrow for the caret.
@@ -407,7 +408,7 @@ describe("the rail", () => {
     const empty = document.createElement("textarea");
     document.body.append(empty);
     key(empty);
-    expect(thread.scrollTop).toBe(400 - 16);
+    expect(thread.scrollTop).toBe(396);
   });
 
   it("treats the chat box as a field: Option+arrow steps when it is empty and moves its caret when it isn't", () => {
@@ -420,7 +421,7 @@ describe("the rail", () => {
     expect(thread.scrollTop).toBe(0);
     box.value = "";
     key(box);
-    expect(thread.scrollTop).toBe(400 - 16);
+    expect(thread.scrollTop).toBe(396);
   });
 
   it("scrolling moves the current mark without re-measuring the prompts or redrawing the dots", () => {

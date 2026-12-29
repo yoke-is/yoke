@@ -59,9 +59,6 @@ export function lineLength(chars: number): number {
  *  fade (styles.css). Above that the line runs on past it, all the way down. */
 const LINE_FADE = 72;
 
-/** Where a jumped-to prompt lands below the thread's top edge. */
-const PAD = 16;
-
 /**
  * Dots for prompts whose tops are at `tops` px into a thread `total` px tall, on
  * a rail `height` px tall. A dot nearer than `gap` px to the one above joins it.
@@ -92,7 +89,7 @@ export function currentPrompt(tops: number[], scrollTop: number, view: number, t
 
 /** The prompt Option+Up (-1) or Option+Down (+1) goes to, or -1 for none. */
 export function stepTarget(tops: number[], scrollTop: number, view: number, total: number, dir: 1 | -1): number {
-  const at = scrollTop + PAD;
+  const at = readingAt(scrollTop, view, total);
   if (dir < 0) {
     if (scrollTop <= 0) return -1;
     let i = tops.length - 1;
@@ -238,9 +235,9 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     card.replaceChildren(h("div", { class: "rail-text" }, previewWords(p.text)), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
     card.style.top = `${Math.max(0, Math.min(d.y - 20, thread.clientHeight - 110))}px`;
   };
-  const jump = (i: number, atTop = false) => {
+  const jump = (i: number) => {
     if (i < 0) return;
-    thread.scrollTop = atTop ? tops[i] - PAD : tops[i] / Math.max(1, thread.scrollHeight) * Math.max(0, thread.scrollHeight - thread.clientHeight);
+    thread.scrollTop = tops[i] / Math.max(1, thread.scrollHeight) * Math.max(0, thread.scrollHeight - thread.clientHeight);
     mark();
   };
 
@@ -331,8 +328,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     onChange.set(thread, { scroll: () => { if (!drag) showCard(null); mark(); }, resize: layout });
     active = { thread, step: (dir) => {
       layout();
-      // Keyboard steps keep placing the next prompt just below the top of the view.
-      jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir), true);
+      jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));
     } };
   };
   claim();

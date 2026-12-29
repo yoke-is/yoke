@@ -74,7 +74,13 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.mouse.move(100, 100);
     await page.waitForTimeout(250);
     await page.screenshot({ path: `${out}/rail-thumb-${name}-${tag}-aligned.png` });
-    writeFileSync(`${out}/rail-thumb-${name}-${tag}.json`, JSON.stringify({ samples, moving: moving.length, changes, beforeDrag, afterDrag, aligned, errors }, null, 2));
+    await page.keyboard.press('Alt+ArrowDown');
+    const stepped = await page.evaluate(() => {
+      const thumb = document.querySelector('.rail-line i.cur');
+      const reading = document.querySelector('.rail-line i.reading');
+      return { thumb: parseFloat(thumb.style.top), tick: reading && parseFloat(reading.style.top) };
+    });
+    writeFileSync(`${out}/rail-thumb-${name}-${tag}.json`, JSON.stringify({ samples, moving: moving.length, changes, beforeDrag, afterDrag, aligned, stepped, errors }, null, 2));
     try {
       assert.ok(samples.total > samples.view * 5, `${name}: long conversation`);
       assert.ok(samples.redrawn, `${name}: redraw during smooth scroll`);
@@ -85,6 +91,8 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(afterDrag > beforeDrag + 100, `${name}: dragging scrolls the chat`);
       assert.ok(Math.abs(aligned.thumb - aligned.tick) < .1, `${name}: reading tick and thumb align`);
       assert.equal(aligned.opacity, '1', `${name}: current tick visible without hover`);
+      assert.ok(stepped.tick > aligned.tick, `${name}: keyboard advances to the next message`);
+      assert.ok(Math.abs(stepped.thumb - stepped.tick) < .1, `${name}: keyboard target matches the reading tick`);
       assert.deepEqual(errors, []);
       console.log(`${name}: PASS smooth frames=${moving.length}; thumb changes=${changes}; drag=${Math.round(afterDrag - beforeDrag)}px; alignment=${Math.abs(aligned.thumb - aligned.tick).toFixed(3)}px`);
     } catch (e) { failures.push(e.message); console.error(e.message); }
