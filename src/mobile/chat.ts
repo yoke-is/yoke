@@ -173,7 +173,7 @@ export function createChat(deps: ChatDeps): Chat {
     const ready = noteStop.disabled && v.phase === "recording";
     noteStop.disabled = v.phase !== "recording";
     noteHold.disabled = v.phase === "finishing";
-    if (ready) noteStop.focus({ preventScroll: true });
+    if (ready && document.activeElement !== noteHold) noteStop.focus({ preventScroll: true });
   }
 
   async function addClip() {

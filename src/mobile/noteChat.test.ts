@@ -107,6 +107,19 @@ describe("a voice note from the phone", () => {
     expect(document.activeElement).toBe(back);
   });
 
+  it("starting, it doesn't take the keyboard from the button that holds the note back", async () => {
+    const { recorder, tap, find } = mount();
+    let started = () => {};
+    recorder.note.mockReturnValueOnce(new Promise<void>((done) => { started = done; }));
+    await tap("Record");
+    const hold = find("Stop, don't send yet");
+    hold.focus();
+    started();
+    await flush();
+    expect(find("Stop and send").disabled).toBe(false);
+    expect(document.activeElement).toBe(hold);
+  });
+
   it("says when the phone had no room for more", async () => {
     const { recorder, hears, tap, row } = mount();
     recorder.keep.mockResolvedValue({ ...NOTE, interrupted: true, full: true });
