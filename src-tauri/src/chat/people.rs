@@ -644,10 +644,15 @@ mod tests {
     }
 
     /// One that joined a message still queued is read in that one's turn. Ended with no answer to
-    /// it, that turn did as it was told.
+    /// it, that turn did as it was told; cut short, it may not have read it.
     #[test]
     fn a_message_to_people_that_joined_another_is_not_sent_again_for_want_of_an_answer() {
-        for (text, sent) in [("@Lee ready?", 1), ("ready?", 2)] {
+        for (text, ended, sent) in [
+            ("@Lee ready?", "completed", 1),
+            ("ready?", "completed", 2),
+            ("@Lee ready?", "interrupted", 2),
+            ("@Lee ready?", "failed", 2),
+        ] {
             let s = shared();
             let lead_with = |status| {
                 s.says(
@@ -662,7 +667,7 @@ mod tests {
             let dir = s.rig.bridge.store().dir();
             let kept = || crate::waiting::in_thread(dir, &s.project.id);
             assert!(kept().iter().any(|e| !e.first), "{text}");
-            lead_with("completed");
+            lead_with(ended);
             for minutes in [0, 2, 4] {
                 (s.threads).settle_waiting(
                     &s.rig.bridge,
@@ -671,7 +676,7 @@ mod tests {
                     now_ms() + minutes * 60_000,
                 );
             }
-            assert_eq!(tickets(&s).len(), sent, "{text}");
+            assert_eq!(tickets(&s).len(), sent, "{text} {ended}");
             if sent == 1 {
                 assert_eq!(kept(), Vec::new());
             }

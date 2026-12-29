@@ -574,7 +574,7 @@ impl Threads {
             if unanswered.contains(&e.project) {
                 continue;
             }
-            let mut queued = false;
+            let (mut queued, mut completed) = (false, false);
             let key = (e.project.clone(), e.ticket.clone());
             // A cancel took its copy away and then didn't go.
             if (self.uncancelled.lock().unwrap_or_else(|e| e.into_inner())).remove(&e.id) {
@@ -613,6 +613,7 @@ impl Threads {
                     }
                 };
                 queued = status.as_deref() == Some(waiting::QUEUED);
+                completed = status.as_deref() == Some("completed");
                 if e.first {
                     queued
                 } else {
@@ -630,8 +631,9 @@ impl Threads {
                 now.saturating_sub(*looks.over.entry(e.id.clone()).or_insert(now))
             };
             let next = match waiting::next(e, answered, live, over_for) {
-                // Its agent was told not to answer it, so no answer doesn't mean it was missed.
-                Next::Resend if e.body.contains(people::NOT_FOR_YOU) => Next::Done,
+                // Its agent was told not to answer it, so no answer doesn't mean it was missed,
+                // unless the turn was cut short: that one may not have read it.
+                Next::Resend if completed && e.body.contains(people::NOT_FOR_YOU) => Next::Done,
                 next => next,
             };
             let copies = e.own_ticket() && queued && shown && e.copy != Copied::Yes;
