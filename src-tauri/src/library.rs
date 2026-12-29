@@ -463,6 +463,11 @@ impl Library {
         store.get_project(project)?;
         let mut index = library.read()?;
         if let Some(item) = index.phone_photos.get(photo) {
+            if !index.items.iter().any(|i| i.id == *item) {
+                return Err(invalid(
+                    "That photo was removed from the project's Library. Take it again to send it.",
+                ));
+            }
             let (_, path) = library.find_stored(item)?;
             if fs::read(&path)? != bytes {
                 return Err(invalid("That message already has another photo."));

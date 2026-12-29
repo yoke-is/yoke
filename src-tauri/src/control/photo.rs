@@ -33,10 +33,6 @@ pub(super) fn prepare(
             .map_err(|e| match e.kind() {
                 // The Library's own refusal, already in plain words.
                 std::io::ErrorKind::InvalidInput if e.raw_os_error().is_none() => e.to_string(),
-                std::io::ErrorKind::NotFound if e.raw_os_error().is_none() => {
-                    "That photo was removed from the project's Library. Take it again to send it."
-                        .into()
-                }
                 _ => {
                     eprintln!("yoke: saving a phone photo: {e}");
                     super::NOT_SAVED.into()
@@ -48,7 +44,11 @@ pub(super) fn prepare(
             } else {
                 crate::capture::attach(bridge, project, &path)
                     .map(|a| a.path)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| {
+                        eprintln!("yoke: copying a phone photo to the agents' Mac: {e}");
+                        "Yoke couldn't copy the photo to the Mac your agents run on. Try again."
+                            .into()
+                    })
             }
         },
         |_| {},
@@ -249,7 +249,10 @@ mod tests {
         library
             .remove(&item.id, "Sam", crate::chat::now_ms())
             .unwrap();
-        assert!(prepare(&rig.bridge, &project, &id, &text, "Sam").is_err());
+        assert_eq!(
+            prepare(&rig.bridge, &project, &id, &text, "Sam").unwrap_err(),
+            "That photo was removed from the project's Library. Take it again to send it."
+        );
         assert!(library.list().unwrap().is_empty());
         store.remove_project(&project.id).unwrap();
         crate::library::forget_project(store.dir(), &project.id).unwrap();
@@ -279,6 +282,12 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(library.bytes(&items[0].id).unwrap().1, bytes);
         assert_eq!(for_phone(&sent), text);
+        let ssh = rig.dir.path().join("ssh");
+        fs::write(&ssh, "#!/bin/sh\necho 'box: No space left' >&2\nexit 1\n").unwrap();
+        assert_eq!(
+            prepare(&rig.bridge, &project, &crate::store::new_id(), &text, "Sam").unwrap_err(),
+            "Yoke couldn't copy the photo to the Mac your agents run on. Try again."
+        );
     }
 
     #[test]
