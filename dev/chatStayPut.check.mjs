@@ -17,10 +17,17 @@ const failures = [];
 
 /** Each arrival, done in the page while the glide runs: it redraws the chat. */
 const ARRIVALS = {
+  // Every status read from here on says busy: the app reads it again by itself, which would undo a change to the last answer.
   'a status line': async (id) => {
-    const { state, render } = await import('/src/app.ts');
-    state.status.get(id).agents.find((a) => a.role === 'sous').state = 'busy';
-    render();
+    const { refreshProject } = await import('/src/app.ts');
+    const tauri = window.__TAURI_INTERNALS__;
+    const { invoke } = tauri;
+    tauri.invoke = async (cmd, args, ...rest) => {
+      const answer = await invoke(cmd, args, ...rest);
+      if (cmd === 'kitchen_status' && args.id === id) answer.agents.find((a) => a.role === 'sous').state = 'busy';
+      return answer;
+    };
+    await refreshProject(id);
   },
   'a progress update': async (id) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event: { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.1.md', seq: 1, is_final: false, text: 'Looking into it now.' } }); },
   "someone's new message": async (id) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event: { type: 'posted', id: 'post1', at: Date.now(), file: 'post1.md', text: 'A post while you read.' } }); },
