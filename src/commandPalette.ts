@@ -3,6 +3,8 @@ import { catchUpShown, openCatchUp } from "./components/catchUpView";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
+import { oneKeyOn } from "./oneKey";
+import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { button, focusKeyed, h } from "./dom";
@@ -100,8 +102,11 @@ function destinations(): PaletteEntry[] {
   return entries;
 }
 
+/** What the app does before a result opens, however the palette was opened. */
+let beforeAny: (() => void) | undefined;
+
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
-export function openCommandPalette(beforeActivate?: () => void) {
+export function openCommandPalette(beforeActivate = beforeAny) {
   if (state.role === "fresh" || state.setup) return;
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
@@ -260,6 +265,7 @@ function activate(entry: PaletteEntry) {
 }
 
 export function installCommandPalette(beforeActivate?: () => void) {
+  beforeAny = beforeActivate;
   // On the next frame, once the sidebar has taken its new width.
   window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
   document.addEventListener("keydown", (e) => {
@@ -283,8 +289,9 @@ export function installCommandPalette(beforeActivate?: () => void) {
 export function commandPaletteButton(beforeActivate?: () => void) {
   const b = button([icon(Search), h("kbd", { "aria-hidden": "true" }, "⌘K")], () => openCommandPalette(beforeActivate), "command-launch");
   b.setAttribute("aria-label", "Search");
-  b.setAttribute("aria-keyshortcuts", "Meta+K");
-  b.title = "Search (⌘K)";
+  const one = oneKeyOn() ? shortcut("find")?.key : undefined;
+  b.setAttribute("aria-keyshortcuts", one ? `${one} Meta+K` : "Meta+K");
+  b.title = one ? `Search (${one} or ⌘K)` : "Search (⌘K)";
   // In a narrow guest window it sits in the Projects drawer, which can close while a dialog it led to is up.
   return focusKeyed(b, "side-search", "guest-projects");
 }

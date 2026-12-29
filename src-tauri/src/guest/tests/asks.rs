@@ -594,6 +594,19 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Added already: what this Mac runs isn't read again.
     app.offer_from(ROOM, "scout", || panic!("read again"), || Ok(None))
         .unwrap();
+    // Nor does it need the node then; one not added yet does.
+    let away = || Err(crate::node_local::NODE_AWAY.to_string());
+    app.offer_from(ROOM, "scout", || panic!("read again"), away)
+        .unwrap();
+    let several = || Err("more than one agent named scout".to_string());
+    app.offer_from(ROOM, "scout", || panic!("read again"), several)
+        .unwrap();
+    let kept = g.lock().unwrap().j.offers[0].node.clone();
+    assert_eq!(kept.as_deref(), Some("node-1"));
+    let pinned = g.lock().unwrap().j.offers[0].node.take();
+    let why = app.offer_from(ROOM, "scout", own, away).unwrap_err();
+    assert_eq!(why, "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.");
+    g.lock().unwrap().j.offers[0].node = pinned;
     app.rooms.lock().unwrap().clear();
     t.g = Arc::into_inner(g).unwrap();
     let node_id = t.g.lock().unwrap().j.offers[0].node.clone();
@@ -640,7 +653,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     };
     assert_eq!(
         add(Ok(None)).unwrap_err(),
-        "That agent isn't running on this Mac."
+        "This Mac doesn't have that agent. Add it in Yoke on the Mac it runs on, or withdraw it."
     );
     assert_eq!(add(Err("two of them")).unwrap_err(), "two of them");
     g.lock().unwrap().j.access = Collaborator;

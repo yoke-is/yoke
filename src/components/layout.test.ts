@@ -271,6 +271,25 @@ describe("sidebar", () => {
     expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
   });
 
+  it("offers Rename in words in the menu, for a project of this Mac's own", async () => {
+    const offer = async () => (await openSidebar()).querySelector<HTMLButtonElement>(".project-menu .rename-proj");
+    const rename = (await offer())!;
+    expect(rename.textContent).toBe("Rename Yoke…");
+    rename.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    // Its form has taken the row's place already.
+    app.state.mode = { kind: "rename", id: "p" };
+    expect(await offer()).toBeNull();
+    app.state.mode = { kind: "view" };
+    // A joined project's name is its host's.
+    app.state.joined = [{ room: "p" }] as never;
+    try {
+      expect(await offer()).toBeNull();
+    } finally {
+      app.state.joined = [];
+    }
+  });
+
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
     app.state.mode = { kind: "rename", id: "p" };
     const { sidebar } = await import("./sidebar");
@@ -536,8 +555,8 @@ describe("toolbar", () => {
     const [chat, sketch] = seg.querySelectorAll("button");
     expect([chat, sketch].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Chat", "true"], ["Sketch", "false"]]);
     expect([chat, sketch].map((b) => b.querySelector("svg path")!.getAttribute("d")!.slice(0, 13))).toEqual(["M2.25 12.76c0", "M4 15c2 -4.97"]);
-    // ⌘⇧C and ⌘⇧B are marked on the tabs that carry them.
-    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["Meta+Shift+C", "Meta+Shift+B"]);
+    // C or ⌘⇧C, and B or ⌘⇧B, are marked on the tabs that carry them.
+    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["C Meta+Shift+C", "B Meta+Shift+B"]);
     app.state.view = "board";
     try {
       expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
