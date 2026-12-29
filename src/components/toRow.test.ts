@@ -406,6 +406,29 @@ describe("who Send DM can write to", () => {
     expect(box.value).toBe("Keep these words");
   });
 
+  it.each([
+    ["DROdio left", DRODIO, ADA, [null]], ["Ada left", ADA, DRODIO, [null]],
+    ["DROdio left and came back", DRODIO, ADA, [null, "cs_3"]], ["Ada left and came back", ADA, DRODIO, [null, "cs_3"]],
+  ])("a team lookup answered after %s doesn't offer their old entry", async (_, former, other, reads) => {
+    const { s, draw, pick } = await load();
+    const read = (member: string | null) => { answers.support_dm_list = { ok: true, member, conversations: [], last: 0, next: null }; return s.refreshSupport(); };
+    await read(former.handle);
+    await s.writeToFounder(HEY);
+    for (const use of [true, false]) {
+      let answer!: (v: unknown) => void;
+      answers.support_dm_team = new Promise((ok) => { answer = ok; });
+      const lookup = s.writeToFounder(HEY);
+      if (use) await pick(other.name);
+      if (use) draw().querySelector("textarea")!.value = "Keep these words";
+      for (const member of reads) await read(member);
+      answer({ ok: true, members: [DRODIO, ADA] });
+      await lookup;
+      expect(offered(draw())[0]).toEqual(["Yoke team", [other.name]]);
+      if (use) expect([chosen(draw()), draw().querySelector("textarea")!.value]).toEqual([other.name, "Keep these words"]);
+      else expect(s.supportOpen()?.to?.handle).not.toBe(former.handle);
+    }
+  });
+
   it("keeps the available team after a read for someone who was never a member", async () => {
     answers.support_dm_list = { ok: true, member: null, conversations: [], last: 0, next: null };
     const { s, draw } = await load();

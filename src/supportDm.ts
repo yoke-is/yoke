@@ -18,6 +18,8 @@ let conversations: SupportConversation[] = [];
 let last = 0;
 /** This person's handle when they are in the group. */
 let member: string | null = null;
+/** Every handle this person has had: a team lookup from before they left the group can still list one. */
+const handles = new Set<string>();
 /** Whether this account's messages were read at all: until then `member` isn't known. */
 let everRead = false;
 /** The group as last looked up for Send DM. */
@@ -76,6 +78,7 @@ function sameAccount(): string | null {
     conversations = [];
     last = 0;
     member = null;
+    handles.clear();
     everRead = false;
     team = [];
     readError = null;
@@ -151,8 +154,8 @@ export async function refreshSupport(): Promise<string | null> {
       // Signed out, or in as someone else, while the read was out: it isn't theirs.
       if (!page || sameAccount() !== me) return null;
       const joined = member === null && page.member !== null && last > 0;
-      if (member !== null && page.member === null) team = team.filter((m) => m.handle !== member);
       member = page.member;
+      if (member) handles.add(member);
       everRead = true;
       conversations = mergePage(conversations, page.conversations);
       if (!member) leaveGroup();
@@ -223,7 +226,7 @@ export function startSupportPolling(account: () => string | null): void {
 }
 
 /** The Yoke team as Send DM last found it, without this person. */
-export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.filter((m) => m.handle !== member) : []);
+export const supportTeammates = (): SupportMember[] => (sameAccount() ? team.filter((m) => !handles.has(m.handle)) : []);
 
 /** Whether this person is the founder, whose Send DM opens their own notes. */
 export const isFounder = (): boolean => !!sameAccount() && member !== null && founderOf(team)?.handle === member;
@@ -289,8 +292,8 @@ export async function writeToFounder(prefill: string): Promise<void> {
       finding.error = unread;
       return render();
     }
-    const to = founderOf(team);
-    if (to && to.handle === member) {
+    const to = founderOf(supportTeammates());
+    if (isFounder()) {
       sendDmAt(TO_SELF);
       writeToSelf();
     } else if (to) {
