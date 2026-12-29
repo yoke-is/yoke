@@ -3891,18 +3891,20 @@ async fn channel_agents(
 }
 
 /// Name the thread under message `message` of project `id` (blank: as its answers name it). Logged;
-/// its Undo is this again with the `before` it answers.
+/// its Undo is this again with the `before` it answers, and `undo`.
 #[tauri::command]
 async fn thread_rename(
     b: State<'_, Bridge>,
     id: String,
     message: String,
     name: String,
+    undo: bool,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
-        let (view, before) = channels::name_thread(b.store().dir(), &id, &message, &name, &author)?;
+        let dir = b.store().dir();
+        let (view, before) = channels::name_thread(dir, &id, &message, &name, &author, undo)?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
