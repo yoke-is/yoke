@@ -99,6 +99,11 @@ impl DeviceKey {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn copy(&self) -> DeviceKey {
+        DeviceKey::from_parts(self.seed, self.kx.to_bytes()).expect("a key's own parts")
+    }
+
     pub fn random() -> DeviceKey {
         DeviceKey::from_parts(random(), random()).expect("any 32 bytes are an Ed25519 seed")
     }

@@ -56,6 +56,7 @@ import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
+import { readLinkOffer } from "./components/linkDevice";
 import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
@@ -473,6 +474,7 @@ async function boot() {
   const m = await call<{ mode: "host" | "guest" | "fresh"; rooms: GuestView[] }>("app_mode");
   // A guest whose room couldn't be opened chooses again.
   state.role = m.mode === "guest" ? "fresh" : m.mode;
+  if (!browserGuest) void readLinkOffer(call, render);
   // The viewer is known before the first render, so a guest's own messages are drawn as theirs.
   m.rooms.forEach(becomeGuest);
   // A project this window left on its own before reloading: say why it's gone.

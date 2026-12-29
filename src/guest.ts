@@ -31,6 +31,7 @@ import { spelled } from "./spelledName";
 import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
 import { needsName } from "./joinNameLogic";
 import { askJoinName } from "./components/joinName";
+import { linkOffered, openLinkDevice } from "./components/linkDevice";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -391,6 +392,10 @@ function joinForm(joined: (room: string) => void): HTMLElement {
     state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its server yet. It keeps checking, and you can try Join now."),
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
+    // Their other Mac has the projects they were invited to, and can hand them over.
+    linkOffered() && !browserGuest
+      ? focusKeyed(button("I already use Yoke on another Mac", () => signedIn("link this Mac", () => openLinkDevice(call, "new")), "link link-this-mac"), "link-this-mac")
+      : null,
   );
   // The host sees the name from the guest's Clerk account; the guest types one only when it has none.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.

@@ -21,8 +21,9 @@ import { accountsSection, type AccountView } from "./accounts";
 import { agentLimits, agentLimitsList, codexElsewhere } from "./agentLimits";
 import { state } from "./app";
 import { macsSection } from "./components/macsSection";
+import { devicesSection, openLinkDevice } from "./components/linkDevice";
 import { yourMacsSection } from "./components/yourMacsSection";
-import { signedInPerson } from "./signin";
+import { signedIn, signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { macLogins } from "./components/macLogins";
@@ -970,6 +971,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
+      devicesSection(() => signedIn("link a device", () => openLinkDevice(call, "old"))),
       yourMacs.element,
       macs.element,
       h(

@@ -524,7 +524,7 @@ const ANSWER_MAX: u64 = 4 * 1024 * 1024;
 
 impl Relays {
     /// The status and JSON of an answer, or `None` when none came.
-    fn call(
+    pub(super) fn call(
         &self,
         method: &str,
         relay: &str,

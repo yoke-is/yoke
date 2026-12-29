@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 pub mod new;
 pub mod old;
 pub mod rooms;
+pub mod screen;
 pub mod transfer;
 
 /// The signature covers every field of [`HandBody`] as this build writes them, so a build that

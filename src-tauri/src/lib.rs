@@ -197,6 +197,7 @@ pub mod yoked;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
+use device::link::screen;
 use serde::Serialize;
 use std::sync::Arc;
 use store::{Project, Store};
@@ -606,6 +607,15 @@ const GUEST_SAFE: &[&str] = &[
     "resume_all",
     "stop_all",
     "stop_state",
+    // Link a device: this Mac's own key, between two Macs of the same person.
+    "device_link_again",
+    "device_link_close",
+    "device_link_confirm",
+    "device_link_mismatch",
+    "device_link_offered",
+    "device_link_open",
+    "device_link_retry",
+    "device_link_view",
     // Signing in, the relay and the room the guest joined.
     "auth_available",
     "auth_cancel_sign_in",
@@ -1258,9 +1268,14 @@ fn auth_cancel_sign_in() {
 
 /// Sign out here; with `expected_user`, only while that person is the one signed in.
 #[tauri::command]
-async fn auth_sign_out(r: RoomsState<'_>, expected_user: Option<String>) -> R<()> {
-    let r = Arc::clone(r.inner());
+async fn auth_sign_out(
+    r: RoomsState<'_>,
+    l: LinksState<'_>,
+    expected_user: Option<String>,
+) -> R<()> {
+    let (r, l) = (Arc::clone(r.inner()), Arc::clone(l.inner()));
     on_auth(move || {
+        l.leave();
         r.signing_out(|| match expected_user {
             Some(user) => auth::sign_out_as(&user),
             None => auth::sign_out(),
@@ -1272,10 +1287,16 @@ async fn auth_sign_out(r: RoomsState<'_>, expected_user: Option<String>) -> R<()
 /// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
 /// signed out here. Refused when someone else signed in after the confirmation opened.
 #[tauri::command]
-async fn auth_remove_mac(b: State<'_, Bridge>, r: RoomsState<'_>, expected_user: String) -> R<()> {
+async fn auth_remove_mac(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    l: LinksState<'_>,
+    expected_user: String,
+) -> R<()> {
     let store = b.store().dir().to_path_buf();
-    let r = Arc::clone(r.inner());
+    let (r, l) = (Arc::clone(r.inner()), Arc::clone(l.inner()));
     on_auth(move || {
+        l.leave();
         r.signing_out(|| auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
     })
     .await
@@ -1287,12 +1308,14 @@ async fn auth_remove_mac(b: State<'_, Bridge>, r: RoomsState<'_>, expected_user:
 async fn auth_delete_account(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    l: LinksState<'_>,
     expected_user: String,
     erases: Vec<String>,
 ) -> R<()> {
     let store = b.store().dir().to_path_buf();
-    let r = Arc::clone(r.inner());
+    let (r, l) = (Arc::clone(r.inner()), Arc::clone(l.inner()));
     on_auth(move || {
+        l.leave();
         r.signing_out(|| {
             auth::delete_account(
                 &expected_user,
@@ -1303,6 +1326,129 @@ async fn auth_delete_account(
         })
     })
     .await
+}
+
+type LinksState<'a> = State<'a, Arc<screen::Links>>;
+
+/// Runs `f` on the Link a device window's session off the main thread: a press waits for it.
+async fn on_link<T: Send + 'static>(
+    l: LinksState<'_>,
+    f: impl FnOnce(&screen::Links) -> T + Send + 'static,
+) -> R<T> {
+    let l = Arc::clone(l.inner());
+    // one-shot: one press
+    tauri::async_runtime::spawn_blocking(move || f(&l))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })
+}
+
+/// Whether this Yoke links devices.
+#[tauri::command]
+fn device_link_offered() -> bool {
+    screen::ON
+}
+
+/// Open Link a device on this Mac, as the one with the projects (`old`) or the one to get them.
+#[tauri::command]
+async fn device_link_open(
+    window: tauri::WebviewWindow,
+    b: State<'_, Bridge>,
+    l: LinksState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    side: screen::Side,
+) -> R<screen::Shows> {
+    if !screen::ON {
+        return Err(BridgeError::Refused("This Yoke can't link devices yet.".into()).into());
+    }
+    let (l, s) = (Arc::clone(l.inner()), Arc::clone(s.inner()));
+    let window = window.label().to_string();
+    blocking(&b, move |b| {
+        let person = auth::person()
+            .and_then(|p| p.ok_or(auth::AuthError::SignedOut))
+            .map_err(node_sign_in)?;
+        let dir = b.store().dir().to_path_buf();
+        let failed = |e: String| {
+            applog::write(&format!("link a device: {e}"));
+            BridgeError::Refused("Yoke couldn't open this Mac's own key. Try again.".into())
+        };
+        let service = if cfg!(debug_assertions) {
+            device::DEV_SERVICE
+        } else {
+            device::SERVICE
+        };
+        let vault = device::Keychain {
+            service: service.into(),
+        };
+        let me = device::DeviceKey::load_or_make(&vault).map_err(failed)?;
+        let rooms = device::link::rooms::LinkedRooms::new(&dir, &person.user_id)
+            .map_err(|e| failed(e.to_string()))?;
+        let (user, sender) = (person.user_id.clone(), person.user_id.clone());
+        let outside = screen::Outside {
+            line: Box::new(device::link::transfer::Relays {
+                base: relay::base(),
+                // Never another account's, though one signs in between two requests.
+                token: Arc::new(move |server| {
+                    let token = auth::access_token_for(server).map_err(|e| e.to_string())?;
+                    auth::is_signed_in(&sender).map_err(|e| e.to_string())?;
+                    Ok(token)
+                }),
+                stopped: Arc::new(move || s.is_stopped()),
+            }),
+            here: Box::new(move || auth::is_signed_in(&user).is_ok()),
+            now: chat::now_ms,
+            note: Box::new(move |shows| {
+                if let Err(e) = screen::record(&dir, &person.user_id, shows) {
+                    applog::write(&format!("a link not noted in device-links.jsonl: {e}"));
+                }
+            }),
+        };
+        Ok(l.open(&window, screen::Session::new(side, me, rooms), outside))
+    })
+    .await
+}
+
+/// What the Link a device window draws now; none when no link is open.
+#[tauri::command]
+fn device_link_view(l: LinksState<'_>) -> Option<screen::Shows> {
+    l.shows()
+}
+
+/// The person says the code on this screen is the other Mac's too. `name` is the new Mac's.
+#[tauri::command]
+async fn device_link_confirm(
+    l: LinksState<'_>,
+    code: String,
+    name: String,
+) -> R<Option<screen::Shows>> {
+    on_link(l, |l| l.press(screen::Press::Confirm { code, name })).await
+}
+
+/// The person says the codes differ.
+#[tauri::command]
+async fn device_link_mismatch(l: LinksState<'_>, code: String) -> R<Option<screen::Shows>> {
+    on_link(l, |l| l.press(screen::Press::Mismatch { code })).await
+}
+
+/// Try again beside a project that didn't finish, by its place, or beside the list with none.
+#[tauri::command]
+async fn device_link_retry(l: LinksState<'_>, project: Option<usize>) -> R<Option<screen::Shows>> {
+    let press = project.map_or(screen::Press::TryList, screen::Press::TryProject);
+    on_link(l, |l| l.press(press)).await
+}
+
+/// Link again after a link that ended, with a new code.
+#[tauri::command]
+async fn device_link_again(l: LinksState<'_>) -> R<Option<screen::Shows>> {
+    on_link(l, |l| l.press(screen::Press::Again)).await
+}
+
+/// Cancel or close the Link a device window.
+#[tauri::command]
+fn device_link_close(l: LinksState<'_>) {
+    l.close();
 }
 
 /// The projects on the server that deleting `expected_user`'s account erases for everyone in them.
@@ -11015,6 +11161,16 @@ pub fn run() {
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
     let quitting = Arc::clone(&knightwatch_runner);
+    let links = Arc::new(screen::Links::new(screen::Shared::new(
+        device::code::KeptMismatches::new(device::Keychain {
+            service: if cfg!(debug_assertions) {
+                device::code::DEV_SERVICE.into()
+            } else {
+                device::code::SERVICE.into()
+            },
+        }),
+    )));
+    let (links_closing, links_quitting) = (Arc::clone(&links), Arc::clone(&links));
     let previews = Arc::new(page_preview::Previews::default());
     let stopping_previews = Arc::clone(&previews);
     stop.subscribe(move |stopped| {
@@ -11045,6 +11201,7 @@ pub fn run() {
         .manage(threads)
         .manage(presence)
         .manage(rooms)
+        .manage(links)
         .manage(item_shares)
         .manage(live_streams)
         .manage(link_store)
@@ -11557,6 +11714,14 @@ pub fn run() {
             agent_hire,
             codex_accounts,
             node_agent_start,
+            device_link_offered,
+            device_link_open,
+            device_link_view,
+            device_link_confirm,
+            device_link_mismatch,
+            device_link_retry,
+            device_link_again,
+            device_link_close,
             node_macs,
             node_pair,
             node_paired,
@@ -11715,6 +11880,7 @@ pub fn run() {
         .on_window_event(move |w, e| {
             if let tauri::WindowEvent::Destroyed = e {
                 closing.close_window(w.label());
+                links_closing.window_closed(w.label());
             }
         })
         .build(context)
@@ -11723,6 +11889,7 @@ pub fn run() {
             // A review the CLI is running would outlive Yoke; it runs again at the next launch.
             if let tauri::RunEvent::Exit = event {
                 quitting.quit();
+                links_quitting.leave();
             }
         });
 }
@@ -15361,6 +15528,9 @@ mod tests {
             for leave in ["sign_out", "remove_mac", "delete_account"] {
                 if body.contains(&format!("auth::{leave}")) {
                     assert!(body.contains("r.signing_out("), "{leave} skips it");
+                    // A link between two of the person's Macs ends while its End can still go.
+                    let ends = body.find("l.leave()").expect("it leaves a link open");
+                    assert!(ends < body.find("r.signing_out(").unwrap(), "{leave}");
                     found.push(leave);
                 }
             }
