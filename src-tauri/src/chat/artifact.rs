@@ -53,10 +53,23 @@ struct Checked {
     from_guest: bool,
 }
 
-/// Whether `text` holds a password, a key or an invite link. The check Memory's text gets, which
-/// knows `password: …` and leaves a document's file paths and links alone.
-fn holds_secret(text: &str) -> bool {
-    crate::secrets::redact_for_memory(text) != text
+/// The number of the first line of `text` that holds a password, a key or an invite link. The check
+/// Memory's text gets, which knows `password: …` and leaves a document's file paths and links alone.
+fn secret_line(text: &str) -> Option<usize> {
+    let shown = crate::secrets::redact_for_memory(text);
+    if shown == text {
+        return None;
+    }
+    let same = (text.bytes().zip(shown.bytes()))
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(
+        text.as_bytes()[..same]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count()
+            + 1,
+    )
 }
 
 impl Request {
@@ -82,8 +95,8 @@ impl Request {
                 if d.len() > MAX_DOCUMENT {
                     return Err("the document is over 256 KB. Shorten it or split it".into());
                 }
-                if holds_secret(d) {
-                    return Err("the document looks like it holds a password, key or invite link. Take it out and send it again under a new file name".into());
+                if let Some(line) = secret_line(d) {
+                    return Err(format!("line {line} of the document looks like it holds a password, key or invite link. Take it out, or reword the line if it holds none, and send it again under a new file name"));
                 }
                 Ok(Made::Document(d.clone()))
             }
@@ -280,7 +293,7 @@ impl Threads {
         if title.is_empty() {
             return Ok(Err("it needs a title".into()));
         }
-        if holds_secret(&title) {
+        if secret_line(&title).is_some() {
             return Ok(Err(
                 "the title looks like it holds a password, key or invite link".into(),
             ));

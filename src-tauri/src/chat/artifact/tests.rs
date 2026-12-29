@@ -264,11 +264,15 @@ fn nothing_is_kept_of_a_request_yoke_refuses_and_its_agent_reads_why() {
         ("untitled", json!({"title": " \n"}), "needs a title"),
         ("empty", json!({"document": "  "}), "is empty"),
         ("big", json!({"document": big}), "over 256 KB"),
-        ("secret", json!({"document": secret}), "looks like it holds"),
+        (
+            "secret",
+            json!({"document": secret}),
+            "line 1 of the document looks like it holds",
+        ),
         (
             "labelled",
             json!({"document": "# Setup\n\nDB_PASSWORD=Spring2026!"}),
-            "looks like it holds",
+            "line 3 of the document looks like it holds",
         ),
         (
             "address",
@@ -300,6 +304,7 @@ fn nothing_is_kept_of_a_request_yoke_refuses_and_its_agent_reads_why() {
         assert!(note.contains(why), "{name}: {note}");
         assert!(!note.contains("sk-ant"), "{name}: {note}");
         assert!(!note.contains("zqxv"), "{name}: {note}");
+        assert!(!note.contains("Spring"), "{name}: {note}");
     }
     assert!(d.items().is_empty());
     assert!(d.audited().is_empty());
