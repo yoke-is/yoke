@@ -17,14 +17,14 @@ try {
 
   await open("members=3&relay=up");
   await panel.getByText("hiring").waitFor();
-  assert.deepEqual(await names(), ["General", "launch", "design", "hiring"]);
+  assert.deepEqual(await names(), ["design", "hiring", "General", "launch"]);
   await panel.locator('[data-channel="c-launch"]').click();
   await shot(page, "host-channels");
 
   await page.evaluate(() => localStorage.clear());
   await open("mode=guest");
   await panel.getByText("launch").waitFor();
-  assert.deepEqual(await names(), ["General", "launch", "design"], "never the one he isn't in");
+  assert.deepEqual(await names(), ["design", "General", "launch"], "never the one he isn't in");
   assert.equal(await panel.locator(".channel-add").count(), 0);
   assert.equal(await page.getByText("candidates for the support role").count(), 0);
   await shot(page, "guest-general");
