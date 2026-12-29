@@ -1619,7 +1619,7 @@ export const SCENES = {
     },
   },
   'project-menu': {
-    alt: 'The sidebar’s project menu, open: the current project, the two opened last, Browse all and New project',
+    alt: 'The sidebar’s project menu, open: the current project, the two opened last, Browse all, Rename and New project',
     steps: [
       { text: 'Click the project’s name to switch to another.', at: 'nav.side button.project-switch' },
       { text: 'Find, rename or remove any project here.', at: 'nav.side .project-menu .browse' },
