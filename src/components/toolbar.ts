@@ -212,11 +212,10 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
 /** Whether `project` has a Live tab for this person. */
 export const canTalk = (project: string): boolean => liveOffered(project) && !guestShutOut(project);
 
-/** Chat, Live or Board when one of them is open. Without Live here, Chat shows in its place. A guest without Owner tabs falls back to Chat. */
+/** Chat, Live or Board when one of them is open. A guest without Owner tabs falls back to Chat. */
 function projectView(): "chat" | "live" | "board" | null {
   const { view, selected } = state;
-  if (view === "chat" || view === "board") return view;
-  if (view === "live") return selected && canTalk(selected) ? view : "chat";
+  if (view === "chat" || view === "live" || view === "board") return view;
   if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;

@@ -568,15 +568,15 @@ describe("toolbar", () => {
     } finally { platform.browserGuest = false; }
   });
 
-  it("offers Live only where people can talk, marks it while you're in a talk, and falls back to Chat without it", async () => {
+  it("offers Live only where people can talk, and marks it while you're in a talk", async () => {
     const { buildBar, toolbar, withBuildBar } = await import("./toolbar");
     const { joinLive, setLiveSource } = await import("../liveTalk");
     const { observeStop } = await import("../stopSignal");
     const tabs = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
     try {
-      app.state.view = "live";
       expect(tabs(), "no calls here").toEqual([["Chat", "true"], ["Sketch", "false"]]);
       setLiveSource({ offered: (id) => id === p.id, join: async () => ({ leave: () => {} }) });
+      app.state.view = "live";
       expect(tabs()).toEqual([["Chat", "false"], ["Sketch", "false"], ["Live", "true"]]);
       expect(toolbar().querySelector(".view-toggle button")!.getAttribute("aria-pressed"), "Live is part of Discuss").toBe("true");
       const main = document.createElement("main");
@@ -591,7 +591,7 @@ describe("toolbar", () => {
       const discuss = () => toolbar().querySelector(".view-toggle button")!;
       app.state.view = "board";
       expect([discuss().getAttribute("aria-label"), !!discuss().querySelector(".live-dot")], "Build has no Live tab").toEqual(["Discuss, you're live", true]);
-      app.state.view = "live";
+      app.state.view = "chat";
       app.state.role = "guest";
       app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
       expect(tabs(), "someone taken out of the project").toEqual([["Chat", "true"]]);
