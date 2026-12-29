@@ -113,7 +113,7 @@ impl Two {
         h.on_frame(hello, &sous, &relay);
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = Some(Instant::now());
+        (g.caught_up, g.saved_until) = (Some(Instant::now()), Instant::now());
         g.offer("scout", &[("scout".into(), "claude".into())])
             .unwrap();
         g.pin_offer("scout", Some("node-1".into()));
@@ -167,7 +167,7 @@ impl Two {
         let mut g = load_first(&self.d.path().join("guest")).unwrap().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = Some(Instant::now());
+        (g.caught_up, g.saved_until) = (Some(Instant::now()), Instant::now());
         let said = g.say_reads();
         self.g = Mutex::new(g);
         said.into_iter().collect()
@@ -185,7 +185,11 @@ impl Two {
         for f in kept {
             g.on_frame(f.clone(), Instant::now());
         }
-        g.caught_up = all.then(Instant::now);
+        g.caught_up = None;
+        if all {
+            let refusal = r#"{"type":"error","error":"bad_type"}"#;
+            g.on_frame(serde_json::from_str(refusal).unwrap(), Instant::now());
+        }
     }
 
     /// Kim's message to scout, as the host's app takes it from Kim's.
@@ -543,6 +547,60 @@ fn a_kept_message_waits_for_the_rooms_own_answer_not_a_pong() {
         run(&t.g, &tokens(), &url, &AtomicBool::new(false), &|| {});
     });
     assert_eq!(seen, [(true, 0), (true, 0)]);
+}
+
+#[test]
+fn after_a_restart_only_a_public_message_goes_on_before_what_the_relay_kept_is_in() {
+    for case in 0..9 {
+        let how = ["queued", "waiting", "approved"][case / 3];
+        let end = ["over", "on", "offline"][case % 3];
+        let (mut t, asked, over) = asked_while_closed(true, end == "over");
+        let node = FakeNode::new(true);
+        let looks = |t: &Two| (0..5).for_each(|_| assert!(!t.step(&node).troubled));
+        t.kim_asks("first", None).unwrap();
+        looks(&t);
+        node.lets.set(how == "queued");
+        t.gets(&asked, true);
+        t.kim_asks("next", None).unwrap();
+        let id = t.kim_asks("public", None).unwrap();
+        looks(&t);
+        let mut g = load_first(&t.d.path().join("guest")).unwrap().unwrap();
+        let plans = said(&g.ask_views()[1].id, "just us");
+        g.j.events.extend([(0, said(&id, "public")), (1, plans)]);
+        g.j.in_channel.insert(1, "plans".into());
+        node.lets.set(how != "approved");
+        let by_hand = how == "approved";
+        for a in g.ask_views().iter().filter(|a| a.waiting && by_hand) {
+            g.answer_held(&a.id, true).unwrap();
+        }
+        t.g = Mutex::new(g);
+        node.answers("done");
+        looks(&t);
+        assert_eq!(node.words(), ["first", "public"], "{how}, {end}");
+        match end {
+            "offline" => t.g.lock().unwrap().saved_until -= REPLAY_MOST,
+            _ => t.gets(&over, true),
+        }
+        looks(&t);
+        let ran = [&["just us", "next"][..], &["next"]][usize::from(end == "over")];
+        assert_eq!(node.words()[2..], *ran, "{how}, {end}");
+    }
+}
+
+#[test]
+fn a_message_saved_as_it_came_waits_for_admit_and_what_the_relay_kept() {
+    for ran in [0, 1] {
+        let (mut t, asked, over) = asked_while_closed(true, ran == 0);
+        let node = FakeNode::new(true);
+        t.gets(&asked, false);
+        for (admitted, came, ran) in [(false, &[][..], 0), (true, &over, ran)] {
+            t.g.lock().unwrap().disconnected();
+            t.g.lock().unwrap().hello(admitted, None, None);
+            t.gets(came, true);
+            t.step(&node);
+            assert_eq!(node.words().len(), ran);
+        }
+    }
 }
 
 #[test]
@@ -1395,6 +1453,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     let again = opened(&g.dir);
     again.connect_saved();
     let kept = Arc::clone(&again.rooms.lock().unwrap()[0].room);
+    kept.lock().unwrap().saved_until = Instant::now();
     node.answers("done");
     step(&kept, &node, &|| true);
     step(&kept, &node, &|| true);
