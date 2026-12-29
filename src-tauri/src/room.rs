@@ -738,6 +738,17 @@ pub struct ChannelKeys {
     holders: Vec<String>,
 }
 
+/// The line of the thread `events` that says who may read line `at`: its own, or for the model that
+/// wrote a reply, the reply's, since the channel can change before the model is known.
+fn said_at(events: &[Event], at: usize) -> usize {
+    let Event::Model { id, file, .. } = &events[at] else {
+        return at;
+    };
+    (events[..at].iter())
+        .rposition(|e| matches!(e, Event::Reply { id: i, file: f, .. } if i == id && f == file))
+        .unwrap_or(at)
+}
+
 /// Where the keys of the `nth` time `channel` was private are kept: the first time's under the
 /// channel's own id.
 fn spell_id(channel: &str, nth: usize) -> String {
@@ -7174,7 +7185,9 @@ impl HostRoom {
         let mut spells: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
         let going = (events.iter().enumerate().skip(from))
             .filter(|(_, e)| !crate::chat::stays_on_this_mac(e))
-            .filter_map(|(at, e)| crate::channels::private_at(&view, &written, at, e));
+            .filter_map(|(at, e)| {
+                crate::channels::private_at(&view, &written, said_at(events, at), e)
+            });
         for s in (view.channels.iter())
             .filter_map(|c| written.now(c))
             .chain(going)
@@ -7194,7 +7207,8 @@ impl HostRoom {
                 continue;
             };
             let id = format!("e{}", from + i);
-            let Some(spell) = crate::channels::private_at(&view, &written, from + i, &e) else {
+            let at = said_at(events, from + i);
+            let Some(spell) = crate::channels::private_at(&view, &written, at, &e) else {
                 let channel = crate::channels::added_of(&view, &e).map(|c| c.id.clone());
                 out.push(self.out("event", &id, &Placed { event: &e, channel }));
                 if let Some(key) = crate::front_facts::key_of(&e) {
@@ -7245,7 +7259,7 @@ impl HostRoom {
     /// The messages `member` can't read: those in private channels they aren't in, those with a
     /// line that belongs to a time their channel was private without them, and those their sender
     /// deleted. A message is hidden whole.
-    fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
+    pub(crate) fn hidden_from(&self, member: &str) -> crate::bridge::Result<BTreeSet<String>> {
         let view = crate::channels::view(&self.store_dir, &self.room.project)?;
         let written = crate::channels::written(&self.store_dir, &self.room.project)?;
         let events = crate::chat::Threads::new(&self.store_dir).load(&self.room.project)?;
@@ -8490,7 +8504,7 @@ fn hidden_messages(
     let mut hidden: BTreeSet<String> = placed.map(|(message, _)| message.clone()).collect();
     let private = (events.iter().enumerate())
         .filter(|(at, e)| {
-            crate::channels::private_at(view, written, *at, e)
+            crate::channels::private_at(view, written, said_at(events, *at), e)
                 .is_some_and(|s| !s.people.iter().any(|p| p == member))
         })
         .filter_map(|(_, e)| crate::channels::message_of(e));

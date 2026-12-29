@@ -4257,6 +4257,26 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_gets_which_model_wrote_a_reply() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let model = serde_json::json!({
+            "type": "model", "id": "m1", "at": 3, "file": "r1.md", "model": "claude-opus-5-5"
+        });
+        h.thread.borrow_mut().extend([
+            serde_json::from_value(serde_json::json!({
+                "type": "reply", "id": "m1", "at": 2, "file": "r1.md", "seq": null,
+                "is_final": true, "text": "Done."
+            }))
+            .unwrap(),
+            serde_json::from_value(model.clone()).unwrap(),
+        ]);
+        let out = c.tick(&h);
+        let last = out.iter().rfind(|f| f.kind == "event").unwrap();
+        assert_eq!(open(&c, last)["event"], model);
+    }
+
+    #[test]
     fn a_key_in_a_thread_event_is_hidden_from_the_phone_even_wrapped_over_two_lines() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());

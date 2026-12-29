@@ -544,15 +544,16 @@ mod tests {
     }
 
     #[test]
-    fn a_models_name_stays_on_this_mac() {
-        // Yoke built before this event can't read one, so it goes to no guest and no phone.
+    fn a_models_name_goes_where_its_reply_does() {
         let e = Event::Model {
             id: "a".into(),
             at: 1,
             file: "a.md".into(),
             model: OPUS.into(),
         };
-        assert!(stays_on_this_mac(&e));
+        assert!(!stays_on_this_mac(&e));
+        assert!(!host_only(&e, &HashSet::new()));
+        assert!(host_only(&e, &HashSet::from(["a"])), "an iMessage's stays");
         assert_eq!(about_message(&e), Some("a"));
         assert_eq!(
             serde_json::to_value(&e).unwrap(),
