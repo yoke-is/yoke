@@ -1923,7 +1923,7 @@ class Board {
       ),
     );
     if (!this.presentation && known.length === 0) {
-      nodes.push(h("p", { class: "board-hint" }, this.server ? "No tasks yet." : "No tasks. Ask the Concierge."));
+      nodes.push(h("p", { class: "board-hint" }, this.server || this.links.noAgents?.() ? "No tasks yet." : "No tasks. Ask the Concierge."));
     }
     if (this.presentation && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
@@ -3202,7 +3202,7 @@ class Board {
     }
     const canApprove = plan.approve && !this.room;
     if (canApprove) {
-      const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
+      const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here${this.links.noAgents?.() ? "" : "; the Concierge is told too"}` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => {
         this.blockedOpen?.dialog.close();
@@ -3216,7 +3216,7 @@ class Board {
     const move = offersMove ? liveServerMove(this.project) : null;
     if (move) actions.push(h("span", { class: "unblock-move" }, move));
     const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
-    const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
+    const explanation = plan.needsExplanation && !this.links.noAgents?.() ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
     const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
     if (waits) {
       const missing = unread || this.room ? "—" : null;

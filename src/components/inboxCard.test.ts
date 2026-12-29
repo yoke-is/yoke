@@ -256,6 +256,7 @@ it("a task approved in a project without agents is done with: nobody else is tol
   try {
     openInboxCard(source);
     await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+    expect((await shown()).querySelector<HTMLElement>("button.approve")!.title).toBe('Posts "Approved. Go ahead." on the task');
     expect(await approve(source)).toBe(true);
     expect(approved).toHaveBeenCalledTimes(1);
     expect(chat.tellConcierge).not.toHaveBeenCalled();

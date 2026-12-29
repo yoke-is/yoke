@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The Board of a project made on a Mac that can't run agents, which may not have bd yet either.
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, stopBoard, type ChatLinks } from "./board";
+import { boardView, openBead, stopBoard, type ChatLinks } from "./board";
 import type { Bead } from "./boardLogic";
 import { beads } from "./boardTestFixtures";
 import type { Project } from "./logic";
@@ -67,4 +67,28 @@ it.each([[true, "Moved task-1 to In progress."], [false, "Moved task-1 to In pro
   lane.dispatchEvent(at("pointerup", 40));
   await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain(words));
   expect(el.querySelector(".board-toast")?.textContent?.includes("Concierge")).toBe(!noAgents);
+});
+
+it("an empty Board and a task's Approve name no Concierge", async () => {
+  const b: Bead = { ...beads[0], id: "garden-1", title: "Dig the beds", status: "open", labels: ["needs-you"] };
+  let list: Bead[] = [];
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "beads_list") return list;
+    if (cmd === "bead_show") return { bead: b, comments: [{ author: "vale", text: "Unblock: approve buying the seeds.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    return null;
+  });
+  const empty = show(garden(), call, true);
+  await vi.waitFor(() => expect(empty.textContent).toContain("No tasks yet."));
+  expect(empty.textContent).not.toContain("Concierge");
+  stopBoard();
+  list = [b];
+  const el = show(garden(), call, true);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("garden-1");
+  const approve = await vi.waitFor(() => {
+    const found = el.querySelector<HTMLElement>("button.approve");
+    if (!found) throw new Error("not drawn yet");
+    return found;
+  });
+  expect(approve.title).toBe('Posts "Approved. Go ahead." here');
 });

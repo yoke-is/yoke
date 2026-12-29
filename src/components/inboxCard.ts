@@ -553,15 +553,17 @@ export function inboxCardOverlay(): HTMLElement | null {
   // GitHub), and only while the project is still in Yoke.
   const known = source.kind !== "task" || !!project(source.news.project);
   const id = projectOf(source);
+  const its = project(id);
+  const alone = !!its && peopleOnly(its, state.status.get(id));
   const checked = source.kind === "task" ? mergeLines(merge, card, known ? id : null) : { lines: [], approvable: true, only: null };
   const lead = leadOf(source, card);
   const cited = card ? citedMessages([card.needs, card.why, card.recommend].join("\n")).map(inThread(id)) : [];
-  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known, lead, cited]);
+  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known, lead, cited, alone]);
   if (key !== drawn) {
     drawn = key;
     // A question asked inside a card's conversation is answered there, not with Approve.
     const approveButton = card?.approve && !done && !inOtherCard(source) && checked.approvable && known
-      ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
+      ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task${alone ? "" : "; the Concierge is told too"}` })
       : null;
     const leads = !approveButton && !done;
     // Held in the lead's place until it is known, as wide as what may follow, so no button turns
