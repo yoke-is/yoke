@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
@@ -11,7 +13,7 @@ it("publishes generated assets in isolation, preserves newer captures and refuse
 }, 50_000);
 
 it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bullets with none", async () => {
-  const { featureDemos } = await import("./screenshots/release-features.mjs");
+  const { featureDemos } = await import("./changelog/release-copy.mjs");
   const notes = [
     "# Yoke v1.2.3",
     "## What's new",
@@ -216,7 +218,7 @@ it("points every scene at classes the app still draws", async () => {
   const path = join(root, "scripts/screenshots/release-scenes.mjs");
   const selectors = [
     ...Object.values(SCENES as Record<string, { steps?: { at: string }[] }>).flatMap((s) => (s.steps ?? []).map((x) => x.at)),
-    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !l.text.startsWith("/")).map((l) => l.text),
+    ...literals(path, readFileSync(path, "utf8")).filter((l) => l.key !== "text" && l.key !== "alt" && !/^(\.\.?)?\//.test(l.text)).map((l) => l.text),
   ];
   const missing = new Set<string>();
   for (const at of selectors) {
@@ -468,4 +470,43 @@ describe("captureScene", () => {
     await expect(captureScene("late", scene, open, shoot)).resolves.toEqual({ id: "late", page: 0 });
     expect(opened).toHaveLength(1);
   });
+});
+
+it("loads the mock page again when the dev server drops the first connection", async () => {
+  const { request } = await import("playwright-core");
+  const { openMock } = await import("./screenshots/release-features.mjs");
+  let asked = 0;
+  const server = createServer((req, res) => {
+    asked++;
+    if (asked === 1) req.socket.resetAndDestroy();
+    else res.end("<h1>Mock</h1>");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/dev/mock.html`);
+  const api = await request.newContext();
+  // A browser stand-in whose requests are Playwright's own, over a real connection.
+  type Handler = (route: object) => Promise<void>;
+  let answer: Handler | undefined;
+  const served: { body: string; csp: string }[] = [];
+  const page = {
+    setDefaultTimeout() {},
+    async route(pattern: string, handler: Handler) { if (pattern.includes("mock.html")) answer = handler; },
+    async goto(href: string) {
+      await answer?.({
+        fetch: (options?: object) => api.fetch(href, options),
+        fulfill: async ({ response, headers }: { response: { text(): Promise<string> }; headers: Record<string, string> }) => void served.push({ body: await response.text(), csp: headers["content-security-policy"] }),
+      });
+    },
+    locator: () => ({ async waitFor() {} }),
+  };
+  const browser = { newContext: async () => ({ newPage: async () => page, async close() {} }) };
+  try {
+    await openMock(browser, url, "default-src 'self'");
+    expect(served).toEqual([{ body: "<h1>Mock</h1>", csp: "default-src 'self'" }]);
+    expect(asked).toBe(2);
+  } finally {
+    await api.dispose();
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
 });

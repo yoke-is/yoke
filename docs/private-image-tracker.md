@@ -58,7 +58,9 @@ permit retiring it; this probe never deletes an original.
 
 An output or tracker below a folder containing `.beads`, the image’s own top folder
 included, is unsupported. The probe resolves links and refuses it before writing or running `bd`.
-Activation must make the same check, including the home folder, before moving a tracker.
+Activation must make the same check, including the home folder, before moving a tracker:
+`private_image::tracker::spot` makes it and gives the two paths to write to, the tracker's folder
+in the open image and the project's `.beads`, so take them from there, right before writing.
 
 A tracker shared by several projects is **unsupported for a single project's
 automatic move** until its ownership and availability policy is settled. Moving
