@@ -1758,6 +1758,17 @@ mod tests {
             ensure_from(self.home.path(), &self.bundled, &self.launchctl, wait)
         }
 
+        /// `ask` until it has the node replaced. While a process of this Mac runs and can't be read
+        /// (one slow to exit, say), it may be the unconfirmed agent, so an ask then rightly leaves
+        /// the node alone; the app asks again every minute.
+        fn until_replaced(&self, ask: impl Fn()) {
+            until(|| {
+                ask();
+                self.did() != (String::new(), false)
+            });
+            assert_eq!(self.did(), (REPLACED.into(), true));
+        }
+
         /// What was asked of launchd, and whether the app's node is the one installed.
         fn did(&self) -> (String, bool) {
             let log = std::fs::read_to_string(self.home.path().join("log")).unwrap_or_default();
@@ -1807,14 +1818,12 @@ mod tests {
     fn an_older_node_no_agent_runs_on_is_replaced_at_launch_or_by_a_start() {
         let ended = json!([agent("exited", Some(1)), agent("unconfirmed", None)]);
         let mac = Mac::running("0.1.2", ended.clone());
-        assert!(mac.update());
-        assert_eq!(mac.did(), (REPLACED.into(), true));
+        mac.until_replaced(|| assert_eq!(mac.update(), mac.did().1));
         assert!(mac.update(), "the new one is current");
         assert_eq!(mac.did(), (REPLACED.into(), true));
 
         let mac = Mac::running("0.1.2", ended);
-        mac.ensure().unwrap();
-        assert_eq!(mac.did(), (REPLACED.into(), true));
+        mac.until_replaced(|| mac.ensure().unwrap());
     }
 
     #[test]
