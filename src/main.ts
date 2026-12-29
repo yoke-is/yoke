@@ -255,9 +255,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
+      state.loaded && !browserGuest ? h("p", { class: "note" }, "You don't need agents to make a project.") : null,
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Bring your own agents", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);

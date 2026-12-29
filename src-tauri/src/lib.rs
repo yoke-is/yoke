@@ -1979,6 +1979,12 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
+        // Its Board works without agents, but not without bd, which such a Mac lacks too.
+        if host == store::LOCAL && b.cant_run_agents() && b.tool(store::LOCAL, "bd").is_err() {
+            if let Err(e) = setup::install(b, "bd") {
+                eprintln!("yoke: installing bd for a project without agents: {e}");
+            }
+        }
         Ok(setup::add_project(
             b,
             &store::home(),

@@ -3629,8 +3629,10 @@ class Board {
   }
 
   private errorState(e: UiError): HTMLElement {
-    if (isNoBeads(e.message)) {
-      const init = h("button", { type: "button" }, this.initing ? "Setting up…" : "Run bd init");
+    // A Mac Yoke hasn't set up has no bd either: it is installed first.
+    const noTool = e.kind === "missing_tool" && /\bbd\b/.test(e.message) && this.project.kitchen.host === "local";
+    if (noTool || isNoBeads(e.message)) {
+      const init = h("button", { type: "button" }, this.initing ? "Setting up…" : noTool ? "Set up tasks" : "Run bd init");
       init.disabled = this.initing;
       init.addEventListener("click", async () => {
         if (this.initing) return;
@@ -3639,6 +3641,7 @@ class Board {
         this.render();
         let ok = true;
         try {
+          if (noTool) await this.call("setup_install", { step: "bd" });
           await this.call("bd_init", { id: this.project.id });
         } catch (err) {
           ok = false;
@@ -3658,6 +3661,7 @@ class Board {
         this.render();
         if (ok) this.refresh();
       });
+      if (noTool) return this.state("Tasks aren't set up on this Mac yet.", "Yoke adds a small tool that keeps this project's tasks. It needs no account and no agents.", init);
       return this.state("No beads in this folder yet.", `${this.project.folder} has no .beads database. Set it up to track tasks here.`, init);
     }
     const retry = h("button", { type: "button" }, "Try again");

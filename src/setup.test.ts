@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), state: { setup: true as boolean } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), recheckAgentless: vi.fn(), select: vi.fn(), setMode: vi.fn(), state: { setup: true as boolean, projects: [] as unknown[], status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();
@@ -74,5 +74,36 @@ describe("host setup", () => {
     app.call.mockResolvedValue(steps({}));
     [...setupView().querySelectorAll("button")].find((b) => b.textContent === "Check again")!.click();
     await vi.waitFor(() => expect(setupView().textContent).not.toContain("Couldn't check"));
+  });
+
+  const press = (name: string) => [...setupView().querySelectorAll("button")].find((b) => b.textContent === name)!.click();
+
+  it("says a project needs no agents, and makes one without installing or signing in to anything", async () => {
+    app.call.mockReset().mockResolvedValue(steps({}));
+    await startSetup();
+    const text = setupView().textContent;
+    expect(text).toContain("You don't need agents to make a project.");
+    for (const kind of ["Claude leads", "Codex joins after that", "Grok can't be added yet"]) expect(text).toContain(kind);
+    press("Make a project");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+    expect(app.state.setup).toBe(false);
+    expect(stored.has("yoke.setupPending")).toBe(false);
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["setup_status"]);
+  });
+
+  it("starts agents in the projects made without them once this Mac has what they need", async () => {
+    const garden = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "" } };
+    Object.assign(app.state, { projects: [garden], status: new Map([["g", { kitchen_id: "", agents: [] }]]) });
+    app.call.mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toContain("Start agents in Garden");
+    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    await startSetup();
+    app.loadProjects.mockClear();
+    app.recheckAgentless.mockClear();
+    press("Start agents in Garden");
+    expect(app.recheckAgentless).toHaveBeenCalledBefore(app.loadProjects);
+    expect(app.loadProjects).toHaveBeenCalledOnce();
+    Object.assign(app.state, { projects: [], status: new Map() });
   });
 });

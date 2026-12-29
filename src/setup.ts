@@ -1,9 +1,9 @@
 import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, render, select, state } from "./app";
+import { call, loadProjects, recheckAgentless, render, select, setMode, state } from "./app";
 import { button, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { withoutAgents, type Project, type UiError } from "./logic";
 
 export type Step = { id: string; done: boolean; detail: string };
 
@@ -61,6 +61,26 @@ function leave() {
   storage = undefined;
   localStorage.removeItem(PENDING);
   state.setup = false;
+  recheckAgentless();
+}
+
+/** Leave the agents for later. A project made without them gets its own if this Mac now can. */
+function skip() {
+  const waiting = agentless().length > 0;
+  leave();
+  render();
+  if (waiting) void loadProjects();
+}
+
+/** Make a project now, with or without agents on this Mac. */
+function makeProject() {
+  leave();
+  setMode({ kind: "add" });
+}
+
+/** This Mac's projects that have no agents yet. */
+function agentless(): Project[] {
+  return state.projects.filter((p) => withoutAgents(p, state.status.get(p.id)));
 }
 
 async function run(id: string) {
@@ -144,11 +164,23 @@ export function setupView(): HTMLElement {
       s.done || busy ? null : button(act, () => void run(s.id), "link"),
     );
   };
+  const waiting = agentless();
   return h(
     "div",
     { class: "add-form setup" },
-    h("h2", {}, "Set up this Mac"),
-    h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin and its own ~/.yoke folder; no Homebrew or admin rights needed."),
+    waiting.length ? null : h("h2", {}, "Start a project"),
+    waiting.length ? null : h("p", {}, "You don't need agents to make a project. Make one now and invite people: someone you invite as an Admin can bring their agents."),
+    waiting.length ? null : h("div", { class: "actions" }, disable(button("Make a project", makeProject, "btn primary"), busy)),
+    h("h2", { class: "setup-agents" }, waiting.length ? "Bring your own agents" : "Bring your own agents (optional)"),
+    h("p", { class: "note" }, "Agents are AI helpers that do a project's tasks. Yours run on this Mac, on your own account:"),
+    h(
+      "ul",
+      { class: "setup-kinds" },
+      h("li", {}, h("b", {}, "Claude"), " leads each project's agents, so it's set up first, below."),
+      h("li", {}, h("b", {}, "Codex"), " joins after that, from Add agents in the project."),
+      h("li", {}, h("b", {}, "Grok"), " can't be added yet: for now it works in its own app."),
+    ),
+    h("p", { class: "note" }, "Yoke installs what's missing into ~/.local/bin and its own ~/.yoke folder; no Homebrew or admin rights needed."),
     steps.length === 0 && !checkError ? h("p", { class: "note" }, "Checking this Mac…") : h("ul", { class: "setup-steps" }, ...steps.map(row)),
     signingIn && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
@@ -162,7 +194,8 @@ export function setupView(): HTMLElement {
       { class: "actions" },
       ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
       ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy) : null,
-      button("Skip", () => (leave(), render()), "link"),
+      ready && waiting.length ? disable(button(`Start agents in ${waiting.length === 1 ? waiting[0].name : "your projects"}`, skip, "btn"), busy) : null,
+      button("Skip", skip, "link"),
     ),
   );
 }

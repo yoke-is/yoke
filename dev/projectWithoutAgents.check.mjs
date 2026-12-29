@@ -1,0 +1,93 @@
+// Headless check: on a Mac with none of the agents' tools, a person makes a project without setting any
+// up, writes in it and invites someone; setting agents up later starts them in that project.
+//   python3 scripts/check-ui.py -- node dev/projectWithoutAgents.check.mjs OUT_DIR
+// Mock: ?mode=fresh is that Mac, with no projects.
+import { mkdir } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+await mkdir(out, { recursive: true });
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const shot = (name) => page.screenshot({ path: `${out}/${name}.png` });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?mode=fresh&relay=up&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.getByText("You don't need agents to make one.").waitFor();
+  await shot('1-welcome');
+  await page.getByRole('button', { name: 'Start a project', exact: true }).click();
+  const setup = page.locator('.setup');
+  await setup.locator('.setup-steps li').first().waitFor();
+  assert.equal(await setup.locator('.setup-steps li.done').count(), 0, 'this Mac has none of the tools');
+  assert.match(await setup.innerText(), /You don't need agents to make a project\./);
+  await shot('2-no-agents-needed');
+
+  await setup.getByRole('button', { name: 'Make a project', exact: true }).click();
+  await page.locator('main input[name=name]').fill('Garden');
+  await shot('3-name-it');
+  await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
+  await page.locator('.app-bar h1', { hasText: 'Garden' }).waitFor();
+  const none = page.locator('aside.panel .no-agents');
+  await none.waitFor();
+  await page.waitForTimeout(500);
+  await shot('4-project');
+  assert.deepEqual((await page.locator('main .error').allTextContents()).filter(Boolean), [], 'nothing failed');
+
+  const box = page.locator('.vc-text[data-placeholder="Message Garden in #General"]');
+  await box.waitFor();
+  await page.getByRole('heading', { name: 'Say something to the people here' }).waitFor();
+  await box.fill('Shall we start with the beds?');
+  await box.press('Enter');
+  await page.locator('main').getByText('Shall we start with the beds?').first().waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('main .working').count(), 0, 'no agent is waited on');
+  await shot('5-message');
+
+  await none.getByRole('button', { name: 'Invite someone with agents' }).click();
+  const share = page.getByRole('dialog', { name: 'Share the Garden project' });
+  await share.waitFor();
+  await page.waitForTimeout(500);
+  await shot('6-share');
+  const start = share.getByRole('button', { name: /^(Share|Start sharing|Turn on sharing)/ });
+  if (await start.count()) await start.first().click();
+  const email = share.locator('input[type=email]').first();
+  await email.waitFor();
+  await email.fill('friend@example.com');
+  await share.getByRole('button', { name: /^(Email invite|Invite|Send invite)/ }).first().click();
+  await share.getByText('friend@example.com').first().waitFor();
+  assert.equal(await share.locator('select').first().inputValue(), 'owner', 'Share starts on the role that can bring agents');
+  await page.waitForTimeout(500);
+  await shot('7-invited');
+  await page.keyboard.press('Escape');
+  await share.waitFor({ state: 'detached' });
+
+  // Invite people from anywhere else starts on the usual role again.
+  await page.locator('.side .people-row button.people-invite').click();
+  await share.waitFor();
+  assert.equal(await share.locator('select').first().inputValue(), 'collaborator');
+  await page.keyboard.press('Escape');
+  await share.waitFor({ state: 'detached' });
+
+  // Someone let in as an Admin brings an agent from their own Mac: this Mac still has none.
+  await page.evaluate(() => window.__adminBrings('Garden', 'finch'));
+  await page.locator('.owner-agents').getByText('finch').first().waitFor();
+  await none.getByText("None of this project's agents run on this Mac.").waitFor();
+  await shot('8-their-agent');
+
+  await none.getByRole('button', { name: 'Bring your own agents' }).click();
+  await shot('9-bring-agents');
+  await setup.getByRole('button', { name: "Install what's missing", exact: true }).click();
+  await setup.getByRole('button', { name: 'Sign in…', exact: true }).click();
+  await setup.getByRole('button', { name: 'Start agents in Garden', exact: true }).click();
+  await page.locator('aside.panel ul.agents li').first().waitFor();
+  assert.equal(await none.count(), 0, 'the project has its agents');
+  await shot('10-with-agents');
+  assert.deepEqual(errors, []);
+  console.log('PASS a project made, used and shared with no agents, which got them later');
+} finally {
+  await browser.close();
+}

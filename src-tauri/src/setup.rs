@@ -89,6 +89,11 @@ fn tmux() -> Option<PathBuf> {
     })
 }
 
+/// Whether this Mac has Claude Code and tmux, which a project's lead agent runs in.
+pub(crate) fn runtime_here() -> bool {
+    claude().is_some() && tmux().is_some()
+}
+
 /// The tmux inside Yoke.app, beside the app's own binary.
 fn bundled_tmux() -> Option<PathBuf> {
     found(std::env::current_exe().ok()?.parent()?.join("tmux"))
@@ -388,23 +393,29 @@ fn open_in(
             return Err(e.into());
         }
     }
-    let kitchen = ensure_kitchen_on(b, host, folder).map_err(|e| {
-        eprintln!("yoke: preparing project swarm: {e}");
-        if let Some(dir) = made {
-            let _ = std::fs::remove_dir(dir);
+    let kitchen = match ensure_kitchen_on(b, host, folder) {
+        Ok(kitchen) => Some(kitchen),
+        // Its people can use it without agents: it gets its swarm once this Mac can run one.
+        Err(_) if host == LOCAL && b.cant_run_agents() => None,
+        Err(e) => {
+            eprintln!("yoke: preparing project swarm: {e}");
+            if let Some(dir) = made {
+                let _ = std::fs::remove_dir(dir);
+            }
+            let detail = e.to_string();
+            let message = if detail.contains("logged-in desktop session")
+                || detail.contains("bootstrap")
+            {
+                "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
+            } else {
+                "Could not prepare this project's swarm. Check its folder and setup, then retry."
+            };
+            return Err(crate::bridge::BridgeError::Failed(message.into()));
         }
-        let detail = e.to_string();
-        let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
-            "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
-        } else {
-            "Could not prepare this project's swarm. Check its folder and setup, then retry."
-        };
-        crate::bridge::BridgeError::Failed(message.into())
-    })?;
-    let folder = if host == LOCAL {
-        folder
-    } else {
-        kitchen.cwd.as_deref().unwrap_or(folder)
+    };
+    let folder = match &kitchen {
+        Some(k) if host != LOCAL => k.cwd.as_deref().unwrap_or(folder),
+        _ => folder,
     };
     // An earlier add of this folder is idempotent; stale shared routing is not a folder identity.
     let projects = b.store().load_projects()?.unwrap_or_default();
@@ -432,7 +443,7 @@ fn open_in(
             folder,
             KitchenRef {
                 host: host.into(),
-                name: kitchen.name,
+                name: kitchen.as_ref().map(|k| k.name.clone()).unwrap_or_default(),
             },
             storage.plan,
         )
@@ -460,8 +471,12 @@ fn open_in(
         &p.id,
         crate::store::ActionKind::Added,
         format!(
-            "Added {} with its own swarm in {}{}.{}",
+            "Added {} {} in {}{}.{}",
             p.name,
+            match kitchen {
+                Some(_) => "with its own swarm",
+                None => "without agents",
+            },
             folder,
             beads.words(),
             storage.plan.summary()
@@ -1119,6 +1134,84 @@ mod tests {
             crate::bridge::BridgeError::Failed(m)
                 if m == "Couldn't make a folder for it in ~/Projects. Use an existing folder instead."
         ));
+    }
+
+    #[test]
+    fn a_mac_without_agent_tools_makes_a_project_that_gets_its_swarm_once_it_can() {
+        let mut rig = crate::bridge::tests::Rig::new();
+        rig.take_agent_tools();
+        let add = |rig: &crate::bridge::tests::Rig| {
+            super::open_in(
+                &rig.bridge,
+                super::LOCAL,
+                "/work/chef",
+                "Chef",
+                Default::default(),
+                None,
+            )
+        };
+        let p = add(&rig).unwrap();
+        assert_eq!(
+            (p.folder.as_str(), p.kitchen.name.as_str()),
+            ("/work/chef", "")
+        );
+        let added = rig.bridge.store().actions().unwrap().pop().unwrap();
+        assert!(
+            added
+                .summary
+                .starts_with("Added Chef without agents in /work/chef"),
+            "{}",
+            added.summary
+        );
+        // Adding it again finds it.
+        assert_eq!(add(&rig).unwrap().id, p.id);
+
+        // It has no agents, and nothing about it waits, failed or needs the person.
+        let report = crate::team::prepare_swarms(&rig.bridge, &|| true).unwrap();
+        assert_eq!(report.message, None);
+        assert_eq!((report.failed.len(), report.blocked.len()), (0, 0));
+        assert!(report.ready.iter().any(|r| r.id == p.id));
+        assert_eq!(rig.bridge.status(&p).unwrap().agents, vec![]);
+        assert_eq!(rig.bridge.stop_targets().unwrap(), (vec![], None));
+        let asked = rig.bridge.kitchen_of(&p).unwrap_err().to_string();
+        assert!(asked.contains("This project has no agents yet."), "{asked}");
+
+        rig.give_agent_tools();
+        let report = crate::team::prepare_swarms(&rig.bridge, &|| true).unwrap();
+        assert_eq!((report.message, report.blocked.len()), (None, 0));
+        let p = rig.bridge.store().get_project(&p.id).unwrap();
+        assert_eq!(p.kitchen.name, "chef");
+        assert_eq!(rig.bridge.status(&p).unwrap().agents.len(), 1);
+    }
+
+    #[test]
+    fn a_swarm_that_cant_start_where_the_tools_are_still_stops_the_add() {
+        let made = tempfile::tempdir().unwrap();
+        let dir = made.path().join("New");
+        std::fs::create_dir(&dir).unwrap();
+        let mut rig = crate::bridge::tests::Rig::new();
+        // Another Mac's project needs that Mac's tools, whatever this one lacks.
+        rig.take_agent_tools();
+        rig.kitchen_cases(
+            "  ls) echo '{\"kitchens\":[]}' ;;\n  open) echo 'no room' >&2; exit 1 ;;",
+        );
+        let e = super::open_in(
+            &rig.bridge,
+            "box",
+            "/work/new",
+            "New",
+            Default::default(),
+            Some(&dir),
+        );
+        assert!(e.is_err());
+        assert!(!dir.exists());
+        assert!(rig
+            .bridge
+            .store()
+            .load_projects()
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
     }
 
     #[test]

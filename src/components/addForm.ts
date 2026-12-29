@@ -13,7 +13,7 @@ export function addForm(): HTMLElement {
   const swarmInfo = h(
     "p",
     { class: "muted" },
-    "It gets a new folder in ~/Projects on this Mac, its own swarm and chat thread.",
+    "It gets a new folder in ~/Projects on this Mac. You don't need agents to make a project: invite an Admin who brings theirs, or set up your own later.",
   );
   const errors = h("ul", { class: "errors" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
@@ -57,7 +57,7 @@ export function addForm(): HTMLElement {
   const useExisting = button("Use an existing folder or another Mac…", () => {
     existing.hidden = false;
     useExisting.hidden = true;
-    swarmInfo.textContent = "Leave Folder empty on this Mac for a new one in ~/Projects. It gets its own swarm and chat thread.";
+    swarmInfo.textContent = "Leave Folder empty on this Mac for a new one in ~/Projects. You don't need agents to make a project on this Mac.";
     folder.focus();
   }, "link add-existing-toggle");
 

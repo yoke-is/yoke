@@ -775,11 +775,11 @@ describe("welcome without the relay", () => {
     const down = welcome(() => {});
     expect(down.textContent).not.toMatch(/Join|invite|room/i);
     expect(down.querySelector("form")).toBeNull();
-    expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Set up this Mac"]);
+    expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Start a project"]);
     app.state.relayUp = true;
     const up = welcome(() => {});
     expect(up.textContent).toContain("Join with a link");
-    expect(up.textContent).toContain("invite others");
+    expect(up.textContent).toContain("invite people");
   });
 });
 
@@ -854,7 +854,7 @@ describe("choosing to host", () => {
     // Quitting now still resumes setup at the next launch.
     expect(stored.get("yoke.setupPending")).toBe("1");
     expect(addForms(start).textContent).not.toContain("disk full");
-    expect(hostButton().textContent).toBe("Setting up…");
+    expect(hostButton().textContent).toBe("Starting…");
     expect(hostButton().disabled).toBe(true);
     done();
     await vi.waitFor(() => expect(start).toHaveBeenCalled());

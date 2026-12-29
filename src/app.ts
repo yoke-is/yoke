@@ -214,6 +214,10 @@ export function selectedProject(): Project | undefined {
 const readySwarms = new Map<string, string>();
 const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
+/** Have the next load check the projects without agents again: this Mac may be able to run them now. */
+export function recheckAgentless() {
+  for (const p of state.projects) if (!p.kitchen.name) readySwarms.delete(p.id);
+}
 /** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
 export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 

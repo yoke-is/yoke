@@ -198,7 +198,17 @@ pub fn prepare_host_swarms(
             let listed = hosts
                 .entry(project.kitchen.host.clone())
                 .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
+            // This Mac can't run agents, and the project was made without any: nothing to prepare.
+            let settle = |project: Project, ready: &mut Vec<Project>| {
+                ready.push(project);
+                b.swarm_pending(&id, false);
+                b.swarm_failed(&id, false);
+            };
             let Some(kitchens) = listed else {
+                if b.without_agents(&project) {
+                    settle(project, &mut ready);
+                    return Ok(());
+                }
                 // An asleep or offline Mac must not block a route nothing else could be
                 // sharing: once the Mac answers, its commands work without a relaunch.
                 let projects = b.store().load_projects()?.unwrap_or_default();
@@ -332,6 +342,10 @@ pub fn prepare_host_swarms(
                             }
                             project = b.store().get_project(&id)?;
                             hosts.remove(&project.kitchen.host);
+                        }
+                        Err(_) if b.without_agents(&project) => {
+                            settle(project, &mut ready);
+                            return Ok(());
                         }
                         Err(error) => {
                             eprintln!("yoke: preparing swarm for {}: {error}", project.name);

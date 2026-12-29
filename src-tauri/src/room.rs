@@ -1057,6 +1057,13 @@ pub struct SharingView {
 }
 
 /// What a room needs from the app: the room project's sous and its state.
+/// Why a message let through because the project had no agents didn't go: it has some now, so the
+/// next one waits for the host as usual.
+const AGENTS_CAME: &str = "This project just got its agents. Send your message again.";
+
+/// The audit log's words for a message that waits for nobody, since no agent gets it.
+const FOR_PEOPLE: &str = "no agents are here, so it goes only to the project's people";
+
 pub trait Sous {
     /// `message` is the id to send under, chosen beforehand (`channels::place_new`); a new one
     /// when `None`. The other sends take it too.
@@ -1074,6 +1081,22 @@ pub trait Sous {
         message: Option<String>,
     ) -> Result<Event, Undelivered> {
         self.send(text, None, author, message)
+    }
+    /// Whether the project has no agents, so a message that names none is only for its people.
+    fn without_agents(&self) -> bool {
+        false
+    }
+    /// Keep a message in the chat for the project's people. It never goes to an agent: one that
+    /// came since the caller asked `without_agents` stops it.
+    fn send_to_people(
+        &self,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        message: Option<String>,
+    ) -> Result<Event, Undelivered> {
+        let _ = (text, context, author, message);
+        Err(Undelivered::NotSent(AGENTS_CAME.into()))
     }
     /// How message `id` stands when it is in the thread: there, it isn't sent again under another id.
     fn fate(&self, _id: &str) -> Option<Fate> {
@@ -2914,7 +2937,7 @@ impl HostRoom {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Held { error: capped })];
         }
-        match self.deliver(&m, &held, sous, false, spent.as_ref()) {
+        match self.deliver(&m, &held, sous, false, spent.as_ref(), passes.as_ref()) {
             Ok(f) => f.into_iter().collect(),
             Err(e) => {
                 // Nothing went, so the day keeps its place.
@@ -4627,7 +4650,7 @@ impl HostRoom {
                     channel: None,
                     ..h
                 };
-                match self.deliver(&m, &ticket, sous, true, None) {
+                match self.deliver(&m, &ticket, sous, true, None, None) {
                     Ok(f) => (f.into_iter().collect(), Ok(())),
                     Err(e) => {
                         let why = match e.why() {
@@ -5537,6 +5560,7 @@ impl HostRoom {
         sous: &dyn Sous,
         operations: bool,
         spent: Option<&Spent>,
+        approval: Option<&Approval>,
     ) -> Result<Option<Frame>, Undelivered> {
         // Yoke quit after the thread had it and before its sender was told.
         if let Some(ack) = self.went_as(h, sous) {
@@ -5575,6 +5599,10 @@ impl HostRoom {
         let author = Author::guest(&m.id, &m.name);
         let sent = match &h.cook {
             Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author, message),
+            // Nobody approved it for an agent.
+            None if matches!(approval, Some(Approval::Rule { rule, .. }) if rule == FOR_PEOPLE) => {
+                sous.send_to_people(&h.text, h.context.as_deref(), &author, message)
+            }
             None if operations => sous.send_operations(&h.text, &author, message),
             None => sous.send(&h.text, h.context.as_deref(), &author, message),
         };
@@ -5869,7 +5897,8 @@ impl HostRoom {
 
     /// Why an admitted member's message to `cook` (when None, whoever `send` goes to: the Front
     /// desk agent, or the Concierge when there is none) goes to it without
-    /// the host's Approve, or None when it waits: every message goes while the room lets them all
+    /// the host's Approve, or None when it waits: one that names no agent goes to the people in a
+    /// project without agents (`deliver` then lets no agent have it), every message goes while the room lets them all
     /// through, and otherwise one to an agent at YOLO, its own or the host's, or whose owner let
     /// this member's requests through. The Concierge (`sous`) has no level of its own, so it
     /// goes by the host's.
@@ -5879,6 +5908,12 @@ impl HostRoom {
             return Some(Approval::Rule {
                 by: host,
                 rule: "everyone's requests in this project".into(),
+            });
+        }
+        if cook.is_none() && sous.without_agents() {
+            return Some(Approval::Rule {
+                by: host,
+                rule: FOR_PEOPLE.into(),
             });
         }
         let cook = (cook.map(str::to_string))
@@ -5919,6 +5954,9 @@ impl HostRoom {
         use crate::request_cap::{
             full_note, limit, on_subscription, take, take_for, unread_note, Take,
         };
+        if h.cook.is_none() && sous.without_agents() {
+            return Ok(None);
+        }
         let cook = cap_cook(h, sous);
         let agent = cap_agent(&cook);
         let unread = |e: std::io::Error| {
@@ -6195,7 +6233,7 @@ impl HostRoom {
                 continue;
             }
             // Held until it has gone, since the room is saved on the way: a restart then finds it.
-            let delivered = self.deliver(&m, &h, sous, false, spent.as_ref());
+            let delivered = self.deliver(&m, &h, sous, false, spent.as_ref(), Some(&approval));
             self.room.held.retain(kept);
             match delivered {
                 Ok(f) => frames.extend(f),
@@ -7547,6 +7585,29 @@ impl Sous for AppSous<'_> {
     fn front_desk(&self) -> Option<String> {
         self.bridge.front_desk(&self.project().ok()?)
     }
+    fn without_agents(&self) -> bool {
+        (self.project())
+            .is_ok_and(|p| self.bridge.without_agents(&p) && self.bridge.front_desk(&p).is_none())
+    }
+    fn send_to_people(
+        &self,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        message: Option<String>,
+    ) -> Result<Event, Undelivered> {
+        if !self.without_agents() {
+            return Err(Undelivered::NotSent(AGENTS_CAME.into()));
+        }
+        (self
+            .threads
+            .keep_for_people(self.bridge, &self.project, text, context, author, message))
+        .map_err(|e| {
+            eprintln!("yoke: room message failed: {e}");
+            let why = "The owner's Yoke couldn't send this message. Try again.";
+            Undelivered::NotSent(why.into())
+        })
+    }
     fn backend_of(&self, cook: &str) -> Option<String> {
         let p = self.project().ok()?;
         let name = if cook == "sous" {
@@ -8462,9 +8523,33 @@ pub(crate) mod tests {
         pub roster: RefCell<Option<Vec<String>>>,
         /// How many times what runs an agent was read.
         pub backend_reads: std::cell::Cell<usize>,
+        /// How many more times the project is said to have no agents.
+        pub agentless_for: std::cell::Cell<usize>,
+        /// What `send_to_people` got.
+        pub to_people: RefCell<Vec<String>>,
     }
 
     impl Sous for FakeSous {
+        fn without_agents(&self) -> bool {
+            let left = self.agentless_for.get();
+            self.agentless_for.set(left.saturating_sub(1));
+            left > 0
+        }
+        fn send_to_people(
+            &self,
+            text: &str,
+            _: Option<&str>,
+            author: &Author,
+            message: Option<String>,
+        ) -> Result<Event, Undelivered> {
+            if !self.without_agents() {
+                return Err(Undelivered::NotSent(AGENTS_CAME.into()));
+            }
+            self.to_people.borrow_mut().push(text.into());
+            let sent = self.send(text, None, author, message);
+            self.sent.borrow_mut().pop();
+            sent
+        }
         fn record_line(&self, line: &Event) -> Result<(), String> {
             if let Some(e) = self.fail.borrow().clone() {
                 return Err(e);
@@ -9674,6 +9759,47 @@ pub(crate) mod tests {
                 row("request", Approval::Pending, "c2"),
             ]
         );
+    }
+
+    #[test]
+    fn in_a_project_without_agents_a_message_waits_for_nobody_and_reaches_only_people() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        sous.agentless_for.set(usize::MAX);
+        let mut h = host_room(d.path());
+        h.room.auto_approve = false;
+        let hi = serde_json::json!({"text": "hi"});
+        // Someone not let in yet still waits for Admit, and goes on it.
+        h.on_frame(send(&h, 1, "m1", "c1", hi.clone()), &sous, &sam());
+        assert!(sous.to_people.borrow().is_empty());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.on_frame(send(&h, 2, "m1", "c2", hi.clone()), &sous, &sam());
+        assert_eq!(*sous.to_people.borrow(), ["hi", "hi"]);
+        // One that names an agent still asks the host.
+        let named = serde_json::json!({"text": "hi", "cook": "app"});
+        h.on_frame(send(&h, 3, "m1", "c3", named), &sous, &sam());
+        assert_eq!(h.room.held.len(), 1);
+        let rule = Approval::Rule {
+            by: "Dan".into(),
+            rule: "no agents are here, so it goes only to the project's people".into(),
+        };
+        let row = |kind: &str, a: Approval, id: &str| (kind.into(), a, format!("message:{id}"));
+        assert_eq!(
+            gate_entries(d.path()),
+            [
+                row("approval", rule.clone(), "c1"),
+                row("approval", rule, "c2"),
+                row("request", Approval::Pending, "c3"),
+            ]
+        );
+        // The agents come between letting one through and sending it: no agent gets it.
+        sous.agentless_for.set(2);
+        h.on_frame(send(&h, 4, "m1", "c4", hi.clone()), &sous, &sam());
+        assert_eq!(sous.to_people.borrow().len(), 2);
+        // From then on a message is for them, so it waits for the host.
+        h.on_frame(send(&h, 5, "m1", "c5", hi), &sous, &sam());
+        assert_eq!(h.room.held.len(), 2);
+        assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
     }
 
     #[test]

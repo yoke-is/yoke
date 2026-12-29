@@ -37,6 +37,9 @@ const NO_CWD: i32 = 97;
 const REMOTE_255: i32 = 254;
 /// Exit code the remote wrapper uses when the cached program path isn't executable.
 const STALE_TOOL: i32 = 96;
+/// Why a project on a Mac that can't run agents has none to ask.
+const NO_AGENTS_YET: &str = "This project has no agents yet. Invite someone who brings theirs, or set up agents on this Mac.";
+
 /// Least time between two on-demand lookups of a missing local tool.
 const RELOOKUP_EVERY: Duration = Duration::from_secs(60);
 
@@ -419,6 +422,9 @@ pub struct KitchenBridge {
     /// under, tried first until it stops answering, so a Mac away from home doesn't wait on a
     /// `.local` lookup that can't succeed before every call. Kept in memory only.
     tailnet_routes: Mutex<HashMap<String, (String, String)>>,
+    /// Whether this Mac has what an agent runs in, besides the swarm engine
+    /// (`setup::runtime_here`); always so in tests, whatever the Mac running them has.
+    pub(crate) runtime_here: fn() -> bool,
     /// In tests, the HOME this Mac's own scripts run with, so a fixture never reads or writes
     /// the real ~/.yoke.
     #[cfg(test)]
@@ -493,6 +499,11 @@ impl KitchenBridge {
                 crate::nearby::TAILSCALE.iter().map(PathBuf::from).collect()
             }),
             tailnet_routes: Mutex::new(HashMap::new()),
+            runtime_here: if cfg!(test) {
+                || true
+            } else {
+                crate::setup::runtime_here
+            },
             #[cfg(test)]
             local_home: None,
         }
@@ -1692,7 +1703,13 @@ impl KitchenBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let needs_lookup = |p: &Project| p.kitchen.name.is_empty() || pending.contains(&p.id);
+        // Without the swarm engine on this Mac, a project that never had a swarm runs nothing.
+        let none_here =
+            projects.iter().any(|p| self.without_agents(p)) && self.tool(LOCAL, "kitchen").is_err();
+        let needs_lookup = |p: &Project| {
+            (p.kitchen.name.is_empty() || pending.contains(&p.id))
+                && !(none_here && self.without_agents(p))
+        };
         let mut to_ask: Vec<&str> = Vec::new();
         for p in projects.iter().filter(|p| needs_lookup(p)) {
             if !to_ask.contains(&p.kitchen.host.as_str()) {
@@ -1840,7 +1857,14 @@ impl KitchenBridge {
             .collect()
     }
 
+    /// The status of a project without agents ([`Self::without_agents`]) lists none.
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
+        if self.without_agents(project) {
+            return Ok(KitchenStatus {
+                kitchen_id: String::new(),
+                agents: Vec::new(),
+            });
+        }
         let k = self.kitchen_of(project)?;
         let status = parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)?;
         let names = status.agents.iter().map(|a| a.name.clone()).collect();
@@ -3227,6 +3251,20 @@ impl KitchenBridge {
             .unwrap_or_else(|| "/usr/bin/ssh".into())
     }
 
+    /// Whether this Mac lacks something its agents need: the swarm engine, Claude Code or tmux.
+    pub(crate) fn cant_run_agents(&self) -> bool {
+        !(self.runtime_here)() || self.tool(LOCAL, "kitchen").is_err()
+    }
+
+    /// Whether `project` was made on this Mac while it couldn't run agents, and still can't: its
+    /// people use it without a swarm. It gets one of its own once this Mac can (`team`).
+    pub(crate) fn without_agents(&self, project: &Project) -> bool {
+        project.is_local()
+            && project.kitchen.name.is_empty()
+            && !project.folder.is_empty()
+            && self.cant_run_agents()
+    }
+
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if self
@@ -3246,6 +3284,9 @@ impl KitchenBridge {
             return Err(BridgeError::Invalid(
                 "Edit this project's folder to prepare its own swarm.".into(),
             ));
+        }
+        if self.without_agents(project) {
+            return Err(BridgeError::Invalid(NO_AGENTS_YET.into()));
         }
         let _guard = self.swarm_lock.try_lock().map_err(|_| {
             BridgeError::Invalid("The project's swarm is being prepared. Try again shortly.".into())
@@ -6370,6 +6411,23 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
                 format!("case \"$1\" in\n{arms}\n  *) exit 99 ;;\nesac\n"),
             )
             .unwrap();
+        }
+
+        /// Make this Mac one that can't run agents: no swarm engine, Claude Code or tmux.
+        pub(crate) fn take_agent_tools(&mut self) {
+            self.bridge.runtime_here = || false;
+            self.bridge.config.lock().unwrap().tools.kitchen = None;
+            // Never found again on the Mac running the tests.
+            *self.bridge.last_lookup.lock().unwrap() =
+                Some(Instant::now() + Duration::from_secs(3600));
+        }
+
+        /// Undo `take_agent_tools`, as Host setup does by installing them.
+        pub(crate) fn give_agent_tools(&mut self) {
+            self.bridge.runtime_here = || true;
+            let kitchen = self.dir.path().join("kitchen");
+            self.bridge.config.lock().unwrap().tools.kitchen =
+                Some(kitchen.to_str().unwrap().into());
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time

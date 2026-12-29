@@ -2480,6 +2480,9 @@ impl Threads {
         let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
+            if bridge.without_agents(&project) {
+                return errors;
+            }
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
@@ -2939,6 +2942,9 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
+        if bridge.without_agents(&project) {
+            return Ok(());
+        }
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }

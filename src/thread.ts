@@ -150,11 +150,12 @@ export interface Review {
 
 /** Whether `e` is a message a person wrote to other people, naming no agent: `to_people` in
  *  src-tauri/src/chat/people.rs, which decides it as the message is sent. Yoke's own setup
- *  message is unwatched too, but is always the host's and mentions no one. */
+ *  message is unwatched too, but is always the host's and mentions no one. One with no label had no
+ *  agent in the project to go to. */
 function toPeople(e: ChatEvent): boolean {
   if (e.type !== "sent" || !e.unwatched) return false;
   const role = (e.author ?? HOST).role;
-  return role === "guest" || (role === "host" && authoredMentions(e.text).length > 0);
+  return role === "guest" || (role === "host" && (!e.label || authoredMentions(e.text).length > 0));
 }
 
 /** One message from the human and what came back for it. */

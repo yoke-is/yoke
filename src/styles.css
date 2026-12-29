@@ -1314,6 +1314,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .msg.pending .note { margin-top: 4px; }
 
 /* Host setup checklist */
+.setup-kinds { margin: 8px 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.form-view .setup .setup-agents { margin-top: 28px; }
+.no-agents .actions { flex-wrap: wrap; }
 .setup-steps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
 .setup-steps li { display: grid; grid-template-columns: 1.4em 9em 1fr auto; gap: 8px; align-items: baseline; }
 .setup-steps li.done .note { opacity: 0.7; }

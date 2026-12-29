@@ -9,6 +9,12 @@ export interface KitchenRef {
   name: string;
 }
 
+/** Whether `p` was made on this Mac while it couldn't run agents, and has none yet (`without_agents`
+ *  in src-tauri/src/bridge.rs, whose status then lists none): its people use it meanwhile. */
+export function withoutAgents(p: Project, st: unknown): boolean {
+  return !!st && typeof st === "object" && "agents" in st && !(st as KitchenStatus).agents.length && p.kitchen.host === "local" && !p.kitchen.name && !!p.folder;
+}
+
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
   task_tracker?: "beads" | "linear" | "postgres";

@@ -88,17 +88,19 @@ fn mentioned(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether `e` is a message a person wrote to other people.
+/// Whether `e` is a message a person wrote to other people. One with no label had no agent to go
+/// to (`KitchenBridge::without_agents`).
 pub(crate) fn to_people(e: &Event) -> bool {
     match e {
         Event::Sent {
             unwatched: true,
             author,
             text,
+            label,
             ..
         } => match author.role {
             Role::Guest => true,
-            Role::Host => !mentioned(text).is_empty(),
+            Role::Host => label.is_empty() || !mentioned(text).is_empty(),
             _ => false,
         },
         _ => false,
@@ -614,5 +616,80 @@ mod tests {
             .unwrap()
             .iter()
             .all(|e| !to_people(e)));
+    }
+
+    #[test]
+    fn with_no_agents_in_the_project_a_message_is_kept_for_its_people() {
+        let mut s = shared();
+        s.rig.take_agent_tools();
+        let mut alone = s.project.clone();
+        alone.kitchen.name.clear();
+        s.rig
+            .bridge
+            .store()
+            .save_projects(&[alone.clone()])
+            .unwrap();
+        s.project = alone;
+        for author in [Author::default(), guest()] {
+            let e = send(&s, &author, "shall we start?", None);
+            assert!(to_people(&e), "{e:?}");
+        }
+        // An invited person's, through the room.
+        let sous = crate::room::AppSous {
+            bridge: &s.rig.bridge,
+            threads: &s.threads,
+            project: s.project.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        use crate::room::Sous;
+        assert!(sous.without_agents());
+        // What everyone let in is sent: no agents of the host's, not a read that failed, so an
+        // Owner's own still go out with it.
+        let shared = sous.agents(&Default::default()).unwrap();
+        assert_eq!(shared["agents"], serde_json::json!([]));
+        let e = (sous.send_to_people("me too", None, &guest(), None))
+            .unwrap_or_else(|_| panic!("not kept"));
+        assert!(to_people(&e), "{e:?}");
+        // Yoke's own setup message is for an agent, so it says there is none.
+        let setup = (s.threads)
+            .send_setup_from_host(&s.rig.bridge, &s.project.id, &s.project, "It's on.", None)
+            .unwrap_err();
+        assert!(setup.to_string().contains("no agents yet"), "{setup}");
+
+        // Both stay, with nothing said about delivery, and nothing is asked of a swarm.
+        let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        let outbox = (s.threads).read_outbox(&s.rig.bridge, &s.project.id, false, &|| true);
+        assert!(outbox.is_empty(), "{outbox:?}");
+        s.looks(270, 1200);
+        assert_eq!(s.notes(), Vec::<String>::new());
+
+        // An agent that comes later isn't handed what was said before it came.
+        s.rig.give_agent_tools();
+        let sous = crate::room::AppSous {
+            bridge: &s.rig.bridge,
+            threads: &s.threads,
+            project: s.project.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        assert!(!sous.without_agents());
+        assert!(sous.send_to_people("late", None, &guest(), None).is_err());
+        let t = Threads::new(s.rig.bridge.store().dir());
+        t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        let events = t.load(&s.project.id).unwrap();
+        let kept: Vec<&String> = (events.iter().filter(|e| to_people(e)))
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept
+            .iter()
+            .all(|id| deliver::handoff_of(&events, id).is_none()));
     }
 }

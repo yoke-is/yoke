@@ -225,6 +225,43 @@ impl Threads {
         })
     }
 
+    /// Keep `text` in the thread for the project's people, asking no agent, now or later. As
+    /// `send_ticket` keeps a message in a project without agents, for a caller that must know no
+    /// agent can get it.
+    pub(crate) fn keep_for_people(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: Option<String>,
+    ) -> Result<Event> {
+        let began = now_ms();
+        if text.trim().is_empty() {
+            return Err(BridgeError::Invalid("empty message".into()));
+        }
+        let e = Event::Sent {
+            id: id.unwrap_or_else(crate::store::new_id),
+            at: began,
+            text: text.to_string(),
+            to: thread.to_string(),
+            label: String::new(),
+            cook: None,
+            context: (context.map(str::trim).filter(|c| !c.is_empty())).map(str::to_string),
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
+            ticket: None,
+            group_id: None,
+            unwatched: true,
+        };
+        self.note(thread, std::slice::from_ref(&e))?;
+        self.time_sent(bridge, thread, &e, began, true);
+        Ok(e)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn send_ticket(
         &self,
@@ -256,7 +293,15 @@ impl Threads {
         // the lead may have a researcher look into it. An invited person's message was admitted
         // by the lead's autonomy, so the lead isn't offered that for it.
         let may_hand_off = intake && desk.is_none() && cook.is_none() && author.role == Role::Host;
+        // With no agents in the project a person's message is for its people, who read it in the
+        // chat: nothing is handed over, and an agent that comes later isn't sent it.
+        let people_alone = matches!(author.role, Role::Host | Role::Guest)
+            && !unwatched
+            && desk.is_none()
+            && cook.is_none()
+            && bridge.without_agents(to);
         let label = match (&desk, cook) {
+            _ if people_alone => String::new(),
             (Some(_), _) => desk_label(to),
             (None, Some(cook)) => {
                 crate::agents::check_cook(cook)?;
@@ -269,6 +314,7 @@ impl Threads {
         let named =
             cook.is_some_and(|c| people::says_name(text, c) || people::says_name(text, &label));
         let unwatched = unwatched
+            || people_alone
             || (intake
                 && !named
                 && group_id.is_none()
@@ -301,13 +347,17 @@ impl Threads {
         let Some(_turn) = turn else {
             return Err(BridgeError::Invalid(BEING_UPDATED.into()));
         };
-        self.note(
-            thread,
-            &[e.clone(), delivery(&id, 1, Delivered::Saved, None)],
-        )
-        .map_err(|e| unasked(e.into()))?;
+        let mut lines = vec![e.clone()];
+        // Only a message on its way to an agent has a delivery to finish after a restart.
+        if !people_alone {
+            lines.push(delivery(&id, 1, Delivered::Saved, None));
+        }
+        self.note(thread, &lines).map_err(|e| unasked(e.into()))?;
         step("saved");
-        let handed = self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off);
+        let handed = match people_alone {
+            true => Ok(true),
+            false => self.hand_over(bridge, thread, to, &mut e, 1, desk.as_deref(), may_hand_off),
+        };
         let confirmed = match handed {
             Ok(confirmed) => confirmed,
             Err(failed) => {
