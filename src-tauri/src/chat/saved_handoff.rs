@@ -517,11 +517,10 @@ impl Threads {
             ));
         };
         let project = bridge.store().get_project(to)?;
-        let moved = (a.ticket.as_deref())
-            .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = (moved.map(|route| route.cook))
-            .or_else(|| a.reminded.clone())
-            .unwrap_or_else(|| a.to.name.clone());
+        let had = a.reminded.as_ref().unwrap_or(&a.to.name);
+        let (ticket, since) = (a.ticket.as_deref(), a.at.unwrap_or(*at));
+        let agent = crate::limit_move::replacement(bridge.store(), to, had, ticket, since)
+            .unwrap_or_else(|| had.clone());
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -1845,6 +1844,36 @@ mod tests {
         let a = w.record().unwrap().handoff.unwrap();
         assert_eq!((a.state, a.n), (State::Taken, 1), "its new agent is on it");
         assert_eq!(w.tickets().len(), 3);
+    }
+
+    #[test]
+    fn a_reminder_goes_once_to_the_agent_that_replaced_one_whose_ticket_had_ended() {
+        let now = crate::limit_move::now_secs();
+        for (project, at, reminded) in [
+            (None, now + 1, "eng1-moved"),
+            // Another project's agent of that name, and a move from before the message.
+            (Some("another"), now + 1, "eng1"),
+            (None, now - 60, "eng1"),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.later(LOOK_MS);
+            let project = project.unwrap_or(&w.project.id);
+            let line = serde_json::json!({"at": at, "project": project, "cook": "eng1", "renamed": "eng1-moved"});
+            let log = w.rig.bridge.store().dir().join("limit-moves.jsonl");
+            fs::write(log, format!("{line}\n")).unwrap();
+            // eng1 has left, and an agent of the other name is there each time.
+            w.says(&["sous", "eng1-moved"], &[("t1", "eng1", "completed")]);
+            for ticket in ["t2", "t3"] {
+                w.ask_again().unwrap();
+                w.says(&["sous", reminded], &[(ticket, reminded, "delivered")]);
+                w.later(2 * MINUTE);
+            }
+            let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+            assert_eq!(to, ["eng1", reminded, reminded], "one for each ask");
+            assert_eq!(w.record().unwrap().handoff.unwrap().state, State::Taken);
+        }
     }
 
     #[test]
