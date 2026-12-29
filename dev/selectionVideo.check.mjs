@@ -68,6 +68,12 @@ try {
   await viewer.waitFor();
   const video = viewer.getByRole("button", { name: "Video", exact: true });
   await video.waitFor();
+  await viewer.getByRole("button", { name: "Sketch", exact: true }).waitFor({ timeout: 2000 });
+  const look = await video.evaluate((b) => {
+    const svg = b.querySelector("svg"), dot = svg.querySelector("circle"), box = svg.getBoundingClientRect();
+    return { width: box.width, height: box.height, dot: dot && getComputedStyle(dot).fill };
+  });
+  assert.deepEqual(look, { width: 20, height: 16, dot: "rgb(217, 45, 32)" }, "a red dot in a wider screen");
   await viewer.screenshot({ path: `${out}/selection-video-button${tag}.png` });
 
   await video.click();
@@ -78,7 +84,7 @@ try {
   // No camera in this browser: the bar says so and the bubble isn't left in the video.
   await bar.getByText("Yoke couldn't use the camera.", { exact: false }).waitFor();
   assert.equal(await page.locator(".camera-bubble").count(), 0);
-  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 3:00$/);
+  assert.match(await bar.locator(".screen-video-time").textContent(), /^0:0\d of 10:00$/);
   await surrounds();
   await page.screenshot({ path: `${out}/selection-video-recording${tag}.png` });
 

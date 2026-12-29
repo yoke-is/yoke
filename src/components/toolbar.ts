@@ -2,6 +2,7 @@ import { availabilityControl } from "./availability";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
+import { backToCatchUp, catchUpShown } from "./catchUpView";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName } from "../agentLogic";
@@ -23,6 +24,7 @@ import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "..
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
 import { searchInbox } from "./inboxView";
+import { spelled } from "../spelledName";
 import { ownName } from "../people";
 
 /** A project's bar: the Discuss | Build | Ship | Use tabs in its middle, "Project › Section" before
@@ -71,7 +73,7 @@ export function toolbar(): HTMLElement {
         : h("h1", { class: "visually-hidden" }, p.name)),
     toggle,
     h("div", { class: "bar-side bar-end" },
-      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${room.name}`), room.access ? `, ${roleName(room.access)}` : null) : null,
+      guest && room ? h("span", { class: "meta" }, h("span", { class: "meta-name" }, `You're ${spelled(room.name)}`), room.access ? `, ${roleName(room.access)}` : null) : null,
       guest ? null : memberAvatars(p, {
         open: (m) => togglePersonPanel(p, memberAuthor(m)),
         pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
@@ -129,7 +131,7 @@ function pageCrumbs(): Crumb[] | null {
     case "settings": return top("Settings", () => setMode({ kind: "settings" }));
     case "add": return top("Add project", () => setMode({ kind: "add" }));
     case "inbox": {
-      const name = ownName();
+      const name = spelled(ownName());
       // Pressing it brings back the whole Inbox: a search left in it is cleared.
       return [{ label: name ? `${name}'s Inbox` : "Your Inbox", go: () => searchInbox(""), says: "Show your Inbox" }];
     }
@@ -147,6 +149,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
+  if (state.view === "catchup" && catchUpShown(p)) return of(p, "Catch up", () => setView("catchup"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
@@ -196,7 +199,7 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
 
 /** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
-  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
+  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
   // The web app can't either: sketches are kept by Yoke for Mac.
   const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
@@ -207,7 +210,7 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
-  return h("div", { class: "sub-bar build-bar" },
+  return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
       canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));

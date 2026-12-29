@@ -39,6 +39,7 @@ const pages = [
   ['Use', (p) => tab(p, 'Use').click(), 'main:not(.chat):not(.board)', (p) => tab(p, 'Use'), 'aria-pressed', 'true'],
   ['Inbox', (p) => row(p, 'Inbox').click(), 'main:not(.chat):not(.board)', (p) => row(p, 'Inbox'), 'aria-current', 'page'],
   ['Settings', (p) => p.keyboard.press('Meta+Comma'), 'main:not(.chat):not(.board)', (p) => p.locator('.page-breadcrumb button', { hasText: 'Settings' }), 'aria-current', 'page'],
+  ['Catch up', (p) => row(p, 'Catch up').click(), 'main:not(.chat):not(.board)', (p) => row(p, 'Catch up'), 'aria-current', 'page'],
   ['People', (p) => row(p, 'People').click(), 'main:not(.chat):not(.board)', (p) => row(p, 'People'), 'aria-current', 'page'],
   ['Library', (p) => row(p, 'Library').click(), 'main.library', (p) => row(p, 'Library'), 'aria-current', 'page'],
   ['Memory', (p) => row(p, 'Memory').click(), 'main.memory', (p) => row(p, 'Memory'), 'aria-current', 'page'],
@@ -90,7 +91,7 @@ try {
           assert.equal(await chatRow(page).getAttribute('aria-current'), null, `${how}: Chat isn't marked there`);
           const box = await boxOf(control(page));
           assert.ok(box.x >= 0 && box.y >= 0 && box.y + box.height <= 860, `${how}: in view on the left`);
-          if (!key && what !== 'logo') await page.screenshot({ path: join(out, `${tag}-${folded ? 'folded-' : ''}${name.toLowerCase()}.png`) });
+          if (!key && what !== 'logo') await page.screenshot({ path: join(out, `${tag}-${folded ? 'folded-' : ''}${name.toLowerCase().replace(' ', '-')}.png`) });
           if (key) {
             await control(page).focus();
             await page.keyboard.press(key);
@@ -112,18 +113,21 @@ try {
   await page.locator('nav.side:not(.collapsed)').waitFor();
   const tree = await side(page).ariaSnapshot();
   assert.match(tree, /button "Yoke: Open Site''s chat"/);
-  assert.match(tree, /group "Site: Chat, People, Library, Memory"/);
+  assert.match(tree, /group "Site: Chat, Catch up, People, Library, Memory"/);
   await logo(page).focus();
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.closest('.side-top') !== null), true, 'Tab goes on from the logo');
   await logo(page).focus();
   await page.screenshot({ path: join(out, `${tag}-logo-focus.png`), clip: { x: 0, y: 0, width: 260, height: 90 } });
 
-  // An open sketch gives way to the chat, as Discuss's Chat does.
+  // An open sketch gives way to the chat, as Discuss's Chat does. Over the whole window it covers
+  // the sidebar, so it goes back above the message box first.
   const sketch = page.locator('.discuss-views button', { hasText: 'Sketch' });
   await sketch.click();
   await page.locator('.discuss-views button[aria-pressed="true"]', { hasText: 'Sketch' }).waitFor({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
   await logo(page).click();
+  await page.locator('.inline-sketch').waitFor({ state: 'hidden' });
   await page.locator('.discuss-views button[aria-pressed="true"]', { hasText: 'Chat' }).waitFor();
 
   // The narrowest and the widest sidebar: the logo, Search and the fold button all fit.
@@ -145,6 +149,12 @@ try {
   const theirs = await guest.evaluate(async () => (await import('/src/app.ts')).selectedProject().name);
   await guest.evaluate(async () => (await import('/src/app.ts')).setView('memory'));
   await chatShows(guest, theirs, 'an invited Collaborator');
+  // They have Catch up, which marks itself and not Chat.
+  await row(guest, 'Catch up').click();
+  await guest.locator('main.catch-up').waitFor();
+  assert.deepEqual(await side(guest).locator('button.add[aria-current="page"] .label').allTextContents(), ['Catch up'], 'an invited Collaborator, on Catch up');
+  await chatRow(guest).click();
+  await chatShows(guest, theirs, 'an invited Collaborator, from Catch up');
   await tab(guest, 'Build').click();
   await guest.locator('main.board').waitFor();
   await logo(guest).click();

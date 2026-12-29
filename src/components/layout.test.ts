@@ -293,7 +293,7 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("puts Chat, People, Library and Memory indented under the current project's name, following it", async () => {
+  it("puts Chat, Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
     const { sidebar } = await import("./sidebar");
     const other = { ...p, id: "q", name: "Site" };
     const saved = app.selectedProject;
@@ -302,15 +302,15 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Chat", "People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Chat", "Catch up", "People", "Library", "Memory"]);
       // Invite people is the add-person icon beside People.
       expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
-      expect(group.getAttribute("aria-label")).toBe("Yoke: Chat, People, Library, Memory");
+      expect(group.getAttribute("aria-label")).toBe("Yoke: Chat, Catch up, People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
       app.state.selected = "q";
       app.selectedProject = () => other;
-      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Chat, People, Library, Memory");
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Chat, Catch up, People, Library, Memory");
       // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
       const { setSideCollapsed } = await import("./panes");
       setSideCollapsed(true);
@@ -328,7 +328,7 @@ describe("sidebar", () => {
   it("opens the project's chat from the Yoke logo and from Chat, wherever you are, and marks Chat only when it shows", async () => {
     const { sidebar } = await import("./sidebar");
     const places: [string, string, boolean][] = [
-      ["view", "chat", true], ["view", "board", false], ["view", "deploy", false], ["view", "shipped", false], ["view", "library", false], ["view", "memory", false],
+      ["view", "chat", true], ["view", "board", false], ["view", "deploy", false], ["view", "shipped", false], ["view", "library", false], ["view", "memory", false], ["view", "catchup", false],
       ["inbox", "chat", false], ["settings", "chat", false], ["people", "chat", false], ["add", "chat", false],
     ];
     try {
@@ -424,6 +424,7 @@ describe("toolbar", () => {
     ["people", "chat", "People", "Yoke › "],
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
+    ["view", "catchup", "Catch up", "Yoke › "],
     ["view", "memory", "Memory", "Yoke › "],
   ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and no Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
@@ -464,6 +465,9 @@ describe("toolbar", () => {
       const buttons = [...crumb.querySelectorAll("button")];
       expect(buttons.map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["DROdio's Inbox", "page"]]);
       expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("DROdio's Inbox");
+      app.call.mockResolvedValueOnce({ user_id: "u1", name: "drodio", email: "d@example.com", org: null, org_name: null } as never);
+      await rereadPerson();
+      expect((await nav()).textContent).toBe("DROdio's Inbox");
       searchInbox("signing");
       const { inboxView } = await import("./inboxView");
       expect(inboxView().querySelector<HTMLInputElement>(".inbox-search")!.value).toBe("signing");

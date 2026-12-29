@@ -1,6 +1,8 @@
 import { commandPaletteButton } from "../commandPalette";
 // The symbol with the word to its right, one line, so the header stays short.
 import logoUrl from "../assets/yoke-lockup-line.svg";
+import { History } from "lucide";
+import { catchUpShown, openCatchUp } from "./catchUpView";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
@@ -23,6 +25,7 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 import { projectView, showChat } from "./projectView";
 
@@ -119,7 +122,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   }
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
-  const sections = (browserGuest && (!open || open.on_mac) ? [] : [chatRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [chatRow(navigate), catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -142,8 +145,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -239,7 +242,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   return h("div", { class: "project-switcher" }, trigger, menu);
 }
 
-/** Chat, People, Library and Memory as the selected project's own pages, grouped under its name. */
+/** Chat, Catch up, People, Library and Memory as the selected project's own pages, grouped under its name. */
 function projectSections(rows: HTMLElement[]): HTMLElement | null {
   if (!rows.length) return null;
   const p = selectedProject();
@@ -282,6 +285,15 @@ function chatRow(navigate: Navigate): HTMLElement | null {
   const row = button([icon(ChatIcon), label("Chat")], () => navigate(() => showChat(p)), "add");
   if (state.mode.kind === "view" && projectView() === "chat") row.setAttribute("aria-current", "page");
   return withContext(withShortcut(focusKeyed(row, "side-chat"), "chat"), controlContext("Show this project's chat", p));
+}
+
+/** Opens what waits on the person in the selected project, what they wait for and what is new there. */
+function catchUpRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || !catchUpShown(p)) return null;
+  const row = button([icon(History), label("Catch up")], () => navigate(openCatchUp), "add");
+  if (state.mode.kind === "view" && state.view === "catchup") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you in this project, and what is new", p));
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
@@ -381,7 +393,7 @@ function subtitle(p: Project): string {
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = joinedIn(p.id)?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    return own || (host ? `Shared by ${spelled(host)}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
   return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
