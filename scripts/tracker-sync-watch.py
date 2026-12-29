@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -154,8 +156,8 @@ def tracker_repo(beads):
     return m[1]
 
 
-def open_issues(repo, titles=TITLE):
-    found = json.loads(run(["gh", "issue", "list", "-R", repo, "--state", "open", "--limit", "100",
+def open_issues(repo, titles=TITLE, state="open"):
+    found = json.loads(run(["gh", "issue", "list", "-R", repo, "--state", state, "--limit", "100",
                             "--json", "number,title,body"], 30))
     return [i for i in found if i["title"].startswith(titles)]
 
@@ -180,15 +182,25 @@ def clear_fleet(beads, mac, number):
 
 def ask(beads, mac, question, asked):
     """Opens the question as an issue, and a file named for its number in `asked` until it's answered.
-    One already open is taken as it is: an earlier try can have opened it and lost GitHub's answer."""
+    A try that fails can still have opened it, and it can be answered before the next try. So each
+    question's own reference is kept until its number is, and the next try looks for that first."""
     asked.mkdir(parents=True, exist_ok=True)
-    body = f"The lead on {mac} (an agent, not a person) asks:\n{question}"
-    repo = tracker_repo(beads)
-    number = next((str(i["number"]) for i in open_issues(repo, QUESTION + mac) if i["body"].split() == body.split()), None)
+    pending = asked / ("pending-" + hashlib.sha256(question.encode()).hexdigest()[:16])
+    number = None
+    if pending.exists():
+        ref = pending.read_text()
+        repo = tracker_repo(beads)
+        number = next((str(i["number"]) for i in open_issues(repo, QUESTION, "all") if ref in i["body"]), None)
+    else:
+        ref = f"(question {secrets.token_hex(8)})"
+        pending.write_text(ref)
+        repo = tracker_repo(beads)
     if not number:
+        body = f"The lead on {mac} (an agent, not a person) asks:\n{question}\n{ref}"
         url = run(["gh", "issue", "create", "-R", repo, "--title", QUESTION + mac, "--body", body], 30)
         number = url.strip().rsplit("/", 1)[-1]
     (asked / number).write_text(question)
+    pending.unlink()
     return number
 
 

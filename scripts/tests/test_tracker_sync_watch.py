@@ -38,12 +38,13 @@ elif name == "bd":
     if w[args[1]]: fail(w[args[1]])
     if not w["idle_bd"]: w["unread" if args[1] == "pull" else "unsent"] = [0, None]; save()
 elif w["gh"]: fail(w["gh"])
-elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"]))
+elif args[:2] == ["issue", "list"]: print(json.dumps(w["issues"] + (w["closed"] if "all" in args else [])))
 elif args[:2] == ["repo", "view"]: print("true" if w["private"] else "false")
 elif args[:2] == ["issue", "create"]:
-    w["issues"].append({"number": 7, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
+    number = 7 + len(w["closed"])
+    w["issues"].append({"number": number, "title": args[args.index("--title") + 1], "body": args[args.index("--body") + 1]}); save()
     if w["lost_answer"]: fail("timeout")
-    print("https://github.com/example/list/issues/7")
+    print(f"https://github.com/example/list/issues/{number}")
 elif args[:2] == ["issue", "view"]:
     if args[2] in w["unreadable"]: fail("no such issue")
     found = [i for i in w["issues"] if str(i["number"]) == args[2]]
@@ -69,7 +70,7 @@ class TrackerSyncWatch(unittest.TestCase):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
         self.world = {"mac": "Test Mac", "fetch": "", "newest": ago(1), "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
-                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "comments": [], "unreadable": [], "remote": "git+https://github.com/example/list.git"}
+                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "closed": [], "comments": [], "unreadable": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
         self.world.update(changes)
@@ -167,6 +168,18 @@ class TrackerSyncWatch(unittest.TestCase):
         self.assertEqual(self.ask("Which one?\n", lost_answer=False)[0], 0)
         self.assertEqual([i["title"] for i in self.world["issues"]], ["Question from the lead on: Test Mac"])
         self.assertIn("Answer: The first.", self.run_watch(issues=[], comments=["The first."])[1])
+
+    def test_a_question_answered_before_its_second_try_still_brings_its_answer(self):
+        self.ask("Which one?", lost_answer=True)
+        self.world["closed"], self.world["issues"] = self.world["issues"], []
+        code, said = self.ask("Which one?", lost_answer=False, comments=["The first."])
+        self.assertEqual((code, said.split(".")[0]), (0, "SENT as issue 7"))
+        self.assertEqual(self.world["issues"], [], "it isn't asked again")
+        self.assertIn("Answer: The first.", self.run_watch()[1])
+        # The same words later are a new question, also when its first try never got through.
+        self.assertEqual(self.ask("Which one?", gh="error connecting to github.com")[0], 1)
+        self.assertIn("SENT as issue 8", self.ask("Which one?", gh="")[1])
+        self.assertEqual(len(self.world["issues"]), 1)
 
     def test_one_question_that_cant_be_read_doesnt_hold_up_the_next(self):
         self.ask("Which one?")
