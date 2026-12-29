@@ -83,3 +83,15 @@ it.each([
   await vi.waitFor(() => expect(readFrom("After the press")).toEqual(["chat-notice-words"]));
   expect(toast).toHaveBeenCalledTimes(toasts);
 });
+
+it("task news held on a page with no line is still said when a plain notice follows it", async () => {
+  document.body.innerHTML = '<div class="window"><main class="library"></main></div>';
+  onRender(() => {});
+  installPressHold(document);
+  toast.mockClear();
+  holdWhileSelecting();
+  showNotice("Done: a task", true);
+  showNotice("Retired finch.");
+  document.dispatchEvent(new Event("pointerup"));
+  await vi.waitFor(() => expect(toast.mock.calls.map(([words]) => words)).toEqual(["Done: a task"]));
+});

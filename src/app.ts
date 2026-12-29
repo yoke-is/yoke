@@ -282,9 +282,10 @@ function covered(main: HTMLElement, line: Element): boolean {
 export function showNotice(msg: string, lines = false) {
   state.notice = msg;
   render();
-  // A press in progress holds that redraw, and what covers the line shows only once it's drawn.
+  // A press in progress holds that redraw, and what covers the line shows only once it's drawn. Only
+  // the last held one of a kind runs, and a plain notice doesn't stand in for task news.
   const tell = () => toastUnseen(msg, lines);
-  if (!holdForPress(tell, "notice")) tell();
+  if (!holdForPress(tell, lines ? "task news" : "notice")) tell();
 }
 
 function toastUnseen(msg: string, lines: boolean) {
