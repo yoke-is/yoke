@@ -2774,7 +2774,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.setViewportSize({ width: 1200, height: 675 });
-      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
+      await settings(page, 'Accounts on your other Macs');
       const box = page.locator('.mac-logins');
       await box.locator('.mac-sign-in').click();
       await box.locator('input[name="signin-code"]').waitFor();
