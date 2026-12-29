@@ -756,6 +756,9 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
 .lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
 .lib-tile:hover .lib-preview { border-color: var(--ink); }
+.lib-tile.gone { cursor: default; }
+.lib-tile.gone .lib-preview { border-color: var(--rule); }
+.attach-strip.sent .lib-tile { width: 120px; }
 .lib-tile-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .person-message { margin-top: 4px; }
 /* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
