@@ -178,10 +178,14 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     merged
 }
 
+/// What [`terminal_codes`] reads a code as. One of `is_other`: a line of many control characters is
+/// hidden whole, and one of many colours is ordinary.
+pub(crate) const CODE_READ_AS: char = '\u{FFF0}';
+
 /// `text` with each whole terminal code in it, a colour's `ESC [31m` say, as one unseen character, and
 /// for each byte the bytes of `text` it stands for. None without a code. Read as it is written, a code
 /// ends in a letter, which joins the word after it.
-fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
+pub(crate) fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // `ESC (B`, which names a character set, is half of what `tput sgr0` writes to end a colour. The
     // escape can be written out, as JSON, source code and `cat -v` do, and a copy can lose it: then
     // only a colour counts, with the `[K` that `grep --color` writes after each.
@@ -194,9 +198,6 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
                    (?: \[ [0-2]? K )*",
         )
     });
-    // One of `is_other`: a line of many control characters is hidden whole, and one of many colours
-    // is ordinary.
-    const CODE_READ_AS: char = '\u{FFF0}';
     let mut coded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     let mut at = 0;
@@ -1331,7 +1332,7 @@ impl NamesCache {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::Value;
     use std::cell::Cell;
@@ -1678,7 +1679,7 @@ mod tests {
     }
 
     /// Terminal codes: colours short and long, a cursor move, and what `tput sgr0` writes.
-    const CODES: [&str; 25] = [
+    pub(crate) const CODES: [&str; 25] = [
         "\u{1b}[31m",
         "\u{1b}[0m",
         "\u{1b}[m",
