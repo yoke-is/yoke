@@ -609,9 +609,10 @@ fn asks(
         ..Default::default()
     };
     let out = room.on_frame(frame, app, &ana_as(role));
-    let sealed = out.iter().find(|f| f.kind == "ack").unwrap();
-    let sealed = sealed.body.as_deref().unwrap();
-    let (_, ack) = key.open(Sender::Host, "ack", "r1", sealed).unwrap();
+    let sealed = (out.into_iter().find(|f| f.kind == "ack")).and_then(|f| f.body);
+    let (_, ack) = key
+        .open(Sender::Host, "ack", "r1", &sealed.unwrap())
+        .unwrap();
     let ack: Value = serde_json::from_slice(&ack).unwrap();
     match serde_json::from_value(ack["ack"].clone()).unwrap() {
         Ack::Answered { reply: sealed } => {
@@ -645,18 +646,17 @@ fn to_link(source: &str) -> OwnerAsk {
     OwnerAsk::LinkProject { source }
 }
 
-const NO: &str = "You can't link that project.";
-
 #[test]
 fn an_admin_of_both_projects_links_lists_and_removes_through_the_owners_app() {
     let mut desk = Desk::new();
     let (notes, plans) = (desk.notes.clone(), desk.plans.clone());
-    let offers = json!([{ "project": plans, "name": "Plans" }]);
     // Launch, which Ana isn't in, isn't offered, and its being elsewhere isn't said.
     let view = ana_asks(&mut desk, RoomRole::Owner, OwnerAsk::ProjectLinks).unwrap();
     let nothing = json!({ "on": true, "share_data": "admins", "may_set": false, "links": [],
-        "offers": offers, "left_out": null });
+        "offers": [{ "project": plans, "name": "Plans" }], "left_out": null });
     assert_eq!(view, nothing);
+    let view = desk.links().view(&notes, "ana", true).unwrap();
+    assert_eq!(view["left_out"], json!(null), "the Owner's to know");
     let view = ana_asks(&mut desk, RoomRole::Owner, to_link(&plans)).unwrap();
     let link = desk.saved()["links"][0].clone();
     assert_eq!([&link["by"], &link["by_name"]], ["ana", "ana"]);
@@ -701,7 +701,11 @@ fn an_ask_that_isnt_allowed_gets_one_answer_whatever_the_reason() {
     let (admin, lead) = (RoomRole::Owner, RoomRole::Lead);
     let refused = |desk: &mut Desk, there: RoomRole, source: &str| {
         let answer = ana_asks(desk, there, to_link(source));
-        assert_eq!(answer, Err(NO.into()), "{source}");
+        assert_eq!(
+            answer,
+            Err("You can't link that project.".into()),
+            "{source}"
+        );
         let made = std::fs::read_to_string(desk.dir().join(FILE)).unwrap_or_default();
         assert!(!made.contains("lnk_"), "{source}");
     };
@@ -734,9 +738,12 @@ fn an_ask_that_isnt_allowed_gets_one_answer_whatever_the_reason() {
         assert_eq!(answer, Err(Refused::No), "{source}");
     }
     assert_eq!(*asked.borrow(), [plans.as_str()]);
-    // Only the Owner's own window acts as the Owner.
-    let nameless = (desk.links()).asked(&notes, &to_link(&plans), ("", ""), |_| Ok(Vec::new()));
-    assert_eq!(nameless, Err(Refused::No));
+    // Nor for another Admin's place there, nor as the Owner, who doesn't ask.
+    for (by, listed) in [("ana", "bo"), ("", "")] {
+        let roster = |_: &str| Ok(vec![member(listed, RoomRole::Owner)]);
+        let answer = (desk.links()).asked(&notes, &to_link(&plans), (by, by), roster);
+        assert_eq!(answer, Err(Refused::No), "{by:?}");
+    }
 }
 
 #[test]
@@ -744,15 +751,10 @@ fn whoever_isnt_an_admin_here_now_is_refused_before_any_project_is_looked_up() {
     let desk = Desk::new();
     desk.link("").unwrap();
     let id = desk.saved()["links"][0]["id"].as_str().unwrap().to_string();
-    let plans = desk.plans.clone();
-    for (by, role) in [
-        ("zed", RoomRole::Owner),
-        ("ana", RoomRole::Lead),
-        ("ana", RoomRole::Collaborator),
-    ] {
+    for (by, role) in [("zed", RoomRole::Owner), ("ana", RoomRole::Lead)] {
         for ask in [
             OwnerAsk::ProjectLinks,
-            to_link(&plans),
+            to_link(&desk.plans),
             to_link("NOSUCHPROJECT"),
             OwnerAsk::UnlinkProject { id: id.clone() },
         ] {

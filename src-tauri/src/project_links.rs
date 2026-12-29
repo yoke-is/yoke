@@ -193,6 +193,7 @@ impl std::fmt::Display for Refused {
         f.write_str(match self {
             Refused::Off => "This version of Yoke can't link projects.",
             Refused::No => "You can't link that project.",
+            // src/sharingSettings.ts matches these words exactly.
             Refused::Unread => {
                 "Yoke couldn't read this project's sharing settings, so nothing is shared."
             }

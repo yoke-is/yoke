@@ -11481,7 +11481,16 @@ pub(crate) mod tests {
             };
             assert_eq!(answered(ask, false, &old), Err(HOST_TOO_OLD.into()));
         }
-        for (hosting, left_out) in [(false, None), (true, Some("elsewhere"))] {
+        let mut other = pair(&d.path().join("other")).1;
+        (other.j.room, other.j.relay) = ("other".into(), "http://127.0.0.1:9".into());
+        g.connect(other);
+        let away = Some("elsewhere");
+        for (hosting, owner, left_out) in [
+            (false, "dana", None),
+            (true, "dana", away),
+            (false, "bo", away),
+        ] {
+            g.with("other", |r| r.j.host = Some(owner.into())).unwrap();
             let view = serde_json::json!({ "on": true, "left_out": null });
             let answer = serde_json::to_vec(&Answer::ProjectLinks(view)).unwrap();
             let links = |a: &Asking| Ack::Answered {
