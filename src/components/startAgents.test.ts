@@ -113,6 +113,12 @@ it.each([
   expect(buttons()).toEqual([]);
 });
 
+it.each([["not_running", "Chef's agents aren't running"], ["agents_newer", "Yoke can't work with Chef's agents yet"], ["agents_older", "Yoke can't work with Chef's agents yet"]])("%s: File a ticket is described as reporting that %s", (kind, wrong) => {
+  app.state.status.set("p", { kind, message: "Kitchen's words" });
+  const ticket = [...draw()!.querySelectorAll("button")].find((b) => b.textContent === "File a ticket")!;
+  expect(JSON.parse(ticket.dataset.yokeContext!).purpose).toBe(`Report that ${wrong}`);
+});
+
 it("a press that errors says so and can be tried again", async () => {
   press("Start agents");
   refuse({ kind: "failed", message: "it broke" });

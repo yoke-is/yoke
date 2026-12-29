@@ -55,8 +55,8 @@ export function kitchenDetails(key: string, text: string): HTMLElement {
   return details;
 }
 
-const ticketButton = (p: Project, place: string, main: boolean) =>
-  withContext(focusKeyed(button("File a ticket", openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${p.name}'s agents aren't running`, p));
+const ticketButton = (p: Project, place: string, main: boolean, wrong = `${p.name}'s agents aren't running`) =>
+  withContext(focusKeyed(button("File a ticket", openReport, main ? "btn primary" : "btn"), `restart-report:${place}:${p.id}`), controlContext(`Report that ${wrong}`, p));
 
 /** What the agents panel and the chat (`place`) say while Yoke starts a project's agents again, after
  *  it couldn't, or when they aren't running: plain words, with kitchen's own only under Details. `says`
@@ -70,7 +70,7 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
     h("p", {}, says),
     ...(connectionsRunning() ? [
       h("p", { class: "restart-problem" }, versionSays(r.newer, isRemote(p.kitchen.host) ? p.kitchen.host : "this Mac")),
-      h("div", { class: "restart-acts" }, ticketButton(p, place, r.newer)),
+      h("div", { class: "restart-acts" }, ticketButton(p, place, r.newer, `Yoke can't work with ${p.name}'s agents yet`)),
     ] : []),
     kitchenDetails(`${place}:${p.id}`, r.details));
   const stuck = connectionsRunning() && (r.state === "failed" || r.saved);
