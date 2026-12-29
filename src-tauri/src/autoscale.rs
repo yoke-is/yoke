@@ -1687,9 +1687,11 @@ impl Live<'_> {
         if is_kept(self.b.store().dir(), &p.id, &c.name).map_err(|e| e.to_string())? {
             return Err("That agent is kept".into());
         }
-        // Kitchen checks for active and queued work again immediately before the
-        // command. A separate Kitchen client can still enqueue during that gap.
-        crate::agents::clock_out(self.b, p, &c.name, false).map_err(action_error)?;
+        crate::agents::check_idle(self.b, p, &c.name).map_err(action_error)?;
+        let held = || self.paused() || may_be_kept(self.b.store().dir(), &p.id, &c.name);
+        if !crate::agents::clock_out_idle(self.b, p, &c.name, &held).map_err(action_error)? {
+            return Err("That agent isn't idle or is kept, or staffing is paused".into());
+        }
         Ok(Some(Applied {
             owner_since: None,
             follow_up: crate::owners::retired(self.b.store(), &p.id, &c.name).is_err(),
@@ -2279,6 +2281,130 @@ mod tests {
             assert!(matches!(refused, Err(ApplyError::Refused(ref why)) if why == said));
             assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
         }
+    }
+    #[test]
+    fn a_stop_or_keep_after_an_older_kitchen_refused_the_idle_check_keeps_the_agent() {
+        for (keep, stop) in [(false, true), (true, false), (false, false)] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+            );
+            let p = rig.project("box", "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let owner = crate::owners::current(&rig.bridge);
+            crate::owners::hired(rig.bridge.store(), &p.id, "Atlas", owner).unwrap();
+            let owners = crate::owners::load(rig.bridge.store()).unwrap();
+            let kept = State {
+                kept: BTreeSet::from([format!("{}:Atlas", p.id)]),
+                ..State::default()
+            };
+            store::write_json(&rig.dir.path().join("kept.json"), &kept).unwrap();
+            let asked = rig.dir.path().join("asked");
+            let press = if keep {
+                let from = rig.dir.path().join("kept.json");
+                format!("cp '{}' '{}'; ", from.display(), dir.join(FILE).display())
+            } else {
+                String::new()
+            };
+            rig.kitchen_cases(&format!(
+                r#"  clock-out) case "$*" in *--idle-only*) : > '{}'; {press}echo "ERR_USAGE error: unexpected argument '--idle-only' found" >&2; exit 1 ;; esac ;;"#,
+                asked.display()
+            ));
+            let paused = || stop && asked.exists();
+            let live = Live {
+                b: &rig.bridge,
+                paused: &paused,
+            };
+            let applied = live.apply(&Change {
+                project: p.id.clone(),
+                host: "box".into(),
+                name: "Atlas".into(),
+                backend: "claude".into(),
+                hire: false,
+                work: false,
+                reviewer: false,
+                researcher: false,
+                owner_since: Some(owners.projects[&p.id]["Atlas"].since),
+                at: 1000,
+            });
+            assert!(asked.exists(), "the idle check was asked for");
+            let tries = rig.calls().iter().filter(|c| c[0] == "clock-out").count();
+            if keep || stop {
+                assert!(matches!(applied, Err(ApplyError::Refused(_))));
+                assert_eq!(tries, 1);
+            } else {
+                assert!(applied.is_ok());
+                assert_eq!(tries, 2);
+            }
+        }
+    }
+    #[test]
+    fn a_late_idle_only_refusal_leaves_the_agent_managed() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","queued":0,"backend":"claude"}]}"#,
+        );
+        std::fs::write(
+            rig.dir.path().join("clock-out-refused"),
+            "Warning from the remote shell\nERR_KITCHEN not_idle: cook Atlas is not idle or has unfinished work\n",
+        )
+        .unwrap();
+        let p = rig.project("box", "chef", "/work/chef");
+        crate::owners::hired(
+            rig.bridge.store(),
+            &p.id,
+            "Atlas",
+            crate::owners::current(&rig.bridge),
+        )
+        .unwrap();
+        let since = crate::owners::load(rig.bridge.store()).unwrap().projects[&p.id]["Atlas"].since;
+        let c = Change {
+            project: p.id,
+            host: "box".into(),
+            name: "Atlas".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: false,
+            researcher: false,
+            owner_since: Some(since),
+            at: 1000,
+        };
+        let r = Runner::new(rig.bridge.store().dir());
+        let mut s = State {
+            enabled: true,
+            ..State::default()
+        };
+        s.managed.push(Managed {
+            change: c.clone(),
+            owner_since: since,
+        });
+        r.save(&s).unwrap();
+        let world = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let retired = r.apply_in(&world, &mut s, c.clone(), true, None).unwrap();
+        assert!(!retired);
+        assert!(!r
+            .apply_in(&world, &mut s, Change { at: c.at + 60, ..c }, true, None)
+            .unwrap());
+        assert!(r.state().unwrap().pending.is_none());
+        assert_eq!(s.managed.len(), 1);
+        let calls = rig.calls();
+        assert_eq!(
+            calls.iter().filter(|args| args[0] == "clock-out").count(),
+            1
+        );
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "clock-out",
+                "--kitchen",
+                "chef",
+                "--idle-only",
+                "--",
+                "Atlas"
+            ]
+        );
     }
     #[test]
     fn switching_off_does_not_wait_for_a_remote_snapshot() {
