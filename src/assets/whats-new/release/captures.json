@@ -1,6 +1,6 @@
 {
   "version": "0.1.54",
-  "source": "7b8ba7fab46b8b127e81f9a810d50344a89d571b",
+  "source": "28c1980559bb16f7a9677b9c4ed81a3fafcdb52d",
   "images": [
     {
       "id": "catch-up",
@@ -38,6 +38,23 @@
           "text": "Sign in in your browser, then paste the code here.",
           "x": 63.8,
           "y": 67.5
+        }
+      ]
+    },
+    {
+      "id": "mention-viewers",
+      "file": "mention-viewers.png",
+      "alt": "An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer",
+      "steps": [
+        {
+          "text": "In a project someone shared with you, type @ and part of a name.",
+          "x": 38.5,
+          "y": 77.1
+        },
+        {
+          "text": "Viewers are in the @ list too.",
+          "x": 41.9,
+          "y": 70.5
         }
       ]
     }
