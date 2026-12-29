@@ -541,7 +541,7 @@ fn a_failed_sign_in_keeps_a_login_an_agent_already_took_until_it_is_free() {
         m.link();
         m.signins.code("good#st4te").unwrap();
         let said = m.failed();
-        assert_eq!(said, format!("Yoke couldn't use the new login on box. Start the sign-in again. {why} Yoke tries again to remove the unfinished login at the next sign-in on box."));
+        assert_eq!(said, format!("Yoke couldn't use the new login on box. Start the sign-in again. {why} Yoke finishes removing the login at the next sign-in on box."));
         let dir = m.folders().pop().expect("its folder stays");
         let id = dir.file_name().unwrap().to_str().unwrap().to_string();
         assert!(dir.join(".credentials.json").exists());
@@ -562,6 +562,25 @@ fn a_failed_sign_in_keeps_a_login_an_agent_already_took_until_it_is_free() {
         assert!(!dir.exists());
         assert!(!m.text(".kitchen/kitchen.json").contains(&id));
     }
+}
+
+#[test]
+fn a_removal_that_couldnt_begin_promises_nothing() {
+    let m = mac();
+    let (id, dir) = added_login(&m);
+    m.put("touch", "#!/bin/sh\nexit 1\n");
+    fs::set_permissions(m.at("touch"), fs::Permissions::from_mode(0o755)).unwrap();
+    match remove(&m.b, &m.stop, "box", &id) {
+        Err(BridgeError::Invalid(why)) => {
+            assert_eq!(why, "Yoke couldn't remove the login on box. Try again.")
+        }
+        r => panic!("{r:?}"),
+    }
+    assert!(dir.join(".credentials.json").exists());
+    assert!(m.text(".kitchen/kitchen.json").contains(&id));
+    fs::remove_file(m.at("touch")).unwrap();
+    remove(&m.b, &m.stop, "box", &id).unwrap();
+    assert!(!dir.exists());
 }
 
 #[test]
@@ -599,7 +618,7 @@ fn a_folder_stays_while_its_entry_cant_go() {
         host: "box",
         run: &run,
     };
-    assert!(job.undo("01j00000000000000000000001").is_err());
+    assert!(job.undo("01j00000000000000000000001", "").is_err());
     assert!(dir.exists());
 }
 
@@ -859,7 +878,7 @@ fn a_sign_in_that_outlives_its_terminal_is_ended_and_a_reused_pid_is_not() {
         // Reaped as it ends, as launchd or sshd would there.
         // one-shot: undoes one sign-in
         let ended = std::thread::scope(|s| {
-            let undo = s.spawn(|| job.undo("01j00000000000000000000001"));
+            let undo = s.spawn(|| job.undo("01j00000000000000000000001", ""));
             while !undo.is_finished() {
                 let _ = left.try_wait();
                 std::thread::sleep(Duration::from_millis(20));

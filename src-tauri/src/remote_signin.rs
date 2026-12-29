@@ -330,9 +330,12 @@ impl Job<'_> {
         self.go_on()?;
         let id = new_id().to_lowercase();
         let made = self.prepare(&id).and_then(|dir| self.finish(&id, &dir));
-        made.map_err(|why| match self.undo(&id) {
-            Ok(()) => why,
-            Err(left) => format!("{why} {left} Yoke tries again to remove the unfinished login at the next sign-in on {}.", self.host),
+        made.map_err(|why| {
+            let later = "A sign-in there an hour or more from now removes what is left.";
+            match self.undo(&id, later) {
+                Ok(()) => why,
+                Err(left) => format!("{why} {left}"),
+            }
         })
     }
 
@@ -360,7 +363,7 @@ impl Job<'_> {
         for id in names.filter(|n| ulid::Ulid::from_string(n).is_ok()) {
             // One that can't go yet, or that an agent is on, is left for the next sign-in.
             if self.in_use(id) == Ok(false) {
-                let _ = self.undo(id);
+                let _ = self.undo(id, "");
             }
         }
         Ok(())
@@ -649,17 +652,25 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
     /// The folder stays while the entry can't go, so no entry names a login that isn't there. Both
     /// stay while an agent is on the login. One can start on it until its entry is out, so that is
     /// asked again then, and the entry put back if one did.
-    fn undo(&self, id: &str) -> Step<()> {
-        // Marked as long unfinished first, so the next sign-in there finishes what this can't.
+    ///
+    /// It is marked as long unfinished first, so the next sign-in there finishes what this can't.
+    /// `unmarked` says what does when even that fails.
+    fn undo(&self, id: &str, unmarked: &str) -> Step<()> {
+        let host = self.host;
         let mark = format!(
             "d=\"$root/{id}\"\n[ -d \"$d\" ] || exit 0\nmkdir -p \"$d/yoke-signin\" && touch -t 202001010000 \"$d/yoke-signin\"\n"
         );
-        if self.sh(&mark, CALL_TIMEOUT)?.0 != Some(0) {
+        if !matches!(self.sh(&mark, CALL_TIMEOUT), Ok((Some(0), _))) {
             return Err(format!(
-                "Yoke couldn't change the login's folder on {}.",
-                self.host
+                "Yoke couldn't remove the login on {host}. {unmarked}"
             ));
         }
+        self.take_away(id).map_err(|why| {
+            format!("{why} Yoke finishes removing the login at the next sign-in on {host}.")
+        })
+    }
+
+    fn take_away(&self, id: &str) -> Step<()> {
         let config: Value = serde_json::from_str(&self.config()?).unwrap_or_default();
         let entry = config["accounts"].get(id).cloned();
         if entry.is_some() {
@@ -777,9 +788,7 @@ pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::br
                 "An agent on {host} is using that login. Remove or move the agent first."
             ));
         }
-        job.undo(id).map_err(|why| {
-            format!("{why} Yoke finishes removing the login at the next sign-in on {host}.")
-        })
+        job.undo(id, "Try again.")
     };
     gone().map_err(BridgeError::Invalid)?;
     crate::applog::write(&format!("Removed a Claude login on {host}"));
