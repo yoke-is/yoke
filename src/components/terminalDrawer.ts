@@ -7,7 +7,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render } from "../app";
-import { h } from "../dom";
+import { focusKeyed, h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
 import { plainWords, type Project } from "../logic";
 import { isGuestIn } from "../role";
@@ -307,6 +307,11 @@ export function runButton(p: Project, block: string): HTMLButtonElement {
   return b;
 }
 
+/** The focus key of the composer's terminal icon, which opens the drawer and gets focus back as it goes. */
+const ICON = "terminal-icon";
+/** What gets focus as the drawer goes: that icon, or in Threads with no message box, its first filter. */
+const HANDS_TO = [ICON, "threads-pick:Unread"];
+
 /** The composer's terminal icon; `project` is whichever the composer writes to. */
 export function terminalIcon(project: () => Project | null): HTMLButtonElement {
   const b = iconButton(SquareTerminal, "Terminal", () => {
@@ -314,7 +319,7 @@ export function terminalIcon(project: () => Project | null): HTMLButtonElement {
     if (p) toggleTerminal(p);
   }, "vc-tool");
   b.setAttribute("aria-pressed", "false");
-  return b;
+  return focusKeyed(b, ICON);
 }
 
 /** Keep the icon's pressed state true to the drawer, for project `p`. */
@@ -355,21 +360,31 @@ export function terminalDrawer(p: Project): HTMLElement | null {
   built ??= build();
   // Each draw moves the drawer into the new chat view, which takes the keyboard away from the
   // shell before the window could note where it was: give it back after.
-  const typing = built.el.contains(document.activeElement);
+  const typing = built.body.contains(document.activeElement);
   size(built.el, drawer.height);
   built.note.textContent = drawer.note;
   built.tabs.replaceChildren(
     ...drawer.tabs.map((t, i) => {
       const current = i === drawer.active;
-      const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", "aria-selected": String(current), title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
+      const pick = h("button", { type: "button", class: "term-tab-name", role: "tab", id: `term-tab-${i}`, "aria-controls": `term-panel-${i}`, "aria-selected": String(current), tabindex: current ? "0" : "-1", title: t.folder || "Home folder" }, t.title, t.ended ? h("span", { class: "term-ended" }, " (ended)") : null);
+      focusKeyed(pick, `term-tab:${i}`);
       pick.addEventListener("click", () => show(i));
-      return h("div", { class: `term-tab${current ? " on" : ""}` }, pick, iconButton(X, `Close ${t.title}`, () => closeTab(i), "term-tab-x"));
+      return h("div", { class: `term-tab${current ? " on" : ""}`, role: "none" }, pick, focusKeyed(iconButton(X, `Close ${t.title}`, () => {
+        // On to the shell shown next, as its button goes.
+        drawer.focus = true;
+        closeTab(i);
+      }, "term-tab-x"), `term-close:${i}`, ...HANDS_TO));
     }),
-    iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"),
+    focusKeyed(iconButton(Plus, "New terminal tab", () => openNew(p), "term-new"), "term-new"),
   );
   const hosts = drawer.tabs.map((t) => t.host);
   if (hosts.length !== built.body.children.length || hosts.some((x, i) => built!.body.children[i] !== x)) built.body.replaceChildren(...hosts);
-  drawer.tabs.forEach((t, i) => (t.host.hidden = i !== drawer.active));
+  drawer.tabs.forEach((t, i) => {
+    t.host.hidden = i !== drawer.active;
+    t.host.id = `term-panel-${i}`;
+    t.host.setAttribute("role", "tabpanel");
+    t.host.setAttribute("aria-labelledby", `term-tab-${i}`);
+  });
   const tab = drawer.tabs[drawer.active];
   queueMicrotask(() => {
     if (!tab.host.isConnected) return;
@@ -385,10 +400,10 @@ export function terminalDrawer(p: Project): HTMLElement | null {
 function build() {
   const tabs = h("div", { class: "term-tabs", role: "tablist", "aria-label": "Terminal tabs" });
   const note = h("span", { class: "term-note", role: "status" });
-  const hide = iconButton(ChevronDown, "Hide the terminal", () => {
+  const hide = focusKeyed(iconButton(ChevronDown, "Hide the terminal", () => {
     drawer.open = false;
     render();
-  }, "term-hide");
+  }, "term-hide"), "term-hide", ...HANDS_TO);
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
   const head = h("header", { class: "term-head", "data-resize-handle": "" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide);

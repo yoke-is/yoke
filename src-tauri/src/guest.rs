@@ -491,6 +491,10 @@ pub struct Joined {
     /// When this app last told the host's that it can read private channels.
     #[serde(default)]
     reads_said: u64,
+    /// Whether it then also said that it takes messages for this person's own agents. A room saved
+    /// by a Yoke that didn't say so has no such field.
+    #[serde(default)]
+    asks_said: bool,
     /// When this Mac joined, which orders the rooms after the first.
     #[serde(default)]
     joined_at: u64,
@@ -793,6 +797,10 @@ pub const OFFERS_STOPPED: &str = "Everything is stopped. Resume, then try again.
 /// Why an Add doesn't go for an agent this Mac's node doesn't have.
 const NOT_RUNNING_HERE: &str = "That agent isn't running on this Mac.";
 
+/// The same for one already in the project, which was added from somewhere else.
+const NOT_ON_THIS_MAC: &str =
+    "This Mac doesn't have that agent. Add it in Yoke on the Mac it runs on, or withdraw it.";
+
 /// Why an Add or Offer again doesn't go from anyone else.
 const ONLY_OWNERS_OFFER: &str = "Only an Admin who has been let in can bring their own agents.";
 
@@ -905,9 +913,9 @@ const LIBRARY_STOPPED: &str =
 const LIBRARY_LAST: &str = "library-last:";
 
 /// Why a guest's Library can't be shown or added to.
-const LIBRARY_OFFLINE: &str =
+pub(crate) const LIBRARY_OFFLINE: &str =
     "The owner's Yoke has to be open and online to show its Library; try again.";
-const LIBRARY_HOST_UPDATE: &str =
+pub(crate) const LIBRARY_HOST_UPDATE: &str =
     "Ask the owner to update Yoke: their Library needs a newer version before you can use it.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
@@ -1024,6 +1032,7 @@ impl GuestRoom {
             shared: None,
             sealed: Vec::new(),
             reads_said: 0,
+            asks_said: false,
             joined_at: now_ms(),
             offers: Vec::new(),
             asks: Vec::new(),
@@ -1285,7 +1294,7 @@ impl GuestRoom {
         if !may {
             return Err(match ask {
                 OwnerAsk::Steer { .. } => {
-                    "Only an Admin can steer an agent. Press Enter to send it to the Concierge."
+                    "Only an Admin can steer an agent. Press Send to send it to the Concierge."
                 }
                 OwnerAsk::Accountable { .. } => {
                     "Only an Admin or Collaborator can change who is Accountable."
@@ -1417,7 +1426,7 @@ impl GuestRoom {
             } else if there && !o.added() {
                 // Nothing came of this Add, so it can't look as if it had.
                 return Err(match self.may_offer() {
-                    true => NOT_RUNNING_HERE,
+                    true => NOT_ON_THIS_MAC,
                     false => ONLY_OWNERS_OFFER,
                 }
                 .into());
@@ -2067,7 +2076,12 @@ impl GuestRoom {
 
     /// A direct message from this person to `to`, the host or another person let in. A Viewer
     /// may only answer someone who wrote to them.
-    pub fn queue_dm(&mut self, to: &str, text: &str) -> Result<(), String> {
+    pub fn queue_dm(
+        &mut self,
+        to: &str,
+        text: &str,
+        picture: Option<String>,
+    ) -> Result<(), String> {
         use crate::dm;
         if self.j.removed {
             return Err(self.ended().into());
@@ -2083,7 +2097,7 @@ impl GuestRoom {
             return Err(dm::VIEWER_STARTS.into());
         }
         let now = now_ms();
-        let m = dm::compose(&self.j.member, to, text, now)?;
+        let m = dm::compose(&self.j.member, to, text, now)?.with_picture(picture)?;
         store
             .keep(&self.j.member, &m, now)
             .map_err(|e| e.to_string())?;
@@ -2120,10 +2134,13 @@ impl GuestRoom {
         Ok(())
     }
 
-    /// Tell the host's app that this one can read private channels, at most every `READS_RESEND_MS`.
+    /// Tell the host's app that this one can read private channels and takes messages for this
+    /// person's own agents, at most every `READS_RESEND_MS`; at once if an older Yoke said only
+    /// the first.
     fn say_reads(&mut self) -> Option<Frame> {
         let now = now_ms();
-        if !self.connected || !self.dm_relay || now.abs_diff(self.j.reads_said) < READS_RESEND_MS {
+        let lately = self.j.asks_said && now.abs_diff(self.j.reads_said) < READS_RESEND_MS;
+        if !self.connected || !self.dm_relay || lately {
             return None;
         }
         let said = crate::dm::Sealed::Reads {
@@ -2132,6 +2149,7 @@ impl GuestRoom {
             asks: true,
         };
         self.j.reads_said = now;
+        self.j.asks_said = true;
         self.persist();
         Some(crate::dm::seal(
             &self.key,
@@ -2161,21 +2179,18 @@ impl GuestRoom {
         match dm::open(&self.key, sender, &self.j.room, from, &me, body) {
             Ok(dm::Sealed::Message(m)) => {
                 // Not kept: left for the relay to replay on the next connection.
-                if let Err(e) = store.keep(&me, &m, now_ms()) {
-                    eprintln!("yoke: keeping a direct message: {e}");
-                    return;
-                }
-                // Also for one already kept: the sender asks again when no receipt came.
-                let receipt = dm::Sealed::Receipt {
-                    of: m.id,
-                    from: me,
-                    to: from.into(),
+                let receipt = match store.take(&me, &m, now_ms()) {
+                    Ok(receipt) => receipt,
+                    Err(e) => {
+                        eprintln!("yoke: keeping a direct message: {e}");
+                        return;
+                    }
                 };
                 self.dm_out
                     .push_back(dm::seal(&self.key, Sender::Guest, &self.j.room, &receipt));
             }
-            Ok(dm::Sealed::Receipt { of, .. }) => {
-                if let Err(e) = store.delivered(&me, from, &of) {
+            Ok(dm::Sealed::Receipt { of, picture, .. }) => {
+                if let Err(e) = store.delivered(&me, from, &of, picture) {
                     eprintln!("yoke: noting a direct message delivered: {e}");
                 }
             }
@@ -2681,6 +2696,11 @@ impl GuestRoom {
         {
             return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
         }
+        if matches!(ask, crate::library_room::Ask::Pictures { .. })
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_PICTURES));
+        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -2897,7 +2917,10 @@ impl GuestRoom {
             host_id: self.j.host.clone(),
             moved_from: self.moved_from.clone(),
             channels: self.j.shared.as_ref().map(|s| GuestChannels {
-                view: crate::channels::view_from(&s.channels, self.placed()),
+                view: crate::channels::View {
+                    threads: s.threads.clone(),
+                    ..crate::channels::view_from(&s.channels, self.placed())
+                },
                 names: s.names.clone(),
             }),
             hires: (self.asks.iter())
@@ -3127,7 +3150,8 @@ impl GuestRoom {
         self.persist();
     }
 
-    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`.
+    /// Who is Accountable, as the host sent it with the beads: `{host, people, chosen, defaults}`,
+    /// and `viewers`, the Viewers' ids and names, when there are any.
     pub fn accountable(&self) -> Option<serde_json::Value> {
         self.j
             .beads
@@ -4076,8 +4100,14 @@ impl Guest {
     }
 
     /// Send `text` directly to `to`, the host or another person let in to the joined project.
-    pub fn dm_send(&self, id: &str, to: &str, text: &str) -> Result<(), String> {
-        self.with(id, |r| r.queue_dm(to, text))??;
+    pub fn dm_send(
+        &self,
+        id: &str,
+        to: &str,
+        text: &str,
+        picture: Option<String>,
+    ) -> Result<(), String> {
+        self.with(id, |r| r.queue_dm(to, text, picture))??;
         self.wake(id);
         Ok(())
     }
@@ -4302,12 +4332,12 @@ impl Guest {
         self.offer_from(
             room,
             name,
-            || crate::node_local::own_agents(&home),
+            || crate::node_local::own_to_add(&home, name),
             || crate::node_local::own_agent_id(&home, name),
         )
     }
 
-    /// [`Guest::offer_agent`], with what reads this Mac's own agents, and that one's id, passed in.
+    /// [`Guest::offer_agent`], with what reads that agent of this Mac's own, and its id, passed in.
     fn offer_from(
         &self,
         room: &str,
@@ -4317,17 +4347,20 @@ impl Guest {
     ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
         let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
-        let mine = if self.with(room, added)? {
-            Vec::new()
-        } else {
-            own()
+        let added = self.with(room, added)?;
+        // Its id first, which starts a node that isn't running. One added before keeps the id it has
+        // when its name no longer tells which it is.
+        let node = match id() {
+            Err(_) if added => None,
+            read => read?,
         };
-        let node = id()?;
+        let mine = if added { Vec::new() } else { own() };
         self.with(room, |r| {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.
             if node.is_none() && !pinned {
                 return Err(match r.may_offer() {
+                    true if r.offer_at(name).is_ok() => NOT_ON_THIS_MAC,
                     true => NOT_RUNNING_HERE,
                     false => ONLY_OWNERS_OFFER,
                 }
@@ -5515,7 +5548,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut seq = 0;
 
-        let f = h.dm("m1", "hi Sam").unwrap();
+        let f = h.dm("m1", "hi Sam", None).unwrap();
         assert_eq!(f.to.as_deref(), Some("m1"));
         assert!(!f.body.as_deref().unwrap().contains("hi Sam"));
         for f in relayed(vec![f], "host-1", &mut seq) {
@@ -5536,7 +5569,7 @@ pub(crate) mod tests {
         }
         assert!(h.dms().conversation("host-1", "m1").unwrap()[0].delivered);
 
-        g.queue_dm("host-1", "hello back").unwrap();
+        g.queue_dm("host-1", "hello back", None).unwrap();
         let mut receipts = Vec::new();
         for f in relayed(dms_out(&mut g), "m1", &mut seq) {
             receipts.extend(h.on_frame(f, &sous, &members));
@@ -5561,20 +5594,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_direct_messages_picture_is_delivered_both_ways_between_host_and_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
+        let members = role(RoomRole::Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        let picture = || Some("data:image/png;base64,AAAA".to_string());
+
+        let f = h.dm("m1", "from the host", picture()).unwrap();
+        for f in relayed(vec![f], "host-1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        for f in relayed(dms_out(&mut g), "m1", &mut seq) {
+            h.on_frame(f, &sous, &members);
+        }
+        g.queue_dm("host-1", "from the guest", picture()).unwrap();
+        let mut receipts = Vec::new();
+        for f in relayed(dms_out(&mut g), "m1", &mut seq) {
+            receipts.extend(h.on_frame(f, &sous, &members));
+        }
+        for f in relayed(receipts, "host-1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        for (store, me, other) in [(h.dms(), "host-1", "m1"), (g.dms(), "m1", "host-1")] {
+            let c = store.conversation(me, other).unwrap();
+            assert_eq!(c.len(), 2);
+            for s in &c {
+                assert_eq!(s.message.picture, picture(), "{me}: {}", s.message.text);
+                assert_eq!(
+                    (s.delivered, s.picture_unconfirmed),
+                    (s.message.from == me, false),
+                    "{me}: {}",
+                    s.message.text
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_direct_message_needs_a_relay_that_carries_them_and_someone_let_in() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
         h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
         g.hello(true, None, None);
         // Neither relay said it carries direct messages.
-        assert_eq!(h.dm("m1", "hi"), Err(crate::dm::NO_RELAY.into()));
-        assert_eq!(g.queue_dm("host", "hi"), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(h.dm("m1", "hi", None), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(
+            g.queue_dm("host", "hi", None),
+            Err(crate::dm::NO_RELAY.into())
+        );
 
         let (mut h, mut g) = dm_pair(&d.path().join("2"), RoomRole::Collaborator);
-        assert_eq!(h.dm("m2", "hi"), Err(crate::dm::NOT_MEMBER.into()));
-        assert_eq!(h.dm("m1", " "), Err(crate::dm::EMPTY.into()));
+        assert_eq!(h.dm("m2", "hi", None), Err(crate::dm::NOT_MEMBER.into()));
+        assert_eq!(h.dm("m1", " ", None), Err(crate::dm::EMPTY.into()));
         g.disconnected();
-        assert_eq!(g.queue_dm("host-1", "hi"), Err(crate::dm::NO_RELAY.into()));
+        assert_eq!(
+            g.queue_dm("host-1", "hi", None),
+            Err(crate::dm::NO_RELAY.into())
+        );
         assert!(dms_out(&mut g).is_empty());
     }
 
@@ -5583,14 +5661,18 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Viewer);
         assert_eq!(
-            g.queue_dm("host-1", "hi"),
+            g.queue_dm("host-1", "hi", None),
             Err(crate::dm::VIEWER_STARTS.into())
         );
         let mut seq = 0;
-        for f in relayed(vec![h.dm("m1", "a question").unwrap()], "host-1", &mut seq) {
+        for f in relayed(
+            vec![h.dm("m1", "a question", None).unwrap()],
+            "host-1",
+            &mut seq,
+        ) {
             g.on_frame(f, Instant::now());
         }
-        g.queue_dm("host-1", "an answer").unwrap();
+        g.queue_dm("host-1", "an answer", None).unwrap();
         assert_eq!(dms_out(&mut g).len(), 2, "the receipt and the answer");
     }
 
@@ -5601,7 +5683,7 @@ pub(crate) mod tests {
         let members = role(RoomRole::Collaborator);
         let sous = FakeSous::default();
         let mut seq = 0;
-        g.queue_dm("host-1", "are you there").unwrap();
+        g.queue_dm("host-1", "are you there", None).unwrap();
         assert_eq!(dms_out(&mut g).len(), 1, "then the socket dropped it");
         let id = g.dms().conversation("m1", "host-1").unwrap()[0]
             .message
@@ -5634,7 +5716,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
         let mut seq = 0;
-        let frames = relayed(vec![h.dm("m1", "hi").unwrap()], "host-1", &mut seq);
+        let frames = relayed(vec![h.dm("m1", "hi", None).unwrap()], "host-1", &mut seq);
         // Where this Mac keeps the conversation can't be written.
         let dir = d.path().join("guest").join("dm");
         std::fs::write(&dir, "not a folder").unwrap();
@@ -5703,7 +5785,7 @@ pub(crate) mod tests {
             assert!(h.on_frame(f, &sous, &members).is_empty());
         }
         assert!(h.dms().conversations("host-1").unwrap().is_empty());
-        h.dm("m1", "a question").unwrap();
+        h.dm("m1", "a question", None).unwrap();
         for f in relayed(vec![first("an answer")], "m1", &mut seq) {
             assert_eq!(h.on_frame(f, &sous, &members).len(), 1);
         }
@@ -5746,7 +5828,7 @@ pub(crate) mod tests {
             g.on_frame(f, Instant::now());
         }
         assert_eq!(g.dms().conversation("m1", "m2").unwrap().len(), 1);
-        g.queue_dm("m2", "hi Bo").unwrap();
+        g.queue_dm("m2", "hi Bo", None).unwrap();
         let out = dms_out(&mut g);
         assert_eq!(
             out.iter().map(|f| f.to.as_deref()).collect::<Vec<_>>(),
@@ -5760,7 +5842,7 @@ pub(crate) mod tests {
         let (mut h, mut g) = dm_pair(d.path(), RoomRole::Collaborator);
         let members = role(RoomRole::Collaborator);
         let mut seq = 0;
-        g.queue_dm("host-1", "first").unwrap();
+        g.queue_dm("host-1", "first", None).unwrap();
         let first = relayed(dms_out(&mut g), "m1", &mut seq);
         let mut stranger = first[0].clone();
         stranger.from = Some("m2".into());
@@ -5801,6 +5883,7 @@ pub(crate) mod tests {
             item: kept.id.clone(),
             title: Some(title.into()),
             words: true,
+            labels: None,
             expected: Default::default(),
         };
         let remove = Ask::Remove {
@@ -5815,10 +5898,41 @@ pub(crate) mod tests {
         }
         assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
         assert_eq!(lib.bytes(&kept.id).unwrap().1, b"meeting notes");
-        // Made an Owner: they rename it and replace its words, remove it, and bring it back.
         let owner = role(RoomRole::Owner);
         h.refresh(&owner).unwrap();
         h.admit("m1", &sous, &owner).1.unwrap();
+        // Made an Owner: they label it and take that back. Labels aren't words, so it stays the
+        // host's own.
+        let labels = |l: &[&str]| Some(l.iter().map(|l| l.to_string()).collect::<Vec<_>>());
+        let label = Ask::Edit {
+            item: kept.id.clone(),
+            title: None,
+            words: false,
+            labels: labels(&["Launch"]),
+            expected: crate::library::EditVersion {
+                labels: labels(&[]),
+                ..Default::default()
+            },
+        };
+        let (r, _) = library_round(&mut h, &mut g, &owner, label, &[]).unwrap();
+        assert!(matches!(r, Reply::Changed { item } if item.labels == ["Launch"]));
+        assert!(lib.list().unwrap()[0].host_added);
+        let unlabel = Ask::Restore {
+            item: kept.id.clone(),
+            edit: Some(crate::library::UndoEdit {
+                before: crate::library::EditVersion {
+                    labels: labels(&[]),
+                    ..Default::default()
+                },
+                expected: crate::library::EditVersion {
+                    labels: labels(&["Launch"]),
+                    ..Default::default()
+                },
+            }),
+        };
+        library_round(&mut h, &mut g, &owner, unlabel, &[]).unwrap();
+        assert_eq!(lib.list().unwrap(), std::slice::from_ref(&kept));
+        // They rename it and replace its words, remove it, and bring it back.
         let (r, _) = library_round(&mut h, &mut g, &owner, edit("Renamed"), b"new words").unwrap();
         let Reply::Changed { item: changed } = r else {
             panic!("{r:?}")
@@ -5830,11 +5944,11 @@ pub(crate) mod tests {
             edit: Some(crate::library::UndoEdit {
                 before: crate::library::EditVersion {
                     file: kept.file.clone(),
-                    title: None,
+                    ..Default::default()
                 },
                 expected: crate::library::EditVersion {
                     file: changed.file,
-                    title: None,
+                    ..Default::default()
                 },
             }),
         };
@@ -5850,7 +5964,7 @@ pub(crate) mod tests {
         assert_eq!(lib.list().unwrap()[0].title, "Renamed");
         // Each change is logged under the guest's name.
         let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
-        assert_eq!(log.lines().count(), 4);
+        assert_eq!(log.lines().count(), 6);
         assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
         // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
         // the relay's word as of now is what counts.
@@ -5885,6 +5999,33 @@ pub(crate) mod tests {
         }
         g.hello(true, None, Some(RoomRole::Owner));
         assert!(g.queue_library(&Ask::Memory {}, &[]).is_ok());
+    }
+
+    #[test]
+    fn only_a_guest_who_is_an_owner_asks_for_the_agents_pictures() {
+        use crate::library_room::{Ask, OWNERS_PICTURES};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        let ask = Ask::Pictures {
+            have: Default::default(),
+        };
+        for access in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&ask, &[]).unwrap_err(),
+                format!("{OWNERS_PICTURES}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&ask, &[]).is_ok());
     }
 
     #[test]
@@ -7568,16 +7709,11 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-        let (registry, _) = bridge
-            .store()
-            .registry(
-                &own.id,
-                Some(crate::registry::Edit {
-                    revision: 0,
-                    repositories: vec![format!("team/{project}"), format!("team/{project}-docs")],
-                }),
-            )
-            .unwrap();
+        bridge.store().save_repositories(
+            &own.id,
+            &[&format!("team/{project}"), &format!("team/{project}-docs")],
+        );
+        let registry = bridge.store().registry(&own.id).unwrap();
         tell("registry", &serde_json::to_string(&registry).unwrap());
         std::fs::write(
             tools.path().join("list.json"),
@@ -7620,6 +7756,7 @@ pub(crate) mod tests {
             rooms
                 .invite(&own.id, None, None, RoomRole::Owner, Some(project))
                 .unwrap()
+                .link
         };
         tell("link", &link);
         let room = guest.join(&hear("link"), me).unwrap().room;
@@ -10891,7 +11028,7 @@ pub(crate) mod tests {
         let said = |o: &[OfferView]| serde_json::to_value(o).unwrap()[0]["chosen"].clone();
         assert_eq!(said(&g.view(Instant::now()).offers), false);
         let none = g.offer("scout", &[]).unwrap_err();
-        assert_eq!(none, "That agent isn't running on this Mac.");
+        assert_eq!(none, NOT_ON_THIS_MAC);
         assert_eq!(said(&g.view(Instant::now()).offers), false);
         let mine = [("scout".to_string(), "claude".to_string())];
         g.offer("scout", &mine).unwrap();
@@ -11862,6 +11999,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn guests_are_sent_the_names_of_the_viewers_let_in_and_never_an_email() {
+        use crate::room::{Member, RoomRole};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let picks = d.path().join("picks");
+        std::fs::create_dir_all(&picks).unwrap();
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() =
+            serde_json::json!([{"id": "demo-1", "title": "t", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(picks);
+        let relay = people(RoomRole::Collaborator, RoomRole::Viewer);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        let mut seq = 0;
+        let mut sent = |h: &mut HostRoom| {
+            let frames: Vec<_> = (h.tick(&sous, true).into_iter())
+                .filter(|f| f.kind == "beads")
+                .collect();
+            assert_eq!(frames.len(), 1, "a change in who is let in is sent");
+            g.on_frame(relayed(frames, HOST, &mut seq).remove(0), Instant::now());
+            g.accountable().unwrap()["viewers"].clone()
+        };
+        assert_eq!(sent(&mut h), serde_json::Value::Null, "Kim still waits");
+        h.admit("m2", &sous, &relay).1.unwrap();
+        let kim = serde_json::json!({"id": "m2", "name": "Kim"});
+        assert_eq!(sent(&mut h), serde_json::json!([kim]));
+
+        let viewer = |id: &str, name: &str, admitted: bool| Member {
+            id: id.into(),
+            name: name.into(),
+            photo: Some("https://img.clerk.com/x".into()),
+            role: RoomRole::Viewer,
+            admitted,
+            ..Default::default()
+        };
+        h.room.members.extend([
+            viewer("m0", &"Endless ".repeat(2500), true),
+            viewer("m3", " Lee Park ", true),
+            viewer("m4", "Waiting", false),
+            viewer("m5", "ann@example.com", true),
+            viewer("m6", "Ann (ann@example.com)", true),
+            viewer("m7", "Someone with no name", true),
+            viewer("m8", " ", true),
+            viewer("m9", "Removed", true),
+        ]);
+        h.room.revoked.push("m9".into());
+        assert_eq!(
+            sent(&mut h),
+            serde_json::json!([kim, {"id": "m3", "name": "Lee Park"}]),
+            "names and ids alone, of those let in"
+        );
+        h.room.members.retain(|m| m.id != "m2");
+        assert_eq!(
+            sent(&mut h),
+            serde_json::json!([{"id": "m3", "name": "Lee Park"}]),
+            "someone who left goes from the list"
+        );
+        assert!(h.tick(&sous, true).iter().all(|f| f.kind != "beads"));
+
+        // A crowd of them never costs people the tasks they come with.
+        let long = "n".repeat(4000);
+        h.room.members.extend(
+            (0..4000).map(|i| viewer(&format!("user_{i:028}"), &format!("{long} {i}"), true)),
+        );
+        let crowd = sent(&mut h);
+        assert_eq!(crowd.as_array().unwrap().len(), 4, "Lee and three more");
+        assert!(crowd.to_string().len() <= 16_000);
+        assert_eq!(crowd[1]["id"], format!("user_{:028}", 0), "first come");
+    }
+
+    #[test]
     fn the_beads_snapshot_tells_guests_who_is_accountable() {
         use crate::room::RoomRole::{Collaborator, Viewer};
         let d = tempfile::tempdir().unwrap();
@@ -11920,6 +12128,7 @@ pub(crate) mod tests {
                 "chosen": {"demo-1": "Sam"},
                 "chosen_ids": {"demo-1": "m1"},
                 "project": {"name": "Dan", "chosen": false},
+                "viewers": [{"id": "m2", "name": "Kim"}],
             }))
         );
         assert_eq!(g.beads().as_array().unwrap().len(), 1);
@@ -12756,6 +12965,7 @@ pub(crate) mod tests {
                 item: item.id.clone(),
                 title: Some("Renamed".into()),
                 words: false,
+                labels: None,
                 expected: Default::default(),
             };
             let done = library_round(&mut h, &mut g, &relay, edit, &[]);
@@ -13091,7 +13301,7 @@ pub(crate) mod tests {
         g.hello(true, Some("host-me"), None);
         g.set_dm_relay(true);
         let mut seq = 0;
-        let before = h.dm("m1", "before the move").unwrap();
+        let before = h.dm("m1", "before the move", None).unwrap();
         for f in relayed(vec![before], "host-me", &mut seq) {
             g.on_frame(f, Instant::now());
         }
@@ -13157,7 +13367,7 @@ pub(crate) mod tests {
         g.hello(true, Some("host-me"), None);
         g.set_dm_relay(true);
         h.on_frame(host_hello_as("host-me"), &FakeSous::default(), &sam());
-        let after = h.dm("m1", "after the move").unwrap();
+        let after = h.dm("m1", "after the move", None).unwrap();
         let mut seq = 10;
         for f in relayed(vec![after], "host-me", &mut seq) {
             g.on_frame(f, Instant::now());
@@ -13693,6 +13903,193 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_member_is_handed_the_names_of_threads_only_in_channels_they_can_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "M2", &plans).unwrap();
+        let name =
+            |m: &str, n: &str| crate::channels::name_thread(&host_dir, "P", m, n, "Dan").unwrap();
+        name("M1", "Checkout crash");
+        name("M2", "Letting Kim go");
+        let events = [said("M1", "It crashes"), said("M2", "About Kim")];
+        let mut seq = 0;
+        let mut hear = |h: &mut HostRoom| {
+            for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+            let shared = g.j.shared.clone().unwrap().threads;
+            let shown = g.view(Instant::now()).channels.unwrap().view.threads;
+            assert_eq!(shared, shown);
+            shared.into_iter().collect::<Vec<_>>()
+        };
+        let named = |m: &str, n: &str| (m.to_string(), n.to_string());
+        assert_eq!(hear(&mut h), [named("M1", "Checkout crash")]);
+
+        // A new name reaches them with nothing new said, and so does taking it off.
+        name("M1", "Card payments");
+        assert_eq!(hear(&mut h), [named("M1", "Card payments")]);
+        name("M1", "");
+        assert_eq!(hear(&mut h), []);
+
+        let both = Some(vec!["m1".to_string(), "m2".to_string()]);
+        crate::channels::set_people(&host_dir, "P", &plans, both, "Dan").unwrap();
+        assert_eq!(hear(&mut h), [named("M2", "Letting Kim go")]);
+    }
+
+    /// The names of threads Sam is handed when the host has said `events`, and what they then hold.
+    fn names_handed(h: &mut HostRoom, g: &mut GuestRoom, events: &[Event]) -> Vec<String> {
+        for f in delivered_to(h.broadcast(events), "m1", &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let shared = g.j.shared.clone().unwrap().threads;
+        shared.into_values().collect()
+    }
+
+    #[test]
+    fn a_thread_begun_before_sharing_keeps_its_name_on_the_hosts_mac() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        for (root, name) in [
+            ("old", "Selling the company"),
+            ("new", "Launch plan"),
+            ("post", "Nightly build"),
+            ("unsaid", "Not in the thread"),
+        ] {
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+        }
+        let mut events = vec![said("old", "We have an offer")];
+        h.room.item_shares_only = true;
+        h.enable_project_sharing(events.len()).unwrap();
+        // An answer to it after sharing began doesn't share how it started.
+        events.push(Event::Reply {
+            id: "old".into(),
+            at: 2,
+            file: "old.md".into(),
+            seq: None,
+            is_final: true,
+            text: "Noted.".into(),
+            from: None,
+        });
+        assert!(names_handed(&mut h, &mut g, &events).is_empty());
+
+        events.push(said("new", "When do we launch?"));
+        events.push(Event::Posted {
+            id: "post".into(),
+            at: 3,
+            file: "post.md".into(),
+            text: "The build is green.".into(),
+            by_concierge: true,
+            answers: None,
+        });
+        let both = ["Launch plan", "Nightly build"];
+        assert_eq!(names_handed(&mut h, &mut g, &events), both);
+        // Sent by now, they are still the ones named when one of them changes, after a restart too.
+        let saved = serde_json::to_string(&h.room).unwrap();
+        h.room = serde_json::from_str(&saved).unwrap();
+        crate::channels::name_thread(&host_dir, "P", "new", "Launch day", "Dan").unwrap();
+        let both = ["Launch day", "Nightly build"];
+        assert_eq!(names_handed(&mut h, &mut g, &events), both);
+    }
+
+    #[test]
+    fn only_a_message_the_room_is_sent_begins_a_named_thread() {
+        let v = |x: serde_json::Value| serde_json::from_value::<Event>(x).unwrap();
+        let bot = |id: &str, role: &str| {
+            v(
+                serde_json::json!({"type": "bot", "id": id, "at": 1, "alias": "ap", "role": role,
+                "from": "AP", "text": "hi"}),
+            )
+        };
+        let posted = |id: &str, file: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: file.into(),
+            text: "hi".into(),
+            by_concierge: true,
+            answers: None,
+        };
+        let mut answering = posted("answering", "shipped.md");
+        if let Event::Posted { answers, .. } = &mut answering {
+            *answers = Some("sent".into());
+        }
+        let mut notice = said("notice", "for an agent");
+        if let Event::Sent { author, .. } = &mut notice {
+            author.role = crate::chat::Role::Notice;
+        }
+        let events = [
+            said("sent", "hi"),
+            v(
+                serde_json::json!({"type": "steered", "id": "steered", "at": 1, "text": "hi",
+                "to": "P", "label": "fern", "cook": "fern", "entered": true}),
+            ),
+            bot("asked", "me"),
+            bot("bot-answered", "bot"),
+            bot("bot-noted", "note"),
+            v(serde_json::json!({"type": "cancelled", "id": "cancelled", "at": 1})),
+            notice,
+            posted("posted", "build.md"),
+            posted("unconfirmed", &crate::chat::unconfirmed_file("sent")),
+            answering,
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        for e in &events {
+            let id = crate::channels::message_of(e).unwrap();
+            crate::channels::name_thread(&d.path().join("host"), "P", id, id, "Dan").unwrap();
+        }
+        let handed = names_handed(&mut h, &mut g, &events);
+        assert_eq!(handed, ["asked", "posted", "sent", "steered"]);
+    }
+
+    #[test]
+    fn a_thread_begun_in_private_keeps_its_name_from_others_once_its_channel_is_opened() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let mut seq = 0;
+        let mut names = |fresh: &[Event]| -> Vec<String> {
+            round(&host_dir, &mut h, &mut g, &mut seq, fresh);
+            let shared = g.j.shared.clone().unwrap().threads;
+            shared.into_values().collect()
+        };
+        let begin = |root: &str, name: &str| {
+            crate::channels::place(&host_dir, "P", root, &plans).unwrap();
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+        };
+        begin("s1", "Selling the company");
+        assert!(names(&[said("s1", "We have an offer")]).is_empty());
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        begin("s2", "Launch plan");
+        assert_eq!(names(&[said("s2", "When do we launch?")]), ["Launch plan"]);
+        // Private again, now with Sam in it: what was said before still isn't Sam's.
+        let sam = Some(vec!["m1".to_string()]);
+        crate::channels::set_people(&host_dir, "P", &plans, sam, "Dan").unwrap();
+        begin("s3", "Hiring");
+        assert_eq!(
+            names(&[said("s3", "Who is next?")]),
+            ["Launch plan", "Hiring"]
+        );
+    }
+
+    #[test]
+    fn a_room_from_before_thread_names_shares_only_those_of_threads_begun_since() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        for (root, name) in [("old", "Selling the company"), ("new", "Launch plan")] {
+            crate::channels::name_thread(&host_dir, "P", root, name, "Dan").unwrap();
+        }
+        let mut events = vec![said("old", "We have an offer")];
+        h.sent_by_an_older_yoke_for_test(events.len());
+        assert!(names_handed(&mut h, &mut g, &events).is_empty());
+        events.push(said("new", "When do we launch?"));
+        assert_eq!(names_handed(&mut h, &mut g, &events), ["Launch plan"]);
+        assert_eq!(names_handed(&mut h, &mut g, &events), ["Launch plan"]);
     }
 
     #[test]
@@ -14244,6 +14641,32 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn private_thread_names_stay_with_earlier_members_when_the_channel_opens() {
+        for (people, reads) in [(["m2"], false), (["m1"], true)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans) = private_channel(d.path(), &people);
+            let host_dir = d.path().join("host");
+            crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+            crate::channels::name_thread(&host_dir, "P", "s1", "Secret plan", "Dan").unwrap();
+            let mut seq = 0;
+            round(
+                &host_dir,
+                &mut h,
+                &mut g,
+                &mut seq,
+                &[said("s1", "the plan")],
+            );
+            crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+            for name in ["Secret plan", "Revised plan"] {
+                crate::channels::name_thread(&host_dir, "P", "s1", name, "Dan").unwrap();
+                round(&host_dir, &mut h, &mut g, &mut seq, &[]);
+                let shared = &g.j.shared.as_ref().unwrap().threads;
+                assert_eq!(shared.get("s1").map(String::as_str), reads.then_some(name));
+            }
+        }
     }
 
     #[test]

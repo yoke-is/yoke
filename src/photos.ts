@@ -3,6 +3,7 @@
 
 import { call, render } from "./app";
 import { h, img } from "./dom";
+import { spelled } from "./spelledName";
 import { SOON } from "./renderSoon";
 
 /** How long a photo that couldn't be read waits before it is asked for again. */
@@ -85,6 +86,6 @@ export function avatar(name: string, photo: string | null | undefined): HTMLElem
 /** A project member's avatar, with who it is on hover and for a screen reader (`label`). Beside
  *  their name it needs no words of its own: `label` is null there. */
 export function memberAvatar(letters: string, name: string, photo?: string | null, label: string | null = name): HTMLElement {
-  const words: Record<string, string> = label === null ? { "aria-hidden": "true" } : { title: name, role: "img", "aria-label": label };
+  const words: Record<string, string> = label === null ? { "aria-hidden": "true" } : { title: spelled(name), role: "img", "aria-label": spelled(label) };
   return h("span", { class: "member-avatar", ...words }, face(photo, letters));
 }
