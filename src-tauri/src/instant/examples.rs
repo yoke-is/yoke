@@ -642,8 +642,9 @@ impl Hands for World {
         Sent::Ticket("stop".into())
     }
 
-    fn type_take(&mut self, _: &str, _: &str, n: u32) {
+    fn type_take(&mut self, _: &str, _: &str, n: u32) -> Told {
         self.typed.push(n);
+        Told::Yes
     }
 
     fn lead_can_be_steered(&mut self) -> bool {

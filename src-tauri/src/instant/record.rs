@@ -171,6 +171,9 @@ pub struct Handoff {
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
+    /// That line certainly went, so a person may be told so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer_sent: bool,
     /// When Yoke saw that the agent has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_at: Option<u64>,

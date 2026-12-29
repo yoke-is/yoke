@@ -1429,11 +1429,11 @@ impl Hands for Reach<'_> {
         self.asked(sent, "saying it is cancelled")
     }
 
-    fn type_take(&mut self, to: &str, id: &str, n: u32) {
+    fn type_take(&mut self, to: &str, id: &str, n: u32) -> Told {
         let line = take_line(to, id, n);
         let typing = crate::agents::Typing::Unseen;
         match crate::agents::type_line(self.bridge, self.project, to, &line, typing) {
-            Ok(typed) if typed.sent => {}
+            Ok(typed) if typed.sent => return Told::Yes,
             // Never typed again: the queued ticket still has the command.
             Ok(typed) => eprintln!(
                 "yoke: {id} was typed to {to}, but Enter wasn't pressed: {}",
@@ -1441,6 +1441,7 @@ impl Hands for Reach<'_> {
             ),
             Err(e) => eprintln!("yoke: {id} may not have been typed to {to}: {e}"),
         }
+        Told::Maybe
     }
 
     /// Looked at before the one try is used up, so a lead at a question now is steered once it has
@@ -2878,6 +2879,9 @@ mod tests {
             assert_eq!(w.crashed, stop);
             assert!(w.record().unwrap().handoff.unwrap().steered);
             w.later(5 * MINUTE);
+            let line = w.status_line().unwrap();
+            assert!(line.starts_with("P hasn't picked this up yet."), "{line}");
+            assert!(!line.contains("Yoke asked"), "{line}");
             w.restart();
             w.later(5 * MINUTE);
             assert_eq!(w.typed().len(), usize::from(!stop), "stop: {stop}");

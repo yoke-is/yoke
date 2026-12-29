@@ -378,7 +378,7 @@ impl Record {
                 &format!("Yoke moved it from {from}, which hadn't started it."),
             );
         }
-        if a.steered {
+        if a.steer_sent {
             add(&mut line, &format!("Yoke asked {name} to take it now."));
         }
         if f.told_lead && f.reached {

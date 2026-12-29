@@ -108,9 +108,9 @@ pub trait Hands {
     /// Tell an agent to stop, naming the message and attempt. Asked again only after
     /// `NotDelivered`, which is also the answer while everything is stopped.
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent;
-    /// Type the take command into the lead's session. It isn't asked how that went: only the
-    /// file in `taken` says.
-    fn type_take(&mut self, to: &str, id: &str, n: u32);
+    /// Type the take command into the lead's session. Whether the lead has the message, only the
+    /// file in `taken` says: the answer here is for the line a person reads.
+    fn type_take(&mut self, to: &str, id: &str, n: u32) -> Told;
     /// The lead isn't blocked or at a question.
     fn lead_can_be_steered(&mut self) -> bool;
 
@@ -672,6 +672,7 @@ impl Record {
             to,
             ticket: None,
             steered: false,
+            steer_sent: false,
             taken_at: None,
             next: None,
             lead_asked: None,
@@ -759,7 +760,12 @@ impl Record {
             a.steered = true;
         }
         h.save(self)?;
-        h.type_take(&to.name, &self.id, n);
+        if h.type_take(&to.name, &self.id, n) == Told::Yes {
+            if let Some(a) = self.handoff.as_mut() {
+                a.steer_sent = true;
+            }
+            h.save(self)?;
+        }
         Ok(())
     }
 
