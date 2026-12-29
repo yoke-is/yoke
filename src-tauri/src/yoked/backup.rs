@@ -1570,6 +1570,7 @@ mod tests {
             (&some, Some(SHARED), false, SHARED),
             (&some, Some(BEHIND), false, BEHIND),
             (&some, Some(NO_REMOTE), true, NO_REMOTE),
+            (&some, Some(UNSAID), false, FAILED),
             (&some, Some(UNREAD), false, FAILED),
             (&unread, Some(UNREAD), false, UNREAD),
             (&unread, None, false, FAILED),

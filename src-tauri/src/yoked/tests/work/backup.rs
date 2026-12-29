@@ -1164,10 +1164,8 @@ fn a_project_that_uses_another_repositorys_objects_says_its_work_cant_be_saved()
     assert!(!r.why().contains("tried again"), "{}", r.why());
 }
 
-#[test]
-fn a_remote_that_couldnt_be_read_once_holds_nothing_up() {
-    let mut r = project(private, NEVER_AGAIN);
-    // A git that can lose what it says of a setting.
+/// Give the node a git that loses what it says of a setting while the file this answers is there.
+fn loses_settings(r: &Rig) -> PathBuf {
     let bin = r.n.dir.join("bin");
     fs::create_dir(&bin).unwrap();
     let path = std::env::var("PATH").unwrap();
@@ -1182,19 +1180,40 @@ fn a_remote_that_couldnt_be_read_once_holds_nothing_up() {
         w.protocols = "file";
         Ok(w)
     };
+    bin.join("git.lost")
+}
+
+#[test]
+fn a_remote_that_couldnt_be_read_once_holds_nothing_up() {
+    let mut r = project(private, NEVER_AGAIN);
+    let lost = loses_settings(&r);
     let mut a = r.worker("a1");
     let mut s = r.server(LEASE, json!([]));
     takes(&mut s, &mut a, "t-1", 1);
     let one = commit(&a.folder, "one");
     s.sees(&r, "t-1", &one);
     let remote = r.at("remote.git").to_string_lossy().into_owned();
-    fs::write(bin.join("git.lost"), "").unwrap();
+    fs::write(&lost, "").unwrap();
     let two = commit(&a.folder, "two");
     s.sees_why(&mut r, "couldn't be read. It is looked for again");
     assert_eq!(r.shown()["saved"], json!(remote), "it still goes there");
-    fs::remove_file(bin.join("git.lost")).unwrap();
+    fs::remove_file(&lost).unwrap();
     s.sees(&r, "t-1", &two);
     comes_to_nothing_unsaved(&mut s, &mut r);
+}
+
+#[test]
+fn a_finish_while_the_remote_cant_be_read_promises_no_other_try() {
+    let mut r = project(private, SOON);
+    let lost = loses_settings(&r);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    fs::write(&lost, "").unwrap();
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "couldn't be read. It is looked for again");
+    finishes(&mut s, &mut a, "t-1");
+    s.sees_why(&mut r, "it isn't tried again");
 }
 
 #[test]
