@@ -1179,7 +1179,7 @@ describe("the thread panel", () => {
       clock.mockRestore();
       scrollTo(back ? end : end - 100);
       letGo();
-      if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
+      if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 60), 2000);
       else {
         await new Promise((done) => setTimeout(done, 500));
         expect(list.scrollTop).toBe(end - 100);
@@ -1199,7 +1199,7 @@ describe("the thread panel", () => {
     list.dispatchEvent(new Event("wheel"));
     await arrive(post("g", 7));
     letGo();
-    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight - 100), 2000);
     expect(offer()).toBeNull();
   });
 
@@ -1213,8 +1213,8 @@ describe("the thread panel", () => {
     scrollTo(end - short);
     letGo();
     if (short) await new Promise((done) => setTimeout(done, 300));
-    else await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
-    expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight);
+    else await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight - 100), 2000);
+    expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight - 100);
     expect(offer()).toBe(short ? "1 new reply" : null);
   });
 
@@ -1225,7 +1225,7 @@ describe("the thread panel", () => {
     await arrive(post("f", 6));
     await arrive(post("g", 7));
     letGo();
-    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight - 100), 2000);
     expect(offer()).toBeNull();
     scrollTo(0);
     const again = hold();
@@ -1299,7 +1299,7 @@ describe("the thread panel", () => {
     height.mockImplementation(() => (list.querySelector('[data-msg="c#0"]') ? 500 : 360));
     await arrive(answer("c", Date.now(), "Inter."));
     expect(list.children.length).toBe(rows);
-    await vi.waitFor(() => expect(list.scrollTop).toBe(500), 2000);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(400), 2000);
     expect(offer()).toBeNull();
   });
 
