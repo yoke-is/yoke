@@ -581,8 +581,8 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-list > * { max-width: 720px; margin-inline: auto; }
 .threads-list h2 { margin-block: 0 12px; font-size: 17px; }
 .threads-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 13px; }
-.threads-item { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
-.threads-item:hover { background: var(--side-hover); }
+:is(.threads-item, .catch-up-item) { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+:is(.threads-item, .catch-up-item):hover { background: var(--side-hover); }
 .threads-item.current { background: var(--side-sel); }
 .threads-where { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -590,7 +590,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-about, .threads-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .threads-last { color: var(--muted); font-size: 13px; }
 .threads-last b { font-weight: 500; }
-.threads-item.unread .threads-about { font-weight: 700; }
+:is(.threads-item, .catch-up-item).unread .threads-about { font-weight: 700; }
 .threads-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; color: var(--muted); font-size: 12px; }
 .threads-new, .threads-needs-you { padding: 0 6px; border-radius: var(--radius-chip); background: var(--ink); color: var(--white); font-size: 11px; font-weight: 600; }
 /* Red, as its count is on the tabs. */
@@ -599,7 +599,7 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-asking .threads-foot { padding-right: 84px; }
 button.threads-needs-you { position: absolute; right: 14px; bottom: 11px; border: 0; padding: 3px 8px; font-family: inherit; line-height: 1.3; cursor: pointer; }
 button.threads-needs-you:hover { text-decoration: underline; }
-.threads-more, .threads-owed { display: block; }
+.threads-more, .catch-up-more, .threads-owed { display: block; }
 .threads-list .threads-owed { width: 100%; margin-bottom: 12px; text-align: left; color: var(--bad, #a61b1b); }
 .window > main.chat:is(.narrow, .compact-guest > *) .threads-list { padding-inline: 12px; }
 @media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
