@@ -29,6 +29,8 @@ This is a quality convenience, not an authorization boundary.
 A Concierge has one review ticket at a time. While it hasn't read or answered it, no other
 goes, and tasks that need a review meanwhile share the next one. What doesn't fit in a
 ticket (about 100 KB of task text) goes in a later one, longest-waiting first.
+A ticket shows each task's latest Unblock whole and up to 8 KB of what was said after it. It
+counts the comments it leaves out and says how to read them.
 If it read the ticket but hasn't answered an hour after Yoke sees that, or the swarm no longer
 has the ticket, the next one asks about those tasks once more. A task waits 17 minutes at
 most: then it goes on without its review, and a verdict that comes later still counts.
