@@ -359,7 +359,8 @@ pub struct Usage {
     os: u32,
     saved: Mutex<Saved>,
     launched: AtomicBool,
-    /// "Off" holds for this run but isn't on disk yet. Any save that works clears it.
+    /// "Off" holds for this run but may not be on disk yet. A save that works clears it, and so
+    /// does emptying the file.
     unsaved: AtomicBool,
 }
 
@@ -384,7 +385,10 @@ impl Usage {
         let used_before = ["projects.json", "whats-new.json"]
             .iter()
             .any(|f| dir.join(f).exists());
-        let saved = match read_json::<Value>(&dir.join(FILE)) {
+        let file = read_json::<Value>(&dir.join(FILE));
+        // A file that can't be opened may say on. One that isn't JSON reads as off next time too.
+        let unsaved = (file.as_ref()).is_err_and(|e| e.kind() != std::io::ErrorKind::InvalidData);
+        let saved = match file {
             Ok(Some(v)) => Saved::read(&v),
             Ok(None) => Saved {
                 fresh: !used_before,
@@ -405,7 +409,7 @@ impl Usage {
             os,
             saved: Mutex::new(saved),
             launched: AtomicBool::new(false),
-            unsaved: AtomicBool::new(false),
+            unsaved: AtomicBool::new(unsaved),
         }
     }
 

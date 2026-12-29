@@ -288,6 +288,43 @@ fn off_that_is_on_disk_stays_as_it_is_when_saving_it_again_fails() {
     assert_eq!((v.on, v.ask), (false, false));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn off_after_a_file_that_could_not_be_read_is_not_called_saved_while_the_file_says_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    drop(sharing(dir.path(), &day));
+    let file = dir.path().join(FILE);
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o200);
+    refuse_new_files(dir.path(), true);
+    let u = open(dir.path(), true, "0.1.36");
+    assert!(!u.view().on, "what can't be read counts as off");
+    assert_eq!(u.set(false, &day, false), Ok(false));
+    refuse_new_files(dir.path(), false);
+    mode(0o600);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_emptied_file_is_kept_when_off_is_pressed_again_and_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let day = now(T, "2027-03-01");
+    let file = dir.path().join(FILE);
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    refuse_new_files(dir.path(), true);
+    let u = open(dir.path(), true, "0.1.36");
+    assert_eq!(u.set(false, &day, false), Ok(false));
+    refuse_new_files(dir.path(), false);
+    let v = open(dir.path(), true, "0.1.36").view();
+    assert_eq!((v.on, v.ask), (false, false));
+}
+
 #[test]
 fn turning_it_off_deletes_the_id_and_what_waits_and_on_again_makes_another() {
     let dir = tempfile::tempdir().unwrap();
