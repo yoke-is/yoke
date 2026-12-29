@@ -46,8 +46,9 @@ export function mount(parent: Element, nodes: Child[]) {
  * keyed by its `data-focus-fallback`. When neither takes it because the keyed one is disabled,
  * as a button is while its own press runs, that one gets focus in the first redraw that finds
  * it enabled, unless something else took focus or a press landed anywhere meanwhile, a modal
- * opened over it, a redraw came without it, or the window went to show something else: `moved` says
- * this redraw does that.
+ * opened over it, or the window went to show something else: `moved` says this redraw does that.
+ * When a redraw comes without it, the first of its fallbacks on the page takes its place; with none
+ * there, the wait ends.
  */
 export function keepingFocus(f: () => void, moved = false) {
   const el = document.activeElement;
