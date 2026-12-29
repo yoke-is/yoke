@@ -476,6 +476,16 @@ pub fn names_a_bead(text: &str) -> bool {
     NAMED.is_match(text)
 }
 
+/// The task or epic whose id ends in `tail`, the part people write after `task-`.
+fn with_tail<'b>(beads: &'b [Bead], tail: &str) -> Option<&'b Bead> {
+    (beads.iter()).find(|b| b.id.rsplit_once('-').is_some_and(|(_, t)| t == tail))
+}
+
+/// The first of `beads` that `text` names.
+pub fn first_named<'b>(text: &str, beads: &'b [Bead]) -> Option<&'b Bead> {
+    (NAMED.captures_iter(text)).find_map(|m| with_tail(beads, &m[2]))
+}
+
 /// The most tasks one ticket says this of; the rest are listed by id in one more line.
 const MAX_ASKED: usize = 20;
 
@@ -516,10 +526,7 @@ pub fn asked_lines<'a>(
     let mut lines = Vec::new();
     let mut more = Vec::new();
     for m in NAMED.captures_iter(text) {
-        let Some(bead) = beads
-            .iter()
-            .find(|b| b.id.rsplit_once('-').is_some_and(|(_, tail)| tail == &m[2]))
-        else {
+        let Some(bead) = with_tail(beads, &m[2]) else {
             continue;
         };
         if seen.contains(&bead.id) {
