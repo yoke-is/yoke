@@ -1538,6 +1538,15 @@ struct OwnerLog {
 
 impl OwnerLog {
     fn write(&self, done: &Result<Answer, String>) {
+        if matches!(
+            self.ask,
+            OwnerAsk::OfferAgent {
+                location_only: true,
+                ..
+            }
+        ) {
+            return;
+        }
         let mut line = serde_json::json!({
             "at": crate::chat::now_ms(),
             "project": self.project,
@@ -1552,6 +1561,18 @@ impl OwnerLog {
         if let Ok(Answer::AgentJoined(agent)) = done {
             line["undo"] = format!("remove the agent {agent}").into();
         }
+        self.append(line);
+    }
+
+    fn location(&self, before: Option<crate::agent_mac::Mac>) {
+        self.append(serde_json::json!({
+            "at": crate::chat::now_ms(), "project": self.project,
+            "by": self.by, "name": self.name, "do": "agent_mac",
+            "ask": self.ask, "before": before,
+        }));
+    }
+
+    fn append(&self, line: serde_json::Value) {
         let write = || -> io::Result<()> {
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
@@ -3728,6 +3749,7 @@ impl HostRoom {
                     mac,
                     location_only: true,
                 } => {
+                    let mut before = None;
                     let done = match self.room.owner_agents.iter_mut().find(|a| {
                         a.member == member
                             && a.name.eq_ignore_ascii_case(name)
@@ -3735,18 +3757,24 @@ impl HostRoom {
                     }) {
                         Some(a) => {
                             // A stale report from another Mac cannot take over the location.
-                            if let Some(mac) = mac
-                                .as_ref()
-                                .filter(|mac| a.mac.as_ref().is_none_or(|kept| kept.id == mac.id))
-                            {
+                            if let Some(mac) = mac.as_ref().filter(|mac| {
+                                a.mac.as_ref().is_none_or(|kept| kept.id == mac.id)
+                                    && a.mac.as_ref() != Some(mac)
+                            }) {
+                                before = Some(a.mac.clone());
                                 a.mac = Some(mac.clone());
                             }
                             Ok(Answer::AgentJoined(a.name.clone()))
                         }
                         None => Err(NO_OFFERED_AGENT.into()),
                     };
-                    self.persist();
-                    (Vec::new(), done)
+                    if let Some(before) = before {
+                        self.persist();
+                        if let Some(log) = self.owner_log(member, &a.ask) {
+                            log.location(before);
+                        }
+                    }
+                    return vec![self.answer(member, id, &reply, done)];
                 }
                 // Already in, as this kind: answered from the record.
                 OwnerAsk::OfferAgent {

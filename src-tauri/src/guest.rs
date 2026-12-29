@@ -428,6 +428,9 @@ pub struct Pending {
 pub struct Joined {
     pub relay: String,
     pub room: String,
+    /// Local project scope for Mac ids: set on first join and kept across a room move.
+    #[serde(default)]
+    mac_scope: String,
     /// Empty until the host's app hands it over, for a guest who joined by a key-less link.
     key: String,
     /// The one-time secret this guest asked for the room key with, and its link's token,
@@ -1017,6 +1020,7 @@ impl GuestRoom {
             .is_none()
             .then(|| crate::keywrap::GuestSecret::random().encode());
         let j = Joined {
+            mac_scope: String::new(),
             relay: i.relay,
             room: i.room,
             key: i.key.unwrap_or_default(),
@@ -1075,6 +1079,9 @@ impl GuestRoom {
             (k, _, _) => (RoomKey::decode(k).ok_or_else(bad)?, None),
         };
         let mut j = j;
+        if j.mac_scope.is_empty() {
+            j.mac_scope = j.room.clone();
+        }
         if key_ask.is_none() {
             j.key_ask = None;
             j.key_token = None;
@@ -3947,7 +3954,7 @@ impl Guest {
             r.j.offers
                 .iter()
                 .any(Offer::added)
-                .then(|| crate::agent_mac::current(&r.j.room))
+                .then(|| crate::agent_mac::current(&r.j.mac_scope))
                 .flatten();
         let url = socket_url(&r.j.relay, &r.j.room);
         if let Some(n) = self.canvas_notify.lock().unwrap().clone() {
@@ -4513,7 +4520,7 @@ impl Guest {
     ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
         let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
-        let added = self.with(room, added)?;
+        let (added, mac_scope) = self.with(room, |r| (added(r), r.j.mac_scope.clone()))?;
         // Its id first, which starts a node that isn't running. One added before keeps the id it has
         // when its name no longer tells which it is.
         let node = match id() {
@@ -4521,7 +4528,7 @@ impl Guest {
             read => read?,
         };
         let mine = if added { Vec::new() } else { own() };
-        let mac = crate::agent_mac::current(room);
+        let mac = crate::agent_mac::current(&mac_scope);
         self.with(room, |r| {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.
@@ -10936,6 +10943,7 @@ pub(crate) mod tests {
         let mut h = HostRoom::load(&d.path().join("host"), &project)
             .unwrap()
             .unwrap();
+        h.on_frame(host_hello(Some(seq)), &sous, &relay);
         assert_eq!(h.owner_agents()[0].mac, Some(mac.clone()));
         let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
         let f = h.snapshot("agents", &snap).unwrap();
@@ -10963,7 +10971,11 @@ pub(crate) mod tests {
             "do": "offer_agent", "name": "builder", "runtime": "claude"
         }))
         .unwrap();
-        ask_with(&mut h, &mut g, &relay, old, &mut seq, &sous);
+        let (legacy_id, _) = ask_with(&mut h, &mut g, &relay, old, &mut seq, &sous);
+        assert!(matches!(
+            g.answer(&legacy_id),
+            Some(Ok(Answer::AgentJoined(_)))
+        ));
         assert_eq!(h.owner_agents()[0].mac, Some(mac.clone()));
 
         // Returning after a host Remove goes through the held-offer path, including its disk copy.
@@ -10980,6 +10992,7 @@ pub(crate) mod tests {
         let mut h = HostRoom::load(&d.path().join("host"), &project)
             .unwrap()
             .unwrap();
+        h.on_frame(host_hello(Some(seq)), &sous, &relay);
         let held = h.room.held[0].id.clone();
         let (out, done) = h.approve("m1", &held, &sous);
         done.unwrap();
@@ -11148,6 +11161,81 @@ pub(crate) mod tests {
         }
         assert_eq!(g.j.offers[0].state, OfferState::Removed);
         assert!(g.j.offers[0].ask.is_none());
+    }
+
+    #[test]
+    fn agent_mac_scope_survives_a_move_and_location_logs_have_no_remove_undo() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let scope = g.j.mac_scope.clone();
+        assert_eq!(scope, ROOM);
+        let f = h
+            .snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let mac = crate::agent_mac::Mac::for_project("zqxv-device-one", &scope, "Studio");
+        g.offer_on(
+            "builder",
+            &[("builder".into(), "claude".into())],
+            Some(mac.clone()),
+        )
+        .unwrap();
+        g.pin_offer("builder", Some("node-builder".into()));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        let moved = h
+            .room
+            .moved_to("https://yoke.is", NEW_ROOM, "org_1", HOST, 1);
+        let mut h = HostRoom::new(&d.path().join("host"), moved).unwrap();
+        h.on_frame(host_hello(Some(0)), &sous, &relay);
+        g.moved(
+            &Moving {
+                relay: "https://yoke.is".into(),
+                room: NEW_ROOM.into(),
+                secret: "unused".into(),
+            },
+            "m1".into(),
+        )
+        .unwrap();
+        let mut g = load_first(&d.path().join("guest")).unwrap().unwrap();
+        g.hello(true, None, Some(Owner));
+        assert_eq!(g.j.mac_scope, ROOM);
+        assert_eq!(g.j.room, NEW_ROOM);
+        let renamed =
+            crate::agent_mac::Mac::for_project("zqxv-device-one", &g.j.mac_scope, "Renamed Studio");
+        assert_eq!(renamed.id, mac.id);
+        g.note_local_mac(renamed.clone());
+        let f = h
+            .snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+        let mut seq = 0;
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(h.shared_owner_agents(false)[0].mac, Some(renamed.clone()));
+        let path = d.path().join("host/room-owner-actions.jsonl");
+        let log = std::fs::read_to_string(&path).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(line["do"], "agent_mac");
+        assert_eq!(line["before"]["name"], "Studio");
+        assert!(line["undo"].is_null());
+        let unchanged = OwnerAsk::OfferAgent {
+            name: "builder".into(),
+            runtime: "claude".into(),
+            mac: Some(renamed),
+            location_only: true,
+        };
+        ask_with(&mut h, &mut g, &relay, unchanged, &mut seq, &sous);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), log);
     }
 
     #[test]
