@@ -148,7 +148,7 @@ fn nothing_is_counted_before_the_note_and_nothing_sent_before_it_could_be_read()
     let usage = launch(&d, true, &mark);
     assert_eq!(
         json!(usage.view()),
-        json!({"available": true, "on": true, "ask": true, "sent": false})
+        json!({"available": true, "on": true, "ask": true, "sent": false, "unsaved": false})
     );
     usage.opened(Some(false), None, &on_day(0));
     usage.count(Feature::Settings, &on_day(0));
@@ -202,18 +202,62 @@ fn the_time_the_note_was_read_stays_on_its_phone() {
     assert!(send(&restored, &on_day(1), Sent::Taken).is_some());
 }
 
+/// Turn off, with a folder where the new file goes, so it can't be written; then as it was.
+fn off_unsaved(usage: &Usage, d: &Path, now: &Now) -> String {
+    std::fs::create_dir(d.join("usage.json.new")).unwrap();
+    let why = usage.set(false, now).unwrap_err();
+    std::fs::remove_dir(d.join("usage.json.new")).unwrap();
+    why
+}
+
 #[test]
-fn an_off_that_was_never_saved_asks_again_with_the_whole_time_ahead() {
+fn an_off_that_couldnt_be_saved_is_still_off_after_a_restart() {
+    for choice in [None, Some(true)] {
+        let d = dir("off-restart");
+        let mark = Arc::default();
+        let usage = launch(&d, true, &mark);
+        assert!(usage.noted(600, &on_day(0)));
+        if let Some(on) = choice {
+            usage.set(on, &on_day(0)).unwrap();
+        }
+        let why = off_unsaved(&usage, &d, &on_day(0));
+        assert!(why.starts_with("Sharing is off"), "{why}");
+        // iOS ends the app before anything could save it, twice.
+        for _ in 0..2 {
+            let usage = launch(&d, false, &mark);
+            usage.opened(None, None, &on_day(0));
+            assert_eq!(send(&usage, &on_day(1), Sent::Taken), None);
+            assert!(!usage.view().on && !usage.view().ask);
+        }
+        let usage = launch(&d, false, &mark);
+        usage.set(true, &on_day(1)).unwrap();
+        let body = send(&launch(&d, false, &mark), &on_day(1), Sent::Taken);
+        assert_eq!(
+            names(&body)[0],
+            "app_first_counted reset",
+            "on again stays on"
+        );
+    }
+}
+
+#[test]
+fn an_off_the_keychain_cant_keep_either_asks_again_with_the_whole_time_ahead() {
     let d = dir("note-unsaved");
-    let mark = Arc::default();
-    let usage = launch(&d, true, &mark);
+    let keychain = Arc::new(Locked::default());
+    let open = |first| {
+        let mark: Arc<dyn Secret> = Arc::clone(&keychain) as _;
+        Usage::open(Some(&d), first, Some(URL), "0.1.0", 26, mark)
+    };
+    keychain.1.store(true, SeqCst);
+    let usage = open(true);
+    usage.set(true, &on_day(0)).unwrap();
     assert!(usage.noted(600, &on_day(0)));
     let first = usage.saved().id.clone().unwrap();
-    std::fs::create_dir(d.join("usage.json.new")).unwrap();
-    assert!(usage.set(false, &on_day(0)).is_err());
-    std::fs::remove_dir(d.join("usage.json.new")).unwrap();
+    keychain.1.store(false, SeqCst);
+    assert!(off_unsaved(&usage, &d, &on_day(0)).starts_with("Off until"));
+    keychain.1.store(true, SeqCst);
     // Closed before it could be saved.
-    let usage = launch(&d, false, &mark);
+    let usage = open(false);
     assert!(usage.view().ask);
     assert!(!usage.noted(1, &on_day(0)));
     usage.opened(None, None, &on_day(0));
@@ -221,6 +265,25 @@ fn an_off_that_was_never_saved_asks_again_with_the_whole_time_ahead() {
     assert!(usage.noted(599, &on_day(1)));
     let body = send(&usage, &on_day(1), Sent::Taken).unwrap();
     assert_ne!(body["id"], json!(first));
+}
+
+#[test]
+fn an_off_kept_by_the_keychain_is_forgotten_with_the_app() {
+    let mark = Arc::default();
+    let d = dir("off-deleted");
+    let usage = launch(&d, true, &mark);
+    off_unsaved(&usage, &d, &on_day(0));
+    // Deleted and installed again: its files are gone, its Keychain isn't.
+    assert!(launch(&dir("off-reinstalled"), true, &mark).view().ask);
+}
+
+#[test]
+fn on_again_sends_at_once_also_after_a_send_that_failed() {
+    let (usage, now) = sharing("on-again");
+    assert!(send(&usage, &now, Sent::Failed("no answer".into())).is_some());
+    usage.set(false, &now).unwrap();
+    usage.set(true, &now).unwrap();
+    assert!(send(&usage, &now, Sent::Taken).is_some());
 }
 
 #[test]
@@ -357,12 +420,13 @@ fn an_off_that_cant_be_saved_holds_and_is_saved_later() {
     assert!(usage
         .set(false, &on_day(0))
         .unwrap_err()
-        .starts_with("Off until"));
-    assert!(!usage.view().on);
+        .starts_with("Sharing is off"));
+    assert!(!usage.view().on && usage.view().unsaved);
     assert!(usage.set(true, &on_day(0)).is_err());
     assert!(!usage.view().on, "an on that failed leaves the off");
     std::fs::remove_dir(d.join("usage.json.new")).unwrap();
-    usage.opened(None, None, &on_day(0));
+    // The page asks for this each time the app comes back.
+    assert!(!usage.view().unsaved);
     assert!(!launch(&d, false, &Arc::default()).view().on);
 }
 
@@ -501,7 +565,7 @@ fn a_build_with_no_address_or_version_or_folder_shares_nothing() {
         assert!(usage.set(true, &on_day(0)).is_err());
         assert_eq!(
             json!(usage.view()),
-            json!({"available": false, "on": false, "ask": false, "sent": false})
+            json!({"available": false, "on": false, "ask": false, "sent": false, "unsaved": false})
         );
         assert_eq!(send(&usage, &on_day(1), Sent::Taken), None);
     }

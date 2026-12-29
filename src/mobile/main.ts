@@ -65,6 +65,8 @@ const usage = createUsage({
   count: (feature) => invoke("usage_count", { feature }),
   sent: () => invoke<UsageRecord>("usage_sent"),
   signedIn: () => (state.account && state.account.kind !== "unknown" ? state.account.kind === "signed_in" : null),
+  covered: () => state.pending !== null,
+  away: () => demo !== null,
   render: () => render(),
 });
 /** The tab the page was last drawn for. */

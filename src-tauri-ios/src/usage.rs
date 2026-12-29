@@ -40,6 +40,8 @@ const READING: u32 = 600;
 /// yoke.is takes at most 300 events and 64 KiB at once, and at most 100,000 of one count.
 const BATCH: usize = 200;
 const MOST: u32 = 100_000;
+/// Kept in place of the phone's mark: sharing was turned off here, and `usage.json` couldn't say so.
+const OFF: &[u8] = b"off";
 /// How many lines of the record the page is given, the newest.
 const SHOWN: usize = 200;
 
@@ -176,8 +178,7 @@ struct Saved {
     /// How many seconds the note was in sight, over every run on this phone.
     #[serde(default)]
     note_seconds: u32,
-    /// The rest is true of this run only. The note was on screen: never kept, so an "off" that
-    /// couldn't be saved is asked again after a restart rather than turning into sending.
+    /// The rest is true of this run only. The note was on screen.
     #[serde(skip)]
     noted: bool,
     #[serde(skip)]
@@ -185,9 +186,12 @@ struct Saved {
     /// `phone` was found to be this one.
     #[serde(skip)]
     here: bool,
-    /// "Off" holds for this run but isn't on disk yet.
+    /// "Off" holds for this run but isn't in the file yet.
     #[serde(skip)]
     unsaved: bool,
+    /// The Keychain was asked whether it keeps an "off" the file couldn't.
+    #[serde(skip)]
+    recalled: bool,
     /// When yoke.is last didn't take a batch.
     #[serde(skip)]
     failed_at: Option<i64>,
@@ -282,6 +286,8 @@ pub struct View {
     ask: bool,
     /// Something was sent, so there is a record to show.
     sent: bool,
+    /// "Off" couldn't be saved yet.
+    unsaved: bool,
 }
 
 /// The newest lines of the record, newest first; `more` when it has older ones.
@@ -351,6 +357,8 @@ impl Usage {
             Ok(b) => Saved::read(&serde_json::from_slice(&b).unwrap_or_default()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved {
                 fresh: first,
+                // A deleted app leaves its Keychain behind: a new install asks anew.
+                recalled: first,
                 ..Saved::default()
             },
             // The choice can't be read, so it counts as off: never on against what was chosen.
@@ -389,14 +397,39 @@ impl Usage {
         self.url.is_some() && s.choice.unwrap_or(s.noted)
     }
 
+    /// The page asks for this at launch and each time the app comes back.
     pub fn view(&self) -> View {
-        let s = self.saved();
+        let mut s = self.saved();
+        self.recall(&mut s);
+        self.save_off(&mut s);
         let available = self.url.is_some();
         View {
             available,
             on: available && s.choice.unwrap_or(true),
             ask: available && s.choice.is_none(),
             sent: std::fs::metadata(self.dir.join(SENT)).is_ok_and(|m| m.len() > 0),
+            unsaved: s.unsaved,
+        }
+    }
+
+    /// Take up an "off" that only the Keychain could keep.
+    fn recall(&self, s: &mut Saved) {
+        if s.recalled || self.url.is_none() {
+            return;
+        }
+        let Ok(mark) = self.mark.get() else { return };
+        s.recalled = true;
+        if mark.as_deref() == Some(OFF) {
+            s.choice = Some(false);
+            s.forget();
+            s.unsaved = true;
+        }
+    }
+
+    /// Try again to save an "off" that couldn't be.
+    fn save_off(&self, s: &mut Saved) {
+        if s.unsaved && self.keep(s).is_ok() {
+            s.unsaved = false;
         }
     }
 
@@ -404,6 +437,7 @@ impl Usage {
     /// phone's backup brought is dropped first. A Keychain that can't be read or written can't say
     /// which phone this is, so nothing is counted until it can.
     fn ready(&self, s: &mut Saved, now: &Now) -> bool {
+        self.recall(s);
         if !self.on(s) || !self.is_here(s) {
             return false;
         }
@@ -457,7 +491,8 @@ impl Usage {
         ready && s.note_seconds >= READING
     }
 
-    /// The person's choice. Off holds for this run even when it can't be saved.
+    /// The person's choice. Off holds even when the file can't be written: the Keychain keeps it, or
+    /// else it holds for this run and the next one asks again.
     pub fn set(&self, on: bool, now: &Now) -> Result<(), String> {
         if self.url.is_none() {
             return Err("This copy of Yoke doesn't share usage.".into());
@@ -465,7 +500,10 @@ impl Usage {
         let mut s = self.saved();
         let mut next = s.clone();
         next.choice = Some(on);
+        // What the Keychain keeps is older than this.
+        next.recalled = true;
         if on {
+            next.failed_at = None;
             self.ready(&mut next, now);
         } else {
             next.forget();
@@ -476,15 +514,22 @@ impl Usage {
             *s = next;
             s.unsaved = kept.is_err();
         }
-        // The file still has the id, the counts and the time the note was read. Without the mark
-        // the next run drops them, and asks with the whole time to read ahead.
+        // The file still says what it did before, with the id and the counts.
+        let mut remembered = false;
         if s.unsaved {
-            let _ = self.mark.delete();
             s.here = false;
+            remembered = self.mark.set(OFF).is_ok();
+            if !remembered {
+                // With no file the next run asks again, with the whole time to read ahead.
+                let _ = std::fs::remove_file(self.dir.join(FILE));
+            }
         }
-        kept.map_err(|_| match on {
-            true => "That couldn't be saved. Try again.".into(),
-            false => "Off until you close Yoke, but that couldn't be saved. Try again.".into(),
+        kept.map_err(|_| match (on, remembered) {
+            (true, _) => "That couldn't be saved. Try again.".into(),
+            (_, true) => {
+                "Sharing is off, but what wasn't sent yet couldn't be deleted. Try again.".into()
+            }
+            _ => "Off until you close Yoke, but that couldn't be saved. Try again.".into(),
         })
     }
 
@@ -513,9 +558,7 @@ impl Usage {
 
     fn today(&self, now: &Now, change: impl FnOnce(&mut Day)) {
         let mut s = self.saved();
-        if s.unsaved && self.keep(&s).is_ok() {
-            s.unsaved = false;
-        }
+        self.save_off(&mut s);
         if !self.ready(&mut s, now) {
             return;
         }

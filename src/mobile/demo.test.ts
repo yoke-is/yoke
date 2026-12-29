@@ -114,6 +114,46 @@ describe("the demo", () => {
     expect(text()).not.toContain("Demo.");
   });
 
+  it("asks the app core for nothing when the sign-in is only found out after it opened", async () => {
+    const answer = core.invoke.getMockImplementation()!;
+    let found = (_: unknown) => {};
+    core.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "usage_view") return { available: true, on: true, ask: false, sent: false };
+      return cmd === "account_state" ? new Promise((r) => (found = r)) : answer(cmd);
+    });
+    await launch();
+    tap("Try a demo");
+    core.invoke.mockClear();
+    found({ kind: "signed_out" });
+    await settle();
+    expect(core.invoke.mock.calls).toEqual([]);
+    tap("Leave demo");
+    expect(core.invoke.mock.calls.map(([cmd]) => cmd)).toContain("usage_opened");
+  });
+
+  it("does not count the sign-in sheet as time the usage note was in sight", async () => {
+    const answer = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "usage_view") return { available: true, on: true, ask: true, sent: false };
+      if (cmd === "usage_noted") return false;
+      return cmd === "sign_in" ? new Promise(() => {}) : answer(cmd);
+    });
+    vi.useFakeTimers();
+    try {
+      await import("./main");
+      await vi.advanceTimersByTimeAsync(20_000);
+      const told = () => core.invoke.mock.calls.filter(([cmd]) => cmd === "usage_noted").length;
+      expect(told()).toBeGreaterThan(1);
+      tap("Settings");
+      tap("Sign up or log in");
+      const before = told();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(told()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says the app was opened once a paired Mac takes its place, with usage shared", async () => {
     const answer = core.invoke.getMockImplementation()!;
     core.invoke.mockImplementation(async (cmd: string) =>

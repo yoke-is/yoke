@@ -5,6 +5,8 @@ import { createUsage, type UsageView } from "./usage";
 let core: UsageView;
 let signedIn: boolean | null;
 let read: number;
+let covered: boolean;
+let away: boolean;
 let usage: ReturnType<typeof createUsage>;
 const deps = {
   view: vi.fn(async () => ({ ...core })),
@@ -15,6 +17,8 @@ const deps = {
   count: vi.fn(async (_feature: string) => {}),
   sent: vi.fn(async () => ({ lines: ["newer", "older"], more: false })),
   signedIn: () => signedIn,
+  covered: () => covered,
+  away: () => away,
   render: () => draw(),
 };
 
@@ -37,6 +41,7 @@ beforeEach(() => {
   core = { available: true, on: true, ask: true, sent: false };
   signedIn = true;
   read = 0;
+  covered = away = false;
   usage = createUsage(deps);
 });
 afterEach(() => {
@@ -68,6 +73,10 @@ it("tells the core only of the time the note was in sight, until that is enough"
   const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   await vi.advanceTimersByTimeAsync(600_000);
   hidden.mockRestore();
+  // The sign-in sheet, which the page can't see.
+  covered = true;
+  await vi.advanceTimersByTimeAsync(600_000);
+  covered = false;
   note()!.remove();
   await vi.advanceTimersByTimeAsync(600_000);
   draw();
@@ -129,6 +138,50 @@ it("keeps the note up with why its answer couldn't be saved", async () => {
   await press("Try again", note()!);
   expect(deps.set.mock.calls).toEqual([[false], [false]]);
   expect(note()).toBeNull();
+});
+
+it("can still be tried again in Settings after Close on the note", async () => {
+  await usage.start();
+  deps.set.mockRejectedValueOnce("Sharing is off, but that couldn't be saved.");
+  core = { ...core, on: false, ask: false, unsaved: true };
+  await press("Turn off", note()!);
+  await press("Close", note()!);
+  expect(note()).toBeNull();
+  const section = document.querySelector(".usage-settings")!;
+  expect(section.querySelector("[role=alert]")).not.toBeNull();
+  await press("Try again", section);
+  expect(deps.set.mock.calls).toEqual([[false], [false]]);
+  expect(section.querySelector("[role=alert]")).toBeNull();
+});
+
+it("says so once an off that couldn't be saved was saved after all", async () => {
+  await usage.start();
+  deps.set.mockRejectedValueOnce("Sharing is off, but that couldn't be saved.");
+  core = { ...core, on: false, ask: false, unsaved: true };
+  await press("Turn off", note()!);
+  usage.opened();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(note()).not.toBeNull();
+  core.unsaved = false;
+  usage.opened();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(note()).toBeNull();
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(document.querySelector("[role=status]")!.textContent).toMatch(/^Saved\. Yoke stopped/);
+});
+
+it("asks the core for nothing in the demo, and says the app was opened once it ends", async () => {
+  core = { available: true, on: true, ask: false, sent: false };
+  await usage.start();
+  vi.clearAllMocks();
+  away = true;
+  usage.opened();
+  usage.shown("waiting");
+  await vi.advanceTimersByTimeAsync(5000);
+  for (const f of [deps.view, deps.noted, deps.opened, deps.count, deps.set]) expect(f).not.toHaveBeenCalled();
+  away = false;
+  usage.opened();
+  expect(deps.opened).toHaveBeenCalledTimes(1);
 });
 
 it("counts a tab once each time another was shown, and none while sharing is off", async () => {

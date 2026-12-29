@@ -4,7 +4,7 @@
 import { button, h } from "../dom";
 import type { Tab } from "./shellLogic";
 
-export interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boolean }
+export interface UsageView { available: boolean; on: boolean; ask: boolean; sent: boolean; /** Off couldn't be saved yet. */ unsaved?: boolean }
 export interface UsageRecord { lines: string[]; more: boolean }
 
 export interface UsageDeps {
@@ -17,8 +17,14 @@ export interface UsageDeps {
   sent(): Promise<UsageRecord>;
   /** Whether someone is signed in; null while that isn't known. */
   signedIn(): boolean | null;
+  /** Something outside the page is over it, such as the sign-in sheet. */
+  covered(): boolean;
+  /** The demo is open: it asks the core for nothing. */
+  away(): boolean;
   render(): void;
 }
+
+const STOPPED = "Saved. Yoke stopped, and deleted everything not sent yet.";
 
 /** How often to look whether the note is in sight. */
 const LOOK_MS = 1000;
@@ -88,9 +94,9 @@ export function createUsage(deps: UsageDeps) {
     );
   }
 
+  /** Settings goes on saying what couldn't be saved. */
   function close() {
     up = false;
-    failed = null;
     deps.render();
   }
 
@@ -99,7 +105,14 @@ export function createUsage(deps: UsageDeps) {
   async function read() {
     // Keep what was read last when the core doesn't answer.
     view = (await deps.view().catch(() => null)) ?? view;
+    // The core tried again, and saved it.
+    const settled = failed?.on === false && view?.unsaved === false;
+    if (settled) {
+      failed = null;
+      said = STOPPED;
+    }
     draw();
+    if (settled) deps.render();
   }
 
   async function set(on: boolean) {
@@ -112,7 +125,7 @@ export function createUsage(deps: UsageDeps) {
     draw();
     try {
       await deps.set(on);
-      said = on ? "Saved. Yoke shares anonymous usage from now on." : "Saved. Yoke stopped, and deleted everything not sent yet.";
+      said = on ? "Saved. Yoke shares anonymous usage from now on." : STOPPED;
       opening = on;
     } catch (e) {
       failed = { on, why: typeof e === "string" ? e : "That couldn't be saved. Try again." };
@@ -128,7 +141,7 @@ export function createUsage(deps: UsageDeps) {
 
   /** Tells the core what it hasn't been told: that the app was opened, and which tab is shown. */
   function tell() {
-    if (!view?.available || (view.ask && !seen)) return;
+    if (deps.away() || !view?.available || (view.ask && !seen)) return;
     if (opening && counting()) {
       opening = false;
       void deps.opened(deps.signedIn()).catch(() => {});
@@ -141,7 +154,7 @@ export function createUsage(deps: UsageDeps) {
 
   /** Whether all of the note can be read now. */
   function inSight(): boolean {
-    if (!note.isConnected || document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return false;
+    if (!note.isConnected || deps.covered() || document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return false;
     const { top, bottom } = note.getBoundingClientRect();
     return top >= 0 && bottom <= window.innerHeight;
   }
@@ -194,6 +207,8 @@ export function createUsage(deps: UsageDeps) {
     },
     /** The app was opened, or came back to the screen. */
     opened() {
+      // Leaving the demo says it again.
+      if (deps.away()) return;
       opening = true;
       tell();
       // Something may have been sent since.
