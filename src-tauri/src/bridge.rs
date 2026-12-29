@@ -200,6 +200,10 @@ impl AgentState {
 pub struct KitchenStatus {
     pub kitchen_id: String,
     pub agents: Vec<AgentState>,
+    /// The recovery whose release Kitchen waits for before it hands out any work. Only the host's
+    /// window gets it (`owners::for_window`): nobody else can release it.
+    #[serde(skip)]
+    pub awaiting_release: Option<String>,
 }
 
 impl KitchenStatus {
@@ -2190,6 +2194,7 @@ impl KitchenBridge {
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
+        scope.names_thread = person;
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
         // An agent's words to another start with that one's name, which isn't a call for Help.
@@ -2290,6 +2295,7 @@ impl KitchenBridge {
                 }
             })?;
         }
+        let new = person && crate::waiting::kept(self.store.dir(), id).is_none();
         // The host's iMessage, or a reminder of one, always goes to the swarm marked for it: the
         // waiting folder is shared with whichever swarm the project uses next.
         let private = text.contains(crate::chat::IMESSAGE_MARK)
@@ -2316,6 +2322,14 @@ impl KitchenBridge {
                         crate::report::record(&format!(
                             "waiting messages: {id} may have gone, and that wasn't kept: {e}"
                         ));
+                    }
+                } else if new && sent.is_err() {
+                    // The person is told it didn't go, so its agent mustn't find a copy to answer.
+                    // One that can't be deleted now goes once the ticket ahead starts.
+                    if let Some(e) = crate::waiting::kept(self.store.dir(), id) {
+                        if self.delete_waiting(&k, &e).is_ok() {
+                            let _ = crate::waiting::forget(self.store.dir(), &e);
+                        }
                     }
                 }
                 let sent = sent?;
@@ -2491,23 +2505,25 @@ impl KitchenBridge {
             maybe_sent: false,
         };
         let at = entry.at;
-        crate::waiting::keep(dir, entry).ok()?;
+        crate::waiting::keep(dir, entry.clone()).ok()?;
         if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body) {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            // Sent before, it may have a file there, which only what was kept can name. The write
-            // may have landed too, though it failed.
-            let _ = match before {
-                Some(e) => crate::waiting::keep(
-                    dir,
-                    crate::waiting::Entry {
-                        copy: crate::waiting::Copied::Maybe,
-                        ..e
-                    },
-                ),
-                None => crate::waiting::take(dir, id).map(drop),
-            };
+            // The write may have landed though it failed, and one sent before may have a file there
+            // already: only what is kept can name it. A new one is kept as a first message is: never
+            // sent from here, and its file goes once the ticket ahead starts.
+            let left = before.unwrap_or(crate::waiting::Entry {
+                first: true,
+                ..entry
+            });
+            let _ = crate::waiting::keep(
+                dir,
+                crate::waiting::Entry {
+                    copy: crate::waiting::Copied::Maybe,
+                    ..left
+                },
+            );
             return None;
         }
         Some(Sent {
@@ -3533,6 +3549,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
         owner: false,
         next_task_script: false,
@@ -4385,6 +4402,9 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         #[serde(default)]
         kitchen_id: String,
         agents: Vec<AgentState>,
+        /// Absent while work is handed out, and from an older Kitchen.
+        #[serde(default)]
+        delivery: serde_json::Value,
     }
     let mut s: St = serde_json::from_str(stdout)
         .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
@@ -4396,6 +4416,7 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     Ok(KitchenStatus {
         kitchen_id: s.kitchen_id,
         agents: s.agents,
+        awaiting_release: s.delivery["awaiting_release"].as_str().map(str::to_string),
     })
 }
 

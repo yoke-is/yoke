@@ -13,7 +13,7 @@ it("publishes generated assets in isolation, preserves newer captures and refuse
 }, 50_000);
 
 it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bullets with none", async () => {
-  const { featureDemos } = await import("./screenshots/release-features.mjs");
+  const { featureDemos } = await import("./changelog/release-copy.mjs");
   const notes = [
     "# Yoke v1.2.3",
     "## What's new",
@@ -124,6 +124,38 @@ it("runs only the scenes --scenes names, as a check kept away from the bundled r
   // Known ids get past the choice of scenes, as far as the check of the mock page's address.
   expect(run("--scenes", `${a}, ${b},${a}`, "--out", "x")).toMatch(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);
+
+it("leaves the bundled pictures alone until the last scene, then swaps them, and keeps them when a scene fails", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { replacePictures } = await import("./screenshots/release-features.mjs");
+  const out = mkdtempSync(join(tmpdir(), "bundled-"));
+  const files = () => readdirSync(out).sort();
+  try {
+    writeFileSync(join(out, "old.png"), "old");
+    writeFileSync(join(out, "captures.json"), "{}");
+    let used = "";
+    await expect(replacePictures(out, async (dir: string) => {
+      writeFileSync(join(dir, "one.png"), "1");
+      throw Error("Scene two");
+    })).rejects.toThrow("Scene two");
+    expect(files()).toEqual(["captures.json", "old.png"]);
+    const images = [{ file: "one.png" }, { file: "two.png" }];
+    await expect(replacePictures(out, async (dir: string) => {
+      used = dir;
+      for (const { file } of images) {
+        writeFileSync(join(dir, file), file);
+        expect(files()).toEqual(["captures.json", "old.png"]);
+      }
+      return images;
+    })).resolves.toEqual(images);
+    expect(files()).toEqual(["captures.json", "one.png", "two.png"]);
+    expect(readFileSync(join(out, "two.png"), "utf8")).toBe("two.png");
+    expect(() => readdirSync(used)).toThrow(/ENOENT/);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
 
 /** Whether a template piece builds a class name: a `class="` attribute still open in the template's
  *  text so far, or the template's value used as a `class`/`className` property, a `.className =`

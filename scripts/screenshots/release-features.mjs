@@ -3,33 +3,19 @@
 // YOKE_MOCK_URL=… node scripts/screenshots/release-features.mjs --version X.Y.Z [--notes FILE] [--out DIR]
 // With --all --out DIR instead of --version: every scene, to check that they still work.
 // With --scenes ID[,ID] --out DIR: only those scenes, while iterating on them (run --all before review).
-// Each run first clears the .png files in its --out folder.
+// Each run first clears the .png files in its --out folder; the bundled one is replaced only once every scene has passed.
 import { chromium } from 'playwright-core';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { featureDemos } from '../changelog/release-copy.mjs';
 import { SCENES } from './release-scenes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = join(root, 'src/assets/whats-new/release');
-
-/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
-export function featureDemos(notes) {
-  const ids = [], missing = [];
-  let section = null;
-  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
-    if (/^## /.test(line)) break;
-    const heading = line.match(/^### (.+)/);
-    if (heading) section = heading[1].trim();
-    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
-      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
-      if (id) ids.push(id); else missing.push(line.trim());
-    }
-  }
-  return { ids, missing };
-}
 
 /** The middle of the part of `box` inside `clip`, in percent of the clip; null when none of it shows. */
 export function pointIn(box, clip) {
@@ -236,6 +222,28 @@ export function chosenScenes(list, scenes) {
   return ids;
 }
 
+/** Makes the folder if needed and removes its .png files. */
+async function clearPictures(dir) {
+  await mkdir(dir, { recursive: true });
+  for (const f of await readdir(dir)) if (f.endsWith('.png')) await rm(join(dir, f));
+}
+
+/**
+ * Replaces the pictures in `out` with the ones `take(dir)` saves in a temporary folder, once every scene has passed.
+ * Vite watches the bundled folder, and reloads the page the next scene is using when a picture changes there.
+ */
+export async function replacePictures(out, take) {
+  const taken = await mkdtemp(join(tmpdir(), 'release-pictures-'));
+  try {
+    const images = await take(taken);
+    await clearPictures(out);
+    for (const { file } of images) await copyFile(join(taken, file), join(out, file));
+    return images;
+  } finally {
+    await rm(taken, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' }, scenes: { type: 'string' } } });
   if (values.all && (!values.out || resolve(values.out) === bundled || values.version || values.notes)) {
@@ -262,23 +270,26 @@ async function main() {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('Set YOKE_MOCK_URL to the local dev/mock.html');
   const csp = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).app.security.csp;
 
-  // Only this release's images stay bundled.
-  await mkdir(out, { recursive: true });
-  for (const f of await readdir(out)) if (f.endsWith('.png')) await rm(join(out, f));
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
   let images;
   try {
     // Each scene starts from a new context, so what one scene turns on (the mock keeps its state in
     // localStorage) never shows in the next.
     const fresh = (query = '') => openMock(browser, url, csp, query);
-    const shoot = async (page, id, selector, pad, steps) => {
+    const shootInto = (dir) => async (page, id, selector, pad, steps) => {
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
       const { clip, steps: measuredSteps } = await framed(page, id, selector, pad, steps);
       const file = `${id}.png`;
-      await page.screenshot({ path: join(out, file), clip });
+      await page.screenshot({ path: join(dir, file), clip });
       return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
     };
-    images = await captureScenes(ids, SCENES, fresh, shoot);
+    const take = (dir) => captureScenes(ids, SCENES, fresh, shootInto(dir));
+    // Only this release's images stay bundled. Any other folder is written as the scenes run, so a failed run leaves the ones that passed.
+    if (out === bundled) images = await replacePictures(out, take);
+    else {
+      await clearPictures(out);
+      images = await take(out);
+    }
   } finally {
     await browser.close();
   }
