@@ -2789,6 +2789,8 @@ mod tests {
                 assert_eq!(w.typed().len(), 1, "{host}");
                 assert_eq!(w.typed()[0].0, "sous");
                 assert!(w.rig.calls().iter().any(|c| c[0] == "press"));
+                let line = w.status_line().unwrap();
+                assert!(line.ends_with("Yoke asked P to take it now."), "{line}");
                 // One gets the words, whichever runs first.
                 if ticket_first {
                     assert!(w.run(0) && !w.runs_typed(0), "{host}");
