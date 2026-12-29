@@ -2246,8 +2246,8 @@ impl KitchenBridge {
         let private = text.contains(crate::chat::IMESSAGE_MARK)
             || text.contains(crate::chat::IMESSAGE_PRIVATE)
             || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
-        // Nobody waits on the agent for one to other people, so it takes its turn as its own ticket,
-        // and no later message is left for that turn to answer.
+        // One to other people gets no answer to show it was read, so it goes as its own ticket, and
+        // no later message is left for that turn to answer. Its copy still waits in its place.
         let waits = person && !text.starts_with(crate::chat::NOT_FOR_YOU);
         let joined = (waits && !private)
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
@@ -2273,13 +2273,16 @@ impl KitchenBridge {
                     }
                 }
                 let sent = sent?;
-                if let Some(ticket) = sent.ticket_id().filter(|_| waits) {
-                    if let Err(e) = crate::waiting::set_last_ticket(
-                        self.store.dir(),
-                        &project.id,
-                        agent,
-                        &ticket,
-                    ) {
+                if let Some(ticket) = sent.ticket_id().filter(|_| person) {
+                    let last = waits.then(|| {
+                        crate::waiting::set_last_ticket(
+                            self.store.dir(),
+                            &project.id,
+                            agent,
+                            &ticket,
+                        )
+                    });
+                    if let Some(Err(e)) = last {
                         crate::report::record(&format!(
                             "waiting messages: the last ticket wasn't kept: {e}"
                         ));

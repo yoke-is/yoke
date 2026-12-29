@@ -664,11 +664,13 @@ mod tests {
                     .into_iter()
                     .map(|e| (e.body.contains(text), e.ticket, e.first))
                     .collect();
-            let t1 = || "t1".to_string();
-            let mut expected = vec![(false, t1(), true), (false, t1(), false)];
-            if !own {
-                expected.insert(1, (true, t1(), false));
-            }
+            // In the order they were sent, so the last is read with what it follows.
+            let its = if own { ("t2", true) } else { ("t1", false) };
+            let expected = [
+                (false, "t1".to_string(), true),
+                (true, its.0.to_string(), its.1),
+                (false, "t1".to_string(), false),
+            ];
             assert_eq!(waiting, expected, "{text}");
         }
     }
