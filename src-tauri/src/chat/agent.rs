@@ -323,7 +323,10 @@ fn given_route<'a>(
             .filter(|cook| given.get(**cook).is_some_and(|name| name_key(name) == key));
         // An agent that has left keeps its given name in the file.
         let Some(cook) = named.next() else { continue };
-        let own = |name: &str| name_key(name) == key;
+        let body = rest[end..].trim_start_matches('_');
+        // The closing "_" may be the last letter of someone's own name.
+        let whole = name_key(&rest[..rest.len() - body.len()]);
+        let own = |name: &str| [&key, &whole].contains(&&name_key(name));
         if projects
             .iter()
             .any(|p| own(chief(p)) || slug(&p.name) == key)
@@ -338,7 +341,7 @@ fn given_route<'a>(
             ));
         }
         let route = local_route(source, from.clone(), cook, false);
-        return Ok(Some((route, rest[end..].trim_start_matches('_'))));
+        return Ok(Some((route, body)));
     }
     Ok(None)
 }
@@ -1988,6 +1991,16 @@ mod tests {
         }
         let hawk = route(&rig.bridge, &source, &ask("@Hawk hello", false)).unwrap();
         assert!(hawk.to.session);
+        // Until someone's own name ends in "_", the "_" closes the given one.
+        assert_eq!(to("@Night_ hi").unwrap(), "cx-6");
+        crate::session_members::connect(&rig.bridge, &source, "Night_", "Ana").unwrap();
+        for (text, name) in [
+            ("@Night_ hi", "Night_"),
+            ("@Night_, hi", "Night_"),
+            ("@Night hi", "cx-6"),
+        ] {
+            assert_eq!(to(text).unwrap(), name, "{text}");
+        }
         for (text, why) in [
             (
                 "@Night Owl can you look?",

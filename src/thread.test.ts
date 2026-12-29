@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import answerPlaces from "../test-fixtures/answer-places.json";
 import { beadIdsIn } from "./boardLogic";
@@ -1296,4 +1297,11 @@ describe("an earlier version's notice that no reviewer came, after the viewer an
     // Without the answer it still waits, once.
     expect(waitingAsks(events.filter((e) => e.id !== "yes"), HOST, new Set())).toHaveLength(1);
   });
+});
+
+it("lists the scripts a name keeps together as the app's Rust does", () => {
+  const ui = /const SCRIPTS = \[([^\]]+)\]/.exec(readFileSync("src/thread.ts", "utf8"))![1].match(/\w+/g)!;
+  const rust = /let scripts = "([^"]+)"/.exec(readFileSync("src-tauri/src/chat/agent.rs", "utf8"))![1].match(/\w+/g)!;
+  expect(ui).toContain("Latin");
+  expect([...rust].sort()).toEqual([...ui].sort());
 });
