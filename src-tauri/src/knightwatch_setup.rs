@@ -246,28 +246,49 @@ fn kitchen_new_enough(version: &str) -> bool {
     build == "local" || build.parse::<u32>().is_ok_and(|n| n >= MIN_KITCHEN)
 }
 
-/// `cmd` for a login shell, with the folders Yoke's setup installs into after the shell's own PATH:
+/// What the login shell runs: the script it was started with. One fixed line, because shells quote
+/// differently: csh reads a `!` in quotes as history.
+const RUN_SCRIPT: &str = r#"exec /bin/sh -c 'eval "$YOKE_LOGIN_SCRIPT"'"#;
+
+/// Starts `$0` as a login shell running `$2`, with `$1` as its script. csh takes no `-lc`: it is a
+/// login shell when its name starts with a dash.
+const START_LOGIN_SHELL: &str = r#"export YOKE_LOGIN_SCRIPT="$1"
+case "$0" in
+*csh) exec -a "-${0##*/}" "$0" -c "$2" ;;
+*) exec "$0" -lc "$2" ;;
+esac"#;
+
+/// The arguments for `/bin/sh` that run `cmd` in the login shell `shell`, with setup's tools.
+pub(crate) fn login_args(shell: &str, home: &Path, cmd: &str) -> [String; 5] {
+    [
+        "-c".into(),
+        START_LOGIN_SHELL.into(),
+        shell.into(),
+        with_setup_tools(home, cmd),
+        RUN_SCRIPT.into(),
+    ]
+}
+
+/// `cmd` as an sh script, with the folders Yoke's setup installs into after the shell's own PATH:
 /// `~/.local/bin` for claude and tmux, and kitchen's (`install_kitchen` in setup.rs), which a profile
-/// may not name. The command adds them, since a profile that sets PATH from scratch would drop them,
-/// and runs in sh, since not every login shell has `export`.
-pub(crate) fn with_setup_tools(home: &Path, cmd: &str) -> String {
+/// may not name. The script adds them, since a profile that sets PATH from scratch would drop them.
+fn with_setup_tools(home: &Path, cmd: &str) -> String {
     let folders = format!(
         ":{}:{}",
         home.join(".local/bin").display(),
         home.join(".yoke/kitchen/current").display()
     );
-    let script = format!(
-        "export PATH=\"$PATH\"{}; {cmd}",
+    format!(
+        "unset YOKE_LOGIN_SCRIPT; export PATH=\"$PATH\"{}; {cmd}",
         crate::quote::sh_quote(&folders)
-    );
-    format!("exec /bin/sh -c {}", crate::quote::sh_quote(&script))
+    )
 }
 
 /// Whether `cmd` succeeded in the login shell `shell`, and its stdout.
 fn in_login_shell(shell: &str, home: &Path, cmd: &str) -> Option<(bool, String)> {
-    let args = vec!["-lc".to_string(), with_setup_tools(home, cmd)];
+    let args = login_args(shell, home, cmd);
     crate::exec::run(crate::exec::Spec {
-        program: shell,
+        program: "/bin/sh",
         args: &args,
         cwd: Path::new("/"),
         path: &std::env::var("PATH").unwrap_or_default(),
@@ -301,16 +322,25 @@ pub fn check_this_mac(dir: &Path) -> io::Result<Setup> {
 pub fn install_tools(dir: &Path, add_tmux: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
     install(dir)?;
     let own_tmux = crate::setup::bundled_tmux().is_some();
-    add_missing_tmux(own_tmux, &on_this_mac, add_tmux)
+    let place = crate::setup::bin_dir().join("tmux");
+    add_missing_tmux(own_tmux, &place, &on_this_mac, add_tmux)
 }
 
-/// Runs `add` only when the shell says it has no tmux: it would replace one that is there.
+/// Runs `add`, which writes `place`, only when the shell says it has no tmux and nothing is at
+/// `place`: a file there that can't be run looks like no tmux to the shell.
 fn add_missing_tmux(
     own_tmux: bool,
+    place: &Path,
     run: &dyn Fn(&str) -> Option<(bool, String)>,
     add: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     if own_tmux && tmux(run) == Tmux::Absent {
+        if place.symlink_metadata().is_ok() {
+            return Err(format!(
+                "{} is there but can't be run, so Yoke left it alone. Move it away, then install again",
+                place.display()
+            ));
+        }
         add()?;
     }
     Ok(())
@@ -544,18 +574,22 @@ mod tests {
 
     #[test]
     fn yokes_tmux_is_added_only_where_the_shell_has_none() {
-        let added_with = |own: bool, run: &dyn Fn(&str) -> Option<(bool, String)>| {
-            let added = std::cell::Cell::new(false);
-            add_missing_tmux(own, run, &|| {
-                added.set(true);
-                Ok(())
-            })
-            .unwrap();
-            added.get()
-        };
         let (home, shell) = home_with_setups_tools();
         let run = |cmd: &str| in_login_shell(&shell, home.path(), cmd);
         let bin = home.path().join(".local/bin");
+        let try_with = |own: bool, run: &dyn Fn(&str) -> Option<(bool, String)>| {
+            let added = std::cell::Cell::new(false);
+            let done = add_missing_tmux(own, &bin.join("tmux"), run, &|| {
+                added.set(true);
+                Ok(())
+            });
+            (added.get(), done)
+        };
+        let added_with = |own: bool, run: &dyn Fn(&str) -> Option<(bool, String)>| {
+            let (added, done) = try_with(own, run);
+            done.unwrap();
+            added
+        };
         assert!(!added_with(true, &run), "one that works");
         tool(&bin, "tmux", "exit 1");
         assert!(!added_with(true, &run), "one that is there and fails");
@@ -563,6 +597,10 @@ mod tests {
             missing_in(home.path(), &shell),
             ["Yoke couldn't run tmux, which reviews run in. Refresh, and if this stays, reinstall tmux"]
         );
+        fs::set_permissions(bin.join("tmux"), fs::Permissions::from_mode(0o644)).unwrap();
+        let (added, done) = try_with(true, &run);
+        assert!(!added, "one that can't be run");
+        assert!(done.unwrap_err().contains("Yoke left it alone"));
         fs::remove_file(bin.join("tmux")).unwrap();
         assert!(added_with(true, &run), "none");
         assert!(!added_with(false, &run), "none, in a build without one");
@@ -573,16 +611,37 @@ mod tests {
     }
 
     #[test]
-    fn a_login_shell_with_no_export_finds_them_too() {
-        let (home, _) = home_with_setups_tools();
-        let own = home.path().join("own");
-        let body = format!(
-            "PATH='{}:/usr/bin:/bin' exec /bin/csh -f -c \"$2\"",
-            own.display()
-        );
-        tool(home.path(), "csh-login", &body);
-        let shell = home.path().join("csh-login").display().to_string();
-        assert_eq!(missing_in(home.path(), &shell), Vec::<String>::new());
+    fn every_macos_login_shell_reads_its_profile_and_finds_them_whatever_the_home_is_called() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("own");
+        tool(&own, "mine", "echo mine");
+        let (own, home) = (own.display(), dir.path().join("it's a b!c $x"));
+        tool(&home.join(".local/bin"), "tmux", "echo 'tmux 3.5a'");
+        let kitchen = home.join(".yoke/kitchen/current");
+        tool(&kitchen, "kitchen", "echo 'kitchen 0.1.0 (39)'");
+        let sh = format!("export PATH='{own}:/usr/bin:/bin'\n");
+        let csh = format!("setenv PATH '{own}:/usr/bin:/bin'\n");
+        for (file, body) in [(".profile", &sh), (".zprofile", &sh), (".login", &csh)] {
+            fs::write(home.join(file), body).unwrap();
+        }
+        // `!!` and the line break are what csh reads its own way.
+        let cmd =
+            "mine; tmux -V; kitchen --version; echo '!!'\necho \"[$YOKE_LOGIN_SCRIPT]\"; exit 3";
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/csh", "/bin/tcsh"] {
+            let out = std::process::Command::new("/bin/sh")
+                .args(login_args(shell, &home, cmd))
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            assert_eq!(
+                (out.status.code(), &*String::from_utf8_lossy(&out.stdout)),
+                (Some(3), "mine\ntmux 3.5a\nkitchen 0.1.0 (39)\n!!\n[]\n"),
+                "{shell}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[test]

@@ -581,15 +581,15 @@ impl Review for Cli {
 fn login_shell(cmd: &str) -> std::process::Command {
     use std::os::unix::process::CommandExt;
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut c = std::process::Command::new(shell);
-    c.arg("-lc")
-        .arg(crate::knightwatch_setup::with_setup_tools(
-            &crate::store::home(),
-            cmd,
-        ))
-        .current_dir("/")
-        .stdin(std::process::Stdio::null())
-        .process_group(0);
+    let mut c = std::process::Command::new("/bin/sh");
+    c.args(crate::knightwatch_setup::login_args(
+        &shell,
+        &crate::store::home(),
+        cmd,
+    ))
+    .current_dir("/")
+    .stdin(std::process::Stdio::null())
+    .process_group(0);
     c
 }
 
@@ -688,10 +688,15 @@ mod tests {
     #[test]
     fn a_review_finds_the_tools_the_setup_check_found() {
         let home = crate::store::home();
-        let cmd = crate::knightwatch_setup::with_setup_tools(&home, "true");
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let review = login_shell("true");
+        assert_eq!(review.get_program(), "/bin/sh");
         assert_eq!(
-            login_shell("true").get_args().collect::<Vec<_>>(),
-            ["-lc", cmd.as_str()]
+            review
+                .get_args()
+                .map(|a| a.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            crate::knightwatch_setup::login_args(&shell, &home, "true")
         );
     }
 
