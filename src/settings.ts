@@ -17,7 +17,7 @@ import { agents, autoRetire } from "./agents";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
-import { agentLimits, agentLimitsList } from "./agentLimits";
+import { agentLimits, agentLimitsList, codexElsewhere } from "./agentLimits";
 import { state } from "./app";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
@@ -184,6 +184,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
       const button = btn(label, () => {
         section.scrollIntoView({ block: "start" });
+        held = section;
         highlight(label);
       });
       button.setAttribute("aria-controls", section.id);
@@ -206,9 +207,26 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
     if (to !== null) nav.scrollTop = to;
   };
-  const search = settingsSearch(nav, () => sections, highlight);
+  const search = settingsSearch(nav, () => sections, (name, whole) => {
+    highlight(name);
+    if (whole) held = sectionNamed(name);
+  });
   focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
+  // The sections above the one just opened can still be loading, and WebKit doesn't make up for what they
+  // add: it would push the opened one off the screen. It is held in place until the person does something.
+  let held: HTMLElement | null = null;
+  const sectionNamed = (name?: string | null) => sections.find((section) => section.querySelector("h2")!.textContent === name) ?? null;
+  const letGo = () => { held = null; };
+  // A press from VoiceOver or a script can be a click with no pointer event before it.
+  const LETS_GO = ["wheel", "touchstart", "pointerdown", "click", "keydown"] as const;
+  for (const type of LETS_GO) document.addEventListener(type, letGo, { capture: true, passive: true });
+  const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    // A redraw replaces most sections: go on with the new one of the same name.
+    if (held && !held.isConnected) held = sectionNamed(held.querySelector("h2")?.textContent);
+    held?.scrollIntoView({ block: "start" });
+  });
+  grown?.observe(content);
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -225,6 +243,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         if (parent instanceof HTMLDetailsElement) parent.open = true;
       }
       focus.focus({ preventScroll: true });
+      held = target;
     });
   };
   const onScroll = (event: Event) => {
@@ -249,6 +268,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
+    for (const type of LETS_GO) document.removeEventListener(type, letGo, true);
+    grown?.disconnect();
     observer.disconnect();
     search.dispose();
     if (focusSearch === search.focus) focusSearch = null;
@@ -324,9 +345,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const conciergeModel = conciergeModelSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
+  const codex = codexElsewhere(call, ownProjects, () => state.status);
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view === el) onAccountsRead?.(list, sequence);
-  }, (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec)));
+  }, { read: codex.read, list: (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec, codex.limits)) });
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
   const yourMacs = yourMacsSection(call, Date.now, () => signedInPerson()?.user_id ?? null);

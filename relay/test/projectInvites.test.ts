@@ -234,6 +234,22 @@ it("keeps a member's device chain through a leave, and ends it at a removal", as
   expect(await count()).toEqual([0, 0]);
 });
 
+it("deleting an account takes the person out of a project whose creator deleted theirs first, once their list has dropped it", async () => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const held = (table: string) => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE id IN (?, ?) ORDER BY id`, ada.user, bo.user).toArray().map((r) => r.id));
+  const remove = async (who: Someone, erases: string[]) => (await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env)).status;
+  expect(await remove(p.host, [p.room])).toBe(204);
+  expect((await list(ada)).projects).toEqual([]);
+  expect((await list(ada)).projects, "nor the next time").toEqual([]);
+  expect([await held("members"), await held("people")]).toEqual([[ada.user, bo.user], [ada.user, bo.user]]);
+  expect(await remove(ada, [])).toBe(204);
+  expect([await held("members"), await held("people")]).toEqual([[bo.user], [bo.user]]);
+});
+
 it("deleting an account ends the device chain kept in a room the person left, once their list has dropped it", async () => {
   const p = await project();
   const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
