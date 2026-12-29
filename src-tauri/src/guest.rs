@@ -694,10 +694,14 @@ struct Asking {
     too_old: &'static str,
 }
 
+type ListedOffer = (String, String, Option<crate::agent_mac::Mac>);
+
 /// One of this Mac's own agents offered to the host's project, kept in the joined room's file
 /// so a Withdraw holds, and a held offer's answer can still be opened, after Yoke restarts.
 #[derive(Clone, Serialize, Deserialize)]
 struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mac: Option<crate::agent_mac::Mac>,
     name: String,
     runtime: String,
     state: OfferState,
@@ -787,6 +791,8 @@ pub enum OfferState {
 /// An offered agent as the person's window shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OfferView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mac: Option<crate::agent_mac::Mac>,
     pub name: String,
     pub runtime: String,
     /// The person added it from this Mac. Not so for one known only from the host's list, or added
@@ -1412,6 +1418,7 @@ impl GuestRoom {
     fn offers(&self) -> Vec<OfferView> {
         (self.j.offers.iter())
             .map(|o| OfferView {
+                mac: o.mac.clone(),
                 name: o.name.clone(),
                 runtime: o.runtime.clone(),
                 chosen: o.added(),
@@ -1436,6 +1443,15 @@ impl GuestRoom {
         name: &str,
         mine: &[(String, String)],
     ) -> Result<Vec<OfferView>, String> {
+        self.offer_on(name, mine, None)
+    }
+
+    fn offer_on(
+        &mut self,
+        name: &str,
+        mine: &[(String, String)],
+        mac: Option<crate::agent_mac::Mac>,
+    ) -> Result<Vec<OfferView>, String> {
         if let Ok(at) = self.offer_at(name) {
             let o = &self.j.offers[at];
             let there = matches!(o.state, OfferState::Approved | OfferState::Waiting);
@@ -1457,6 +1473,16 @@ impl GuestRoom {
                 }
                 .into());
             }
+            if self.may_offer() && mac.is_some() && self.j.offers[at].mac != mac {
+                let before = self.j.offers[at].mac.replace(mac.expect("checked above"));
+                if matches!(self.j.offers[at].state, OfferState::Approved) {
+                    if let Err(e) = self.send_offer_ask(at, false) {
+                        self.j.offers[at].mac = before;
+                        return Err(e);
+                    }
+                }
+                self.persist();
+            }
             return self.offer_again(name);
         }
         if !self.may_offer() {
@@ -1466,6 +1492,7 @@ impl GuestRoom {
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
             .ok_or(NOT_RUNNING_HERE)?;
         self.j.offers.push(Offer {
+            mac,
             name: name.clone(),
             runtime: runtime.clone(),
             state: OfferState::Asking,
@@ -1630,6 +1657,13 @@ impl GuestRoom {
             }
         } else {
             OwnerAsk::OfferAgent {
+                // Older hosts deny unknown fields in an ask. Wait for their capability marker.
+                mac: self
+                    .j
+                    .agents
+                    .as_ref()
+                    .filter(|a| a["owner_agent_mac"] == true)
+                    .and(o.mac.clone()),
                 name: o.name.clone(),
                 runtime: o.runtime.clone(),
             }
@@ -1690,6 +1724,20 @@ impl GuestRoom {
         self.persist();
     }
 
+    /// Only agents explicitly added on this Mac and pinned to its node get this location.
+    fn note_local_mac(&mut self, mac: crate::agent_mac::Mac) {
+        let mut changed = false;
+        for o in self.j.offers.iter_mut().filter(|o| o.added()) {
+            if o.mac.as_ref() != Some(&mac) {
+                o.mac = Some(mac.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist();
+        }
+    }
+
     /// Match approved offers to the host's latest list of the project's agents, `agents`: one
     /// it no longer lists was removed by the host, and one removed that it lists again is back.
     /// The host leaves `owner_agents` out when no Owner has an agent there.
@@ -1697,7 +1745,7 @@ impl GuestRoom {
         let listed = self.listed_as_theirs(agents);
         let mut changed = false;
         for o in &mut self.j.offers {
-            let has = (listed.iter()).any(|(n, _)| n.eq_ignore_ascii_case(&o.name));
+            let has = (listed.iter()).any(|(n, _, _)| n.eq_ignore_ascii_case(&o.name));
             let now = match (&o.state, has) {
                 (OfferState::Approved, false) => OfferState::Removed,
                 (OfferState::Removed, true) => OfferState::Approved,
@@ -1709,24 +1757,61 @@ impl GuestRoom {
         if self.show_listed(listed) || changed {
             self.persist();
         }
+        if agents["owner_agent_mac"] == true && self.may_offer() {
+            let refresh: Vec<_> = self
+                .j
+                .offers
+                .iter()
+                .enumerate()
+                .filter_map(|(at, o)| {
+                    let remote = agents["owner_agents"].as_array()?.iter().find(|a| {
+                        a["member"].as_str() == Some(self.j.member.as_str())
+                            && a["name"]
+                                .as_str()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(&o.name))
+                    })?;
+                    (o.added()
+                        && o.mac.is_some()
+                        && serde_json::to_value(&o.mac).ok().as_ref() != Some(&remote["mac"])
+                        && o.ask.is_none()
+                        && matches!(o.state, OfferState::Approved))
+                    .then_some(at)
+                })
+                .collect();
+            for at in refresh {
+                // The next snapshot can try again if the room cannot send yet.
+                if self.send_offer_ask(at, false).is_ok() {
+                    self.persist();
+                }
+            }
+        }
     }
 
     /// The name and kind of each of this person's agents in the host's list `agents`.
-    fn listed_as_theirs(&self, agents: &serde_json::Value) -> Vec<(String, String)> {
+    fn listed_as_theirs(&self, agents: &serde_json::Value) -> Vec<ListedOffer> {
         (agents["owner_agents"].as_array().into_iter().flatten())
             .filter(|a| a["member"].as_str() == Some(self.j.member.as_str()))
-            .filter_map(|a| Some((a["name"].as_str()?.into(), a["runtime"].as_str()?.into())))
+            .filter_map(|a| {
+                Some((
+                    a["name"].as_str()?.into(),
+                    a["runtime"].as_str()?.into(),
+                    serde_json::from_value::<crate::agent_mac::Mac>(a["mac"].clone())
+                        .ok()
+                        .filter(|m| m.valid()),
+                ))
+            })
             .collect()
     }
 
     /// Show each of the `listed` agents this Mac has no record of, so their person can withdraw
     /// it, and as approved one that waited for the host without being sent again. Whether
     /// anything changed.
-    fn show_listed(&mut self, listed: Vec<(String, String)>) -> bool {
+    fn show_listed(&mut self, listed: Vec<ListedOffer>) -> bool {
         let mut changed = false;
-        for (name, runtime) in listed {
+        for (name, runtime, mac) in listed {
             match self.offer_at(&name) {
                 Err(_) => self.j.offers.push(Offer {
+                    mac,
                     name,
                     runtime,
                     state: OfferState::Approved,
@@ -1736,6 +1821,10 @@ impl GuestRoom {
                 }),
                 Ok(at) => {
                     let o = &mut self.j.offers[at];
+                    if !o.added() && mac.is_some() && o.mac != mac {
+                        o.mac = mac;
+                        changed = true;
+                    }
                     if o.chosen || o.state != OfferState::Waiting {
                         continue;
                     }
@@ -2406,10 +2495,10 @@ impl GuestRoom {
             "agents" => {
                 let opened: Option<serde_json::Value> =
                     self.open_body("agents", &body, f.seq).map(|(_, v)| v);
-                if let Some(v) = &opened {
-                    self.reconcile_offers(v);
+                if let Some(v) = opened {
+                    self.j.agents = Some(v.clone());
+                    self.reconcile_offers(&v);
                 }
-                self.j.agents = opened.or(self.j.agents.take())
             }
             "yjs" => match crate::canvas_room::open(&self.key, Sender::Host, &self.j.room, &body) {
                 Ok(p) => {
@@ -3824,6 +3913,12 @@ impl Guest {
 
     /// `connect`, if `may` says so of whether the same room is open now.
     fn connect_if(&self, mut r: GuestRoom, may: impl Fn(bool) -> bool) {
+        let mac =
+            r.j.offers
+                .iter()
+                .any(Offer::added)
+                .then(|| crate::agent_mac::current(&r.j.room))
+                .flatten();
         let url = socket_url(&r.j.relay, &r.j.room);
         if let Some(n) = self.canvas_notify.lock().unwrap().clone() {
             r.on_canvas = Some(n);
@@ -3838,6 +3933,9 @@ impl Guest {
         let at = list.iter().position(|l| l.id == id);
         if !may(at.is_some()) {
             return;
+        }
+        if let Some(mac) = mac {
+            lock_room(&room).note_local_mac(mac);
         }
         // Under the lock `halt` takes, so a connection starting as the stop lands stays stopped.
         let halted = self.halted.load(Ordering::SeqCst);
@@ -4393,6 +4491,7 @@ impl Guest {
             read => read?,
         };
         let mine = if added { Vec::new() } else { own() };
+        let mac = crate::agent_mac::current(room);
         self.with(room, |r| {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.
@@ -4404,7 +4503,7 @@ impl Guest {
                 }
                 .into());
             }
-            r.offer(name, &mine)?;
+            r.offer_on(name, &mine, mac)?;
             r.pin_offer(name, node);
             Ok(r.offers())
         })?
@@ -10458,6 +10557,7 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Owner));
         let mut seq = 0;
         let offer = |name: &str| OwnerAsk::OfferAgent {
+            mac: None,
             name: name.into(),
             runtime: "gemini".into(),
         };
@@ -10775,6 +10875,151 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn invited_agent_mac_survives_offering_approval_restart_and_the_window() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let capability = h
+            .snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+        for f in relayed(vec![capability], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let mac = crate::agent_mac::Mac::for_project("zqxv-device-one", &g.j.room, "Studio");
+        let mine = [
+            ("builder".into(), "claude".into()),
+            ("zqxv-other-project-agent".into(), "codex".into()),
+        ];
+        g.offer_on("builder", &mine, Some(mac.clone())).unwrap();
+        g.pin_offer("builder", Some("node-builder".into()));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(h.owner_agents()[0].mac, Some(mac.clone()));
+        assert_eq!(g.view(Instant::now()).offers[0].mac, Some(mac.clone()));
+        let project = h.room.project.clone();
+        let mut h = HostRoom::load(&d.path().join("host"), &project)
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.owner_agents()[0].mac, Some(mac.clone()));
+        let snap = serde_json::json!({"kitchen_id": "k", "agents": []});
+        let f = h.snapshot("agents", &snap).unwrap();
+        for f in relayed(vec![f], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let window = g.agents().unwrap();
+        assert_eq!(
+            window["owner_agents"][0]["mac"],
+            serde_json::to_value(&mac).unwrap()
+        );
+        let plain = serde_json::to_string(&window).unwrap();
+        assert!(!plain.contains("zqxv-device"));
+        assert!(!plain.contains("zqxv-other-project-agent"));
+        assert_eq!(window["owner_agents"].as_array().unwrap().len(), 1);
+
+        // Another copy of the same member's window learns the Mac from the shared list alone.
+        g.j.offers.clear();
+        g.reconcile_offers(&window);
+        assert_eq!(g.view(Instant::now()).offers[0].mac, Some(mac.clone()));
+        assert!(!g.view(Instant::now()).offers[0].chosen);
+
+        // A legacy report never erases a newer client's known location.
+        let old: OwnerAsk = serde_json::from_value(serde_json::json!({
+            "do": "offer_agent", "name": "builder", "runtime": "claude"
+        }))
+        .unwrap();
+        ask_with(&mut h, &mut g, &relay, old, &mut seq, &sous);
+        assert_eq!(h.owner_agents()[0].mac, Some(mac.clone()));
+
+        // Returning after a host Remove goes through the held-offer path, including its disk copy.
+        h.remove_agent("m1", "builder").unwrap();
+        let again = OwnerAsk::OfferAgent {
+            name: "builder".into(),
+            runtime: "claude".into(),
+            mac: Some(mac.clone()),
+        };
+        ask_with(&mut h, &mut g, &relay, again, &mut seq, &sous);
+        assert_eq!(h.shared_owner_agents(true)[0].mac, Some(mac.clone()));
+        assert!(h.shared_owner_agents(false).is_empty());
+        let mut h = HostRoom::load(&d.path().join("host"), &project)
+            .unwrap()
+            .unwrap();
+        let held = h.room.held[0].id.clone();
+        let (out, done) = h.approve("m1", &held, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(h.shared_owner_agents(false)[0].mac, Some(mac));
+    }
+
+    #[test]
+    fn agent_mac_waits_for_a_capable_host_then_fills_a_legacy_location() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mac = crate::agent_mac::Mac::for_project("zqxv-device-two", &g.j.room, "Studio");
+        g.offer_on(
+            "builder",
+            &[("builder".into(), "claude".into())],
+            Some(mac.clone()),
+        )
+        .unwrap();
+        g.pin_offer("builder", Some("node-builder".into()));
+        // Before any capability marker, the ask has exactly the old fields.
+        let body = g.asks.last().unwrap().frame.body.as_ref().unwrap();
+        let (_, plain) = g.key.open(Sender::Guest, "send", &g.j.room, body).unwrap();
+        let plain = String::from_utf8(plain).unwrap();
+        assert!(!plain.contains("mac"));
+        assert!(!plain.contains("zqxv-device"));
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(h.owner_agents()[0].mac, None);
+        // An older saved, explicitly chosen offer is filled from this Mac's next connection.
+        g.j.offers[0].mac = None;
+        g.note_local_mac(mac.clone());
+        let capability = h
+            .snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+        for f in relayed(vec![capability], HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        trade(&mut h, &mut g, &relay, &mut seq, &sous);
+        assert_eq!(h.owner_agents()[0].mac, Some(mac.clone()));
+        // Knowing another Mac's agent from the list never claims that it runs here.
+        g.j.offers[0].chosen = false;
+        g.j.offers[0].mac = None;
+        g.note_local_mac(mac);
+        assert_eq!(g.j.offers[0].mac, None);
+    }
+
+    #[test]
+    fn legacy_agent_mac_records_remain_readable() {
+        let record = serde_json::json!({
+            "member": "m1", "owner": "Sam", "name": "builder", "runtime": "claude",
+            "approved_at": 0
+        });
+        let stored: crate::room::OwnerAgent = serde_json::from_value(record.clone()).unwrap();
+        let shared: crate::room::SharedOwnerAgent = serde_json::from_value(record).unwrap();
+        assert_eq!(stored.mac, None);
+        assert_eq!(shared.mac, None);
+        let offer: Offer = serde_json::from_value(serde_json::json!({
+            "name": "builder", "runtime": "claude", "state": {"state": "approved"}
+        }))
+        .unwrap();
+        assert_eq!(offer.mac, None);
+    }
+
+    #[test]
     fn an_admitted_owners_own_agent_joins_unasked_and_one_on_the_hosts_mac_still_waits() {
         use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
         let d = tempfile::tempdir().unwrap();
@@ -10783,6 +11028,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut seq = 0;
         let offer = |name: &str, runtime: &str| OwnerAsk::OfferAgent {
+            mac: None,
             name: name.into(),
             runtime: runtime.into(),
         };
@@ -11089,6 +11335,7 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Owner));
         let mut seq = 0;
         let offer = |name: &str| OwnerAsk::OfferAgent {
+            mac: None,
             name: name.into(),
             runtime: "gemini".into(),
         };
@@ -11180,6 +11427,7 @@ pub(crate) mod tests {
         }
         // Approved again, it is an agent like any other: the same name as another kind takes its place.
         let grok = OwnerAsk::OfferAgent {
+            mac: None,
             name: "scout".into(),
             runtime: "grok".into(),
         };
@@ -11206,6 +11454,7 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Owner));
         let mut seq = 0;
         let offer = |name: &str, runtime: &str| OwnerAsk::OfferAgent {
+            mac: None,
             name: name.into(),
             runtime: runtime.into(),
         };
@@ -11225,6 +11474,7 @@ pub(crate) mod tests {
         }
         // One in the project since before the name was kept for Help stays in.
         h.room.owner_agents.push(crate::room::OwnerAgent {
+            mac: None,
             member: "m1".into(),
             name: "help".into(),
             runtime: "claude".into(),
@@ -11304,6 +11554,7 @@ pub(crate) mod tests {
         g.hello(true, None, Some(Owner));
         let mut seq = 0;
         let offer = |name: &str| OwnerAsk::OfferAgent {
+            mac: None,
             name: name.into(),
             runtime: "claude".into(),
         };
@@ -13652,8 +13903,8 @@ pub(crate) mod tests {
         });
         // The new room knows one from the host's list alone, and its person withdrew another there.
         g.with(NEW_ROOM, |r| {
-            r.show_listed(vec![mine[0].clone()]);
-            r.show_listed(vec![mine[2].clone()]);
+            r.show_listed(vec![(mine[0].0.clone(), mine[0].1.clone(), None)]);
+            r.show_listed(vec![(mine[2].0.clone(), mine[2].1.clone(), None)]);
             r.j.offers[1].state = OfferState::Withdrawn;
             r.j.offers[1].chosen = true;
         })

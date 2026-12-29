@@ -1,0 +1,85 @@
+//! A Mac's location on a project's invited-agent list. The hardware id stays local.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use hmac::{Hmac, Mac as _};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mac {
+    pub id: String,
+    pub name: String,
+}
+
+impl Mac {
+    /// The device id is the key, not a field or a prefix of the result. Changing a room's
+    /// encryption key doesn't change the location; another project gets a different id.
+    pub fn for_project(device: &str, project: &str, name: &str) -> Self {
+        let mut hash = Hmac::<Sha256>::new_from_slice(device.as_bytes())
+            .expect("HMAC accepts a key of any length");
+        hash.update(b"yoke-agent-mac/1\0");
+        hash.update(project.as_bytes());
+        let words: Vec<_> = name.split_whitespace().collect();
+        let name = crate::secrets::redact(&words.join(" "));
+        let name: String = name.chars().filter(|c| !c.is_control()).take(100).collect();
+        Self {
+            id: URL_SAFE_NO_PAD.encode(hash.finalize().into_bytes()),
+            name: if name.trim().is_empty() {
+                "Mac".into()
+            } else {
+                name
+            },
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        URL_SAFE_NO_PAD
+            .decode(&self.id)
+            .is_ok_and(|v| v.len() == 32)
+            && !self.name.trim().is_empty()
+            && self.name.chars().count() <= 100
+            && !self.name.chars().any(char::is_control)
+    }
+}
+
+/// Read before taking the joined room's lock. A failed hardware read leaves the location unknown.
+pub fn current(project: &str) -> Option<Mac> {
+    let device = crate::yoked::pairing::hardware_uuid().ok()?;
+    Some(Mac::for_project(
+        &device,
+        project,
+        &crate::yoked::pairing::mac_name(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_members_macs_are_stable_distinct_and_project_scoped() {
+        let first = Mac::for_project("zqxv-device-one", "project-a", "Studio");
+        assert_eq!(
+            first,
+            Mac::for_project("zqxv-device-one", "project-a", "Studio")
+        );
+        assert_ne!(
+            first.id,
+            Mac::for_project("zqxv-device-two", "project-a", "Studio").id
+        );
+        assert_ne!(
+            first.id,
+            Mac::for_project("zqxv-device-one", "project-b", "Studio").id
+        );
+        assert_eq!(
+            first.id,
+            Mac::for_project("zqxv-device-one", "project-a", "Renamed").id
+        );
+        assert_eq!(first.id, "t_VY2owgnESlgPqwSBdTL2XvZAJqYITw3_IpFznZfYk");
+        assert_eq!(first.name, "Studio");
+        assert!(first.valid());
+        assert!(!serde_json::to_string(&first)
+            .unwrap()
+            .contains("zqxv-device"));
+    }
+}
