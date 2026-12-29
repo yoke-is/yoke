@@ -1074,8 +1074,7 @@ fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
 }
 
 /// Why `cmd` doesn't go on, if a Stop came since it was pressed: to Resume while everything is
-/// stopped, and `resumed` once it no longer is. That one isn't of kind "stopped", which the window
-/// takes back on Resume.
+/// stopped, and `resumed` once it no longer is. That one isn't of kind "stopped", since nothing is.
 fn overtaken(press: &stop::Pressed, cmd: &str, resumed: &str) -> Option<UiError> {
     stopped_refusal(press.is_stopped_now(), cmd).or_else(|| {
         press.is_stopped().then(|| UiError {
@@ -14310,6 +14309,41 @@ mod tests {
         });
         assert_eq!(seen.lock().unwrap().len(), 0, "{answer:?}");
         assert_eq!(answer.unwrap_err().message, DEPLOY_OVERTAKEN);
+    }
+
+    #[test]
+    fn a_deploy_whose_token_was_renewed_through_a_stop_sends_nothing_once_resumed() {
+        use crate::site_deploy::{tests as sites, DeployAccount};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("index.html"), "hi").unwrap();
+        let path = folder.path().to_string_lossy();
+        let project = rig.project(crate::store::LOCAL, "chef", &path);
+        let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+        let (base, seen) = sites::relay(vec![up]);
+        // The person is known without asking, so the first renewal is the one just before sending.
+        let pressed = std::sync::Arc::clone(&stop);
+        let renewing = std::sync::Arc::new(move |_: &str| {
+            pressed.stop("Ada");
+            pressed.resume(&[]).unwrap();
+            Ok(sites::token_for("user_a", 2))
+        });
+        let account = DeployAccount::asking(renewing, || Some("user_a".into()));
+        let asked = Default::default();
+        let logged = |_: &_, _: &_| {};
+        let entry = super::deploy_preview(
+            &rig.bridge,
+            &stop,
+            &base,
+            &account,
+            &project.id,
+            asked,
+            logged,
+        )
+        .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 0, "{entry:?}");
+        assert_eq!(entry.reason.as_deref(), Some(DEPLOY_OVERTAKEN));
     }
 
     #[test]

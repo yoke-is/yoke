@@ -245,6 +245,41 @@ it("reads a preview again after Resume, so a card read while stopped doesn't kee
   expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
 });
 
+const OVERTAKEN = "Everything was stopped after you pressed the button, so nothing was sent.";
+const resumeFirst = "Everything is stopped. Resume to deploy a preview.";
+it.each([
+  ["a deploy refused before its build", "deploy", () => Promise.reject({ kind: "invalid", message: OVERTAKEN }), OVERTAKEN],
+  ["a deploy refused after its build", "deploy", () => Promise.resolve({ at: 1, action: "deploy", ok: false, reason: OVERTAKEN }), OVERTAKEN],
+  ["a roll back refused while it waited", "roll-back", () => Promise.reject({ kind: "invalid", message: OVERTAKEN }), OVERTAKEN],
+  ["words that say to Resume, which has been done", "deploy", () => Promise.reject({ kind: "stopped", message: resumeFirst }), undefined],
+  ["the same words from the deploy's log", "deploy", () => Promise.resolve({ at: 1, action: "deploy", ok: false, reason: resumeFirst }), undefined],
+])("after a Stop and a Resume during it, the read that Resume asks for treats %s rightly", async (name, button, answer, shown) => {
+  const { resumed, stopped: stopAll } = await import("../stopSignal");
+  const p = { id: `site-${name.replaceAll(" ", "-")}` } as Project;
+  let reads = 0, settle = () => {};
+  const waits = new Promise<void>((done) => { settle = done; });
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd !== "site_deploy_state") return waits.then(answer);
+    reads += 1;
+    return { local: true, site: "dist", live: `https://ydp-${reads}.yoke-is.workers.dev`, can_roll_back: true, history: [] };
+  });
+  const said = () => sitePreview(p)?.querySelector("[role=alert]")?.textContent;
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(`.deploy-${button === "deploy" ? "site" : button}`)).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(`.deploy-${button === "deploy" ? "site" : button}`)!.click();
+  stopAll();
+  resumed();
+  expect(said()).toBeUndefined();
+  settle();
+  // The new read is shown, and the reason with it.
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev"));
+  expect(said()).toBe(shown);
+  // The person's own Refresh clears it, as before.
+  reloadPreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-3.yoke-is.workers.dev"));
+  expect(said()).toBeUndefined();
+});
+
 it("reads a picked product folder again after Resume, keeping the line until the answer comes", async () => {
   const { resumed, stopped: stopAll } = await import("../stopSignal");
   stopAll();
