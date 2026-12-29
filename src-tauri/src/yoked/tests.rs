@@ -5260,11 +5260,15 @@ fn a_failed_stop_of_an_agent_that_may_not_have_started_is_logged_and_keeps_its_r
     unconfirmed(home.path(), "t-left", Some("t-left.t1"));
     let n = node(home.path(), Arc::default(), Timing::default());
     let a = n.shared.lock().agents.get("t-left").cloned().unwrap();
-    super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    // The node can go on trying every second: a second failure says no more.
+    for _ in 0..2 {
+        super::record_stop(&n.shared, &a, Outcome::Cancelled, false);
+    }
     let s = n.shared.lock();
     assert_eq!(s.agents.get("t-left").unwrap().life, Life::Unconfirmed);
     let log = s.events_after(0).unwrap();
-    assert_eq!(body(log.last().unwrap())["kind"], "agent.not_stopped");
+    let kinds: Vec<_> = log.iter().map(|m| body(m)["kind"].clone()).collect();
+    assert_eq!(kinds, ["agent.not_stopped"]);
 }
 
 #[test]

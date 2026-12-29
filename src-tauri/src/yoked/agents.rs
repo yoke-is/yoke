@@ -752,7 +752,7 @@ impl Agents {
             if a.life == Life::Stopped && life == Life::Exited {
                 a.code = code;
             } else {
-                a.unstopped &= life == Life::Running;
+                a.unstopped &= matches!(life, Life::Running | Life::Unconfirmed);
                 a.life = life;
                 if let Some(p) = pid {
                     a.pid = Some(p);
