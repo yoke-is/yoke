@@ -115,29 +115,17 @@ describe("firstLine", () => {
   });
 });
 
-it("a task's news is in sight on whatever page is open while Yoke is in front, and in a banner otherwise", () => {
+it("a task's news is said in the window while Yoke is in front, and in a banner otherwise", () => {
   let front = true;
-  const main = { inert: false };
-  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front });
   const news = { title: "Done: task-ab1 Ship it · Proj", body: "You're on its Informed list." };
-  const said = ["Done: task-ab1 Ship it · Proj: You're on its Informed list."];
-  const toasted = [...said, { lines: true, plain: true }];
   const tell = () => {
     for (const f of [call, showNotice, toast]) f.mockClear();
     tellAboutTask("p", news.title, news.body);
     return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
   };
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
-  // The Board keeps the notice line in sight, so it is said once there, but not while Settings is
-  // open in its place.
-  state.view = "board";
-  expect(tell()).toEqual({ line: [said], note: [], banner: [] });
-  // A narrow window puts another pane over the Board, and the line is out of sight behind it.
-  main.inert = true;
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
-  main.inert = false;
-  state.mode.kind = "settings";
-  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
+  // As task news, which showNotice keeps in sight on every page.
+  expect(tell()).toEqual({ line: [["Done: task-ab1 Ship it · Proj: You're on its Informed list.", true]], note: [], banner: [] });
   front = false;
   expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
   vi.unstubAllGlobals();
@@ -190,7 +178,7 @@ it("news told only by banner while Yoke was in the background is said in the win
   listeners.get("w:focus")!();
   // One under another, never one run-on paragraph.
   const both = "Done: task-ab1 Ship it · Proj\nBlocked: task-cd2 Test it · Proj: You're on its Informed list.\n2 tasks changed · Proj:\nBlocked: task-ef3 Fix it\nDone: task-gh4 Tag it";
-  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true, plain: true }]]]);
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both, true]], []]);
   // Said once.
   listeners.get("visibilitychange")!();
   expect(showNotice).toHaveBeenCalledTimes(1);

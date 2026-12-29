@@ -268,9 +268,13 @@ export function lastBuildView(): "chat" | "board" {
   return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
-export function showNotice(msg: string) {
+/** Say `msg` in the chat or on the Board. A narrow window can have another pane over them, which is
+ *  where the press was: a toast says it there. `lines`: task news, one task to a line. */
+export function showNotice(msg: string, lines = false) {
   state.notice = msg;
   render();
+  const drawn = state.mode.kind === "view" && (state.view === "chat" || state.view === "board");
+  if (drawn ? document.querySelector("main")?.inert : lines) toast(msg, { lines, plain: lines });
 }
 
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }

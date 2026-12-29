@@ -104,20 +104,20 @@ async function held(engine) {
       if (!seen.has(line) && seen.size < 10) { seen.add(line); console.log(line); }
     }
 
-    // A reader at the very top stays there when what sits above the turns grows.
+    // A reader at the very top stays there when a notice takes some of its height.
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 0; });
     await page.waitForTimeout(300);
     await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
-      state.notice = 'A notice above the turns, long enough to wrap onto a second line. '.repeat(4);
+      state.notice = 'A notice under the turns, long enough to wrap onto a second line. '.repeat(4);
       render();
     });
     // The thread draws it once its scroll has been still for a moment, not in the next frame.
-    await page.locator('.thread .notice').waitFor({ state: 'attached' });
+    await page.locator('main.chat > .notice').waitFor({ state: 'attached' });
     await page.waitForTimeout(300);
     const top = await page.evaluate(() => {
       const t = document.querySelector('.thread');
-      const n = t.querySelector('.notice');
+      const n = document.querySelector('main.chat > .notice');
       return { scrollTop: t.scrollTop, noticeShown: !!n && n.getBoundingClientRect().top >= t.getBoundingClientRect().top - 1 };
     });
     console.log(`${engine.name()}: at the top, a notice appears: ${JSON.stringify(top)}`);
@@ -129,7 +129,7 @@ async function held(engine) {
       state.notice = null;
       render();
     });
-    await page.locator('.thread .notice').waitFor({ state: 'detached' });
+    await page.locator('main.chat > .notice').waitFor({ state: 'detached' });
     await page.evaluate(async () => {
       const t = document.querySelector('.thread');
       const details = t.querySelector('details.project-facts');
