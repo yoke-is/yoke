@@ -103,7 +103,9 @@ export function focusAgain(el: HTMLElement): HTMLElement | null {
   const tries = el.isConnected ? [el] : [el.dataset.focusKey, ...(el.dataset.focusFallback?.split("\n") ?? [])].map(keyed);
   for (const to of tries) {
     if (!to) continue;
-    // It had focus where it is now: don't scroll to it.
+    // It had focus where it is now: don't scroll to it. WebKit forgets preventScroll for a field not yet
+    // laid out where the redraw put it, and scrolls to it in the next frame, so lay it out first.
+    to.getBoundingClientRect();
     to.focus({ preventScroll: true });
     if (document.activeElement === to) return to;
   }
