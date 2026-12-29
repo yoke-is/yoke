@@ -5,6 +5,7 @@
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
 import { trimSpace } from "./whiteSpace";
+import { readOnce } from "./readOnce";
 
 export type Inline =
   | { kind: "text"; text: string }
@@ -220,9 +221,24 @@ export function afterPrefix(prefix: string, words: string): string {
 /** `text` with the heading and quote marks that open its lines taken off, for words shown where only a line's own words fit. */
 export const withoutLineMarks = (text: string): string => text.replace(/^[ \t]*(?:(?:#{1,6}|>)(?:[ \t]+|$))+/gm, "");
 
-/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. */
-export const previewWords = (text: string): string =>
-  withoutLineMarks(text).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2");
+/** `text` as a preview shows it, drawn as plain text: without its heading, quote, bold, italic and code marks. What code holds stays as typed. */
+export function previewWords(text: string): string {
+  // While the marks go, U+E000 stands in for each line of code, and for itself, so that putting the
+  // kept pieces back in order puts each in its own place.
+  const kept: string[] = [];
+  const keep = (piece: string) => (kept.push(piece), "\ue000");
+  let masked = "";
+  let at = 0;
+  for (const { start, end, kind } of codeRanges(text)) {
+    if (kind !== "code") continue;
+    masked += text.slice(at, start).replace(/\ue000/g, keep) + text.slice(start, end).replace(/[^\n]+/g, keep);
+    at = end;
+  }
+  masked += text.slice(at).replace(/\ue000/g, keep);
+  let next = 0;
+  return withoutLineMarks(masked).replace(/(?<![*\\])(\*{1,3})(?![\s*])([^*\n]*[^\s*])\1(?!\*)/g, "$2").replace(/(`+)([^`\n]+)\1/g, "$2")
+    .replace(/\ue000/g, () => kept[next++] ?? "");
+}
 
 export const closesCodeFence = (line: string, marker: string) => trimSpace(line).startsWith(marker);
 
@@ -240,7 +256,7 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
     if (end > start) out.push({ start, end, kind });
   };
   let fence: string | undefined;
-  let para = null as { start: number; end: number } | null;
+  let para = null as { start: number; end: number; item: boolean } | null;
   const flush = () => {
     if (!para) return;
     const s = text.slice(para.start, para.end);
@@ -313,7 +329,13 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
     } else if (!line.trim()) {
       flush();
     } else {
-      para = { start: para?.start ?? start, end };
+      // The message draws each heading and list item by itself, so no code runs into or out of one.
+      // Only an indented line continues an item.
+      const heading = HEADING.test(line);
+      const item = !!listItem(line);
+      if (heading || item || (para?.item && !/^\s/.test(line))) flush();
+      para = { start: para?.start ?? start, end, item: item || !!para?.item };
+      if (heading) flush();
     }
     start = end + 1;
   }
@@ -331,16 +353,30 @@ function listItem(line: string): Item | null {
   return null;
 }
 
-// Replies are re-rendered on every render; parse each text once.
+// Parsed trees have no DOM or viewer state, so a redraw can reuse them.
 const parsed = new Map<string, Block[]>();
 
-export function parseMarkdown(src: string): Block[] {
+export function parseMarkdown(src: string, owner?: object): Block[] {
+  // Expensive chat parses live with their source event. Other messages cannot evict them, and
+  // readOnce forgets them with that event, keeping only a few versions of edited words.
+  if (owner && src.length >= 32 * 1024) return readOnce(owner, src, "markdown", text => parseBlocks(text, 0));
   const hit = parsed.get(src);
   if (hit) return hit;
   if (parsed.size > 500) parsed.clear();
   const blocks = parseBlocks(src, 0);
   parsed.set(src, blocks);
   return blocks;
+}
+
+type ImageLine = { alt: string; src: string; length: number } | { missing: true };
+
+/** A standalone picture or image-only text that needs a short notice; null for ordinary prose. */
+export function readImageLine(line: string): ImageLine | null {
+  const clean = trimSpace(line);
+  const marked = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(clean);
+  if (marked) return { alt: marked[1], src: marked[2], length: marked[3] ? Number(marked[3]) : marked[2].length };
+  if (/^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(clean)) return { alt: "", src: clean, length: clean.length };
+  return /^data:image\/\S*$/i.test(clean) || /^!\[[^\]\n]*\]\(data:image\/[^)\s]*\)?$/i.test(clean) ? { missing: true } : null;
 }
 
 function parseBlocks(src: string, depth: number): Block[] {
@@ -384,18 +420,22 @@ function parseBlocks(src: string, depth: number): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(trimSpace(line));
+    const image = readImageLine(line);
     if (image) {
       flushPara();
       flushList();
+      if ("missing" in image) {
+        blocks.push({ kind: "p", inline: [{ kind: "text", text: "This image can't be shown." }] });
+        continue;
+      }
       // A quoted message's pictures aren't this message's own: they show by name, and only the
       // message's own top-level images are counted, numbered and offered as media.
       if (depth > 0) {
-        blocks.push({ kind: "p", inline: [{ kind: "text", text: image[1] ? `Picture: ${image[1]}` : "Picture" }] });
+        blocks.push({ kind: "p", inline: [{ kind: "text", text: image.alt ? `Picture: ${image.alt}` : "Picture" }] });
         continue;
       }
-      blocks.push((image[3] ? Number(image[3]) : image[2].length) <= 6 * 1024 * 1024
-        ? { kind: "image", alt: image[1], src: image[2] }
+      blocks.push(image.length <= 6 * 1024 * 1024
+        ? { kind: "image", alt: image.alt, src: image.src }
         : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
       continue;
     }
