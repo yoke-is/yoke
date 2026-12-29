@@ -116,14 +116,19 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
       { type: 'sent', id: 'given', at: now - 60_000, to: HERE, label: 'AD', text: 'Is the relay up?' },
       { type: 'reply', id: 'given', at: now - 30_000, file: 'given.1.md', seq: 1, is_final: false, text: '<!-- yoke:front-desk-receipt -->AD passed this to @researcher-1.' },
     ]);
-    await late.evaluate(([here, at]) => {
-      window.__frontLine.stands(here, 'late', { stage: 'picked_up', to: 'researcher-1', at });
-      window.__frontLine.stands(here, 'given', { stage: 'picked_up', to: 'sous', given: 'researcher-1', at });
-    }, [HERE, new Date().setHours(18, 41, 0, 0)]);
+    await late.evaluate(([here, at, since]) => {
+      window.__frontLine.stands(here, 'late', { stage: 'picked_up', to: 'researcher-1', at, since });
+      window.__frontLine.stands(here, 'given', { stage: 'picked_up', to: 'sous', given: { to: 'researcher-1', since }, at });
+    }, [HERE, new Date().setHours(18, 41, 0, 0), now - 19 * 60_000]);
     const lines = late.locator('.thread .working.handoff');
     await late.waitForFunction(() => /no answer after 10 minutes/.test(document.querySelector('.thread .working.handoff')?.innerText ?? ''), null, { timeout: 12_000 });
     assert.deepEqual((await lines.allInnerTexts()).map((l) => l.replace(/\s+/g, ' ').trim()), ['With Researcher 1 · picked up 6:41 PM · no answer after 10 minutes Ask again', 'AD passed this to Researcher 1']);
     await shot(late, 'mac-6-no-answer');
+    // A usage limit moves it to another agent, which has had it for a minute.
+    await late.evaluate(([here, since]) => window.__frontLine.stands(here, 'late', { stage: 'picked_up', to: 'researcher-2', since }), [HERE, now - 60_000]);
+    await late.waitForFunction(() => document.querySelector('.thread .working.handoff')?.innerText.includes('Researcher 2'), null, { timeout: 1500 });
+    assert.equal((await lines.first().innerText()).trim(), 'With Researcher 2');
+    await shot(late, 'mac-7-moved');
     await late.close();
 
     // Not sent for a day: Ask again, and Cancel beside it.

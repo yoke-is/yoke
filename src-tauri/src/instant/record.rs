@@ -165,6 +165,9 @@ pub struct Handoff {
     pub slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// When that ticket went to the agent, which can be long after it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
     /// Saved before the take command is typed into the lead's session, and never typed again for
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

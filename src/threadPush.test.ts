@@ -204,7 +204,13 @@ it("takes in how handoffs stand from each read of the thread, and a reply as it 
   await vi.advanceTimersByTimeAsync(0);
   expect(stands()).toBe("picked_up");
   expect(app.render).toHaveBeenCalledWith(expect.objectContaining({ project: "p", saved: true }));
-  heard.get("front-line-text")!({ payload: { thread: "p", id: "m1", text: "Passing" } as never });
+  app.render.mockClear();
+  const writes = (text: string) => heard.get("front-line-text")!({ payload: { thread: "p", id: "m1", text } as never });
+  writes("Passing");
+  expect(app.render.mock.calls).toEqual([[expect.objectContaining({ project: "p", saved: true })]]);
+  // The same words again change nothing.
+  writes("Passing");
+  expect(app.render).toHaveBeenCalledTimes(1);
   expect(beingWritten({ id: "m1", answered: false, replies: [] })).toBe("Passing");
   stage = "findings_in";
   startPolling();

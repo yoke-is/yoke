@@ -153,14 +153,23 @@ it("says who a message waits on in each state it can be in", () => {
   const [lead, researcher] = roster;
   const RECEIPT = "<!-- yoke:front-desk-receipt -->";
   const WENT = "Dragon passed this to @researcher-1.", STAYS = "No researcher could take this, so the project lead will answer it.";
-  const HOUR = 3600_000;
+  const HOUR = 3600_000, MIN = 60_000;
   const passed = "Dragon passed this to Researcher 1";
-  const given = { stage: "picked_up", to: "sous", given: "researcher-1" } as const;
+  const given = { stage: "picked_up", to: "sous", given: { to: "researcher-1", since: 0 } } as const;
   const held = { reason: "needs approval" };
-  type Row = [string, Partial<HandoffLine>, { ago?: number; blocked?: "lead" | "researcher"; note?: string }, string, string[]];
+  type Row = [string, Partial<HandoffLine>, { ago?: number; had?: number | null; blocked?: "lead" | "researcher"; note?: string }, string, string[]];
   const rows: Row[] = [
     ["sent", { stage: "sent", to: "sous" }, {}, "Sent to Dragon · not picked up yet", []],
     ["sent, slow", { stage: "sent", to: "sous" }, { ago: HOUR }, "Sent to Dragon · not picked up yet · no answer after 10 minutes", ["Ask again"]],
+    // The agent has only just been given what was written long ago, or none has.
+    ["sent late", { stage: "sent", to: "sous" }, { ago: HOUR, had: MIN }, "Sent to Dragon · not picked up yet", []],
+    ["picked up late", { stage: "picked_up", to: "sous" }, { ago: HOUR, had: MIN }, "With Dragon", []],
+    ["picked up, just under", { stage: "picked_up", to: "sous" }, { ago: HOUR, had: 10 * MIN - 5_000 }, "With Dragon", []],
+    ["given on late", given, { note: WENT, ago: HOUR, had: MIN }, passed, []],
+    ["findings, asked late", { stage: "findings_in", to: "researcher-1" }, { ago: HOUR, had: MIN }, "Findings are in, waiting for Dragon", []],
+    ["findings, not asked yet", { stage: "findings_in", to: "researcher-1" }, { ago: HOUR, had: null }, "Findings are in, waiting for Dragon", []],
+    // A usage limit moved it: the lead passed it to another.
+    ["given on, then moved", { ...given, given: { ...given.given, moved: true } }, { note: WENT }, "With Researcher 1", []],
     ["sent, slow, blocked", { stage: "sent", to: "sous" }, { ago: HOUR, blocked: "lead" }, "Waiting for Dragon, who is blocked · no answer after 10 minutes", ["Ask again"]],
     ["words, slow", { stage: "sent", to: "researcher-1", unseen: true }, { ago: HOUR }, "Sent to Researcher 1 · no answer after 10 minutes", ["Ask again"]],
     ["file gone", { stage: "sent", to: "researcher-1", ask: true }, {}, "Sent to Researcher 1 · Yoke can't tell if it was picked up", ["Ask again"]],
@@ -190,11 +199,12 @@ it("says who a message waits on in each state it can be in", () => {
   ];
   chat.stillAsking.set("p", new Set() as never);
   try {
-    for (const [what, line, { ago = 0, blocked, note }, words, buttons] of rows) {
+    for (const [what, line, { ago = 0, had = ago, blocked, note }, words, buttons] of rows) {
       lead.blocked = blocked === "lead" ? held : undefined;
       researcher.blocked = blocked === "researcher" ? held : undefined;
       sent.at = at - ago;
-      stands(line);
+      const since = had === null ? undefined : Date.now() - had;
+      stands({ ...line, since, ...(line.given ? { given: { ...line.given, since: since! } } : {}) });
       const el = draw(...(note ? [reply("r1.md", false, `${RECEIPT}${note}`)] : []));
       const row = el.querySelector(".working");
       expect(row?.querySelector("span:not(.dots):not([class])")?.textContent, what).toBe(words);

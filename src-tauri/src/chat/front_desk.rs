@@ -445,17 +445,24 @@ pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
 }
 
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
-    queued_helper_in(b.store().dir(), id)
+    Ok(given_on(b.store().dir(), id)?.map(|(helper, _, _)| helper))
 }
 
-/// The agent message `id` was handed on to, by name, once its swarm took it.
-pub(super) fn queued_helper_in(app_dir: &std::path::Path, id: &str) -> Result<Option<String>> {
+/// The agent message `id` was handed on to, by name, with its ticket and when, once its swarm
+/// took it.
+pub(super) fn given_on(
+    app_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<(String, String, u64)>> {
     let Ok(path) = record_in(app_dir, id, "handoff") else {
         return Ok(None);
     };
-    Ok(read_json::<Dispatch>(&path)?.and_then(|dispatch| {
-        matches!(dispatch.outcome, Outcome::Queued { .. }).then_some(dispatch.helper)
-    }))
+    Ok(
+        read_json::<Dispatch>(&path)?.and_then(|dispatch| match dispatch.outcome {
+            Outcome::Queued { ticket } => Some((dispatch.helper, ticket, dispatch.at)),
+            _ => None,
+        }),
+    )
 }
 
 pub(super) fn desk_prompt(

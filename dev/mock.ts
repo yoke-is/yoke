@@ -1380,9 +1380,9 @@ async function runFrontLine(project: string, id: string) {
   }
   frontLine.replies(project, id, words.join(" "));
   const to = "researcher-1";
-  frontLine.stands(project, id, { stage: "sent", to });
+  frontLine.stands(project, id, { stage: "sent", to, since: Date.now() });
   await wait(2500);
-  frontLine.stands(project, id, { stage: "picked_up", to, at: Date.now() });
+  frontLine.stands(project, id, { stage: "picked_up", to, at: Date.now(), since: Date.now() });
 }
 function polled(cmd: string, id: string, events: ChatEvent[], since: unknown) {
   const from = typeof since === "number" && since <= events.length ? since : null;

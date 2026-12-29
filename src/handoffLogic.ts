@@ -2,19 +2,21 @@
 // from the message's saved record (`HandoffLine` in src-tauri/src/chat/live_line.rs).
 
 import { isReaction } from "./imageFeedbackLogic";
-import { lookedFor, type Turn } from "./thread";
+import { lookedFor, SLOW_MS, waitingSince, type Turn } from "./thread";
 
 export interface HandoffLine {
   id: string;
   stage: "replying" | "saved" | "held" | "sent" | "unconfirmed" | "picked_up" | "findings_in" | "unanswered";
   /** The agent that has it or gets it next, by name. None when it went unanswered and that one never had it. */
   to?: string;
-  /** The agent the lead gave it on to itself, by name. */
-  given?: string;
+  /** Who the lead gave it on to itself, by name, and when. `moved`: a usage limit moved it to that one since. */
+  given?: { to: string; since: number; moved?: boolean };
   /** Its ticket holds the words, so nothing says when it is picked up. */
   unseen?: boolean;
-  /** When its agent picked it up. */
+  /** When its agent picked it up. None once a usage limit moved it to another. */
   at?: number;
+  /** When the agent it waits on was given it. None while none has it. */
+  since?: number;
   /** The ticket that asks the lead to answer from the findings. */
   lead_ticket?: string;
   /** What it waits for, when it is held. */
@@ -34,7 +36,13 @@ export function waitsOn(h: HandoffLine): string | undefined {
 export function followed(t: Pick<Turn, "handedOff">, h: HandoffLine): HandoffLine {
   const { given, ...line } = h;
   // Ask again reaches the lead, which no longer has it.
-  return given && t.handedOff ? { ...h, stage: "picked_up", to: given, ask: false } : line;
+  return given && t.handedOff ? { ...h, stage: "picked_up", to: given.to, since: given.since, at: undefined, ask: false } : line;
+}
+
+/** Whether the agent message `t` waits on has had it for 10 minutes. The wait counts from when that
+ *  agent was given it, which can be long after the message was sent, or from the last ask since. */
+export function isLate(t: Turn, h: HandoffLine, now: number): boolean {
+  return !!waitsOn(h) && h.since !== undefined && now - Math.max(waitingSince(t), h.since) >= SLOW_MS;
 }
 
 /** Where message `h` stands. `lead` and `to` are what the chat calls the lead and the agent that has
@@ -48,7 +56,7 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
     case "saved":
       return `Waiting to go to ${to}`;
     case "held":
-      return (h.words ?? "This waits for the owner's Approve.").replace(/\.$/, "");
+      return (h.words ?? "This waits for your Approve.").replace(/\.$/, "");
     case "sent":
       // Its file is gone, so the agent may have taken it.
       if (h.ask) return `Sent to ${to} · Yoke can't tell if it was picked up`;
@@ -56,7 +64,7 @@ export function handoffWords(h: HandoffLine, lead: string, to: string, active: s
     case "unconfirmed":
       return `May not have reached ${to}`;
     case "picked_up":
-      if (h.given) return `${lead} passed this to ${to}`;
+      if (h.given && !h.given.moved) return `${lead} passed this to ${to}`;
       return h.at === undefined ? `With ${to}` : `With ${to} · picked up ${clock(h.at)}`;
     case "findings_in":
       if (h.lead_ticket && active === h.lead_ticket) return `${lead} is finishing the answer`;

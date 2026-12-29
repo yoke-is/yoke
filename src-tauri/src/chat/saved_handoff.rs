@@ -1967,9 +1967,11 @@ mod tests {
         assert_eq!(line(&w)["stage"], "replying", "its reply isn't whole yet");
         w.word(|r, h| r.finish(FL, PROMISE, h));
         let sent = line(&w);
+        let since = w.record().unwrap().handoff.unwrap().sent_at;
+        assert!(since.is_some());
         assert_eq!(
             sent,
-            serde_json::json!({"id": w.id, "stage": "sent", "to": "researcher-1", "ask": false})
+            serde_json::json!({"id": w.id, "stage": "sent", "to": "researcher-1", "since": since, "ask": false})
         );
         w.agents_run();
         let lines = w.events().len();
@@ -2000,6 +2002,8 @@ mod tests {
             (&found["stage"], &found["lead_ticket"]),
             (&"findings_in".into(), &"t2".into())
         );
+        let asked = w.record().unwrap().handoff.unwrap().lead_asked.unwrap();
+        assert_eq!(found["since"], asked, "the lead's own wait");
         w.writes(&w.id, "It was the badge.");
         w.later(LOOK_MS);
         assert!(line(&w).is_null(), "answered");
@@ -2244,7 +2248,7 @@ mod tests {
         w.later(LOOK_MS);
         let desk = w.rig.bridge.store().dir().join("front-desk");
         fs::create_dir_all(&desk).unwrap();
-        let given = serde_json::json!({"file": "x.md", "helper": "researcher-1", "label": "researcher-1", "outcome": {"queued": {"ticket": "t9"}}, "lead": true});
+        let given = serde_json::json!({"file": "x.md", "helper": "researcher-1", "label": "researcher-1", "outcome": {"queued": {"ticket": "t9"}}, "lead": true, "at": 7});
         fs::write(
             desk.join(format!("{}.handoff.json", w.id)),
             given.to_string(),
@@ -2262,13 +2266,173 @@ mod tests {
         });
         assert_eq!(
             (&l["to"], &l["given"]),
-            (&"sous".into(), &"researcher-1".into())
+            (
+                &"sous".into(),
+                &serde_json::json!({"to": "researcher-1", "since": 7})
+            )
         );
         let refused = fs::read_to_string(&path).unwrap();
         let refused = refused.replace(r#"{"queued":{"ticket":"t9"}}"#, r#""refused""#);
         fs::write(&path, &refused).unwrap();
         assert!(refused.contains("refused"));
         assert!(line(&w)["given"].is_null() && line(&w)["to"] == "sous");
+    }
+
+    /// A usage limit moved ticket `from` to `cook`, as `to`.
+    fn moves(w: &World, from: &str, to: &str, cook: &str, at: u64) {
+        let route = crate::limit_move::TicketRoute {
+            ticket: to.into(),
+            cook: cook.into(),
+            at,
+        };
+        crate::limit_move::record_ticket_move(w.rig.bridge.store(), &w.project.id, from, route)
+            .unwrap();
+    }
+
+    #[test]
+    fn the_line_follows_a_message_a_usage_limit_moved() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        let shows = |w: &World| {
+            let l = line(w);
+            serde_json::json!([l["stage"], l["to"], l["at"], l["since"]])
+        };
+        let handoff = |w: &World| w.record().unwrap().handoff.unwrap();
+        let soon = now_ms() + 60 * MINUTE;
+        moves(&w, "t1", "t7", "eng2", soon);
+        assert_eq!(shows(&w), serde_json::json!(["sent", "eng2", null, soon]));
+
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let taken = handoff(&w).taken_at.unwrap();
+        assert_eq!(
+            shows(&w),
+            serde_json::json!(["picked_up", "eng1", taken, taken])
+        );
+        // Its own ticket came back to it: it did pick the message up then.
+        moves(&w, "t1", "t6", "eng1", soon);
+        assert_eq!(
+            shows(&w),
+            serde_json::json!(["picked_up", "eng1", taken, soon])
+        );
+        // Moved twice, it is with the last one, whose own pickup Yoke hasn't seen.
+        moves(&w, "t6", "t7", "eng2", soon + 1);
+        moves(&w, "t7", "t8", "eng3", soon + 2);
+        assert_eq!(
+            shows(&w),
+            serde_json::json!(["picked_up", "eng3", null, (soon + 2)])
+        );
+    }
+
+    #[test]
+    fn the_line_follows_what_the_lead_gave_on_and_its_own_answer_through_a_usage_limit() {
+        let w = given_on_by_the_lead();
+        moves(&w, "t9", "t10", "researcher-2", 50);
+        let l = line(&w);
+        assert_eq!(l["to"], "sous");
+        assert_eq!(
+            l["given"],
+            serde_json::json!({"to": "researcher-2", "since": 50, "moved": true})
+        );
+
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.writes(
+            &slot,
+            &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+        );
+        w.later(LOOK_MS);
+        assert_eq!(line(&w)["lead_ticket"], "t2");
+        moves(&w, "t2", "t3", "sous", 60);
+        let l = line(&w);
+        assert_eq!((&l["lead_ticket"], &l["since"]), (&"t3".into(), &60.into()));
+    }
+
+    #[test]
+    fn a_wait_counts_from_when_the_message_went_not_from_when_it_was_written() {
+        let mut w = World::on(LOCAL);
+        let stop = w.rig.bridge.store().dir().join(crate::stop::FILE);
+        fs::write(&stop, "{}").unwrap();
+        w.message("eng1", false);
+        w.later(60 * MINUTE);
+        let l = line(&w);
+        assert_eq!(
+            (&l["stage"], &l["since"]),
+            (&"saved".into(), &serde_json::Value::Null)
+        );
+        fs::remove_file(&stop).unwrap();
+        w.later(MINUTE);
+        let l = line(&w);
+        assert_eq!(l["stage"], "sent");
+        let written = w.record().unwrap().handoff.unwrap().at.unwrap();
+        assert!(l["since"].as_u64().unwrap() > written + 59 * MINUTE, "{l}");
+    }
+
+    #[test]
+    fn a_second_decision_is_not_shown_half_written() {
+        let w = World::on(LOCAL);
+        let told = pieces(&w);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Handoff(target("sous")), h).map(|_| ()));
+        for second in ["HANDOFF lead", "HANDOFF agent: birch", " ANSWER"] {
+            let all = format!("I'm passing\n{second}");
+            for n in 1..=all.len() {
+                assert!(writes_so_far(&w, &all[..n]));
+            }
+            let shown: Vec<_> = told.try_iter().flatten().collect();
+            assert_eq!(shown.last().unwrap().trim_end(), "I'm passing", "{second}");
+            let half = |s: &String| s.contains("HAND") || s.contains("\nA") || s.contains(" A");
+            assert!(!shown.iter().any(half), "{shown:?}");
+        }
+        // Words that only begin like one show as soon as they differ.
+        assert!(writes_so_far(&w, "I'm passing\nHANDOFFS"));
+        assert_eq!(
+            told.try_iter().last(),
+            Some(Some("I'm passing\nHANDOFFS".into()))
+        );
+    }
+
+    #[test]
+    fn a_held_message_says_what_the_host_can_do() {
+        use crate::instant::record::{DecisionState, Waiting};
+        use crate::instant::scope::{Hold, Writer};
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        let mut r = w.record().unwrap();
+        r.scope.author = Writer::Guest {
+            id: "m7".into(),
+            name: "Sam".into(),
+        };
+        let says = |why, decided| {
+            let mut r = r.clone();
+            r.waiting = Some(Waiting {
+                target: "eng1".into(),
+                why,
+                line: "The record's own line.".into(),
+            });
+            match decided {
+                true => r.handoff.as_mut().unwrap().state = State::Held,
+                false => r.decision.state = DecisionState::Held,
+            }
+            let l = HandoffLine::of(&r).unwrap();
+            assert_eq!(l.stage, Stage::Held);
+            l.words.unwrap()
+        };
+        for decided in [false, true] {
+            assert_eq!(
+                says(Hold::Admit, decided),
+                "This waits until you let Sam in."
+            );
+            assert_eq!(says(Hold::Approve, decided), "This waits for your Approve.");
+            for own in [Hold::Cap, Hold::Unchecked] {
+                assert_eq!(says(own, decided), "The record's own line.");
+            }
+        }
     }
 
     impl World {

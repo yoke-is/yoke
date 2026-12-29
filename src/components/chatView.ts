@@ -78,7 +78,7 @@ import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
 import { beingWritten, handoffOf } from "../frontLine";
-import { followed, handoffWords, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
+import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
 import { replyInThread } from "../threadLogic";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
@@ -2279,7 +2279,7 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const blocked = on?.state === "blocked" || !!on?.blocked;
   const active = roster.find((a) => a.role === "sous")?.active;
   // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
-  const long = slow && !!waitsOn(line) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
+  const long = slow && isLate(t, line, Date.now()) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
   const words = handoffWords(line, conciergeName(target), to, active, time, blocked) + (long ? " · no answer after 10 minutes" : "");
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";

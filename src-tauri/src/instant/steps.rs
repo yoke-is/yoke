@@ -646,6 +646,7 @@ impl Record {
             slot: to.researcher.then(crate::store::new_id),
             to,
             ticket: None,
+            sent_at: None,
             steered: false,
             taken_at: None,
             next: None,
@@ -971,6 +972,7 @@ impl Record {
             Sent::Ticket(id) => {
                 if let Some(a) = self.handoff.as_mut() {
                     a.ticket = Some(id);
+                    a.sent_at = Some(h.now());
                 }
                 State::Queued
             }
