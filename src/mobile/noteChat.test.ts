@@ -15,7 +15,7 @@ const flush = () => vi.advanceTimersByTimeAsync(0);
 
 function mount() {
   let on: (h: Heard) => void = () => {};
-  const recorder = { note: vi.fn(async (f: (h: Heard) => void) => { on = f; }), keep: vi.fn(async () => ({ ...NOTE })), discard: vi.fn(async () => {}) };
+  const recorder = { note: vi.fn(async (f: (h: Heard) => void) => { on = f; }), keep: vi.fn(async (): Promise<Kept> => ({ ...NOTE })), discard: vi.fn(async () => {}) };
   const deps = {
     send: vi.fn(async (_p: string, _t: string, _c?: Clip) => "c1"),
     withdraw: vi.fn(async () => true),
@@ -40,7 +40,7 @@ function mount() {
     lines: () => [...chat.el.querySelectorAll(".line")].map((l) => l.textContent),
   };
 }
-beforeEach(() => { vi.useFakeTimers(); });
+beforeEach(() => { vi.useFakeTimers(); HTMLElement.prototype.setPointerCapture = vi.fn(); });
 afterEach(() => { vi.useRealTimers(); document.body.replaceChildren(); });
 
 describe("a voice note from the phone", () => {
@@ -81,6 +81,39 @@ describe("a voice note from the phone", () => {
     expect(box.value).toBe("The north gate sticks.");
     await tap("Send");
     expect(deps.send).toHaveBeenCalledExactlyOnceWith("p1", "The north gate sticks.\n\nVoice note from iPhone · 3:07 · 1.1 MB", SOUND);
+  });
+
+  it("isn't split from its words by what is said while it waits", async () => {
+    const { deps, box, tap, row, find } = mount();
+    deps.voice.stop.mockResolvedValue({ text: "Something else", interrupted: false });
+    await tap("Record");
+    await tap("Stop, don't send yet");
+    const hold = find("Push to Talk");
+    hold.dispatchEvent(new PointerEvent("pointerdown", { button: 0 }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    hold.dispatchEvent(new PointerEvent("pointerup"));
+    await flush();
+    expect(deps.send).toHaveBeenCalledExactlyOnceWith("p1", "Something else");
+    expect(row()).toContain("Voice note · 3:07");
+    expect(box.value).toBe("The north gate sticks.");
+  });
+
+  it("leaves the keyboard's place alone while it records", async () => {
+    const { chat, tap } = mount();
+    await tap("Record");
+    const back = chat.el.querySelector<HTMLElement>(".chat-back")!;
+    back.focus();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(document.activeElement).toBe(back);
+  });
+
+  it("says when the phone had no room for more", async () => {
+    const { recorder, hears, tap, row } = mount();
+    recorder.keep.mockResolvedValue({ ...NOTE, interrupted: true, full: true });
+    await tap("Record");
+    hears({ kind: "ended", interrupted: true });
+    await flush();
+    expect(row()).toContain("The phone has no room for more, so recording stopped there.");
   });
 
   it("cut off by a call, it is kept and not sent", async () => {

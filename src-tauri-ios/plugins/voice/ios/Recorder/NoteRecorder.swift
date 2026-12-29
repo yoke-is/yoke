@@ -13,6 +13,8 @@ public struct KeptNote {
     public let text: String
     /// The mic was taken away before the note was asked for.
     public let interrupted: Bool
+    /// The phone had no room for the rest of it.
+    public let full: Bool
 }
 
 /// Records one voice note at a time: its sound to a file, and its words, made on the phone itself.
@@ -32,6 +34,7 @@ public final class NoteRecorder {
         /// The mic is closed.
         var over = false
         var interrupted = false
+        var full = false
         init(engine: AVAudioEngine, file: NoteFile, recognizer: SFSpeechRecognizer?, heard: @escaping (String) -> Void, ended: @escaping () -> Void) {
             self.engine = engine
             self.file = file
@@ -84,8 +87,11 @@ public final class NoteRecorder {
         engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self, weak n] sound, _ in
             ear.now?.append(sound)
             if file.add(sound) { return }
-            // The phone is full.
-            DispatchQueue.main.async { if let self = self, self.note === n { self.cutShort() } }
+            DispatchQueue.main.async {
+                guard let self = self, let n = n, self.note === n, !n.over else { return }
+                n.full = true
+                self.cutShort()
+            }
         }
         engine.prepare()
         do { try engine.start() } catch {
@@ -171,7 +177,7 @@ public final class NoteRecorder {
             n.file.delete()
             return finish(nil)
         }
-        finish(KeptNote(file: n.file.name, size: made.size, seconds: made.seconds, text: n.words.text, interrupted: n.interrupted))
+        finish(KeptNote(file: n.file.name, size: made.size, seconds: made.seconds, text: n.words.text, interrupted: n.interrupted, full: n.full))
     }
 
     private func close(_ n: Note) {

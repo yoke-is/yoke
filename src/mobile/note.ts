@@ -10,6 +10,8 @@ export interface Kept extends Clip {
   text: string;
   /** A call came in, or the app left the screen, before it was asked for. */
   interrupted: boolean;
+  /** That was because the phone had no room for the rest. */
+  full?: boolean;
 }
 
 export interface Recorder {
@@ -94,9 +96,10 @@ export function createNote(d: NoteDeps): Note {
     }
   }
 
-  function cutShort(why: string) {
+  /** `why`: when the recorder didn't stop by itself. */
+  function cutShort(why?: string) {
     const at = place;
-    if (phase === "recording") void finish((note) => d.keep(at, note, why));
+    if (phase === "recording") void finish((note) => d.keep(at, note, why ?? cut(note)));
   }
 
   return {
@@ -118,7 +121,7 @@ export function createNote(d: NoteDeps): Note {
             return d.changed();
           }
           ended = true;
-          cutShort(CUT);
+          cutShort();
         });
       } catch (e) {
         if (mine !== turn) return;
@@ -128,7 +131,7 @@ export function createNote(d: NoteDeps): Note {
       if (mine !== turn) return;
       phase = "recording";
       since = now();
-      if (ended) return cutShort(CUT);
+      if (ended) return cutShort();
       clock = setInterval(() => {
         if (now() - since >= NOTE_MAX_MS) return cutShort("That's 30 minutes, the longest a voice note can be.");
         d.changed();
@@ -138,11 +141,11 @@ export function createNote(d: NoteDeps): Note {
     stop() {
       const at = place;
       // Cut off just before the tap: the person hasn't heard that the end is missing.
-      if (phase === "recording") void finish((note) => (note.interrupted ? d.keep(at, note, CUT) : d.send(at, note)));
+      if (phase === "recording") void finish((note) => (note.interrupted ? d.keep(at, note, cut(note)) : d.send(at, note)));
     },
     hold() {
       const at = place;
-      if (phase === "recording") return void finish((note) => d.keep(at, note, note.interrupted ? CUT : undefined));
+      if (phase === "recording") return void finish((note) => d.keep(at, note, note.interrupted ? cut(note) : undefined));
       if (phase === "starting") giveUp();
     },
     off() {
@@ -160,7 +163,8 @@ export function createNote(d: NoteDeps): Note {
   }
 }
 
-const CUT = "Something else took the sound, so recording stopped there.";
+const cut = (note: Kept) =>
+  note.full ? "The phone has no room for more, so recording stopped there." : "Something else took the sound, so recording stopped there.";
 
 /** "0:07", "12:30" */
 export function noteClock(ms: number): string {

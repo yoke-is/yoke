@@ -251,7 +251,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
         DispatchQueue.main.async {
             self.notes.keep { note in
                 guard let note = note else { return invoke.reject("nothing was recorded", code: "empty") }
-                invoke.resolve(["file": note.file, "size": note.size, "seconds": note.seconds, "text": note.text, "interrupted": note.interrupted])
+                invoke.resolve(["file": note.file, "size": note.size, "seconds": note.seconds, "text": note.text, "interrupted": note.interrupted, "full": note.full])
             }
         }
     }

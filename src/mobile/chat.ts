@@ -86,6 +86,7 @@ export function createChat(deps: ChatDeps): Chat {
   const noteTime = h("p", { class: "chat-note-time", role: "timer" });
   const noteWords = h("p", { class: "chat-note-words" });
   const noteStop = button("Stop and send", () => note.stop(), "chat-note-stop");
+  noteStop.disabled = true;
   const noteHold = button("Stop, don't send yet", () => note.hold(), "chat-note-hold");
   const noteView = h("div", { class: "chat-note", role: "group", "aria-label": "Voice note" }, noteTime, noteWords, noteStop, noteHold);
   const composer = h("div", { class: "chat-composer" }, heard, clipView, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton, clipButton), recordButton, noteView);
@@ -122,7 +123,8 @@ export function createChat(deps: ChatDeps): Chat {
   function sendSpoken(project: string, words: string) {
     const text = unsure.has(project) ? words : withDraft(project, words);
     if (!unsure.has(project)) setDraft(project, "");
-    dispatch(project, text, takeClip(project));
+    // A voice note that waits has words of its own, and goes only when the person sends it.
+    dispatch(project, text, clips.get(project)?.sound ? undefined : takeClip(project));
     if (s?.project.id === project) toEnd();
   }
 
@@ -132,7 +134,7 @@ export function createChat(deps: ChatDeps): Chat {
   }
 
   /** Its words go after what was typed, as spoken ones do. */
-  function sendNote(project: string, { text, interrupted: _, ...clip }: Kept) {
+  function sendNote(project: string, { text, interrupted: _i, full: _f, ...clip }: Kept) {
     const said = text.trim() || "(This iPhone made no words of it: the recording has them.)";
     const words = unsure.has(project) ? said : withDraft(project, said);
     if (!unsure.has(project)) setDraft(project, "");
@@ -140,7 +142,7 @@ export function createChat(deps: ChatDeps): Chat {
     if (s?.project.id === project) toEnd();
   }
 
-  function keepNote(project: string, { text, interrupted: _, ...clip }: Kept, why?: string) {
+  function keepNote(project: string, { text, interrupted: _i, full: _f, ...clip }: Kept, why?: string) {
     clips.set(project, clip);
     if (why) stopped.set(clip, why);
     if (text.trim()) keepSpoken(project, text.trim());
@@ -168,9 +170,10 @@ export function createChat(deps: ChatDeps): Chat {
       noteWords.textContent = words;
       noteWords.scrollTop = noteWords.scrollHeight;
     }
+    const ready = noteStop.disabled && v.phase === "recording";
     noteStop.disabled = v.phase !== "recording";
     noteHold.disabled = v.phase === "finishing";
-    if (v.phase === "recording" && document.activeElement !== noteHold) noteStop.focus({ preventScroll: true });
+    if (ready) noteStop.focus({ preventScroll: true });
   }
 
   async function addClip() {
