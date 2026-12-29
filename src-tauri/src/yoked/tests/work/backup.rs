@@ -66,13 +66,19 @@ fn unknown(_: &Wip, _: &str) -> Visibility {
 
 /// A project with a remote, which the node was told of, whose tasks agents take.
 fn project(seen: fn(&Wip, &str) -> Visibility, every: Every) -> Rig {
+    project_of("sha1", seen, every)
+}
+
+/// A project whose repository, and remote, name their objects by `format`.
+fn project_of(format: &str, seen: fn(&Wip, &str) -> Visibility, every: Every) -> Rig {
     let mut r = rig();
     let at = |n: &str| r.home.path().join(n);
     for n in ["project", "remote.git"] {
         fs::create_dir(at(n)).unwrap();
     }
-    git(&at("remote.git"), &["init", "-q", "--bare"]);
-    git(&at("project"), &["init", "-q"]);
+    let format = format!("--object-format={format}");
+    git(&at("remote.git"), &["init", "-q", "--bare", &format]);
+    git(&at("project"), &["init", "-q", &format]);
     commit(&at("project"), "first");
     let remote = at("remote.git").to_string_lossy().into_owned();
     git(&at("project"), &["remote", "add", "origin", &remote]);
@@ -1140,6 +1146,32 @@ fn a_project_without_its_whole_history_says_its_work_cant_be_saved() {
     takes(&mut s, &mut a, "t-1", 1);
     commit(&a.folder, "one");
     s.sees_why(&mut r, "whole history");
+}
+
+#[test]
+fn a_project_that_uses_another_repositorys_objects_says_its_work_cant_be_saved() {
+    let mut r = project(private, SOON);
+    let mut a = r.worker("a1");
+    // As in a clone made with --shared.
+    git(r.home.path(), &["clone", "-q", "--bare", "project", "lent"]);
+    let lent = r.at("lent/objects");
+    let from = r.at("project/.git/objects/info/alternates");
+    fs::write(from, format!("{}\n", lent.display())).unwrap();
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    commit(&a.folder, "one");
+    s.sees_why(&mut r, "--reference or --shared");
+    assert!(!r.why().contains("tried again"), "{}", r.why());
+}
+
+#[test]
+fn a_project_that_uses_sha_256_says_its_work_cant_be_saved() {
+    let mut r = project_of("sha256", private, SOON);
+    let mut a = r.worker("a1");
+    let mut s = r.server(LEASE, json!([]));
+    takes(&mut s, &mut a, "t-1", 1);
+    assert_eq!(commit(&a.folder, "one").len(), 64);
+    s.sees_why(&mut r, "uses SHA-256");
 }
 
 #[test]

@@ -199,6 +199,20 @@ it("draws nothing when neither first read is answered, as while the project is b
   expect(nodeAgents(p)!.hidden).toBe(true);
 });
 
+it("says in one message that a node which died before Yoke started left its agents and their saved work unknown", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  const died = Object.assign(new Error("This Mac's Yoke node isn't running."), { kind: "failed" });
+  listed.backup = died;
+  app.call.mockImplementationOnce(async () => {
+    throw died;
+  });
+  nodeAgents(p);
+  await settle();
+  expect([...nodeAgents(p)!.querySelectorAll(".node-stale")].map((e) => e.textContent)).toEqual([
+    "The node's agents can't be read now, so some may still be running, and whether their work is saved couldn't be checked. Yoke keeps trying.",
+  ]);
+});
+
 it("keeps what isn't backed up, as out of date, once the node isn't running", async () => {
   const { nodeAgents } = await import("./nodeAgents");
   listed.backup = { not_saved: [{ task: "t-1", name: "Atlas", why: "Not yet." }] };

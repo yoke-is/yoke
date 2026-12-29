@@ -860,13 +860,15 @@ fn end_started(dir: &Path, id: &str) -> String {
 }
 
 /// How far `project`'s agents' work is saved to its git remote, as `work.backup` gives it. Null
-/// from a node that isn't running, or that is too old to save any: while everything is stopped, that
-/// one refuses this for the Stop, which a node that knows it never does.
+/// on a Mac with no node, or from one too old to save any: while everything is stopped, that one
+/// refuses this for the Stop, which a node that knows it never does. A node that died left what it
+/// saved unknown.
 pub fn backup(home: &Path, project: &str) -> Result<Value, String> {
     let asked = json!({"project": project});
     match ask(&contract::dir(home), "work.backup", asked) {
         Ok(body) => Ok(Value::Object(body)),
-        Err(e) if e == NOT_RUNNING || doesnt_know(&e, "work.backup") => Ok(Value::Null),
+        Err(e) if e == NOT_RUNNING && !died(home) => Ok(Value::Null),
+        Err(e) if doesnt_know(&e, "work.backup") => Ok(Value::Null),
         Err(e) if e.strip_prefix(REFUSED) == Some(crate::yoked::server::STOPPED) => Ok(Value::Null),
         Err(e) => Err(e),
     }
@@ -3474,6 +3476,17 @@ mod tests {
         std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
         std::fs::write(plist_of(h), "plist").unwrap();
         drop(std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap());
+    }
+
+    #[test]
+    fn a_node_that_died_is_a_failed_read_of_what_it_saved_until_it_is_uninstalled() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        assert_eq!(backup(h, "p1"), Ok(Value::Null), "no node ever ran");
+        a_node_died(h);
+        assert_eq!(backup(h, "p1"), Err(NOT_RUNNING.to_string()));
+        std::fs::remove_file(plist_of(h)).unwrap();
+        assert_eq!(backup(h, "p1"), Ok(Value::Null), "uninstalled");
     }
 
     #[test]

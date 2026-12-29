@@ -3939,6 +3939,7 @@ mockIPC(async (cmd, args) => {
         raced: 0,
       };
     case "node_backup":
+      if (params.get("nodeagents") === "failed") throw { kind: "failed", message: "This Mac's Yoke node isn't running." };
       if (params.get("nodebackup") === "fail") throw new Error("This Mac's Yoke node didn't answer.");
       return a.id === "01SEEDLOCAL" ? { ...mockBackup } : null;
     case "node_backup_public":

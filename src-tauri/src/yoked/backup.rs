@@ -84,6 +84,11 @@ const ELSEWHERE: &str =
 const PARTIAL: &str =
     "The project's folder doesn't hold its whole history (a shallow or partial clone), so commits made there can't be saved.";
 
+const BORROWS: &str =
+    "The project's folder uses files of another git repository (as a clone made with --reference or --shared does), so commits made there can't be saved.";
+const SHA256: &str =
+    "The project's git repository uses SHA-256, which Yoke can't save commits from.";
+
 /// The reasons that would have passed had there been another try.
 const PASSING: [&str; 5] = [FAILED, UNREACHED, STOPPED, ASKED, MIDWAY];
 
@@ -1066,6 +1071,8 @@ fn look(shared: &Arc<Shared>, id: &str, since: Option<Instant>, until: Option<In
             Some(ASKED)
         }
         Err(Ok(Pushed::Partial)) => Some(PARTIAL),
+        Err(Ok(Pushed::Borrows)) => Some(BORROWS),
+        Err(Ok(Pushed::Sha256)) => Some(SHA256),
         Err(Ok(Pushed::Behind)) => Some(BEHIND),
         Err(Ok(Pushed::Lost)) if unwanted.get() && s.work.holds(id) => return true,
         Err(Ok(Pushed::Lost)) if s.backup.refused(&take.project, &repo.remote) => Some(REFUSED),

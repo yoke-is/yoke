@@ -52,6 +52,7 @@ const SERVER = {
 // bd_mirror_now reaches the project server only for a project moved there (bd_mirror::kept_here),
 // which isn't solo use; hands_refresh's review tickets the person's own Concierge.
 const LOCAL = new Set(`
+  node_backup
   accounts_list add_project agent_aliases agent_brief agent_hire agent_last_move agent_models
   agent_prompts app_mode app_version auth_available autoscale_kept autoscale_state bd_mirror_now
   bead_activity bead_blocked_comments beads_list channels_list chat_history chat_outbox chat_poll
@@ -61,7 +62,6 @@ const LOCAL = new Set(`
   plugin:event|listen plugin:event|unlisten presence_state project_accountable
   session_members set_badge set_title stop_state take_join_link team_shared_choice
   update_schedule voice_status voice_talk_key
-  node_backup
 `.split(/\s+/).filter(Boolean));
 
 const out = process.argv[2];

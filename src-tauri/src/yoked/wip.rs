@@ -83,6 +83,10 @@ pub enum Pushed {
     Lost,
     /// The project's repository lacks part of its history, so it can't be pushed anywhere.
     Partial,
+    /// It takes its objects from elsewhere (see [`borrows`]), so none are read from it.
+    Borrows,
+    /// It names its objects by SHA-256, and the node's own repository by SHA-1.
+    Sha256,
 }
 
 /// The branch a task's work goes to, or `None` for an id that can't name one.
@@ -909,6 +913,10 @@ impl Wip {
         if let Err(e) = self.bring(&repo, work.git_dir, &commit) {
             return if partial(work.git_dir) {
                 Ok(Pushed::Partial)
+            } else if borrows(work.git_dir) {
+                Ok(Pushed::Borrows)
+            } else if commit.len() == 64 {
+                Ok(Pushed::Sha256)
             } else {
                 Err(e)
             };
@@ -1237,7 +1245,7 @@ mod tests {
         fs::create_dir_all(&info).unwrap();
         let objects = format!("{}/.git/objects\n", other.display());
         fs::write(info.join("alternates"), objects).unwrap();
-        assert!(r.push().unwrap_err().contains("borrows"));
+        assert_eq!(r.push(), Ok(Pushed::Borrows));
         fs::remove_file(info.join("alternates")).unwrap();
         let common = r.at("project/.git/commondir");
         fs::write(&common, format!("{}/.git\n", other.display())).unwrap();
@@ -1247,7 +1255,7 @@ mod tests {
         for link in ["objects/zz", "objects/pack/pack-x.pack"] {
             let link = r.at("project/.git").join(link);
             std::os::unix::fs::symlink(&other, &link).unwrap();
-            assert!(r.push().unwrap_err().contains("borrows"));
+            assert_eq!(r.push(), Ok(Pushed::Borrows));
             fs::remove_file(link).unwrap();
         }
         assert_eq!(r.branches(), "");

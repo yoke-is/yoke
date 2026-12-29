@@ -53,7 +53,8 @@ async function load(project: string) {
   // owner may have to act on, which a node that isn't running doesn't say either.
   const unanswered = !!agents.error;
   const kept = !!was?.stale || says(was?.backup);
-  const stale = backup.error ? !unanswered || kept : !backup.said && says(was?.backup);
+  // Not while the project is being prepared, when neither was asked.
+  const stale = backup.error ? !unanswered || kept || backup.error.kind === "failed" : !backup.said && says(was?.backup);
   read.set(project, {
     at: Date.now(),
     agents: unanswered ? was?.agents ?? [] : Array.isArray(agents.said) ? agents.said : [],
