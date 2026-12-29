@@ -530,6 +530,8 @@ main.chat { --channels-w: 168px; --chat-left: 0px; --chat-right: calc(var(--rail
    top whenever a redraw replaces the messages. */
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box > .channels { grid-column: 1 / -1; max-height: 30vh; padding-block: 10px; border-right: 0; border-bottom: 1px solid var(--rule); }
+/* Room for the first-chat guide's heading and first example under the list, which scrolls. */
+.window:not(.compact-guest) > main.chat.narrow .thread-box:has(.chat-guide) > .channels { max-height: 22vh; }
 .window:not(.compact-guest) > main.chat.narrow .thread-box:has(> .channels) .chat-new-messages { left: 50%; }
 /* While sketching, or with the terminal open, the list is one row here too, and the thread keeps its 64px. */
 .window:not(.compact-guest) > main.chat.narrow:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box:has(> .channels) { min-height: auto; grid-template-rows: auto minmax(64px, 1fr); }
