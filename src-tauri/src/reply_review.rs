@@ -715,7 +715,8 @@ pub(crate) fn without_attention_markers(text: &str) -> String {
     let mut rest = text;
     let mut kept = String::new();
     loop {
-        let head = rest.trim_start();
+        // The window's own trim skips U+FEFF too, so it would still read a mark after one.
+        let head = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         if let Some(after) = head
             .strip_prefix("<!-- yoke:quiet -->")
             .or_else(|| head.strip_prefix("<!-- yoke:urgent -->"))
@@ -2597,5 +2598,20 @@ mod attention_defaults_tests {
         .unwrap();
         assert!(!text.contains("yoke:quiet") && !text.contains("yoke:urgent"));
         assert!(text.starts_with("<!-- yoke:needs-answer -->"));
+    }
+
+    #[test]
+    fn a_zero_width_no_break_space_hides_no_mark() {
+        let shown = ["quiet", "urgent"].map(|m| {
+            let mark = format!("<!-- yoke:{m} -->");
+            [
+                format!("\u{feff}{mark}\nDone."),
+                format!(" \u{feff}\n\u{feff}{mark}\u{feff}{mark}\nDone."),
+            ]
+            .map(|text| without_attention_markers(&text))
+        });
+        assert_eq!(shown, [["Done."; 2]; 2]);
+        // Only a mark takes it away: other text keeps its own.
+        assert_eq!(without_attention_markers("\u{feff}Done."), "\u{feff}Done.");
     }
 }
