@@ -811,28 +811,39 @@ fn for_reviewer(
     events: &[crate::chat::Event],
     heard: &[crate::chat::Event],
 ) -> Asks {
-    use crate::{channels::message_of, chat::Event};
-    // `heard` keeps every cancel, a hidden message's too, so one doesn't show its message is open.
-    let open: BTreeSet<&str> = (heard.iter())
-        .filter(|e| !matches!(e, Event::Cancelled { .. }))
-        .filter_map(message_of)
-        .collect();
-    let (mut messages, mut files) = (BTreeMap::new(), BTreeMap::new());
-    for event in events {
-        let Some(id) = message_of(event) else {
-            continue;
-        };
-        let (file, answers) = match event {
-            Event::Reply { file, .. } => (Some(file), None),
-            Event::Posted { file, answers, .. } => (Some(file), answers.as_deref()),
-            Event::AgentChat { file, .. } => (file.as_ref(), None),
-            _ => (None, None),
-        };
-        let readable = open.contains(id) && answers.is_none_or(|a| open.contains(a));
-        *messages.entry(id).or_insert(true) &= readable;
-        if let Some(file) = file {
-            *files.entry(file_name(file)).or_insert(true) &= readable;
+    use crate::chat::Event;
+    // The line that asks: its message, its file and the message it answers, if any.
+    fn asking(event: &Event) -> Option<(&str, &str, Option<&str>)> {
+        match event {
+            Event::Reply { id, file, .. } => Some((id, file_name(file), Some(id))),
+            Event::Posted {
+                id, file, answers, ..
+            } => Some((id, file_name(file), answers.as_deref())),
+            Event::AgentChat {
+                id,
+                file: Some(file),
+                ..
+            } => Some((id, file_name(file), None)),
+            _ => None,
         }
+    }
+    // Only a message's own words show it is open: `heard` keeps a hidden one's cancel, delivery
+    // and later reactions.
+    let written: BTreeSet<&str> = (heard.iter())
+        .filter_map(|e| match e {
+            Event::Sent { id, .. } | Event::Posted { id, .. } | Event::AgentChat { id, .. } => {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let kept: BTreeSet<_> = heard.iter().filter_map(asking).collect();
+    let (mut messages, mut files) = (BTreeMap::new(), BTreeMap::new());
+    for line in events.iter().filter_map(asking) {
+        let (id, file, answers) = line;
+        let readable = kept.contains(&line) && answers.is_none_or(|a| written.contains(a));
+        *messages.entry(id).or_insert(true) &= readable;
+        *files.entry(file).or_insert(true) &= readable;
     }
     asks.questions
         .retain(|q| messages.get(q.id.as_str()) == Some(&true));
@@ -1590,7 +1601,17 @@ Ship it?","by_concierge":true}),
             reply("open-ask"),
             post("private-post", None),
             post("about-phone", Some("phone")),
+            post("about-gone", Some("gone")),
             post("open-post", None),
+            serde_json::to_value(crate::chat::Event::Delivery {
+                id: "gone".into(),
+                at: 4,
+                attempt: 1,
+                state: crate::chat::Delivered::Queued,
+                ticket: None,
+                lead: None,
+            })
+            .unwrap(),
         ]
         .map(|e| format!("{e}\n"));
         std::fs::create_dir_all(dir.join("threads")).unwrap();
@@ -1606,6 +1627,7 @@ Ship it?","by_concierge":true}),
             "open-ask",
             "private-post",
             "about-phone",
+            "about-gone",
             "open-post",
             "unknown",
         ] {
@@ -1618,7 +1640,7 @@ Ship it?","by_concierge":true}),
         }
         let threads = Arc::new(crate::chat::Threads::new(&dir));
         let all = hands::open_questions(&threads.latest(&p.id, RECENT_CHAT).unwrap());
-        assert_eq!(all.len(), 7, "each asks something before the filter");
+        assert_eq!(all.len(), 8, "each asks something before the filter");
         let reviews = Controller::new(
             Arc::clone(&bridge),
             threads,
@@ -1630,12 +1652,30 @@ Ship it?","by_concierge":true}),
             live: &reviews.live,
             generation: 0,
         };
-        let asks = port.asks(&p).unwrap();
-        let ids: Vec<_> = asks.questions.iter().map(|q| q.id.as_str()).collect();
-        assert_eq!(ids, ["open-ask", "open-post"]);
-        let mut items: Vec<_> = asks.checklist.iter().map(|a| a.id.as_str()).collect();
-        items.sort();
-        assert_eq!(items, ["open-ask", "open-post"]);
+        let only_the_open_ones = || {
+            let asks = port.asks(&p).unwrap();
+            let ids: Vec<_> = asks.questions.iter().map(|q| q.id.as_str()).collect();
+            assert_eq!(ids, ["open-ask", "open-post"]);
+            let mut items: Vec<_> = asks.checklist.iter().map(|a| a.id.as_str()).collect();
+            items.sort();
+            assert_eq!(items, ["open-ask", "open-post"]);
+        };
+        only_the_open_ones();
+
+        // Opening the channel, then a line added to a message from before, shows none of it.
+        crate::channels::set_people(&dir, &p.id, &secret, None, "host").unwrap();
+        for id in ["private-ask", "private-post"] {
+            let later = crate::chat::Event::Reaction {
+                id: id.into(),
+                at: 9,
+                target: id.into(),
+                emoji: "+1".into(),
+                on: true,
+                author: Default::default(),
+            };
+            reviews.live.threads.append(&p.id, &[later]).unwrap();
+        }
+        only_the_open_ones();
     }
     #[test]
     fn reviews_run_from_launch_and_wait_for_resume_when_launched_stopped() {
