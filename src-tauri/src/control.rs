@@ -6,10 +6,14 @@
 //! device, only on the commands below, and on each command id at most once.
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
+mod files;
+pub(crate) use files::Named as PhoneFile;
+
 use crate::agents::PromptRead;
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
 use crate::chat::{Event, Role, Threads};
+use crate::library::Library;
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
 use serde::{Deserialize, Serialize};
@@ -76,6 +80,16 @@ pub trait Host {
     /// A message from the host to the project's Concierge, `id` being the command's: the same
     /// command again sends nothing more.
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String>;
+    /// `send`, with the file at `path`, which the phone sent ahead: kept in the project's Library
+    /// first, so the message never names one that isn't there.
+    fn send_file(
+        &self,
+        project: &str,
+        text: &str,
+        id: &str,
+        path: &Path,
+        file: &files::Named,
+    ) -> Result<(), String>;
     /// The desktop board's move: status, a comment, and a ticket to the Concierge.
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String>;
     /// The desktop board's comment: on the bead, and passed to the Concierge.
@@ -121,6 +135,12 @@ enum Op {
     Send {
         project: String,
         text: String,
+    },
+    /// A message with a file, whose parts came ahead of it (`files`).
+    SendFile {
+        project: String,
+        text: String,
+        file: files::Named,
     },
     Move {
         project: String,
@@ -402,7 +422,7 @@ fn phone_event(e: &Event) -> Event {
     let mut e = e.clone();
     match &mut e {
         Event::Sent { text, context, .. } => {
-            *text = phone_text(text);
+            *text = phone_text(files::for_phone(text));
             if let Some(c) = context {
                 *c = phone_text(c);
             }
@@ -593,6 +613,15 @@ impl Control {
             )
             .ok()?;
         let asked: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+        if let Some(part) = asked.get("file") {
+            let part: files::Part = serde_json::from_value(part.clone()).ok()?;
+            let answer = match files::take(&self.files_dir(), &part) {
+                Ok(have) => serde_json::json!({"id": part.id, "have": have}),
+                Err(e) => serde_json::json!({"id": part.id, "error": e}),
+            };
+            let answer = serde_json::json!({"host": "file", "file": answer});
+            return Some(self.out("presence", "host", &answer));
+        }
         // Sealed, so the relay can't change it: this Mac's own answer, relabelled as the
         // phone's, says `host`.
         if asked["remote"] != "online" {
@@ -602,8 +631,13 @@ impl Control {
         Some(self.out(
             "presence",
             "host",
-            &serde_json::json!({"host": "online", "n": n}),
+            // `files`: it takes them, which a phone asks for before it sends one.
+            &serde_json::json!({"host": "online", "n": n, "files": true}),
         ))
+    }
+
+    fn files_dir(&self) -> PathBuf {
+        files::dir(self.path.parent().unwrap_or(Path::new("")))
     }
 
     /// A new connection: resend every snapshot and open ask on the next tick.
@@ -830,6 +864,28 @@ impl Control {
                     return refuse("No such project on this Mac.");
                 }
                 done(host.send(&project, text.trim(), id))
+            }
+            Op::SendFile {
+                project,
+                text,
+                file,
+            } => {
+                let dir = self.files_dir();
+                let sent = file.check().and_then(|()| {
+                    if text.trim().is_empty() {
+                        return Err("Nothing to send.".into());
+                    }
+                    if !known(&project) {
+                        return Err("No such project on this Mac.".into());
+                    }
+                    files::whole(&dir, id, &file)
+                });
+                let r = match sent {
+                    Ok(path) => done(host.send_file(&project, text.trim(), id, &path, &file)),
+                    Err(e) => refuse(&e),
+                };
+                files::drop_file(&dir, id);
+                r
             }
             Op::Move { project, bead, to } => {
                 if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
@@ -1463,6 +1519,42 @@ impl Host for AppHost {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+    fn send_file(
+        &self,
+        project: &str,
+        text: &str,
+        id: &str,
+        path: &Path,
+        file: &files::Named,
+    ) -> Result<(), String> {
+        // A chat id also names files, so it takes only letters and digits; the phone's has more.
+        let id = crate::canvas::scene_sha(&format!("phone-file/{id}"));
+        // Yoke quit after the thread had it and before the phone was told: `send` answers.
+        let text = if self.threads.fate(project, &id).is_some() {
+            text.to_string()
+        } else {
+            let p = self.project(project)?;
+            let kept = Library::keep_phone_file(
+                self.bridge.store(),
+                project,
+                file,
+                path,
+                &self.bridge.host_author().name,
+                crate::chat::now_ms(),
+            )
+            .map_err(|e| e.to_string())?;
+            let kept = if p.is_local() {
+                kept.to_string_lossy().into_owned()
+            } else {
+                // Agents on another Mac read a copy there.
+                crate::capture::attach(&self.bridge, &p, &kept)
+                    .map_err(|e| e.to_string())?
+                    .path
+            };
+            format!("{text}\n\nAttached:\n- {kept}")
+        };
+        self.send(project, &text, &id)
+    }
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String> {
         let p = self.project(project)?;
         let (_, status, title) = COLUMNS
@@ -1820,6 +1912,8 @@ impl Controls {
             ctl.lock().unwrap_or_else(|e| e.into_inner()).retired = true;
         }
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+        // What the old phone was still sending goes with it.
+        let _ = std::fs::remove_dir_all(files::dir(&self.dir));
         match std::fs::remove_file(path(&self.dir)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -2206,9 +2300,13 @@ mod tests {
         c.save().unwrap();
         let old = cs.start(c);
         assert!(cs.phones().unwrap().paired);
+        let coming = files::dir(d.path());
+        std::fs::create_dir(&coming).unwrap();
+        std::fs::write(coming.join("a1"), "half a video").unwrap();
 
         cs.unpair().unwrap();
         assert!(cs.running().is_none(), "the old room's connection ends");
+        assert!(!coming.exists(), "what the old phone was sending goes too");
         assert!(Control::load(d.path()).unwrap().is_none(), "key forgotten");
         old.lock().unwrap().persist();
         assert!(
@@ -2255,7 +2353,7 @@ mod tests {
         assert_eq!(kinds(&out), ["presence"]);
         assert_eq!(
             open(&c, &out[0]),
-            serde_json::json!({"host": "online", "n": 41})
+            serde_json::json!({"host": "online", "n": 41, "files": true})
         );
         assert!(c
             .on_frame(phone_beat(&c, "user_other", "remote", 42), &h)
@@ -2442,7 +2540,7 @@ mod tests {
     use crate::chat::Author;
     use std::cell::RefCell;
 
-    const OWNER: &str = "user_owner";
+    pub(super) const OWNER: &str = "user_owner";
     const PROMPT: &str = "\
 ⏺ Bash(rm -rf target)
 ╭──────────────────────────────╮
@@ -2452,7 +2550,7 @@ mod tests {
 ╰──────────────────────────────╯";
 
     #[derive(Default)]
-    struct Fake {
+    pub(super) struct Fake {
         agents: RefCell<serde_json::Value>,
         node_error: RefCell<Option<String>>,
         beads: RefCell<serde_json::Value>,
@@ -2476,7 +2574,7 @@ mod tests {
     }
 
     impl Fake {
-        fn new() -> Fake {
+        pub(super) fn new() -> Fake {
             let f = Fake::default();
             *f.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy"}]);
             *f.beads.borrow_mut() = serde_json::json!(
@@ -2488,7 +2586,7 @@ mod tests {
             *self.agents.borrow_mut() = serde_json::json!([{"name": "eng1", "state": "busy", "blocked": {"reason": "permission prompt"}}]);
             *self.screen.borrow_mut() = screen.into();
         }
-        fn calls(&self) -> Vec<String> {
+        pub(super) fn calls(&self) -> Vec<String> {
             self.calls.borrow().clone()
         }
     }
@@ -2533,6 +2631,19 @@ mod tests {
         }
         fn send(&self, p: &str, text: &str, _: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
+            Ok(())
+        }
+        fn send_file(
+            &self,
+            p: &str,
+            text: &str,
+            _: &str,
+            path: &Path,
+            file: &files::Named,
+        ) -> Result<(), String> {
+            let bytes = std::fs::read(path).unwrap();
+            let line = format!("send {p} {text} + {} ({})", file.name, bytes.len());
+            self.calls.borrow_mut().push(line);
             Ok(())
         }
         fn move_card(&self, p: &str, bead: &str, column: &str) -> Result<(), String> {
@@ -2592,7 +2703,7 @@ mod tests {
         }
     }
 
-    fn control(dir: &Path) -> Control {
+    pub(super) fn control(dir: &Path) -> Control {
         let mut c = Control::new(
             dir,
             Record {
@@ -2613,7 +2724,7 @@ mod tests {
         c
     }
 
-    fn hello() -> Wire {
+    pub(super) fn hello() -> Wire {
         Wire {
             kind: "hello".into(),
             host: Some(OWNER.into()),
@@ -2622,7 +2733,7 @@ mod tests {
     }
 
     /// A command as the owner's phone seals it, at relay seq `seq`.
-    fn cmd(c: &Control, seq: u64, id: &str, op: serde_json::Value) -> Wire {
+    pub(super) fn cmd(c: &Control, seq: u64, id: &str, op: serde_json::Value) -> Wire {
         Wire {
             v: 1,
             seq: Some(seq),
@@ -2640,7 +2751,7 @@ mod tests {
         }
     }
 
-    fn open(c: &Control, f: &Wire) -> serde_json::Value {
+    pub(super) fn open(c: &Control, f: &Wire) -> serde_json::Value {
         let (_, plain) = c
             .key
             .open(
@@ -2653,7 +2764,7 @@ mod tests {
         serde_json::from_slice(&plain).unwrap()
     }
 
-    fn acks(c: &Control, out: &[Wire]) -> Vec<serde_json::Value> {
+    pub(super) fn acks(c: &Control, out: &[Wire]) -> Vec<serde_json::Value> {
         out.iter()
             .filter(|f| f.kind == "ack")
             .map(|f| open(c, f)["ack"].clone())
@@ -2814,6 +2925,16 @@ mod tests {
         }
         fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
+        }
+        fn send_file(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &Path,
+            _: &files::Named,
+        ) -> Result<(), String> {
+            unreachable!()
         }
         fn move_card(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())

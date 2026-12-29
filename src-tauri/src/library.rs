@@ -468,6 +468,46 @@ impl Library {
         Self::add_for(store, project, new, by, now)
     }
 
+    /// A file the owner's phone sent with a message, and where it is kept. Sent again, the same
+    /// file is the same item: a send that failed after this keeps one copy.
+    pub(crate) fn keep_phone_file(
+        store: &Store,
+        project: &str,
+        file: &crate::control::PhoneFile,
+        from: &Path,
+        by: &str,
+        now: u64,
+    ) -> io::Result<PathBuf> {
+        let bytes = fs::read(from)?;
+        let library = Self::of(store.dir(), project)?;
+        // Shared with Forget's deletion, so a late file can't recreate a forgotten project's Library.
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.get_project(project)?;
+        let index = library.read()?;
+        let mut item = Item::new(Kind::File, &file.name, by, now, false);
+        let id = crate::canvas::scene_sha(&format!("phone-file/{project}/{}", file.sha256))[..26]
+            .to_string();
+        if index.items.iter().any(|i| i.id == id) {
+            return library.find_stored(&id).map(|(_, path)| path);
+        }
+        // One the person removed can still be put back under this id: sent again, it is a new item.
+        if !index.removed.iter().any(|r| r.item.id == id) {
+            // Left by a Yoke that quit before the index had it.
+            let left = library
+                .files()
+                .join(format!("{id}.{}", extension(item.kind, &file.name, "")));
+            match fs::remove_file(left) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => item.id = id,
+            }
+        }
+        item.mime = clean_mime(&file.mime);
+        let ext = extension(item.kind, &file.name, &item.mime);
+        library.write_item_file(&mut item, &bytes, &ext)?;
+        let item = library.write_added(index, item, true)?;
+        library.find_stored(&item.id).map(|(_, path)| path)
+    }
+
     /// `add_for`, for an item `adder`, an invited person, added from a room.
     pub(crate) fn add_from_room_for(
         store_dir: &Path,
