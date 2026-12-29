@@ -802,6 +802,49 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
     sent
 }
 
+/// The asks a reviewer may read: those written in messages that `heard` keeps of the thread's
+/// `events`, so none from a private channel, the host's iMessages or a deleted message, nor from
+/// a post that answers one. An ask whose message isn't found is left out too; those left out
+/// stay in the host's Inbox.
+fn for_reviewer(
+    mut asks: Asks,
+    events: &[crate::chat::Event],
+    heard: &[crate::chat::Event],
+) -> Asks {
+    use crate::{channels::message_of, chat::Event};
+    // `heard` keeps every cancel, a hidden message's too, so one doesn't show its message is open.
+    let open: BTreeSet<&str> = (heard.iter())
+        .filter(|e| !matches!(e, Event::Cancelled { .. }))
+        .filter_map(message_of)
+        .collect();
+    let (mut messages, mut files) = (BTreeMap::new(), BTreeMap::new());
+    for event in events {
+        let Some(id) = message_of(event) else {
+            continue;
+        };
+        let (file, answers) = match event {
+            Event::Reply { file, .. } => (Some(file), None),
+            Event::Posted { file, answers, .. } => (Some(file), answers.as_deref()),
+            Event::AgentChat { file, .. } => (file.as_ref(), None),
+            _ => (None, None),
+        };
+        let readable = open.contains(id) && answers.is_none_or(|a| open.contains(a));
+        *messages.entry(id).or_insert(true) &= readable;
+        if let Some(file) = file {
+            *files.entry(file_name(file)).or_insert(true) &= readable;
+        }
+    }
+    asks.questions
+        .retain(|q| messages.get(q.id.as_str()) == Some(&true));
+    asks.checklist
+        .retain(|a| files.get(file_name(&a.from)) == Some(&true));
+    asks
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// An idle reviewer first; else one working with at most one ticket waiting, which reaches the
 /// review soon. One paused, blocked, gone or further behind would hold the review, so it gets
 /// none.
@@ -873,10 +916,17 @@ impl Port for LivePort<'_> {
         beads::recent(&self.live.bridge, p, beads::READ_TIMEOUT)
     }
     fn asks(&self, p: &Project) -> Result<Asks> {
-        Ok(Asks {
+        let asks = Asks {
             checklist: hands::to_recheck(&self.live.bridge, &p.id)?,
             questions: hands::open_questions(&self.live.threads.latest(&p.id, RECENT_CHAT)?),
-        })
+        };
+        if asks.is_empty() {
+            return Ok(asks);
+        }
+        let threads = &self.live.threads;
+        let events = threads.load(&p.id)?;
+        let heard = crate::lead_audit::heard(self.live.bridge.store().dir(), threads, &p.id)?;
+        Ok(for_reviewer(asks, &events, &heard))
     }
     fn sweep_enabled(&self, project: &str) -> Result<bool> {
         let bridge = &self.live.bridge;
@@ -1451,15 +1501,14 @@ mod tests {
 {old}"),"by_concierge":true}),
             serde_json::json!({"type":"posted","id":"ASK","at":2,"file":"a.md","text":"<!-- yoke:needs-answer -->
 Ship it?","by_concierge":true}),
-        ];
+            serde_json::json!({"type":"posted","id":"M","at":3,"file":"merged.md","text":"Merge?"}),
+            serde_json::json!({"type":"posted","id":"C","at":4,"file":"choice.md","text":"Which?"}),
+            serde_json::json!({"type":"posted","id":"S","at":5,"file":"sign-in.md","text":"Sign in."}),
+        ]
+        .map(|e| format!("{e}\n"));
         std::fs::write(
             dir.join("threads").join(format!("{}.jsonl", p.id)),
-            format!(
-                "{}
-{}
-",
-                chat[0], chat[1]
-            ),
+            chat.concat(),
         )
         .unwrap();
         risk::save(
@@ -1501,6 +1550,92 @@ Ship it?","by_concierge":true}),
         answer(&new);
         assert!(port.finished(&p, &new, true).unwrap());
         assert_eq!(open(), ["sign-in"]);
+    }
+    #[test]
+    fn a_reviewer_gets_no_ask_from_a_private_channel_an_imessage_or_a_deleted_message() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("local", "chef", "/project");
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let bridge = Arc::new(bridge);
+        let dir = bridge.store().dir().to_path_buf();
+        let secret = crate::channels::add(&dir, &p.id, "secret", None, Some(vec![]), "host")
+            .unwrap()
+            .0
+            .id
+            .clone();
+        crate::channels::place(&dir, &p.id, "private-post", &secret).unwrap();
+        crate::channels::place(&dir, &p.id, "private-ask", &secret).unwrap();
+        let sent = |id: &str, text: &str| {
+            serde_json::json!({"type":"sent","id":id,"at":1,"text":text,"to":p.id,"label":"P",
+                "author":{"role":"host","name":"H"}})
+        };
+        let reply = |id: &str| {
+            serde_json::json!({"type":"reply","id":id,"at":2,"file":format!("{id}.md"),"seq":null,
+                "is_final":true,"text":"<!-- yoke:needs-answer -->\nOk?"})
+        };
+        let post = |id: &str, answers: Option<&str>| {
+            serde_json::json!({"type":"posted","id":id,"at":3,"file":format!("{id}.md"),
+                "text":"<!-- yoke:needs-answer -->\nOk?","by_concierge":true,"answers":answers})
+        };
+        let chat = [
+            sent("private-ask", "Keep this here"),
+            sent("phone", "<!-- yoke:imessage -->\nFrom my phone"),
+            sent("gone", "Pasted by mistake"),
+            sent("open-ask", "Ship it"),
+            serde_json::json!({"type":"cancelled","id":"gone","at":2,"deleted":true}),
+            serde_json::json!({"type":"cancelled","id":"private-ask","at":2}),
+            reply("private-ask"),
+            reply("phone"),
+            reply("gone"),
+            reply("open-ask"),
+            post("private-post", None),
+            post("about-phone", Some("phone")),
+            post("open-post", None),
+        ]
+        .map(|e| format!("{e}\n"));
+        std::fs::create_dir_all(dir.join("threads")).unwrap();
+        std::fs::write(
+            dir.join("threads").join(format!("{}.jsonl", p.id)),
+            chat.concat(),
+        )
+        .unwrap();
+        for file in [
+            "private-ask",
+            "phone",
+            "gone",
+            "open-ask",
+            "private-post",
+            "about-phone",
+            "open-post",
+            "unknown",
+        ] {
+            let need = hands::Need {
+                title: file.into(),
+                steps: vec!["Look.".into()],
+            };
+            let from = format!("~/.yoke/replies/{file}.md");
+            hands::collect(&bridge, file, &p.id, &from, need).unwrap();
+        }
+        let threads = Arc::new(crate::chat::Threads::new(&dir));
+        let all = hands::open_questions(&threads.latest(&p.id, RECENT_CHAT).unwrap());
+        assert_eq!(all.len(), 7, "each asks something before the filter");
+        let reviews = Controller::new(
+            Arc::clone(&bridge),
+            threads,
+            Arc::new(guest::Guest::new(dir.join("guest"))),
+            Arc::new(stop::Stop::load(&dir.join("stop"))),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &reviews.live,
+            generation: 0,
+        };
+        let asks = port.asks(&p).unwrap();
+        let ids: Vec<_> = asks.questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["open-ask", "open-post"]);
+        let mut items: Vec<_> = asks.checklist.iter().map(|a| a.id.as_str()).collect();
+        items.sort();
+        assert_eq!(items, ["open-ask", "open-post"]);
     }
     #[test]
     fn reviews_run_from_launch_and_wait_for_resume_when_launched_stopped() {
@@ -3176,19 +3311,6 @@ mod roundtrip_tests {
                 reviewer: None,
             }]
         });
-        controller.live.state.lock().unwrap().projects.insert(
-            "concierge".into(),
-            Review {
-                retired: vec![Retired {
-                    id: store::new_id(),
-                    expires: u64::MAX,
-                    poll_at: u64::MAX,
-                    cancelled: true,
-                    reviewer: None,
-                }],
-                ..Default::default()
-            },
-        );
         assert!(!controller.may_hand_off("concierge"));
         saved(&controller, "concierge", |review| {
             review.retired[0].expires = 0

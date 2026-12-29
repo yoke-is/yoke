@@ -10,6 +10,8 @@ The reviews run in every project while Yoke is open, from launch, and pause unde
 
 The same review rechecks what else waits in the host's Inbox: checklist items that came from a reply or a post, and the Concierge's own questions the host hasn't answered. It goes at the intervals below even when no task waits. An item that leaves isn't a change; a new one is.
 
+The reviewer is never sent an item or question from a private channel, the host's iMessages or a deleted message, or one whose message Yoke can't find. Those stay in the Inbox until the host or the agent that asked settles them.
+
 For each checklist item the reviewer answers with a verdict and one line, which Yoke applies:
 
 | Verdict | Meaning | What Yoke does |
