@@ -1593,6 +1593,90 @@ pub fn save_markdown(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf>
     save_copy(&mut text.as_bytes(), dir, &file_name(title), "md")
 }
 
+/// A picture shown in a message, to save on this Mac.
+#[derive(Deserialize)]
+pub struct Picture {
+    /// What the message calls it: its caption or its file's name.
+    pub name: String,
+    /// The picture as the message holds it, a `data:image/...;base64,` URL.
+    pub data: String,
+    /// The file it was drawn from, for one that message `msg` attached.
+    #[serde(default)]
+    pub msg: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// The picture formats a name can end in, as [`save_pictures`] reads one.
+const PICTURE_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "avif", "tif", "tiff", "bmp",
+];
+
+/// `name` and its extension, when that is a picture's.
+fn picture_name(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if PICTURE_EXTS.contains(&ext.to_ascii_lowercase().as_str()) => {
+            (stem, Some(ext))
+        }
+        _ => (name, None),
+    }
+}
+
+/// Save each picture in `dir` under its own name, unchanged, as [`Library::download`] saves an
+/// item: the file it was attached from when `events` say its message attached that and it is still
+/// on this Mac, else the picture the message holds. Saves all of them or none.
+pub fn save_pictures(
+    dir: &Path,
+    pictures: &[Picture],
+    events: &[crate::chat::Event],
+) -> io::Result<Vec<PathBuf>> {
+    let mut ready: Vec<(String, String, Box<dyn Read>)> = Vec::new();
+    for p in pictures {
+        let (stem, _) = picture_name(&p.name);
+        let stem = if stem.chars().any(char::is_alphanumeric) {
+            file_name(stem)
+        } else {
+            "Picture".into()
+        };
+        let original = match (&p.msg, &p.path) {
+            (Some(msg), Some(path)) if attached_in(events, msg, path) => picture_name(path)
+                .1
+                .filter(|_| fs::metadata(path).is_ok_and(|m| m.is_file()))
+                .and_then(|ext| Some((ext.to_string(), fs::File::open(path).ok()?))),
+            _ => None,
+        };
+        if let Some((ext, file)) = original {
+            ready.push((stem, ext, Box::new(file)));
+            continue;
+        }
+        let kind = p.data.split_once(";base64,").map(|(kind, _)| kind);
+        let ext = match kind.map(str::to_ascii_lowercase).as_deref() {
+            Some("data:image/png") => "png",
+            Some("data:image/jpeg") => "jpg",
+            Some("data:image/gif") => "gif",
+            Some("data:image/webp") => "webp",
+            _ => return Err(invalid("That isn't a picture Yoke can save.")),
+        };
+        let bytes = crate::chat::image_bytes(&p.data)
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| invalid("That picture couldn't be read."))?;
+        ready.push((stem, ext.into(), Box::new(io::Cursor::new(bytes))));
+    }
+    let mut saved: Vec<PathBuf> = Vec::new();
+    for (stem, ext, mut source) in ready {
+        match save_copy(&mut source, dir, &stem, &ext) {
+            Ok(to) => saved.push(to),
+            Err(e) => {
+                for done in &saved {
+                    let _ = fs::remove_file(done);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(saved)
+}
+
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
 fn quarantine(path: &Path) -> io::Result<()> {
@@ -2369,6 +2453,138 @@ mod tests {
         assert_eq!(to.parent().unwrap(), out.path());
         assert_eq!(to.file_name().unwrap(), "-..-.secret-plan-v2.png");
         assert_eq!(fs::read(to).unwrap(), b"PNG");
+    }
+
+    fn picture(name: &str, data: &str) -> Picture {
+        Picture {
+            name: name.into(),
+            data: data.into(),
+            msg: None,
+            path: None,
+        }
+    }
+
+    fn names(saved: &[PathBuf]) -> Vec<String> {
+        saved
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn pictures_save_their_own_bytes_under_their_captions_with_the_format_they_are_in() {
+        let out = tempfile::tempdir().unwrap();
+        // "hello", "there" and "again".
+        let png = "data:image/png;base64,aGVsbG8=";
+        let jpeg = "data:image/jpeg;base64,dGhlcmU=";
+        let saved = save_pictures(
+            out.path(),
+            &[
+                picture("Option A: dark header", png),
+                picture("Option A: dark header", jpeg),
+                picture("Option A: dark header", png),
+                picture("shot.png", png),
+                picture("IMG_2041.HEIC", png),
+                picture("Version 1.2", "data:image/gif;base64,YWdhaW4="),
+                picture("../../.secret/plan", "data:image/webp;base64,YWdhaW4="),
+                picture(" .png", png),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            names(&saved),
+            [
+                "Option A- dark header.png",
+                "Option A- dark header.jpg",
+                "Option A- dark header 2.png",
+                "shot.png",
+                "IMG_2041.png",
+                "Version 1.2.gif",
+                "-..-.secret-plan.webp",
+                "Picture.png",
+            ]
+        );
+        assert!(saved.iter().all(|p| p.parent().unwrap() == out.path()));
+        assert_eq!(fs::read(&saved[0]).unwrap(), b"hello");
+        assert_eq!(fs::read(&saved[1]).unwrap(), b"there");
+        assert_eq!(fs::read(&saved[5]).unwrap(), b"again");
+    }
+
+    #[test]
+    fn one_picture_that_cant_be_saved_leaves_none_of_them() {
+        let out = tempfile::tempdir().unwrap();
+        let png = "data:image/png;base64,aGVsbG8=";
+        for bad in [
+            "data:image/svg+xml;base64,aGVsbG8=",
+            "data:text/html;base64,aGVsbG8=",
+            "data:image/png;base64,",
+            "data:image/png;base64,a*b!",
+            "yoke-image:p.1.0.9",
+        ] {
+            assert!(
+                save_pictures(out.path(), &[picture("A", png), picture("B", bad)], &[]).is_err(),
+                "{bad}"
+            );
+            assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0, "{bad}");
+        }
+        // The second has no name left, so the first is taken back.
+        for n in 1..1000 {
+            let name = if n == 1 {
+                "B.png".into()
+            } else {
+                format!("B {n}.png")
+            };
+            fs::write(out.path().join(name), "").unwrap();
+        }
+        assert!(save_pictures(out.path(), &[picture("A", png), picture("B", png)], &[]).is_err());
+        assert!(!out.path().join("A.png").exists());
+    }
+
+    #[test]
+    fn an_attached_picture_saves_as_the_file_it_came_from_only_when_its_message_attached_it() {
+        use crate::chat::Role;
+        let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let file = |name: &str| {
+            let to = dir.path().join(name);
+            fs::write(&to, "the original").unwrap();
+            to.to_string_lossy().into_owned()
+        };
+        let (photo, other, notes) = (file("IMG_1.heic"), file("other.png"), file("notes.txt"));
+        let gone = dir.path().join("gone.png").to_string_lossy().into_owned();
+        let body = format!("Look\n\nAttached:\n- {photo}\n- {gone}\n- {notes}");
+        let events = [
+            sent("m1", &body, Role::Host),
+            sent("m2", &body, Role::Guest),
+        ];
+        let save = |msg: &str, path: &str| {
+            let one = Picture {
+                msg: Some(msg.into()),
+                path: Some(path.into()),
+                ..picture("Beach", "data:image/png;base64,aGVsbG8=")
+            };
+            let saved = save_pictures(out.path(), &[one], &events).unwrap();
+            let bytes = fs::read(&saved[0]).unwrap();
+            fs::remove_file(&saved[0]).unwrap();
+            (names(&saved).remove(0), bytes)
+        };
+        assert_eq!(
+            save("m1", &photo),
+            ("Beach.heic".into(), b"the original".to_vec())
+        );
+        // A guest's message, a file no message attached, one that has gone, one that is no picture.
+        for (msg, path) in [
+            ("m2", &photo),
+            ("m1", &other),
+            ("m1", &gone),
+            ("m1", &notes),
+        ] {
+            assert_eq!(
+                save(msg, path),
+                ("Beach.png".into(), b"hello".to_vec()),
+                "{msg} {path}"
+            );
+        }
     }
 
     #[test]

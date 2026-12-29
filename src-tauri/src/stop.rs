@@ -1531,6 +1531,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "chat_record",
     "dismiss_project_action",
     "last_project_action",
+    // Saves pictures the window already shows to the person's own Downloads.
+    "picture_download",
     "point_claude_md",
     "team_shared_choice",
     "undo_project_action",
