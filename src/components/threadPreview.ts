@@ -109,7 +109,6 @@ export function previewOn(line: HTMLElement, source: PreviewSource) {
   pressed.addEventListener("blur", () => setTimeout(() => {
     const on = document.activeElement;
     if (on instanceof HTMLElement && on.dataset.focusKey === source.key) return;
-    clearTimeout(resting);
     if (dismissed?.key === source.key && dismissed.by === "focus") dismissed = null;
     if (open?.source.key === source.key && open.by === "focus") close();
   }));

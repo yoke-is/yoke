@@ -583,6 +583,19 @@ describe("the preview of a thread", () => {
     expect(card()).toBeNull();
   });
 
+  it("opens for each line that Tab goes to straight from another, and closes with none after it", async () => {
+    const t = await start([...base, sent("c", 7, "Which font?"), answer("c", later + 1, "Inter.")]);
+    const { threadsView } = await import("./chatView");
+    t.root.replaceChildren(threadsView(p as never));
+    const tab = async (to: HTMLElement) => { key("Tab"); to.focus(); await wait(600); };
+    for (const [root, last] of [["a", "Thanks."], ["c", "Inter."], ["a", "Thanks."]]) {
+      await tab(document.querySelector<HTMLElement>(`.threads-item[data-thread="${root}"]`)!);
+      expect(rows().at(-1)?.[1], root).toBe(last);
+    }
+    await tab(document.querySelector<HTMLElement>(".threads-picks button")!);
+    expect(card()).toBeNull();
+  });
+
   it("closes under a dialog, which then has Escape", async () => {
     await start();
     await rest();

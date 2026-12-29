@@ -139,14 +139,18 @@ async function run(engine) {
     await page.evaluate(async ([id, e]) => {
       const { chat, replaceThread } = await import('/src/chat.ts');
       const { render } = await import('/src/app.ts');
-      const line = document.querySelector('.thread .thread-bar[data-thread="few"]');
-      window.oldLine = line;
-      // From the page itself, so it lands within the rest however slow this Mac is.
-      line.addEventListener('pointerenter', () => setTimeout(() => {
-        window.openedFirst = !!document.querySelector('.thread-preview');
-        replaceThread(id, [...chat.threads.get(id), e]);
-        render();
-      }, 50), { once: true });
+      // From the page itself, so it lands within the rest however slow this Mac is, and by whichever line the
+      // pointer finds: a redraw still due from the last step can replace the one there now.
+      document.addEventListener('pointerenter', function entered({ target }) {
+        if (!target.matches?.('.thread .thread-bar[data-thread="few"]')) return;
+        document.removeEventListener('pointerenter', entered, true);
+        window.oldLine = target;
+        setTimeout(() => {
+          window.openedFirst = !!document.querySelector('.thread-preview');
+          replaceThread(id, [...chat.threads.get(id), e]);
+          render();
+        }, 50);
+      }, true);
     }, [ID, answer('few2', soon + 2, 'And on the phone.')]);
     await bar('few').hover();
     await card.getByText('And on the phone.').waitFor();
@@ -298,6 +302,16 @@ async function run(engine) {
       await card.waitFor({ state: 'detached' });
       await page.mouse.move(4, 4);
     }
+    // Tab from row to row opens each one's, and closes it on the way to anything else.
+    await page.locator('.threads-picks button').last().focus();
+    const tab = name === 'webkit' ? 'Alt+Tab' : 'Tab';
+    for (const [key, n] of [[tab, 11], [tab, 10], [tab, 9], [`Shift+${tab}`, 10], [`Shift+${tab}`, 11]]) {
+      await page.keyboard.press(key);
+      await card.getByText(`Answer ${n}.`, { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.thread), `late${n}`);
+    }
+    await page.keyboard.press(`Shift+${tab}`);
+    await card.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
     console.log(`${name}: ok`);
   } finally {
