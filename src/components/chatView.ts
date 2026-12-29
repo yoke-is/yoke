@@ -1921,8 +1921,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey), sourceOfPart(r))),
-      ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
+      ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
     );
