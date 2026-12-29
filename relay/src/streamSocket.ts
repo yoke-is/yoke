@@ -102,8 +102,6 @@ const hashOf = async (token: unknown) => (typeof token === "string" && /^[0-9a-f
 
 export class StreamSockets {
   private views = new Map<string, StreamView>();
-  /** The channels each stream's viewers can read, as last told. */
-  private channels = new Map<string, string>();
 
   constructor(private room: StreamRoom) {}
 
@@ -273,23 +271,15 @@ export class StreamSockets {
         const seen = this.view(id).live(this.context(row), event);
         const text = JSON.stringify({ type: "event", ...seen });
         if (seen) for (const ws of live) this.room.post(ws, text);
-        else if (event.kind === "channel" || event.kind === "channel_left") this.tellChannels(id, live);
-        this.channels.set(id, this.readable(id));
+        // A channel viewers could read may be gone or private now. Its own event is for its people
+        // alone, so viewers are only told to read the channels again.
+        else if (event.kind === "channel" || event.kind === "channel_left") for (const ws of live) this.room.post(ws, CHANNELS);
       } catch (e) {
         // The write itself is stored. Whoever watches connects again and is sent what they missed.
         console.error(`stream: an event wasn't sent (${e instanceof Error ? e.name : "error"})`);
         for (const ws of live) this.room.shut(ws, FAILED.code, FAILED.reason);
       }
     }
-  }
-
-  private readable(id: string): string {
-    return JSON.stringify(this.room.log()!.channels(this.view(id).user).map((c) => c.id));
-  }
-  /** A channel viewers could read is gone or private now. Its own event is for its people alone, so
-   *  viewers are only told to read the channels again. */
-  private tellChannels(id: string, live: WebSocket[]) {
-    if (this.channels.get(id) !== this.readable(id)) for (const ws of live) this.room.post(ws, CHANNELS);
   }
 
   /** The stream was changed, paused, resumed or ended by the event numbered `seq`. */
@@ -320,13 +310,8 @@ export class StreamSockets {
   /** Closes everyone on stream `id`, or on every stream. */
   end(id?: string) {
     for (const { ws, viewer } of this.viewers()) if (id === undefined || viewer.id === id) this.room.shut(ws, ENDED.code, ENDED.reason);
-    if (id === undefined) {
-      this.views.clear();
-      this.channels.clear();
-    } else {
-      this.views.delete(id);
-      this.channels.delete(id);
-    }
+    if (id === undefined) this.views.clear();
+    else this.views.delete(id);
   }
 
   /** Someone is no longer in the project: whatever they watched as a member closes. */

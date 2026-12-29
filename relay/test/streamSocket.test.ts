@@ -413,6 +413,14 @@ it("tells a viewer to read the channels again when one turned private while it w
   expect((await p.api(p.host, "PATCH", `/channels/${two}`, { people: [dana.user] })).status).toBe(200);
   const back = await watching(p, s, { since: seq });
   expect(back.got.some((m) => m.type === "channels")).toBe(true);
+  // One made while nobody watched, which turns private as the first thing a new viewer hears of.
+  v.ws.close();
+  back.ws.close();
+  await vi.waitFor(async () => expect((await call(p.host, "GET", `/api/rooms/${p.room}/streams`)).body.streams[0].viewers).toBe(0));
+  const three = await channel("Three");
+  const late = await watching(p, s);
+  expect((await p.api(p.host, "PATCH", `/channels/${three}`, { people: [dana.user] })).status).toBe(200);
+  await late.until((m) => m.type === "channels");
 });
 
 it("closes a member whose sign-in ran out while anyone could watch, when it narrows again", async () => {

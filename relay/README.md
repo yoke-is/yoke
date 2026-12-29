@@ -26,13 +26,14 @@ ends are upgraded.
 
 The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
-and the deploys run first; `wrangler dev`, and so `dev/webProject.check.mjs`, needs it run by hand). That needs Rust stable with its WebAssembly target:
+and the deploys run first). That needs Rust stable with its WebAssembly target:
 `rustup target add wasm32-unknown-unknown`.
 
 ```sh
 npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
+npm run build:redact   # run it yourself before `wrangler dev`, which `../dev/webProject.check.mjs` starts too
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run package:selfhost  # dist-selfhost/yoke-server-<version>.tar.gz: the server to run yourself (selfhost/)
 npm run test:selfhost  # that download unpacked and run: its safe defaults, and two people across a restart
