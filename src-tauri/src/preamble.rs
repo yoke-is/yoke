@@ -1567,24 +1567,30 @@ mod tests {
 
     #[test]
     fn needs_you_is_kept_for_what_only_a_person_can_do() {
-        let t = render("01J", "P", &host("Pat"), "x")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(t.contains("needs one of five things: spending money; a sign-in, password or 2FA code; a device in their hands; acting as them with people outside the project; or something the Autonomy policy below says to ask about"));
-        assert!(t.contains("Nothing else gets needs-you"));
-        // An irreversible step rated too low still goes to the person.
-        assert!(t.contains("a deployment while automatic deploys are off, an unrecoverable loss or irreversible commitment)"));
-        // A safety classifier or sandbox refusing a push is not a decision of the person's.
-        assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
-        assert!(t.contains("blocked on tooling"));
-        assert!(t.contains("A risk label alone is not a reason to ask"));
-        // A status answer keeps to the same five, and otherwise says what the work waits for.
-        assert!(t.contains("look up what each unfinished task waits for now (bd show ID: its open blockers, labels and latest Unblock) and say that: another task, a review, the merge queue, or nobody."));
-        assert!(t.contains("Say it waits on the Owner only when it needs one of those five things, and name which."));
-        assert!(t.contains(
-            "Accountable for it is not one, nor is a needs-you label whose ask is settled."
-        ));
+        // Wherever the project keeps its tasks; only Beads has a command to look one up.
+        for tasks in [None, Some("Use Linear."), Some("Use Postgres.")] {
+            let mut p = scope("P");
+            p.storage.tasks = tasks.map(Into::into);
+            let look = if tasks.is_none() { "bd show ID: " } else { "" };
+            let t = render_with("01J", &p, &host("Pat"), "", "x", 0)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(t.contains("Only the user can unblock a task when it needs one of five things: spending money; a sign-in, password or 2FA code; a device in their hands; acting as them with people outside the project; or something the Autonomy policy below says to ask about"));
+            assert!(t.contains("Nothing else gets needs-you"));
+            // An irreversible step rated too low still goes to the person.
+            assert!(t.contains("a deployment while automatic deploys are off, an unrecoverable loss or irreversible commitment)"));
+            // A safety classifier or sandbox refusing a push is not a decision of the person's.
+            assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
+            assert!(t.contains("blocked on tooling"));
+            assert!(t.contains("A risk label alone is not a reason to ask"));
+            // A status answer keeps to the same five, and otherwise says what the work waits for.
+            assert!(t.contains(&format!("look up what each unfinished task waits for now ({look}its open blockers, labels and latest Unblock) and say that: another task, a review, the merge queue, or nobody.")));
+            assert!(t.contains("Say it waits on the Owner only when it needs one of those five things, and name which."));
+            assert!(t.contains(
+                "Accountable for it is not one, nor is a needs-you label whose ask is settled."
+            ));
+        }
     }
 
     #[test]
