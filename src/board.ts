@@ -2692,7 +2692,7 @@ class Board {
     };
     const yes = h("button", { type: "submit" }, "Stop work");
     const no = h("button", { type: "button" }, "Cancel");
-    const form = h("form", { class: "board-prompt", role: "alertdialog", "aria-label": `Stop work on ${this.label(s.epic)}` }, h("p", {}, epicStopQuestion(s.epic, s.tasks, s.after)), yes, no);
+    const form = h("form", { class: "board-prompt", role: "alertdialog", "aria-label": `Stop work on ${this.label(s.epic)}` }, h("p", {}, epicStopQuestion(s.epic, s.tasks, s.after, this.links.noAgents?.())), yes, no);
     no.addEventListener("click", () => go(false));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -3185,7 +3185,7 @@ class Board {
     // Before the thread has loaded, it says neither.
     const thread = chat.threads.get(this.project.id);
     const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
-    const plan = unblockPlan(b, byId, comments, !this.room, reading);
+    const plan = unblockPlan(b, byId, comments, !this.room, reading, this.links.noAgents?.());
     if (!plan) return null;
     // In a joined project no comments are read, so these are Yoke's own words.
     if (this.room) plan.how = callOwner(plan.how);
