@@ -179,11 +179,15 @@ def clear_fleet(beads, mac, number):
 
 
 def ask(beads, mac, question, asked):
-    """Opens the question as an issue, and a file named for its number in `asked` until it's answered."""
+    """Opens the question as an issue, and a file named for its number in `asked` until it's answered.
+    One already open is taken as it is: an earlier try can have opened it and lost GitHub's answer."""
     asked.mkdir(parents=True, exist_ok=True)
     body = f"The lead on {mac} (an agent, not a person) asks:\n{question}"
-    url = run(["gh", "issue", "create", "-R", tracker_repo(beads), "--title", QUESTION + mac, "--body", body], 30)
-    number = url.strip().rsplit("/", 1)[-1]
+    repo = tracker_repo(beads)
+    number = next((str(i["number"]) for i in open_issues(repo, QUESTION + mac) if i["body"].split() == body.split()), None)
+    if not number:
+        url = run(["gh", "issue", "create", "-R", repo, "--title", QUESTION + mac, "--body", body], 30)
+        number = url.strip().rsplit("/", 1)[-1]
     (asked / number).write_text(question)
     return number
 
@@ -191,17 +195,15 @@ def ask(beads, mac, question, asked):
 def answers(beads, asked):
     """The answers to this Mac's questions that came since the last run. GitHub is asked only while one is open."""
     say = []
-    try:
-        waiting_for = sorted(asked.iterdir()) if asked.is_dir() else []
-        repo = tracker_repo(beads) if waiting_for else ""
-        for file in waiting_for:
-            issue = json.loads(run(["gh", "issue", "view", file.name, "-R", repo, "--json", "state,comments"], 30))
+    for file in sorted(asked.glob("[0-9]*")):
+        try:
+            issue = json.loads(run(["gh", "issue", "view", file.name, "-R", tracker_repo(beads), "--json", "state,comments"], 30))
             if issue["state"] == "CLOSED":
                 said = issue["comments"][-1]["body"] if issue["comments"] else "(closed without an answer)"
                 say.append(f"The lead of all the Macs answered your question.\nYou asked: {file.read_text()}\nAnswer: {said}")
                 file.unlink()
-    except (Failed, OSError, ValueError, KeyError):
-        pass  # the next run tries again
+        except (Failed, OSError, ValueError, KeyError):
+            pass  # the next run tries again
     return say
 
 
@@ -293,8 +295,7 @@ def main():
         try:
             number = ask(beads, mac_name(), question, asked)
         except (Failed, OSError, ValueError, KeyError) as e:
-            print(f"NOT SENT, as far as this Mac knows ({e}). If GitHub was slow to answer, look for the question "
-                  "in the task list's repository before asking again.")
+            print(f"NOT SENT, as far as this Mac knows ({e}). Send the same words again: a question that did get through isn't asked twice.")
             return 1
         print(f"SENT as issue {number}. The answer comes as a ticket from the tracker-sync-watch schedule.")
         return 0

@@ -43,7 +43,8 @@ EOF
 The lead of all the Macs gets it as a ticket from their next `--fleet-lead` run, and again hourly
 until they close the issue with their answer as its comment; the ticket has the command. This Mac's
 next run then tickets its lead with the answer. Both leads need the schedule below. It works while
-the task list itself is stuck.
+the task list itself is stuck. After `NOT SENT`, send the same words again: a question that did get
+through isn't asked twice.
 
 ## Setup
 

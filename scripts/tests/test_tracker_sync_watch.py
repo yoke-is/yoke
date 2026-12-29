@@ -45,6 +45,7 @@ elif args[:2] == ["issue", "create"]:
     if w["lost_answer"]: fail("timeout")
     print("https://github.com/example/list/issues/7")
 elif args[:2] == ["issue", "view"]:
+    if args[2] in w["unreadable"]: fail("no such issue")
     found = [i for i in w["issues"] if str(i["number"]) == args[2]]
     print(json.dumps({"state": "OPEN" if found else "CLOSED", "comments": [{"body": b} for b in w["comments"]]}))
 elif args[:2] == ["issue", "close"]:
@@ -68,7 +69,7 @@ class TrackerSyncWatch(unittest.TestCase):
             (self.dir / "bin" / name).write_text(STAND_IN)
             (self.dir / "bin" / name).chmod(0o755)
         self.world = {"mac": "Test Mac", "fetch": "", "newest": ago(1), "unsent": [0, None], "unread": [0, None], "pull": "", "push": "",
-                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "comments": [], "remote": "git+https://github.com/example/list.git"}
+                      "idle_bd": False, "lost_answer": False, "gh": "", "private": True, "issues": [], "comments": [], "unreadable": [], "remote": "git+https://github.com/example/list.git"}
 
     def run_watch(self, *args, **changes):
         self.world.update(changes)
@@ -159,6 +160,22 @@ class TrackerSyncWatch(unittest.TestCase):
         self.world["issues"], self.world["comments"] = [], []
         self.assertEqual(self.run_watch(gh="error connecting to github.com")[0], 0)
         self.assertIn("(closed without an answer)", self.run_watch(gh="")[1])
+
+    def test_a_question_whose_first_try_lost_githubs_answer_is_asked_once_and_answered(self):
+        code, said = self.ask("Which one?", lost_answer=True)
+        self.assertEqual((code, said.startswith("NOT SENT")), (1, True))
+        self.assertEqual(self.ask("Which one?\n", lost_answer=False)[0], 0)
+        self.assertEqual([i["title"] for i in self.world["issues"]], ["Question from the lead on: Test Mac"])
+        self.assertIn("Answer: The first.", self.run_watch(issues=[], comments=["The first."])[1])
+
+    def test_one_question_that_cant_be_read_doesnt_hold_up_the_next(self):
+        self.ask("Which one?")
+        (self.dir / "state.asked/3").write_text("An older one?")
+        self.world["issues"], self.world["comments"] = [], ["The first."]
+        said = self.run_watch(unreadable=["3"])[1]
+        self.assertIn("You asked: Which one?\nAnswer: The first.", said)
+        self.assertNotIn("older", said)
+        self.assertIn("An older one?", self.run_watch(unreadable=[])[1])
 
     def test_a_question_that_cant_be_sent_says_so(self):
         for changes, why in (({"private": False}, "isn't private"), ({"private": True, "gh": "not logged in"}, "not logged in")):
