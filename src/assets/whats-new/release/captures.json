@@ -1,60 +1,55 @@
 {
-  "version": "0.1.54",
-  "source": "28c1980559bb16f7a9677b9c4ed81a3fafcdb52d",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "catch-up",
-      "file": "catch-up.png",
-      "alt": "Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "What waits on you comes first.",
-          "x": 33.9,
-          "y": 12.4
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Click a row to open that exact message.",
-          "x": 59.7,
-          "y": 20.6
-        },
-        {
-          "text": "Below: what you wait for, and what was decided.",
-          "x": 36.3,
-          "y": 30.5
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "other-mac-login",
-      "file": "other-mac-login.png",
-      "alt": "Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Your other Macs, and how many Claude logins each has.",
-          "x": 42.8,
-          "y": 46.2
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Sign in in your browser, then paste the code here.",
-          "x": 63.8,
-          "y": 67.5
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "mention-viewers",
-      "file": "mention-viewers.png",
-      "alt": "An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "In a project someone shared with you, type @ and part of a name.",
-          "x": 38.5,
-          "y": 77.1
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Viewers are in the @ list too.",
-          "x": 41.9,
-          "y": 70.5
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }
