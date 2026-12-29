@@ -11,11 +11,11 @@ export interface Meeting {
   minutes: number;
 }
 
-const MARKER = /^<!--\s*yoke:meet\s+start=(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)\s+zone=(UTC|[A-Za-z_]+\/[\w+/-]+)\s+minutes=(\d{1,4})\s+(\S.*?)\s*-->$/;
+const MARKER = /^<!--\s*yoke:meet\s+start=(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)\s+zone=(UTC|(?![Ee][Tt][Cc]\/)[A-Za-z_]+\/[\w+/-]+)\s+minutes=(\d{1,4})\s+(\S.*?)\s*-->$/;
 
 /** Each time `text` proposes; null for one that can't be read or doesn't exist (February 30, an
  *  hour the clocks skip, a zone that isn't a region and city or UTC: `EST` stays five hours behind
- *  in summer, when people who say it mean four), so a wrong time is never shown as if it were right. */
+ *  in summer, when people who say it mean four, and `Etc/GMT+5` is behind, not ahead), so a wrong time is never shown as if it were right. */
 export function meetingsIn(text: string): (Meeting | null)[] {
   if (!text.includes("yoke:meet")) return [];
   // `markerLines` puts "code" for a title's words in backticks, so they go first.

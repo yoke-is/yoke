@@ -47,7 +47,7 @@ for (const [name, type] of Object.entries({ chromium, webkit })) {
       // A Mac with no calendar app: plain words, no raw error, and the button still there.
       await page.evaluate(() => { window.__calendarFails = true; });
       await card.getByRole('button', { name: 'Add to my calendar' }).click();
-      await card.getByRole('alert').getByText("Yoke couldn't open a calendar app.").waitFor();
+      await card.getByRole('alert').getByText("Yoke couldn't open the event.").waitFor();
       assert.doesNotMatch(await card.innerText(), /zqxv/);
 
       assert.match(await cards.nth(1).innerText(), /its time couldn't be read/);

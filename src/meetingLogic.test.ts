@@ -18,6 +18,7 @@ describe("a time an agent suggests", () => {
     // And back on November 7: 1:30 comes twice, and the first is meant.
     expect(start("2027-11-07T01:30", "America/Los_Angeles")).toBe("2027-11-07T08:30:00.000Z");
     expect(start("2026-12-30T00:15", "Asia/Kolkata")).toBe("2026-12-29T18:45:00.000Z");
+    expect(start("2026-12-30T15:00", "America/Argentina/Buenos_Aires")).toBe("2026-12-30T18:00:00.000Z");
     expect(start("2026-12-30T15:00", "UTC")).toBe("2026-12-30T15:00:00.000Z");
   });
 
@@ -28,6 +29,8 @@ describe("a time an agent suggests", () => {
       "start=2026-12-30T25:00 zone=America/Los_Angeles minutes=30 Talk",
       "start=2026-12-30T15:00 zone=Mars/Olympus minutes=30 Talk",
       "start=2027-07-01T15:00 zone=EST minutes=30 Talk",
+      "start=2026-12-30T15:00 zone=Etc/GMT+5 minutes=30 Talk",
+      "start=2026-12-30T15:00 zone=etc/gmt+5 minutes=30 Talk",
       "start=2026-12-30T15:00 minutes=30 Talk",
       "start=2026-12-30T15:00 zone=UTC minutes=0 Talk",
       "start=2026-12-30T15:00 zone=UTC minutes=30",
