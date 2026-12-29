@@ -780,12 +780,12 @@ function mentionItem(p: Project, ref: string, to: Spot) {
   else text.setSelectionRange(from ?? end, end);
 }
 
-/** Take the recordings dropped on the chat or its message box; what they are named in is the box on
- *  screen. */
-export function dropRecordings(e: DragEvent) {
+/** Take the recordings dropped on project `id`'s chat or its message box; what they are named in is the
+ *  box on screen. A chat without one, as a Viewer's, takes none: the box is still another project's. */
+export function dropRecordings(e: DragEvent, id: string) {
   const p = current;
   // The message box took what was dropped on it before the chat around it hears the same drop.
-  if (e.defaultPrevented || !p || p.id !== shown?.id || switching || !built || built.text.disabled) return;
+  if (e.defaultPrevented || !p || p.id !== id || !built?.wrap.isConnected || p.id !== shown?.id || switching || built.text.disabled) return;
   if (addRecordings(p, Array.from(e.dataTransfer?.files ?? []), (item, to) => mentionItem(p, libraryRef(item.id), to))) e.preventDefault();
 }
 
@@ -1389,7 +1389,7 @@ function build(): Built {
   });
   vc.el.addEventListener("drop", (e) => {
     // Pictures and recordings dropped together both go.
-    dropRecordings(e);
+    if (shown) dropRecordings(e, shown.id);
     if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {

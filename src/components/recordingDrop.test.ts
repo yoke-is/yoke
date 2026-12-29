@@ -29,7 +29,7 @@ const flush = async () => {
 };
 
 const box = () => document.querySelector<TextBox>(".vc-text")!;
-const note = () => document.querySelector(".attach-note.error")?.textContent ?? "";
+const note = () => [...document.querySelectorAll(".attach-note.error")].map((n) => n.textContent).join(" | ");
 const adds = () => call.mock.calls.filter(([cmd]) => cmd === "library_add").map(([, a]) => a!.item);
 const sound = (name = "Call.m4a", type = "audio/x-m4a") => new File([new Uint8Array([1, 2, 3])], name, { type });
 function drop(on: Element, ...files: File[]) {
@@ -39,16 +39,16 @@ function drop(on: Element, ...files: File[]) {
   return event;
 }
 /** The chat as the window shows it: its message box inside an area that takes drops too. */
-async function open(channel = "general") {
+async function open(channel = "general", project = p) {
   const { composer, dropRecordings } = await import("./composer");
   const channels = await import("./channelsPanel");
-  channels.channelsOf("p");
+  channels.channelsOf(project.id);
   await flush();
-  channels.showChannel("p", channel);
+  channels.showChannel(project.id, channel);
   const chat = document.createElement("main");
-  chat.addEventListener("drop", dropRecordings);
+  chat.addEventListener("drop", (e) => dropRecordings(e, project.id));
   document.body.replaceChildren(chat);
-  const draw = () => chat.replaceChildren(composer(p as never));
+  const draw = () => chat.replaceChildren(composer(project as never));
   app.render.mockImplementation(draw);
   draw();
   return { chat, channels };
@@ -102,6 +102,68 @@ describe("a recording dropped on the chat", () => {
     expect(adds()).toEqual([]);
     expect(note()).toContain("can't be added from a private channel");
     expect(box().value).toBe("");
+  });
+
+  it("isn't added from a channel that is gone, which may have been private", async () => {
+    const { chat, channels } = await open();
+    channels.showChannel("p", "c9");
+    app.render();
+    expect(channels.currentChannel("p")).toBe("c9");
+    drop(chat, sound());
+    await flush();
+    expect(adds()).toEqual([]);
+  });
+
+  it("is never added to the project viewed before, dropped on one the person can only view", async () => {
+    await open();
+    const theirs = { ...p, id: "q", name: "Theirs" };
+    app.state.projects = [p, theirs];
+    app.state.joined = [{ room: "q", name: "Sam", access: "viewer", outbox: [], channels: { channels: [general], placed: {} } }];
+    try {
+      const { chat } = await open("general", theirs);
+      drop(chat, sound());
+      await flush();
+      expect(adds()).toEqual([]);
+    } finally {
+      app.state.projects = [p];
+    }
+  });
+
+  it("keeps its reason beside a picture dropped with it, attached or failing", async () => {
+    const { chat } = await open("c1");
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => (cmd === "drawing_save" ? "/tmp/a.png" : cmd === "chat_attach" ? { path: "/tmp/a.png", name: "a.png", thumb: "data:image/png;base64,AAAA" } : usual(cmd, a)));
+    try {
+      const good = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "a.png", { type: "image/png" });
+      drop(box(), good, sound());
+      await vi.waitFor(() => expect(chat.querySelector(".attach-thumb")).not.toBeNull());
+      expect(note()).toContain("private channel");
+      drop(box(), new File(["x"], "b.png", { type: "image/png" }), sound());
+      await vi.waitFor(() => expect(note()).toContain("isn't a readable PNG"));
+      expect(note()).toContain("private channel");
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
+  it("leaves a picture's error in place once it is added", async () => {
+    const { chat } = await open();
+    drop(box(), new File(["x"], "b.png", { type: "image/png" }), sound());
+    await vi.waitFor(() => expect(box().value).toContain(ID));
+    await flush();
+    expect(chat.querySelector(".attach-note")!.textContent).toContain("isn't a readable PNG");
+  });
+
+  it("says when the project's agents can't open it from the message", async () => {
+    const far = { ...p, kitchen: { host: "studio", name: "yoke" } };
+    app.state.projects = [far];
+    try {
+      const { chat } = await open("general", far);
+      drop(chat, sound());
+      await vi.waitFor(() => expect(document.querySelector(".toast")!.textContent).toContain("agents are on studio and can't open it there"));
+    } finally {
+      app.state.projects = [p];
+    }
   });
 
   it("says why one couldn't be added and still adds the next", async () => {

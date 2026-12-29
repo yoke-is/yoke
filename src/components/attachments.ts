@@ -34,6 +34,9 @@ interface Note {
   text: string;
 }
 const notes = new Map<string, Note>();
+/** Why recordings dropped on the box weren't added. Apart from `notes`, so that a picture attached or
+ *  failing beside one doesn't hide it, nor the other way round. */
+const soundNotes = new Map<string, Note>();
 const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
@@ -52,7 +55,7 @@ const unplacedTracker = {
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
   const sent = attached(id).filter((f) => !exclude.includes(f));
-  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
+  return { message: withAttachments(text, sent), sent, note: notes.get(id), soundNote: soundNotes.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
@@ -63,10 +66,12 @@ export interface Outgoing {
   sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
+  soundNote?: Note;
 }
 
 /** The message went: what it carried is no longer pending; anything attached since stays. */
-export function sentWith(id: string, { sent, note }: Outgoing) {
+export function sentWith(id: string, { sent, note, soundNote }: Outgoing) {
+  if (soundNote && soundNotes.get(id) === soundNote) soundNotes.delete(id);
   if (note && notes.get(id) === note) notes.delete(id);
   const gone = new Set(sent.map(first));
   const left = attached(id).filter((f) => !gone.has(first(f)));
@@ -78,12 +83,13 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
 export function swapAttachments(swap: <T>(map: Map<string, T>) => void) {
   swap(files);
   swap(notes);
+  swap(soundNotes);
 }
 
 export function dropAttachments(keep: Set<string>) {
   dropSketches(keep);
   for (const id of files.keys()) if (!keep.has(id.split("\0")[0])) files.delete(id);
-  for (const id of notes.keys()) if (!keep.has(id.split("\0")[0])) notes.delete(id);
+  for (const map of [notes, soundNotes]) for (const id of map.keys()) if (!keep.has(id.split("\0")[0])) map.delete(id);
 }
 
 /** The channel on screen, and the thread the box writes in, when the person asked for something:
@@ -226,16 +232,22 @@ export function addRecordings(p: Project, picked: File[], mention: (item: Librar
 async function keepRecordings(p: Project, sounds: { file: File; mime: string }[], mention: (item: LibraryItem, to: Spot) => void, to: Spot) {
   const say = (problems: string[]) => {
     const id = heldAt(p.id, to.thread);
-    if (problems.length) notes.set(id, { kind: "error", text: problems.join(" ") });
-    else if (notes.get(id)?.kind === "error") notes.delete(id);
+    if (problems.length) soundNotes.set(id, { kind: "error", text: problems.join(" ") });
+    else soundNotes.delete(id);
     render();
   };
   if (browserGuest || !libraryRights(roleIn(p.id), joinedIn(p.id)?.access).add) return say(["You can't add recordings to this project's Library."]);
   // Everyone in the project sees its Library, whoever the channel is for.
-  if (channelsOf(p.id).channels.some((c) => c.id === to.channel && c.people)) {
+  const channel = channelsOf(p.id).channels.find((c) => c.id === to.channel);
+  // One taken away while on screen may have been private.
+  if (!channel) return say(["This channel isn't yours to write in any more, so the recording wasn't added. Open another channel and drop it there."]);
+  if (channel.people) {
     return say([`Recordings are kept in the Library, which everyone in the project can see, so one can't be added from a private channel.${isGuestIn(p.id) ? "" : " Use Attach a file instead."}`]);
   }
   say([]);
+  // A message gives an agent the file of an item it names only from the host, to an agent on this Mac.
+  const unread = isGuestIn(p.id) ? " The agents can open it once the project's host names it in a message."
+    : p.kitchen.host !== "local" ? ` This project's agents are on ${p.kitchen.host} and can't open it there: use Attach a file to send it to them.` : "";
   const problems: string[] = [];
   for (const { file, mime } of sounds) {
     if (file.size > MAX_BYTES) {
@@ -248,7 +260,7 @@ async function keepRecordings(p: Project, sounds: { file: File; mime: string }[]
       if (!state.projects.some(({ id }) => id === p.id)) return;
       keptInLibrary(p.id, item);
       mention(item, to);
-      toast(`Added ${item.title} to the Library.`, { plain: true });
+      toast(`Added ${item.title} to the Library.${unread}`, { plain: true });
     } catch (e) {
       problems.push(`Couldn't add ${file.name}: ${why(e)}`);
     }
@@ -510,7 +522,9 @@ export function attachmentChips(p: Project): HTMLElement | null {
 /** Why attaching failed, or the Screen Recording card, for above the message box; null when there's none. */
 export function attachmentNote(p: Project): HTMLElement | null {
   const note = notes.get(p.id);
-  if (!note) return null;
+  const sound = soundNotes.get(p.id);
+  const soundEl = sound ? h("p", { class: "attach-note error", role: "status" }, sound.text) : null;
+  if (!note) return soundEl;
   let noteEl: HTMLElement | null = null;
   if (note?.kind === "error") noteEl = h("p", { class: "attach-note error", role: "status" }, note.text);
   if (note?.kind === "denied") {
@@ -522,7 +536,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
       iconButton(X, "Not now", () => (notes.delete(p.id), render()), "attach-x"),
     );
   }
-  return noteEl;
+  return soundEl ? h("div", {}, soundEl, noteEl) : noteEl;
 }
 
 /** Test hook: forget everything attached. */
@@ -530,4 +544,5 @@ export function resetAttachments() {
   dropSketches(new Set());
   files.clear();
   notes.clear();
+  soundNotes.clear();
 }

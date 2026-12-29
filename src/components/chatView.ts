@@ -626,7 +626,7 @@ export function chatView(p: Project): HTMLElement {
   mount(body, [channelsNav(p, answerIds, asks), s.el, s.rail.el, s.pill]);
   if (!s.main) {
     s.main = h("main", {});
-    s.main.addEventListener("drop", dropRecordings);
+    s.main.addEventListener("drop", (e) => dropRecordings(e, p.id));
   }
   const main = s.main;
   // `narrow` (chatNarrow.ts) stays on: drawing the message box below can set its contenteditable, for
