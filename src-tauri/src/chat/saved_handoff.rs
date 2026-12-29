@@ -2328,23 +2328,22 @@ mod tests {
 
     #[test]
     fn a_pickup_after_a_usage_limit_moved_the_ticket_is_when_the_wait_began() {
+        // Its own agent again, or another that takes it before Yoke withdraws it.
         for cook in ["eng1", "eng2"] {
             let mut w = World::on(LOCAL);
             w.hand_to("eng1");
             let sent = w.record().unwrap().handoff.unwrap().sent_at.unwrap();
+            w.says(&["sous", "eng1", "eng2"], &[("t7", cook, "delivered")]);
             moves(&w, "t1", "t7", cook, sent + 1);
-            let mut r = w.record().unwrap();
-            let a = r.handoff.as_mut().unwrap();
-            (a.state, a.taken_at) = (State::Taken, Some(sent + 15 * MINUTE));
-            let l = w.threads.after_moves(&r, HandoffLine::of(&r).unwrap());
+            w.agents_run();
+            w.later(15 * MINUTE);
+            let taken = w.record().unwrap().handoff.unwrap().taken_at.unwrap();
+            assert!(taken > sent + 14 * MINUTE);
+            let l = line(&w);
             assert_eq!(
-                (l.to.as_deref(), l.at, l.since),
-                (Some(cook), a_taken(&r), a_taken(&r)),
-                "{cook}"
+                serde_json::json!([l["stage"], l["to"], l["at"], l["since"]]),
+                serde_json::json!(["picked_up", cook, taken, taken])
             );
-        }
-        fn a_taken(r: &Record) -> Option<u64> {
-            r.handoff.as_ref().unwrap().taken_at
         }
     }
 

@@ -13,7 +13,7 @@ export interface HandoffLine {
   given?: { to: string; since: number; moved?: boolean };
   /** Its ticket holds the words, so nothing says when it is picked up. */
   unseen?: boolean;
-  /** When its agent picked it up. None once a usage limit moved it to another. */
+  /** When its agent picked it up. None once a usage limit moved it to another, until that one's pickup is seen. */
   at?: number;
   /** When the agent it waits on was given it. None while none has it. */
   since?: number;

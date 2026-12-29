@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { handoffWords, isReceived, type HandoffLine } from "./handoffLogic";
+import { followed, handoffWords, isLate, isReceived, type HandoffLine } from "./handoffLogic";
 import { pickupConfirmed, turns, type ChatEvent } from "./thread";
 
 const words = (line: Partial<HandoffLine>, active: string | null = null) =>
@@ -40,6 +40,33 @@ describe("the line under a message the front line took", () => {
     expect(words(found, "t2")).toBe("Dragon is finishing the answer");
     expect(words({ stage: "findings_in" }, null)).toBe("Findings are in, waiting for Dragon");
     expect(words({ ...found, ask: true })).toBe("Findings are in, but Dragon hasn't answered");
+  });
+});
+
+describe("a message no one has answered", () => {
+  const MIN = 60_000;
+  const sent = { type: "sent", id: "m1", at: 0, text: "Why?", to: "p", label: "Dragon" };
+  const late = (h: Partial<HandoffLine>, now: number, ...events: object[]) =>
+    isLate(turns([sent, ...events] as ChatEvent[])[0], { id: "m1", stage: "picked_up", to: "researcher-1", ask: false, ...h }, now);
+
+  it("is late 10 minutes after its agent was given it, or after the last ask since", () => {
+    expect(late({ since: 60 * MIN }, 70 * MIN - 1)).toBe(false);
+    expect(late({ since: 60 * MIN }, 70 * MIN)).toBe(true);
+    const asked = { type: "asked_again", id: "m1", at: 65 * MIN, resent: false };
+    expect(late({ since: 60 * MIN }, 74 * MIN, asked)).toBe(false);
+    expect(late({ since: 60 * MIN }, 75 * MIN, asked)).toBe(true);
+    // No agent has it.
+    expect(late({}, 90 * MIN)).toBe(false);
+    expect(late({ stage: "saved", since: 0 }, 90 * MIN)).toBe(false);
+  });
+
+  it("goes by the agent the lead gave it on to, not by when the lead took it", () => {
+    const line: HandoffLine = { id: "m1", stage: "picked_up", to: "sous", at: 5, since: 5, ask: true, given: { to: "researcher-2", since: 60 * MIN, moved: true } };
+    const now = followed({ handedOff: true }, line);
+    expect([now.to, now.since, now.ask]).toEqual(["researcher-2", 60 * MIN, false]);
+    // The lead's pickup isn't that agent's.
+    expect(handoffWords(now, "Dragon", "Researcher 2", null, () => "6:41 PM")).toBe("With Researcher 2");
+    expect(followed({ handedOff: false }, line)).toEqual({ id: "m1", stage: "picked_up", to: "sous", at: 5, since: 5, ask: true });
   });
 });
 

@@ -41,7 +41,8 @@ pub struct HandoffLine {
     /// Its ticket holds the words, so nothing says when it is picked up.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
-    /// When its agent picked it up. None once a usage limit moved it: its new agent's pickup isn't seen.
+    /// When its agent picked it up. None once a usage limit moved it to another agent,
+    /// until that one's pickup is seen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     /// When the agent it waits on was given it. None while none has it, so nobody is late.
@@ -185,7 +186,7 @@ impl HandoffLine {
 impl Threads {
     /// `line`, of the message `r` is about, with who has it now and since when, wherever usage
     /// limits have moved its tickets.
-    pub(super) fn after_moves(&self, r: &Record, mut line: HandoffLine) -> HandoffLine {
+    fn after_moves(&self, r: &Record, mut line: HandoffLine) -> HandoffLine {
         let store = crate::store::Store::new(self.app_dir().into());
         let route = |ticket: &str| ticket_route(&store, &r.scope.project, ticket);
         if line.waits_on_lead() {
