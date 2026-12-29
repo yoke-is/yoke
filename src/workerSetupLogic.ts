@@ -73,16 +73,29 @@ export function keyCopyCommand(host: string): string | null {
 export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
 /** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
 export interface WorkerContact {
-  step: "ready" | "trust" | "changed" | "login" | "own_key" | "proxied" | "unreachable";
+  step: "ready" | "trust" | "changed" | "revoked" | "login" | "own_key" | "proxied" | "unreachable";
   /** Why Yoke won't use a password for this Mac, at `own_key`. */
-  no_password?: "proxied" | "not_own_key" | null;
+  no_password?: "proxied" | "not_own_key" | "lists_apart" | "known_hosts_command" | { cant_check: string } | null;
   address: string;
   fingerprint: string | null;
   key_type: string | null;
+  /** The shown key is already trusted here under another name (`known_as`: a host name, else a
+   *  pattern such as `*.lan`, null when hashed):
+   *  the host trusted under that name answers, which may or may not be the Mac picked. */
+  known_key: boolean;
+  known_as: string | null;
   undo: ("trust" | "authorize")[];
 }
 /** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
 export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
+  if (c.step === "trust" && c.known_key) return {
+    title: `Is this your ${mac}?`,
+    say: c.known_as && /[*?]/.test(c.known_as)
+      ? `The key ${mac} (${c.address}) offers is already trusted here for addresses matching ${c.known_as}. To be sure it's this Mac, run the command below on ${mac}: it shows the same key. Then trust it under this name too, once.`
+      : c.known_as
+      ? `The key ${mac} (${c.address}) offers is already trusted here as ${c.known_as}. If ${c.known_as} is this same Mac, trust it under this name too, once. If you're not sure, run the command below on ${mac}: it shows the same key.`
+      : `The key ${mac} (${c.address}) offers is already trusted here, under a name ssh keeps hashed. To be sure it's this Mac, run the command below on ${mac}: it shows the same key. Then trust it under this name too, once.`,
+  };
   if (c.step === "trust") return {
     title: `Is this your ${mac}?`,
     say: `Yoke hasn't connected to ${mac} (${c.address}) before. It offers the key below. To be sure it's your Mac and not another one answering in its name, open Terminal on ${mac} and run the command below: it shows the same key. Then trust it, once.`,
@@ -90,6 +103,10 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
   if (c.step === "changed") return {
     title: `${mac} doesn't match the Mac Yoke knows`,
     say: `The key ${mac} (${c.address}) offers isn't the one saved for it. That happens after reinstalling macOS, or when another machine answers in its name. Yoke won't connect until you check why.`,
+  };
+  if (c.step === "revoked") return {
+    title: `${mac}'s key is revoked on this Mac`,
+    say: `A key ${mac} (${c.address}) offers is marked revoked on this Mac, which means someone took it out of trust, for example after it leaked. Yoke won't trust that Mac's keys or send it your password. Find out why it was revoked before you connect it.`,
   };
   if (c.step === "proxied") return {
     title: `Connect to ${mac} once yourself`,
@@ -103,6 +120,12 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
     title: `Set up this Mac's key on ${mac} yourself`,
     say: c.no_password === "proxied"
       ? `Your ssh config reaches ${mac} through another machine, so Yoke won't send your password there. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`
+      : c.no_password === "lists_apart"
+      ? `Your ssh config names several lists of revoked keys (RevokedHostKeys) for ${mac} that Yoke can't check together, so it won't send your password there. Make sure of ${mac}'s key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
+      : c.no_password === "known_hosts_command"
+      ? `Your ssh config gets host keys from a command (KnownHostsCommand), which Yoke doesn't run, so it can't tell whether ${mac}'s key was revoked, and won't send your password there. Make sure of the key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
+      : typeof c.no_password === "object" && c.no_password
+      ? `Yoke can't read ${c.no_password.cant_check}, one of the files ssh uses on this Mac, so it can't tell whether ${mac}'s key was revoked, and won't send your password there. Make that file readable and check this Mac again. Or make sure of the key yourself, put this Mac's SSH key on ${mac} (ssh-copy-id in Terminal does it), then go on.`
       : `Yoke sends your password only to a Mac whose key is in your own known_hosts file, and ${mac}'s isn't there; it may be only in this Mac's shared list. Put this Mac's SSH key on ${mac} yourself (ssh-copy-id in Terminal does it), then go on.`,
   };
   return null;

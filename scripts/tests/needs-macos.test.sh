@@ -31,6 +31,7 @@ expect scripts scripts/changelog/old.mjs scripts/release-local.sh
 expect full crates/x/Cargo.toml
 expect full rust-toolchain
 expect scripts .github/actions/setup/action.yml
+expect full .github/actions/rust/action.yml
 expect full Cargo.toml
 expect full rust-toolchain.toml
 expect full .cargo/config.toml
@@ -38,6 +39,7 @@ expect full .github/workflows/ci.yml
 expect scripts scripts/notary.sh
 expect scripts scripts/tests/notary.test.sh
 expect full src/voice/voiceLog.json
+expect full src/memory/momentCatalog.json
 # The Rust tests embed no AGENTS.md: the Linux web job checks it (scripts/agents-md.test.ts).
 expect none AGENTS.md
 expect none AGENTS.md src/main.ts docs/ci.md

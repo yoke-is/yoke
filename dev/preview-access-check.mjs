@@ -1,12 +1,14 @@
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { mkdir } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const out = process.env.YOKE_SCREENSHOTS ?? join(tmpdir(), "yoke-preview-access");
+// WebKit is what the Mac app draws with.
+for (const engine of [chromium, webkit]) {
+const out = join(process.env.YOKE_SCREENSHOTS ?? join(tmpdir(), "yoke-preview-access"), engine.name());
 await mkdir(out, { recursive: true });
-const browser = await chromium.launch({ headless: true });
+const browser = await engine.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   await page.addInitScript(() => localStorage.setItem("yoke.view", "deploy"));
@@ -26,6 +28,24 @@ try {
   const select = page.getByLabel("Preview access");
   assert.equal(await select.inputValue(), "permissioned");
   await page.screenshot({ path: out + "/permissioned.png", fullPage: true });
+  const [field, off, theme] = await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    const probe = document.body.appendChild(document.createElement("i"));
+    probe.style.cssText = "background-color: var(--white); border: 1px solid var(--line)";
+    const drop = document.querySelector(".deploy-preview select");
+    const look = (e) => { const c = getComputedStyle(e); return [c.backgroundColor, c.borderTopColor, c.opacity]; };
+    const field = look(drop);
+    drop.disabled = true;
+    const off = look(drop);
+    drop.disabled = false;
+    const theme = look(probe);
+    probe.remove();
+    return [field, off, theme];
+  });
+  await page.screenshot({ path: out + "/dark.png", fullPage: true });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  assert.deepEqual(field, theme, "in the dark the drop-down has the theme's background and edge");
+  assert.notEqual(off[2], field[2], "a disabled one looks disabled");
   await select.focus();
   await select.selectOption("public");
   const ask = page.locator(".deploy-preview .ask-public");
@@ -40,6 +60,7 @@ try {
   assert.equal(await select.inputValue(), "public");
   await page.screenshot({ path: out + "/public.png", fullPage: true });
   await select.selectOption("permissioned");
-  await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("only signed-in project members, and anyone who used a link from Shipped, can open it."));
-  console.log("PASS mock Deploy tab: Permissioned → asked → Public → Permissioned; screenshots " + out);
+  await page.waitForFunction(() => document.querySelector(".deploy-preview")?.textContent.includes("only signed-in project members, and anyone who used a link from Use, can open it."));
+  console.log(`PASS ${engine.name()} mock Ship tab:`, "Permissioned → asked → Public → Permissioned; screenshots " + out);
 } finally { await browser.close(); }
+}

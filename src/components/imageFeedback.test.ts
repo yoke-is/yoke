@@ -23,10 +23,10 @@ const thread = (...more: unknown[]) => [
   ...more,
 ];
 
-async function toolbar(index = 2) {
+async function toolbar(index = 2, alt = "After") {
   const { imageTools } = await import("./imageFeedback");
   const { messageImage } = await import("./messageImage");
-  const el = messageImage(PNG, "After", "p", imageTools(p as never, "m1#0"), index);
+  const el = messageImage(PNG, alt, "p", imageTools(p as never, "m1#0"), index);
   document.body.replaceChildren(el);
   return el;
 }
@@ -40,11 +40,11 @@ describe("an image's feedback toolbar", () => {
     document.body.replaceChildren();
   });
 
-  it("offers thumbs up, thumbs down and Annotate as labelled buttons on the image", async () => {
+  it("offers thumbs up, thumbs down and Sketch as labelled buttons on the image", async () => {
     const el = await toolbar();
     const bar = el.querySelector('[role="toolbar"]')!;
     expect(bar.getAttribute("aria-label")).toBe("After: feedback");
-    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Annotate"]);
+    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Sketch"]);
     expect(bar.querySelectorAll('[aria-pressed="false"]')).toHaveLength(2);
   });
 
@@ -88,7 +88,7 @@ describe("an image's feedback toolbar", () => {
     const el = await toolbar();
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
     Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
-    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     await flush();
     expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }), "general");
     expect(moveSketch).toHaveBeenCalledWith("p", "");
@@ -104,7 +104,7 @@ describe("an image's feedback toolbar", () => {
     const el = await toolbar();
     Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
     Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
-    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     await flush();
     expect(draw).toHaveBeenCalledOnce();
     expect(replyTo).not.toHaveBeenCalled();
@@ -120,11 +120,71 @@ describe("an image's feedback toolbar", () => {
     expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.disabled).toBe(false);
   });
 
-  it("gives a guest reactions but not Annotate, which attaches from the host's Mac", async () => {
+  it("gives a guest reactions but not Sketch, which attaches from the host's Mac", async () => {
     app.state.role = "guest";
     const el = await toolbar();
-    expect(el.querySelector('[aria-label="Annotate"]')).toBeNull();
+    expect(el.querySelector('[aria-label="Sketch"]')).toBeNull();
     expect(el.querySelector('[aria-label="Thumbs up"]')).not.toBeNull();
+  });
+
+  it("offers Choose first on an image captioned as an option, and nowhere else", async () => {
+    const el = await toolbar(2, "B: Dark header");
+    expect([...el.querySelectorAll('[role="toolbar"] button')].map((b) => b.getAttribute("aria-label"))).toEqual(["Choose option B", "Thumbs up", "Thumbs down", "Sketch"]);
+    expect(el.querySelector('[aria-label="Choose option B"]')!.getAttribute("aria-pressed")).toBe("false");
+    expect(el.querySelector(".media-caption")?.textContent).toBe("B: Dark header");
+    expect((await toolbar(2, "After")).querySelector(".image-choose")).toBeNull();
+  });
+
+  it("sends a choice as 'Option B', quoting that image with its letter", async () => {
+    const el = await toolbar(2, "B: Dark header");
+    el.querySelector<HTMLButtonElement>('[aria-label="Choose option B"]')!.click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    const [, text, context, help, recipient] = sendMessage.mock.calls[0] as unknown as [unknown, string, string, boolean, string];
+    expect(text).toBe("Option B");
+    expect(recipient).toBe("Option B");
+    expect(help).toBe(false);
+    expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, option: "B", text: "[Option B, image 2: Dark header]" });
+  });
+
+  it("shows the viewer's choice pressed, and doesn't send it twice", async () => {
+    const context = encodeReply({ id: "m1", source, from: "AD", text: "[Option B, image 2: Dark header]", image: 2, option: "B" });
+    chat.threads.set("p", thread({ type: "sent", id: "r1", at: 3, text: "Option B", to: "p", label: "AD", context, author: { name: "", role: "host" } }));
+    const chosen = await toolbar(2, "B: Dark header");
+    const b = chosen.querySelector<HTMLButtonElement>('[aria-label="Choose option B"]')!;
+    expect(b.getAttribute("aria-pressed")).toBe("true");
+    b.click();
+    await flush();
+    expect(sendMessage).not.toHaveBeenCalled();
+    const other = await toolbar(1, "A: Light header");
+    expect(other.querySelector('[aria-label="Choose option A"]')!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("presses only the chosen picture when another image of the message has the same letter", async () => {
+    const context = encodeReply({ id: "m1", source, from: "AD", text: "[Option B, image 2: Desktop]", image: 2, option: "B" });
+    chat.threads.set("p", thread({ type: "sent", id: "r1", at: 3, text: "Option B", to: "p", label: "AD", context, author: { name: "", role: "host" } }));
+    const mobile = await toolbar(1, "B: Mobile");
+    const b = mobile.querySelector<HTMLButtonElement>('[aria-label="Choose option B"]')!;
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+    b.click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(decodeReply((sendMessage.mock.calls[0] as unknown as unknown[])[2] as string)).toMatchObject({ image: 1, option: "B" });
+  });
+
+  it("annotates an option's image as that option", async () => {
+    const el = await toolbar(2, "Option B");
+    Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
+    Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
+    el.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
+    await flush();
+    expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ image: 2, option: "B", text: "[Option B, image 2]" }), "general");
+  });
+
+  it("gives a guest Choose too", async () => {
+    app.state.role = "guest";
+    const el = await toolbar(2, "Option B");
+    expect(el.querySelector('[aria-label="Choose option B"]')).not.toBeNull();
   });
 
   it("has no toolbar for an image whose message isn't in the thread", async () => {
