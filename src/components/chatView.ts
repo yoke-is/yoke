@@ -839,6 +839,10 @@ export function threadsView(p: Project): HTMLElement {
 
 const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
+/** Whether someone's @-mention of the viewer in `t` is one they haven't read: neither the thread since, nor that message in its channel. */
+const namedUnread = (p: Project, t: MyThread) =>
+  listedUnread(p, t) && threadUnread(p.id, t.root.id, t.named) && !t.turns.some((x) => x.at === t.named && openedIn(browserStore(), p.id).has(mentionKey(x)));
+
 function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: readonly ChatEvent[]): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
@@ -874,6 +878,10 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
   if (t.turns.some((x) => hostOnly.has(x.id))) row.setAttribute(HOST_ONLY, "");
   if (open) row.setAttribute("aria-current", "true");
+  if (namedUnread(p, t)) {
+    row.classList.add("names-you");
+    row.querySelector(".threads-new")!.textContent = "New mention";
+  }
   if (!task) return row;
   // Beside the row, since a button can't hold another.
   const needs = focusKeyed(button("Needs you", () => openTaskAsk(p.id, task), "threads-needs-you"), `thread-ask:${p.id}|${root.id}`);
