@@ -2765,6 +2765,23 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'mention-viewers': {
+    alt: 'An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer',
+    query: 'mode=guest&calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'In a project someone shared with you, type @ and part of a name.', at: '.vc-box .vc-text' },
+      { text: 'Viewers are in the @ list too.', at: '.mentions li.mention-row:has-text("Vera Cruz")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const text = page.locator('.vc-box .vc-text');
+      await text.waitFor();
+      await text.click();
+      await text.pressSequentially('@V');
+      await page.locator('.mentions li.mention-row:has-text("Vera Cruz")').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
   'other-mac-login': {
     alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
     query: 'accounts&othermacs&signedin=1&update=none',
