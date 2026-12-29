@@ -216,15 +216,16 @@ impl Threads {
                 }
             }
             Stage::Sent | Stage::PickedUp | Stage::Unanswered if line.to.is_some() => {
-                let ticket = r.handoff.as_ref().and_then(|a| a.ticket.as_deref());
-                if let Some(now) = ticket.and_then(route) {
-                    if line.to.as_ref() != Some(&now.cook) {
-                        // A pickup seen since the move is the new agent's own.
-                        line.at = line.at.filter(|at| *at > now.at);
-                        line.to = Some(now.cook);
-                    }
-                    line.since = line.since.map(|since| since.max(now.at));
+                let a = r.handoff.as_ref();
+                let now = a.and_then(|a| a.ticket.as_deref()).and_then(route);
+                let moved_at = now.as_ref().map(|now| now.at);
+                let has = (now.map(|now| now.cook)).or_else(|| a.and_then(|a| a.reminded.clone()));
+                if has.is_some() && has != line.to {
+                    // Only a pickup seen since the move is the new agent's own.
+                    line.at = (line.at).filter(|at| moved_at.is_some_and(|moved| *at > moved));
+                    line.to = has;
                 }
+                line.since = line.since.map(|since| since.max(moved_at.unwrap_or(0)));
             }
             _ => {}
         }

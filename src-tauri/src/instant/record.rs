@@ -168,6 +168,10 @@ pub struct Handoff {
     /// When that ticket went to the agent, which can be long after it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<u64>,
+    /// Who was last reminded of it. A move off a usage limit can have given it to another agent
+    /// than `to`, and the reminder's ticket, which `ticket` then is, has no route to say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded: Option<String>,
     /// Saved before the take command is typed into the lead's session, and never typed again for
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

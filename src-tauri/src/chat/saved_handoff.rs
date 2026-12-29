@@ -539,7 +539,9 @@ impl Threads {
         let project = bridge.store().get_project(to)?;
         let moved = (a.ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
+        let agent = (moved.map(|route| route.cook))
+            .or_else(|| a.reminded.clone())
+            .unwrap_or_else(|| a.to.name.clone());
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -556,7 +558,7 @@ impl Threads {
                 sent.ticket_id()
             }
         };
-        self.goes_by(id, a.n, &ticket)?;
+        self.goes_by(id, a.n, &agent, &ticket)?;
         Ok(ticket)
     }
 
@@ -582,19 +584,21 @@ impl Threads {
             );
             (bridge.send_desk_prompt(&project, &a.to.name, id, &body)?).ticket_id()
         };
-        self.goes_by(id, a.n, &ticket)?;
+        self.goes_by(id, a.n, &a.to.name, &ticket)?;
         Ok(ticket)
     }
 
-    /// Attempt `n` of message `id` goes by `ticket`'s turn from now on, and is known to have gone
+    /// `agent` was sent `ticket`: attempt `n` of message `id` goes by its turn from now on, and is known to have gone
     /// once there is one.
-    fn goes_by(&self, id: &str, n: u32, ticket: &Option<String>) -> Result<()> {
+    fn goes_by(&self, id: &str, n: u32, agent: &str, ticket: &Option<String>) -> Result<()> {
         let locked = self.handoff_records().lock(id)?;
         if let Some(mut r) = locked.read()? {
             if let Some(now) = r.handoff.as_mut().filter(|now| now.n == n) {
                 now.ticket.clone_from(ticket);
+                now.reminded = Some(agent.into());
                 if ticket.is_some() && now.state.may_become(State::Queued, now.to.words) {
                     now.state = State::Queued;
+                    now.sent_at = Some(now_ms());
                 }
                 locked.save(&r)?;
             }
@@ -918,13 +922,17 @@ impl<'a> Reach<'a> {
     }
 
     /// The current attempt's ticket, as moves off a usage limit have left it, and who has it.
-    fn ticket(&self) -> Option<(String, Option<String>)> {
-        let ticket = self.last.as_ref()?.handoff.as_ref()?.ticket.clone()?;
-        let route = crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, &ticket);
-        Some(match route {
-            Some(route) => (route.ticket, Some(route.cook)),
-            None => (ticket, None),
-        })
+    fn ticket(&self) -> (Option<String>, Option<String>) {
+        let Some(a) = self.last.as_ref().and_then(|r| r.handoff.as_ref()) else {
+            return (None, None);
+        };
+        let route = (a.ticket.as_deref()).and_then(|t| {
+            crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, t)
+        });
+        match route {
+            Some(route) => (Some(route.ticket), Some(route.cook)),
+            None => (a.ticket.clone(), a.reminded.clone()),
+        }
     }
 
     /// How a ticket that Yoke itself wrote went.
@@ -1163,8 +1171,8 @@ impl Hands for Reach<'_> {
         if self.stopped() || self.interrupted() {
             return Turn::Unknown;
         }
-        let (ticket, moved) = self.ticket().unzip();
-        let agent = moved.flatten().unwrap_or_else(|| to.into());
+        let (ticket, moved) = self.ticket();
+        let agent = moved.unwrap_or_else(|| to.into());
         let mut turn = pickup::turn_of(self.bridge, self.project, &agent, ticket.as_deref());
         // A steered lead can have the message while its ticket still waits, so that ticket doesn't
         // say how the turn goes. The lead's own state does.
@@ -1189,7 +1197,7 @@ impl Hands for Reach<'_> {
     }
 
     fn seat(&mut self, to: &str) -> Seat {
-        let moved = self.ticket().and_then(|(_, cook)| cook);
+        let (_, moved) = self.ticket();
         let researcher = (self.last.as_ref())
             .and_then(|r| r.handoff.as_ref())
             .is_some_and(|a| a.to.researcher);
@@ -1872,6 +1880,38 @@ mod tests {
     }
 
     #[test]
+    fn asking_again_twice_after_a_move_reaches_the_agent_that_has_it_now() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let route = crate::limit_move::TicketRoute {
+            ticket: "m1".into(),
+            cook: "eng1-moved".into(),
+            at: now_ms(),
+        };
+        let store = w.rig.bridge.store();
+        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        let on_it = |ticket| {
+            w.says(
+                &["sous", "eng1-moved"],
+                &[(ticket, "eng1-moved", "delivered")],
+            )
+        };
+        on_it("m1");
+        w.ask_again().unwrap();
+        on_it("t2");
+        w.ask_again().unwrap();
+        on_it("t3");
+        let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+        assert_eq!(to, ["eng1", "eng1-moved", "eng1-moved"]);
+        w.later(2 * MINUTE);
+        let a = w.record().unwrap().handoff.unwrap();
+        assert_eq!((a.state, a.n), (State::Taken, 1), "its new agent is on it");
+        assert_eq!(w.tickets().len(), 3);
+    }
+
+    #[test]
     fn one_not_sent_for_a_day_waits_for_the_person_who_can_ask_again_or_cancel() {
         for cancel in [false, true] {
             let mut w = World::on(LOCAL);
@@ -2218,9 +2258,11 @@ mod tests {
             w.word(|r, h| {
                 let a = r.handoff.as_mut().unwrap();
                 (a.to.words, a.state) = (true, state);
+                // Nothing said that an unconfirmed one went.
+                a.sent_at = a.sent_at.filter(|_| state == State::Queued);
                 h.save(r)
             });
-            let before = w.tickets().len();
+            let (before, asked) = (w.tickets().len(), now_ms());
             let Event::AskedAgain { resent, .. } = w.ask_again().unwrap() else {
                 panic!("{state:?}");
             };
@@ -2234,6 +2276,8 @@ mod tests {
             assert_eq!(sent[0].1.contains("do its work once"), resent);
             // A copy went for certain, so the next press only reminds.
             assert_eq!(line(&w)["stage"], "sent");
+            let since = line(&w)["since"].as_u64().unwrap();
+            assert!(!resent || since >= asked, "that copy's wait begins now");
             let again = w.ask_again().unwrap();
             assert!(matches!(again, Event::AskedAgain { resent: false, .. }));
             assert!(!w.tickets().last().unwrap().1.contains(WORDS));
@@ -2323,6 +2367,28 @@ mod tests {
         assert_eq!(
             shows(&w),
             serde_json::json!(["picked_up", "eng3", null, (soon + 2)])
+        );
+    }
+
+    #[test]
+    fn the_line_still_names_the_agent_it_moved_to_once_that_one_is_asked_again() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        moves(&w, "t1", "t7", "eng2", now_ms());
+        w.says(&["sous", "eng2"], &[("t7", "eng2", "delivered")]);
+        w.ask_again().unwrap();
+        // The reminder's own ticket says nothing of the move.
+        assert_eq!(w.record().unwrap().handoff.unwrap().ticket.unwrap(), "t2");
+        let l = line(&w);
+        assert_eq!(
+            (&l["stage"], &l["to"], &l["at"]),
+            (
+                &"picked_up".into(),
+                &"eng2".into(),
+                &serde_json::Value::Null
+            )
         );
     }
 
