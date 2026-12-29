@@ -17,9 +17,9 @@ function saved(): Record<string, string> {
   }
 }
 
-/** Whether the person closed `slot` while it showed `message`. */
-export function isClosed(slot: string, message: string): boolean {
-  return closed.get(slot) === message || saved()[slot] === message;
+/** Whether the person closed `slot` while it showed `message`, or one that `same` counts as it. */
+export function isClosed(slot: string, message: string, same = (was: string, now: string) => was === now): boolean {
+  return [closed.get(slot), saved()[slot]].some((was) => was !== undefined && same(was, message));
 }
 
 /** The message `slot` was closed at, if it was. */
