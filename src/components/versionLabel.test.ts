@@ -202,4 +202,13 @@ describe("what's new", () => {
     updated.whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(updated.upgradeNoticeOpen()).toBe(false);
   });
+
+  it("says What's new may still come until launch has looked for it", async () => {
+    let answer = (_: null) => {};
+    backend.whats_new = () => new Promise((r) => (answer = r)) as never;
+    const m = await launch();
+    expect([m.upgradeNoticeDue(), m.upgradeNoticeOpen()]).toEqual([true, false]);
+    answer(null);
+    await vi.waitFor(() => expect(m.upgradeNoticeDue()).toBe(false));
+  });
 });

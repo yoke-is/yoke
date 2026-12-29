@@ -594,6 +594,10 @@ impl Hands for World {
         self.lead_turn
     }
 
+    fn given_on(&mut self) -> io::Result<Option<Target>> {
+        Ok(None)
+    }
+
     fn tell_to_stop(&mut self, to: &str, _: &str, n: u32) -> Sent {
         if !self.swarm_up {
             return Sent::NotDelivered;
