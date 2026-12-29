@@ -56,6 +56,8 @@ const MAX_AGENTS: usize = 50;
 const MAX_PEOPLE: usize = 200;
 /// A thread's name, in characters.
 const MAX_THREAD_NAME: usize = 60;
+/// How many messages a project can have moved: a room member is handed each one's place, in one frame.
+const MAX_MOVED: usize = 1000;
 /// How many threads' names a room member is handed, the newest threads first: they go in one frame.
 const MAX_SHARED_THREADS: usize = 200;
 
@@ -148,6 +150,9 @@ struct Saved {
     /// Channel id → what of it was written in private, for each one that is private or was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     private: BTreeMap<String, Private>,
+    /// Each message ever moved to another channel → which move did it last, counted from 1.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    moves: BTreeMap<String, u64>,
 }
 
 /// What of a channel was written while it was for chosen people, by place in the project's
@@ -329,6 +334,9 @@ pub struct View {
     /// A thread's first message → the name the host gave the thread.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub threads: BTreeMap<String, String>,
+    /// Each message ever moved to another channel → which move did it last (`move_messages`).
+    #[serde(skip)]
+    pub moves: BTreeMap<String, u64>,
 }
 
 #[derive(Serialize)]
@@ -484,6 +492,7 @@ fn view_of(dir: &Path, project: &str, saved: Saved) -> View {
         channels: std::iter::once(general()).chain(saved.channels).collect(),
         placed: saved.placed,
         threads: saved.threads,
+        moves: saved.moves,
     }
 }
 
@@ -1386,6 +1395,108 @@ pub fn threads_shared(view: &View, channels: &[Channel]) -> BTreeMap<String, Str
         .collect()
 }
 
+/// Move `thread`, the messages of the thread under `root` among `events`, to channel `to` of
+/// `project`, as `by`: the channels after it, and the one it was in, which the Undo moves it back
+/// to. Only what everyone in the project can read moves, and only to where they all still can.
+/// `working` is who each message still waiting for its answer went to (`Channel::refusal`).
+pub(crate) fn move_messages(
+    dir: &Path,
+    project: &str,
+    events: &[crate::chat::Event],
+    (root, thread): (&str, &BTreeSet<String>),
+    to: &str,
+    working: &[Option<&str>],
+    by: &str,
+) -> Result<(View, String)> {
+    let refused = |why: String| Err(BridgeError::Invalid(why));
+    // Notes where a channel just opened was opened, which `private_at` goes by.
+    written(dir, project)?;
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let before = view_of(dir, project, saved.clone());
+    let from = (before.placed.get(root)).map_or(GENERAL.into(), String::clone);
+    let Some(channel) = before.channels.iter().find(|c| c.id == to) else {
+        return refused("That channel is gone. Choose another one.".into());
+    };
+    if from == to {
+        return refused(format!("That thread is already in {}.", channel.name));
+    }
+    if working.iter().any(|cook| channel.refusal(*cook).is_some()) {
+        return refused(format!(
+            "An agent that isn't in {} is still working on this thread. Move it once it has answered.",
+            channel.name
+        ));
+    }
+    let nth = saved.moves.values().max().map_or(1, |n| n + 1);
+    for m in thread {
+        if to == GENERAL {
+            saved.placed.remove(m);
+        } else {
+            saved.placed.insert(m.clone(), to.into());
+        }
+        saved.moves.insert(m.clone(), nth);
+    }
+    if saved.moves.len() > MAX_MOVED {
+        return refused("Too many messages in this project have been moved to move more.".into());
+    }
+    let after = view_of(dir, project, saved.clone());
+    let private = |view: &View| {
+        let written = Written(saved.private.clone()).through(view, events);
+        (events.iter().enumerate()).any(|(at, e)| {
+            message_of(e).is_some_and(|m| thread.contains(m))
+                && private_at(view, &written, at, e).is_some()
+        })
+    };
+    if private(&before) || private(&after) {
+        return refused(format!(
+            "Yoke can't move this to {} yet: a private channel is involved, or one that was private when this was written.",
+            channel.name
+        ));
+    }
+    save(dir, project, &saved)?;
+    let line = serde_json::json!({
+        "at": crate::chat::now_ms(),
+        "project": project,
+        "action": "thread_move",
+        "thread": root,
+        "from": from,
+        "to": to,
+        "by": by,
+        "undo": "move the thread back to the channel it was in",
+    });
+    log_saved(dir, project, &line);
+    Ok((after, from))
+}
+
+/// Place each of `answers`, a message about to be written and the one it answers, where that one
+/// is, if it was moved: its writer may have had it in the channel it was in before.
+pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> Result<()> {
+    if answers.is_empty() {
+        return Ok(());
+    }
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let was = saved.placed.clone();
+    for (message, of) in answers {
+        let Some(nth) = saved.moves.get(of).copied() else {
+            continue;
+        };
+        let at = saved.placed.get(of).cloned();
+        if at.as_ref() == saved.placed.get(*message) {
+            continue;
+        }
+        match at {
+            Some(at) => saved.placed.insert(message.to_string(), at),
+            None => saved.placed.remove(*message),
+        };
+        saved.moves.insert(message.to_string(), nth);
+    }
+    if saved.placed == was {
+        return Ok(());
+    }
+    save(dir, project, &saved)
+}
+
 /// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
@@ -1467,6 +1578,7 @@ pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View
             .collect(),
         placed,
         moved: false,
+        moves: BTreeMap::new(),
     }
 }
 

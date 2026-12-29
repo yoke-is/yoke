@@ -363,6 +363,8 @@ pub(crate) fn channel_of(view: &View, e: &Event) -> String {
 #[derive(Debug, Clone, Default)]
 struct Chat {
     cursor: Option<u64>,
+    /// The last move of messages to another channel it was read after (`View::moves`).
+    moved: Option<u64>,
     by_channel: BTreeMap<String, VecDeque<Said>>,
     /// People's messages with no answer yet, each with its channel, by id.
     unanswered: BTreeMap<String, (String, Said)>,
@@ -1001,7 +1003,11 @@ impl Facts {
             return Ok(());
         };
         let at = now_ms();
-        let last = kept.chat.map(|c| c.what);
+        // Read again whole once messages were moved, so each is under the channel it is in.
+        let view = channels::view(self.bridge.store().dir(), &project.id)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let moved = view.moves.values().max().copied();
+        let last = (kept.chat.map(|c| c.what)).filter(|c| c.moved == moved);
         let since = last.as_ref().and_then(|c| c.cursor);
         let (events, cursor, full) = self.threads.read_since(&project.id, since)?;
         let open: HashSet<String> = (self.threads.open_messages(&project.id)?.into_iter())
@@ -1021,6 +1027,7 @@ impl Facts {
                 events.iter().for_each(|e| chat.add(&view, e, &lead));
                 chat.settle(open, at);
                 chat.cursor = Some(cursor);
+                chat.moved = moved;
                 Arc::new(chat)
             }
         };

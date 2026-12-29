@@ -1396,6 +1396,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    "thread_move",
     "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",

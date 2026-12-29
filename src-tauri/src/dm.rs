@@ -167,6 +167,10 @@ pub struct SharedChannels {
     /// Message id → channel, for messages the room was sent before each said its own.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub placed: std::collections::BTreeMap<String, String>,
+    /// Messages moved to another channel since they were sent: where they are is what `placed`
+    /// says, General when it says nothing, whatever channel they came with.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub moved: std::collections::BTreeSet<String>,
     /// A thread's first message → the name the host gave it, for threads in General and in those
     /// channels.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

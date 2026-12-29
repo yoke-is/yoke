@@ -1504,6 +1504,51 @@ impl Threads {
         let _ = self.changed.set(Box::new(f));
     }
 
+    /// Move the thread under message `root` of `project` to channel `to`, as `by`
+    /// (`channels::move_messages`). `asked` are the messages an Owner's own agent is answering,
+    /// which keep the channel they were asked in.
+    pub fn move_thread(
+        &self,
+        project: &str,
+        root: &str,
+        to: &str,
+        by: &str,
+        asked: &[String],
+    ) -> Result<(crate::channels::View, String)> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let events = self.load(project)?;
+        let view = crate::channels::view(self.app_dir(), project)?;
+        let Some(thread) = thread_under(&events, &view, root) else {
+            return Err(BridgeError::Invalid(
+                "Only a thread's first message can be moved. Its replies go with it.".into(),
+            ));
+        };
+        if asked.iter().any(|m| thread.contains(m)) {
+            return Err(BridgeError::Invalid(
+                "Another Owner's agent is still answering in this thread. Move it once it has."
+                    .into(),
+            ));
+        }
+        let open: HashSet<String> = (self.open_messages(project)?.into_iter())
+            .map(|(id, _)| id)
+            .collect();
+        let working: Vec<Option<&str>> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Sent { id, cook, .. } if thread.contains(id) && open.contains(id) => {
+                    Some(cook.as_deref())
+                }
+                _ => None,
+            })
+            .collect();
+        let thread = (root, &thread);
+        let dir = self.app_dir();
+        let done = crate::channels::move_messages(dir, project, &events, thread, to, &working, by)?;
+        if let Some(changed) = self.changed.get() {
+            changed(project);
+        }
+        Ok(done)
+    }
+
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
         self.append_unaudited(thread, events)?;
         self.audit(thread, events);
@@ -1516,6 +1561,10 @@ impl Threads {
         if events.is_empty() {
             return Ok(());
         }
+        let answers: Vec<(&str, String)> = (events.iter())
+            .filter_map(|e| Some((crate::channels::message_of(e)?, answered_by(e)?)))
+            .collect();
+        crate::channels::follow(self.app_dir(), thread, &answers).map_err(io::Error::other)?;
         fs::create_dir_all(&self.dir)?;
         let mut buf = String::new();
         for e in events {
@@ -3098,6 +3147,65 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
         }
         _ => false,
     })
+}
+
+/// The message `e` answers: the one a person's quotes, or an agent's post names.
+fn answered_by(e: &Event) -> Option<String> {
+    match e {
+        Event::Sent { context, .. } => Some(quote_of(context.as_deref()?)?.id),
+        Event::Posted { answers, file, .. } => {
+            (answers.clone()).or_else(|| send_note_about(file).map(str::to_string))
+        }
+        _ => None,
+    }
+}
+
+/// The messages of the thread under `root`, itself among them, grouped as the window does
+/// (`threadsIn` in src/threadLogic.ts). None when it is gone, or is in another message's thread.
+fn thread_under(
+    events: &[Event],
+    view: &crate::channels::View,
+    root: &str,
+) -> Option<std::collections::BTreeSet<String>> {
+    let gone = deleted_messages(events);
+    // Each message's thread, and when the message was written; each group's first message.
+    let mut top: HashMap<&str, (&str, u64)> = HashMap::new();
+    let mut groups: HashMap<&str, &str> = HashMap::new();
+    for e in events {
+        let (id, at, group) = match e {
+            Event::Sent {
+                id, at, group_id, ..
+            } => (id, *at, group_id.as_deref()),
+            Event::Posted { id, at, .. }
+            | Event::Steered { id, at, .. }
+            | Event::Interrupted { id, at, .. } => (id, *at, None),
+            Event::Bot { id, at, role, .. } if role == "me" => (id, *at, None),
+            _ => continue,
+        };
+        // Nothing hangs from Help's talk, or from a message in another channel.
+        let help = match e {
+            Event::Sent { text, .. } => crate::preamble::is_help(text),
+            Event::Bot { alias, .. } => alias == "help",
+            _ => false,
+        };
+        if gone.contains(id) || view.placed.get(id) != view.placed.get(root) {
+            continue;
+        }
+        let first = group.map(|g| *groups.entry(g).or_insert(id));
+        let of = match first.filter(|first| first != id) {
+            Some(first) => top.get(first).copied(),
+            None => answered_by(e)
+                .and_then(|of| top.get(of.as_str()).copied())
+                .filter(|(_, then)| matches!(e, Event::Posted { .. }) || *then <= at)
+                .map(|(thread, _)| (thread, at)),
+        };
+        if !help || id == root {
+            top.insert(id, of.unwrap_or((id, at)));
+        }
+    }
+    top.get(root).filter(|(thread, _)| *thread == root)?;
+    let theirs = top.iter().filter(|(_, (thread, _))| *thread == root);
+    Some(theirs.map(|(id, _)| id.to_string()).collect())
 }
 
 /// The ids of messages their sender deleted, which no one sees any more. One that went to several

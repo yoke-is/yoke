@@ -298,6 +298,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "thread_move",
     "thread_rename",
     "worker_authorize",
     "worker_contact",
@@ -3903,6 +3904,38 @@ async fn thread_rename(
         b.store().get_project(&id)?;
         let author = b.host_author().name;
         let (view, before) = channels::name_thread(b.store().dir(), &id, &message, &name, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
+/// Move the thread under message `message` of project `id` to channel `channel`. Logged; its Undo is
+/// this again with the `before` it answers.
+#[tauri::command]
+async fn thread_move(
+    app: tauri::AppHandle,
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    r: State<'_, Arc<rooms::Rooms>>,
+    id: String,
+    message: String,
+    channel: String,
+) -> R<serde_json::Value> {
+    let (t, r) = (Arc::clone(t.inner()), Arc::clone(r.inner()));
+    change_channel(app, &b, id, move |_, id, server, by| {
+        if server.is_some() {
+            return Err(BridgeError::Invalid(
+                "Yoke can't move messages yet in a project that is on its server.".into(),
+            ));
+        }
+        let go = |asked: &[String]| t.move_thread(id, &message, &channel, by, asked);
+        // With the room held, so no message to an Owner's agent starts meanwhile.
+        let mut done = None;
+        let _ = r.with(id, |h, _, _| {
+            done = Some(go(&h.asked_ids()));
+            (Ok(()), Vec::new())
+        });
+        let (view, before) = done.unwrap_or_else(|| go(&[]))?;
         Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
@@ -11389,6 +11422,7 @@ pub fn run() {
             channel_agents,
             channel_people,
             channel_remove,
+            thread_move,
             thread_rename,
             jobs_start_over,
             jobs_status,

@@ -1296,9 +1296,10 @@ impl GuestRoom {
     /// The channel of each message outside General this person has, by message id.
     fn placed(&self) -> BTreeMap<String, String> {
         let before = (self.j.shared.iter()).flat_map(|s| s.placed.clone());
+        let moved = |m: &str| (self.j.shared.as_ref()).is_some_and(|s| s.moved.contains(m));
         let said = self.j.in_channel.iter().filter_map(|(n, channel)| {
             let message = crate::channels::message_of(self.j.events.get(n)?)?;
-            Some((message.to_string(), channel.clone()))
+            (!moved(message)).then(|| (message.to_string(), channel.clone()))
         });
         before.chain(said).collect()
     }
