@@ -40,11 +40,11 @@ it.each(["in_progress", "closed"])("opens another Mac's agent's session (%s)", (
 });
 it("says why there is no session", () => {
   const why = (who: string | null) => { const el = card(bead("yoke-1", "closed", who)); expect(el.querySelector("button")).toBeNull(); return el.textContent; };
-  expect(why("gone")).toBe("gone isn't an agent here now, so there's no session to open.");
-  expect(why(null)).toBe("No agent is recorded on this task.");
+  // A removed agent, a person and nobody: one line that is true of each and names no one.
+  for (const who of ["gone", "Dana Lee", null]) expect(why(who)).toBe("No agent that's here now is recorded on this task.");
   app.state.status.delete("r");
-  expect(why("gone")).toContain("isn't an agent here now");
-  expect(why("imac-qa")).toContain("can't read the agents right now");
+  expect(why("gone")).toContain("No agent that's here now");
+  expect(why("iMac-qa")).toContain("can't read the agents right now");
   app.state.status.set("p", "loading");
   expect(why("eng")).toContain("can't read the agents right now");
 });
@@ -64,7 +64,7 @@ it("shows on a task's card, not an epic's, and follows its agent", async () => {
   // Another idle agent: nothing else on the card changes with it.
   app.state.status.set("p", { agents: [agent("new")] });
   draw();
-  expect(line()).toContain("eng isn't an agent here now");
+  expect(line()).toBe("No agent that's here now is recorded on this task.");
   openBead("yoke-2");
   await vi.waitFor(() => expect(document.querySelector('.drawer[data-card="yoke-2"] .task-labels')).not.toBeNull());
   expect(line()).toBeUndefined();

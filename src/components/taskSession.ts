@@ -6,7 +6,6 @@ import type { Bead } from "../boardLogic";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { callOwner, isGuestIn, onServer } from "../role";
-import { spelled } from "../spelledName";
 import { agentWork } from "./agentsPanel";
 import { openLive } from "./liveView";
 import { otherMacs } from "./remoteAgents";
@@ -16,17 +15,17 @@ export function taskSession(p: Project, b: Pick<Bead, "id" | "assignee">): HTMLE
   // Only the host's window opens a session; these say nothing about this task's own.
   if (onServer(p.id)) return none("An agent's session opens only on the Mac it runs on.");
   if (isGuestIn(p.id)) return none(callOwner("Only the project owner can open an agent's session.", p.id));
-  const who = b.assignee?.trim() ?? "";
+  const who = b.assignee?.trim().toLowerCase() ?? "";
   let unread = false;
   const all = [p, ...otherMacs(p)].flatMap((r) => {
     const st = state.status.get(r.id), here = r === p, mac = { host: r.kitchen.host, name: r.name };
     if (st && typeof st === "object" && "agents" in st) return st.agents.map((a) => {
       const shown = agentName(r, a, agents.aliases[r.id]), { task } = agentWork(r, a, !here, p.id);
       const names = here ? [a.name, shown] : claimNames(a.name, mac);
-      return { r, a, here, shown, now: task?.bead === b.id && task.project === p.id, held: names.some((n) => n.toLowerCase() === who.toLowerCase()) };
+      return { r, a, here, shown, now: task?.bead === b.id && task.project === p.id, held: names.some((n) => n.toLowerCase() === who) };
     });
     // Another Mac matters only when the task's holder is named after it.
-    unread ||= here || claimNames("", mac).some((prefix) => who.startsWith(prefix));
+    unread ||= here || claimNames("", mac).some((prefix) => who.startsWith(prefix.toLowerCase()));
     return [];
   });
   // Who is on it now, else who holds it.
@@ -36,5 +35,6 @@ export function taskSession(p: Project, b: Pick<Bead, "id" | "assignee">): HTMLE
     openLive(r, a.name);
   }, "link"), `task-session:${r.id}:${a.name}`)));
   if (unread) return none("Yoke can't read the agents right now, so there's no session to open.");
-  return none(who ? `${spelled(who)} isn't an agent here now, so there's no session to open.` : "No agent is recorded on this task.");
+  // The name may be a person's or a removed agent's, which can't be told apart: true of both, and of nobody.
+  return none("No agent that's here now is recorded on this task.");
 }
