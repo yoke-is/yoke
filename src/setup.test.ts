@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), recheckAgentless: vi.fn(), select: vi.fn(), setMode: vi.fn(), state: { setup: true as boolean, projects: [] as unknown[], status: new Map<string, unknown>() } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), loadProjects: vi.fn(), select: vi.fn(), setMode: vi.fn(), makingProject: vi.fn(), state: { setup: true as boolean, loaded: true, projects: [] as unknown[], joined: [], selected: null, status: new Map<string, unknown>() } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const stored = new Map<string, string>();

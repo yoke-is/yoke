@@ -70,6 +70,8 @@ export interface AgentState {
 export interface KitchenStatus {
   kitchen_id: string;
   agents: AgentState[];
+  /** They run, but Kitchen hands them no work until someone releases it. The host's window only. */
+  awaiting_release?: true;
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
   /** In an invited person's copy: the host's project has no agents of its own (`withoutAgents`).
