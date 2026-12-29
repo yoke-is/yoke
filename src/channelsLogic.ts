@@ -25,6 +25,8 @@ export interface ChannelsView {
   moved?: boolean;
   /** Message id → since when what comes for it is the host's alone (ms): who it was for isn't known. */
   host_only?: Record<string, number>;
+  /** The names the host gave threads, by the message each hangs from. */
+  threads?: Record<string, string>;
 }
 
 /** A project before its channels are read: General alone. */
@@ -44,9 +46,10 @@ export function readChannels(x: unknown): ChannelsView | null {
       ...(Array.isArray(joined) ? { joined: joined.filter((a): a is string => typeof a === "string") } : {}),
     }));
   if (!channels.some((c) => c.id === GENERAL)) return null;
-  const placed = Object.fromEntries(Object.entries(v.placed).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const words = (map: object) => Object.fromEntries(Object.entries(map).filter((e): e is [string, string] => typeof e[1] === "string"));
+  const threads = words(typeof v.threads === "object" && v.threads ? v.threads : {});
   const hosts = Object.entries(v.host_only ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
-  return { channels, placed, ...(v.moved === true ? { moved: true } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}) };
+  return { channels, placed: words(v.placed), ...(v.moved === true ? { moved: true } : {}), ...(hosts.length ? { host_only: Object.fromEntries(hosts) } : {}), ...(Object.keys(threads).length ? { threads } : {}) };
 }
 
 /** Why the host alone sees an answer to `message` that came at `at`; null when others may see it too. */
@@ -151,7 +154,7 @@ export function guestChannels(
   const placed = { ...view.placed };
   for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
   const people = Object.entries(v.channels?.names ?? {}).map(([id, name]) => ({ id, label: spelled(name) }));
-  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
+  return { view: { ...view, channels, placed }, people: [{ id: HOST_HERE, label: spelled(v.host?.name ?? "") || "the owner" }, ...people] };
 }
 /** The host among a channel's people, whom its own list leaves out. */
 const HOST_HERE = "host";

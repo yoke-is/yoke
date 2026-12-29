@@ -27,6 +27,7 @@ import time
 
 ROOT = os.path.dirname(os.path.realpath(__file__))
 JOB = os.path.join(ROOT, "job")
+WORKER = os.path.join(JOB, "runner/bin/Runner.Worker")
 HOME = os.path.expanduser("~")
 SHARED_TMP = ["/private/tmp", os.path.realpath(os.confstr(65537))]  # 65537: _CS_DARWIN_USER_TEMP_DIR
 BEFORE = os.path.join(ROOT, "shared-before.json")  # What was in them before the job. There until it is cleared away.
@@ -36,13 +37,16 @@ MARK = "is.yoke.own-mac-job." + hashlib.sha256(ROOT.encode()).hexdigest()[:16]
 # Everything is allowed but what follows. `signal` and `mach-priv-task-port` keep a job off the runner itself, which
 # holds the sign-in that later jobs come through. `ps` runs as root, which a sandbox refuses, and only reads. The rest
 # would have another program, outside the sandbox, act for the job. Without SecurityServer and authd, a use of the
-# keychain fails instead of asking on that Mac's screen and waiting for an answer.
+# keychain fails instead of asking on that Mac's screen and waiting for an answer. SecurityServer is
+# open to the runner's own worker, because macOS's TLS, which its connection to GitHub uses, fails without it. That stops
+# tools from asking by accident, not a job that sets out to: it could put a program of its own in the worker's place. The
+# keychains' files, the user's and the Mac's own (which holds its Wi-Fi passwords), stay closed to that too.
 SANDBOX = """(version 1)
 (allow default)
 (deny file-write*)
 (allow file-write* (subpath (param "JOB")) (subpath "/dev") (subpath (param "TMP0")) (subpath (param "TMP1")))
 (allow process-exec* (literal "/bin/ps") (with no-sandbox))
-(deny file-read* (subpath (param "SSH")) (subpath (param "KEYCHAINS")) (literal (param "SIGN_IN")) (literal (param "SIGN_IN_KEY")))
+(deny file-read* (subpath (param "SSH")) (subpath (param "KEYCHAINS")) (subpath "/Library/Keychains") (literal (param "SIGN_IN")) (literal (param "SIGN_IN_KEY")))
 (deny signal)
 (allow signal (target same-sandbox))
 (deny mach-priv-task-port)
@@ -50,7 +54,8 @@ SANDBOX = """(version 1)
 (deny appleevent-send)
 (deny user-preference-write)
 (deny mach-lookup (global-name "com.apple.pasteboard.1") (global-name "com.apple.DiskArbitration.diskarbitrationd"))
-(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.authd"))
+(deny mach-lookup (global-name "com.apple.securityd.xpc") (global-name "com.apple.authd"))
+(deny mach-lookup (require-all (global-name "com.apple.SecurityServer") (require-not (process-path (param "WORKER")))))
 (deny process-exec* (literal "/usr/bin/hdiutil"))
 (deny mach-lookup (global-name (param "MARK")))
 """
@@ -60,6 +65,7 @@ def sandboxed(program):
     listener = os.path.join(HOME, "actions-runner")
     params = {
         "JOB": JOB,
+        "WORKER": WORKER,
         "MARK": MARK,
         "TMP0": SHARED_TMP[0],
         "TMP1": SHARED_TMP[1],
@@ -109,11 +115,19 @@ def shared():
     return [entry.path for folder in SHARED_TMP for entry in os.scandir(folder)]
 
 
+def unlock(find):
+    """Clears the flags, access lists and modes of what `find` finds. One at a time, so that each folder is opened up
+    before find goes into it."""
+    undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
+    subprocess.run([*find, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
+
+
 def delete(path):
     """Deletes a file or folder, whatever flags, modes or access lists a job set on it."""
-    for undo in (["/usr/bin/chflags", "-R", "-P", "0"], ["/bin/chmod", "-R", "-P", "-N"], ["/bin/chmod", "-R", "-P", "u+rwx"]):
-        subprocess.run([*undo, path], stderr=subprocess.DEVNULL)
-    subprocess.run(["/bin/rm", "-rf", path])
+    subprocess.run(["/bin/rm", "-rf", path], stderr=subprocess.DEVNULL)
+    if os.path.lexists(path):  # Only what is locked is left, so unlocking it is quick.
+        unlock(["/usr/bin/find", path])
+        subprocess.run(["/bin/rm", "-rf", path])
     if os.path.lexists(path):
         raise RuntimeError(f"couldn't delete {path}")
 
@@ -130,9 +144,7 @@ def delete_new(path):
     if stat.S_ISDIR(is_.st_mode):
         mine = ["/usr/bin/find", path, "-mindepth", "1", "-user", str(os.getuid())]
         subprocess.run(["/bin/chmod", "u+rwx", path], stderr=subprocess.DEVNULL)
-        # One at a time, so that each folder is opened up before find goes into it.
-        undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
-        subprocess.run([*mine, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
+        unlock(mine)
         subprocess.run([*mine, "-delete"], stderr=subprocess.DEVNULL)
         if subprocess.run(mine, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout:
             raise RuntimeError(f"couldn't empty {path}")
@@ -188,7 +200,7 @@ def main(args):
     make()
     handles = [int(h) for h in args[1:3] if h.isdigit()]  # The worker's ends of the runner's pipes.
     worker = subprocess.Popen(
-        sandboxed([os.path.join(JOB, "runner/bin/Runner.Worker"), *args]),
+        sandboxed([WORKER, *args]),
         env=environment(), cwd=os.path.join(JOB, "runner/bin"), pass_fds=handles,
     )
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

@@ -27,6 +27,17 @@ describe("Here / Away", () => {
     expect(named).toEqual([["Here", true, "Here"], ["Away", true, "Away"]]);
   });
 
+  it("says how Yoke answers an iMessage only while it routes them", () => {
+    availability.open = true;
+    const said = () => availabilityControl()!.querySelector(".availability-routing")?.textContent ?? null;
+    expect(said()).toBeNull();
+    availability.value = { ...here, routing: true } as Availability;
+    expect(said()).toBe("When you write from iMessage, Here texts you a link to your message in Yoke, where the answer will appear, and Away texts the answer with its link. Writing in Yoke brings you back Here.");
+    // With no private chat chosen, nothing is texted yet.
+    availability.value = { ...here, routing: true, recipient: null } as Availability;
+    expect(said()).toBe("When you write from iMessage, the answer appears in Yoke. Once you choose your private iMessage chat, Here texts you a link to your message in Yoke, and Away texts the answer with its link. Writing in Yoke brings you back Here.");
+  });
+
   it("shows which is chosen and switches to Away", async () => {
     const el = availabilityControl()!;
     const pressed = [...el.querySelectorAll(".availability-modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
@@ -49,6 +60,8 @@ describe("Here / Away", () => {
     press(availabilityControl()!, "Away");
     await flush();
     expect(call).not.toHaveBeenCalledWith("presence_set", expect.anything());
+    press(availabilityControl()!, "Choose iMessage chat");
+    await flush();
     expect(availability.open).toBe(true);
     press(availabilityControl()!, "Use Just you");
     await flush();
@@ -115,5 +128,48 @@ describe("Here / Away", () => {
   it("is the host's alone", () => {
     app.state.role = "guest";
     expect(availabilityControl()).toBeNull();
+  });
+
+  it("still goes Away once a chat is chosen when the settings were opened from their own button", async () => {
+    availability.value = { ...here, recipient: null } as Availability;
+    call.mockImplementation(async (cmd: unknown) => (cmd === "presence_destinations" ? [{ id: "cht_me", name: "Just you" }] : { ...here, mode: cmd === "presence_set" ? "away" : "here" }));
+    press(availabilityControl()!, "Away");
+    availabilityControl()!.querySelector<HTMLButtonElement>(".availability-settings")!.click();
+    await flush();
+    press(availabilityControl()!, "Use Just you");
+    await flush();
+    await flush();
+    expect(availability.value?.mode).toBe("away");
+  });
+
+  it("opens its settings on a new account only from their own button or the note Away leaves", async () => {
+    vi.resetModules();
+    const { availability: fresh, refreshAvailability } = await import("../availability");
+    const { availabilityControl: control } = await import("./availability");
+    const shown = () => control()!.querySelector(".availability-popover") !== null;
+    const notes = () => [...control()!.querySelectorAll(".availability-note")].map((n) => n.textContent);
+    // What the Mac answers with no saved settings.
+    call.mockImplementation(async (cmd: unknown) => (cmd === "presence_destinations" ? [] : { ...here, recipient: null }));
+    expect(shown()).toBe(false);
+    await refreshAvailability();
+    expect([shown(), notes()]).toEqual([false, []]);
+    for (const mode of ["Away", "Away"]) {
+      press(control()!, mode);
+      await flush();
+      expect([shown(), notes()]).toEqual([false, ["Choose iMessage chat"]]);
+    }
+    press(control()!, "Here");
+    await flush();
+    expect([shown(), notes()]).toEqual([false, []]);
+    press(control()!, "Away");
+    press(control()!, "Choose iMessage chat");
+    await flush();
+    expect([shown(), notes()]).toEqual([true, []]);
+    press(control()!, "Close");
+    expect([shown(), notes()]).toEqual([false, []]);
+    control()!.querySelector<HTMLButtonElement>(".availability-settings")!.click();
+    await flush();
+    expect(shown()).toBe(true);
+    expect(fresh.value?.mode).toBe("here");
   });
 });
