@@ -32,7 +32,7 @@ const MAX_PEOPLE: usize = 50;
 const MAX_NAME: usize = 120;
 
 /// Why YOLO is refused without the owner's word that they stay responsible.
-pub const YOLO_NOTE: &str = "While Settings is at YOLO too, this agent runs Admins' requests without asking you, and you stay responsible for what it runs. Tick that you understand to turn it on.";
+pub const YOLO_NOTE: &str = "At YOLO this agent can run other people's requests without asking you: Admins' while Settings is at YOLO too, and anyone's in a project someone else runs. You stay responsible for what it runs. Tick that you understand to turn it on.";
 /// Why Undo won't put an agent back at YOLO.
 pub const UNDO_NO_YOLO: &str = "Undo can't turn YOLO back on. Pick YOLO and tick that you stay responsible to turn it on again.";
 /// Why a change is refused when the agent's setting changed since the window read it.
@@ -144,6 +144,36 @@ pub(crate) fn lets_through(dir: &Path, project: &str, cook: &str, requester: &st
     let saved = read(dir)?;
     Ok(own_setting(&saved, project, cook)
         .is_some_and(|s| s.approves.iter().any(|p| p.id == requester)))
+}
+
+/// Whether a message from `requester`, in a project someone else hosts, goes to this person's own
+/// agent `cook` (of their project `project`) without their Approve: when they let that person
+/// through for it, or as their Fine-tune says, and with that left alone only at YOLO. A Fine-tune
+/// that asks holds for every agent; one that doesn't leaves an agent given a level of its own at
+/// what that level does.
+pub fn lets_others_task(
+    dir: &Path,
+    defs: &Definitions,
+    project: &str,
+    cook: &str,
+    requester: &str,
+) -> bool {
+    let saved = match read(dir) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("yoke: agent autonomy: {e}; asking the owner");
+            return false;
+        }
+    };
+    let own = own_setting(&saved, project, cook);
+    if own.is_some_and(|s| s.approves.iter().any(|p| p.id == requester)) {
+        return true;
+    }
+    match (defs.others_task, own.and_then(|s| s.level)) {
+        (Some(false), _) => false,
+        (Some(true), None) => true,
+        _ => level(own, defs) == Autonomy::Yolo,
+    }
 }
 
 fn history(dir: &Path, project: &str, cook: &str) -> Result<Vec<Logged>> {
@@ -392,6 +422,50 @@ mod tests {
             level: Some(level),
             approves: vec![],
         }
+    }
+
+    #[test]
+    fn others_task_an_owners_agent_at_yolo_unless_their_fine_tune_or_its_level_says_otherwise() {
+        let d = tempfile::tempdir().unwrap();
+        let tuned = |a, others_task| Definitions {
+            others_task,
+            ..defs(a)
+        };
+        let lets = |defs: &Definitions, cook: &str, who: &str| {
+            lets_others_task(d.path(), defs, "P", cook, who)
+        };
+        let (yolo, below) = (Autonomy::Yolo, Autonomy::Teammate);
+        assert!(lets(&tuned(yolo, None), "scout", "m2"));
+        assert!(!lets(&tuned(yolo, Some(false)), "scout", "m2"));
+        assert!(!lets(&tuned(below, None), "scout", "m2"));
+        assert!(lets(&tuned(below, Some(true)), "scout", "m2"));
+        assert!(!lets(&Definitions::default(), "scout", "m2"), "none picked");
+
+        // An agent with a level of its own keeps to it; one person can be let through.
+        set(
+            d.path(),
+            &defs(yolo),
+            "P",
+            "scout",
+            at(below),
+            "Sam",
+            false,
+            0,
+        )
+        .unwrap();
+        assert!(!lets(&tuned(yolo, None), "scout", "m2"));
+        assert!(!lets(&tuned(below, Some(true)), "scout", "m2"));
+        let megan = Setting {
+            level: Some(below),
+            approves: vec![megan()],
+        };
+        set(d.path(), &defs(yolo), "P", "scout", megan, "Sam", false, 1).unwrap();
+        assert!(lets(&tuned(yolo, None), "scout", "m1"));
+        assert!(!lets(&tuned(yolo, None), "scout", "m2"));
+
+        // What can't be read asks.
+        std::fs::write(d.path().join(FILE), "{").unwrap();
+        assert!(!lets(&tuned(yolo, None), "scout", "m2"));
     }
 
     #[test]

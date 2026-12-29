@@ -38,6 +38,7 @@ const OTHERS: &[&str] = &[
     "node.status",
     "node.replace",
     "agent.list",
+    "agent.answer",
     "node.follow",
 ];
 /// What a stopped node still takes.
@@ -51,6 +52,7 @@ const WHILE_STOPPED: &[&str] = &[
     "node.replace",
     "agent.stop",
     "agent.list",
+    "agent.answer",
     "node.unpaired",
     "node.follow",
 ];
@@ -87,6 +89,8 @@ pub struct Server {
     log: Log,
     done: Done,
     stopped: bool,
+    /// How many Stops this node took: a start that sees another since it was asked for is off.
+    pub(super) stops: u64,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
     /// Whether the last scan left a file for later because it was still being written.
@@ -120,6 +124,9 @@ pub struct Server {
     starting: HashMap<String, bool>,
     /// The ended agents a message is waking, each with the request that does.
     waking: HashMap<String, String>,
+    /// The agents stopped while they started that the node is still ending: a message doesn't take
+    /// the place of one, since ending it needs its record.
+    pub(super) ending: HashSet<String>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -201,6 +208,7 @@ impl Server {
             log,
             done,
             stopped,
+            stops: 0,
             seen: HashSet::new(),
             unsettled: false,
             acked: 0,
@@ -218,6 +226,7 @@ impl Server {
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
+            ending: HashSet::new(),
             replacing: None,
             agents,
             work,
@@ -325,7 +334,7 @@ impl Server {
             "stopped": self.stopped,
             "key": self.node_key.name(),
             "server": self.uplink,
-            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node})),
+            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node, "user": p.user})),
         })
     }
 
@@ -365,6 +374,7 @@ impl Server {
         EFFECTS
             .iter()
             .chain(OTHERS)
+            .chain(super::front::METHODS)
             .map(|m| m.to_string())
             .collect()
     }
@@ -539,6 +549,10 @@ impl Server {
                 reply(Message::ok(id, json!({"replacing": idle})))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
+            "agent.answer" => {
+                let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
+                reply(Message::ok(id, self.answer_of(agent)?))
+            }
             "node.follow" => {
                 let projects: Option<Vec<String>> = params
                     .get("projects")
@@ -570,6 +584,8 @@ impl Server {
                     .collect();
                 match self.follow.set(&self.dir, &projects, &ids, to, &agents) {
                     Ok(()) => {
+                        let followed = &self.follow.projects;
+                        self.work.unfollowed(&|p| followed.contains_key(p));
                         self.refollow = true;
                         self.follow_told = true;
                         reply(Message::ok(id, json!({"projects": self.follow.projects})))
@@ -595,7 +611,11 @@ impl Server {
                         params.clone(),
                     ))
                     .map_err(|_| "agent.start sends name, project, folder and prompt".to_string())
-                    .and_then(|s| s.check());
+                    .and_then(|s| {
+                        s.check()?;
+                        // Not in `check`, which an agent already running under it wakes through.
+                        crate::preamble::refuse_help(&s.name).map_err(|e| e.to_string())
+                    });
                     if let Err(e) = start {
                         return reply(Message::error(id, &e));
                     }
@@ -627,6 +647,7 @@ impl Server {
                 // First, so what a Stop names counts as stopped even when nothing can be saved, and
                 // under the lock that takes it, so no Resume comes between.
                 if method == "stop" {
+                    self.stops += 1;
                     self.starting.values_mut().for_each(|s| *s = true);
                     let live: Vec<String> =
                         self.agents.live().iter().map(|a| a.id.clone()).collect();
@@ -692,7 +713,8 @@ impl Server {
         let has_task = self.work.agents().iter().any(|b| b.id == a.id);
         // Its own start may still be spawning it, though a Stop has it as stopped already.
         let starting = self.starting.contains_key(&a.id) || self.waking.contains_key(&a.id);
-        if has_task || starting || self.agents.may_still_run(&a.id) {
+        let ending = self.ending.contains(&a.id);
+        if has_task || starting || ending || self.agents.may_still_run(&a.id) {
             let mut m = Message::error(id, &format!("{} is still at work.", a.name));
             if let Message::Response { body, .. } = &mut m {
                 body.insert("busy".into(), true.into());
@@ -707,6 +729,25 @@ impl Server {
             return no(&why);
         }
         Ok(a.id.clone())
+    }
+
+    /// What the run `agent` (the id of the request that started or woke it) answered: `working`
+    /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none.
+    fn answer_of(&self, agent: &str) -> io::Result<Value> {
+        let starting =
+            self.starting.contains_key(agent) || self.waking.values().any(|by| by == agent);
+        if starting || self.agents.may_still_run(agent) {
+            return Ok(json!({"state": "working"}));
+        }
+        let log = self.log.since(0)?;
+        let said = |kind: &str| {
+            (log.iter().rev().map(|(_, e)| e)).find(|e| e["kind"] == kind && e["agent"] == agent)
+        };
+        Ok(match (said("agent.turn"), said("agent.broken")) {
+            (Some(t), _) => json!({"state": "done", "outcome": t["outcome"], "text": t["text"]}),
+            (None, Some(b)) => json!({"state": "ended", "text": b["text"]}),
+            (None, None) => json!({"state": "ended"}),
+        })
     }
 
     /// Record how a request ended; its response, which also goes to each connection waiting
@@ -809,7 +850,7 @@ pub fn read_status(kitchen: &dyn Kitchen) -> Value {
     Value::Object(out)
 }
 
-fn mac_name() -> String {
+pub(super) fn mac_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;

@@ -18,10 +18,10 @@ describe("risk pills", () => {
     expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
     await openBead(epic.id);
     expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
-    expect(el.querySelector(".drawer dd.labels")?.textContent ?? "").not.toContain("risk:");
+    expect(el.querySelector(".drawer .label-chip")?.textContent ?? "").not.toContain("risk:");
     expect(el.querySelector(".drawer .risk-pill")?.getAttribute("title")).toContain("rated open tasks");
   });
-  it("reads as a risk, sits in the task's details with its priority, and its tooltip gives the host's definition", async () => {
+  it("reads as a risk, sits with the task's labels, and its tooltip gives the host's definition", async () => {
     const task = { ...beads[0], labels: ["risk:high"] };
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "beads_list") return [task];
@@ -33,11 +33,9 @@ describe("risk pills", () => {
     await vi.waitFor(() => expect(el.querySelector(".card .risk-pill")?.getAttribute("title")).toBe("High risk: Auth, billing, user data."));
     expect(el.querySelector(".card .risk-pill")?.textContent).toBe("High");
     await openBead(task.id);
-    const details = el.querySelector('.drawer [data-task-section="details"]')!;
-    const risk = details.querySelector(".risk-pill")!;
+    const risk = el.querySelector(".drawer .task-labels .risk-pill")!;
     expect(risk.textContent).toBe("High");
     expect(risk.getAttribute("title")).toBe("High risk: Auth, billing, user data.");
-    expect(risk.closest("dd")?.previousElementSibling?.textContent).toBe("Risk");
     expect(el.querySelector(".drawer .task-assignee .risk-pill")).toBeNull();
     expect(call.mock.calls.filter(([cmd]) => cmd === "get_settings")).toHaveLength(1);
   });

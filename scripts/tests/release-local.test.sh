@@ -50,6 +50,13 @@ clerk GH_ANSWERS=1; check "the Mac's own client id wins over the shared one" yes
 clerk GH_ANSWERS="YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID"; check "without the Mac's own client id, the shared one" yes "$(said 'Clerk client YOKE_CLERK_CLIENT_ID-value')"
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "the environment wins over both" yes "$(said 'Clerk client y$')"
 
+# Where anonymous usage goes: anything but an https address stops the release before the build.
+events() { clerk YOKE_EVENTS_URL= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@"; }
+events GH_ANSWERS=; check "no address for usage warns and goes on" "yes yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=https://x/ph/app; check "an address goes on" "no yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=http://x/ph/app; check "an open one stops it" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+events GH_ANSWERS=YOKE_EVENTS_URL; check "the repository variable is read, and checked too" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+
 # Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
 # (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
 notary() { env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
@@ -156,17 +163,27 @@ app="$(cd "$repo" && pwd -P)"
 check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
   "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
   "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_WEBSITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+check "between the export and the merge, it says to list the pictures in yoke-website's release-changes.js" "export list merge" \
+  "$(grep -oE 'export-release-visuals.mjs|pictured item of vX.Y.Z in yoke-website.s src/release-changes.js|^Merge it' "$tmp/out" \
+    | sed 's/^export.*/export/; s/^pictured.*/list/; s/^Merge.*/merge/' | paste -sd ' ' -)"
 tip=0123456789abcdef0123456789abcdef01234567
 stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
 : > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
 check "the deploy step dispatches yoke-site's Deploy with yoke-website main's full sha" \
   "gh api repos/yoke-is/yoke-website/commits/main -q .sha
 gh workflow run deploy.yml -R yoke-is/yoke-site -f sha=$tip" "$(cat "$log")"
+stub "$tmp/fake/gh" ''
+: > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash
+check "the deploy step starts nothing when gh gives no sha" "gh api repos/yoke-is/yoke-website/commits/main -q .sha" "$(cat "$log")"
+: > "$log"; step 'gh run list' | PATH="$tmp/fake:$PATH" /bin/bash
+check "a step after it shows yoke-site's Deploy run" "gh run list -R yoke-is/yoke-site -w deploy.yml -L 1" "$(cat "$log")"
+# An interactive zsh has no comments: it hands a pasted "# note" to the command as arguments.
+check "no step ends in a note, which zsh would pass to the command" "" "$(grep -E '^  (gh|curl|python3|sha=)' "$tmp/out" | grep -E '(^|[[:space:]])#')"
 # GH_REPO, or another remote's default, would send a release step without -R to another repository.
 check "every release step names Yoke's repository" \
   "create yes, upload yes, view yes, edit yes" \
   "$(for s in create upload view edit; do
-    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | sed 's/ *#.*//' | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
+    [ "$(step "gh release $s" | grep -c .)" = 1 ] && step "gh release $s" | grep -qE ' -R yoke-is/yoke( |$)' && r=yes || r=no
     printf '%s %s' "$s" "$r"; [ "$s" = edit ] || printf ', '
   done)"
 stub "$tmp/fake/node" ''

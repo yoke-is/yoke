@@ -2,6 +2,7 @@
 // The key goes to the Keychain; this screen never shows it again.
 import { button, h } from "./dom";
 import { settingsHelp } from "./settingsDetails";
+import { keptEntry } from "./settingsDrafts";
 import type { Call } from "./settings";
 import type { Blog } from "./components/blogShare";
 
@@ -14,6 +15,7 @@ export function blogSettingsSection(call: Call): HTMLElement {
   const name = h("input", { name: "blog_name", "aria-label": "Blog name", placeholder: "My blog", spellcheck: "false" });
   const url = h("input", { name: "blog_url", type: "url", "aria-label": "MCP address", placeholder: "MCP address, starting with https://", spellcheck: "false" });
   const key = h("input", { name: "blog_key", type: "password", "aria-label": "Key", placeholder: "Key, if the blog needs one", autocomplete: "off" });
+  const kept = [keptEntry("blog-name", name), keptEntry("blog-url", url)];
   const list = h("ul", { class: "blog-list" });
   const status = h("p", { class: "help", "aria-live": "polite" });
   let busy = false;
@@ -25,7 +27,7 @@ export function blogSettingsSection(call: Call): HTMLElement {
     status.textContent = "Checking the blog’s server…";
     try {
       const blog = await call<Blog>("blog_connect", { name: name.value, url: url.value, key: key.value });
-      name.value = url.value = key.value = "";
+      for (const box of kept) box.sent();
       status.textContent = blog.can_undo
         ? `${blog.name} is connected.`
         : `${blog.name} is connected. Its server can’t delete drafts, so Undo won’t be offered for them.`;

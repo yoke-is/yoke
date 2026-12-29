@@ -24,12 +24,34 @@ async function run(engine, width) {
     const panel = page.getByRole('navigation', { name: 'Channels' });
     await panel.locator('.channel-row').first().waitFor();
     // A channel just added has everything there was to offer: its agents, its people and an Undo.
-    await panel.getByRole('button', { name: 'Add a channel' }).click();
+    await panel.getByRole('button', { name: 'New channel' }).click();
     await panel.getByRole('textbox', { name: 'Channel name' }).fill(LONG);
     await panel.getByRole('button', { name: 'Add', exact: true }).click();
     await panel.locator('.channel-row.current', { hasText: LONG }).waitFor();
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/channel-pills-${name}${tag}.png` });
+    // "design" is private: beside a mention count, who it is for gives way, not its name. `count` as
+    // channelMentions draws it.
+    const mentioned = (count) => page.evaluate((count) => {
+      const row = document.querySelector('.channel-row[data-channel="c-design"]');
+      row.querySelector('.channel-mentions')?.remove();
+      row.append(Object.assign(document.createElement('span'), { className: 'channel-mentions', textContent: count }));
+      const cut = (el) => el.scrollWidth - el.clientWidth;
+      return { name: cut(row.querySelector('.channel-name')), count: cut(row.lastElementChild) };
+    }, count);
+    if (out) {
+      await mentioned('@12');
+      await page.locator('.channels').screenshot({ path: `${out}/channel-pills-mention-${name}${tag}.png` });
+    }
     if (process.env.SHOT_TAG === 'before') return;
+    for (const open of ['general', 'c-design']) {
+      await panel.locator(`.channel-row[data-channel="${open}"]`).click();
+      await panel.locator(`.channel-row.current[data-channel="${open}"]`).waitFor();
+      for (const count of ['@', '@12']) {
+        const cut = await mentioned(count);
+        assert.ok(cut.name <= 0 && cut.count <= 0, `${name}: with ${open} open, "design" and its ${count} show whole (${JSON.stringify(cut)} px cut)`);
+      }
+    }
+    await page.evaluate(() => document.querySelector('.channel-row[data-channel="c-design"] .channel-mentions')?.remove());
 
     const boxes = () => page.evaluate(() => {
       const at = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 10) / 10); };

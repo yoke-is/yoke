@@ -7,12 +7,15 @@ import { call, render } from "../app";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
+import { link } from "./markdownView";
 import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { tellRoleAutonomyAfterUpdate } from "./roleAutonomyNotice";
 import { Check } from "lucide";
 import { icon } from "./icons";
 import { menuFocusKey } from "./menuFocus";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
+
+const CONTRIBUTORS_URL = "https://yoke.is/contributors";
 
 type WhatsNew = { version: string; notes: string };
 const updates = { version: "", state: { phase: "idle" } as UpdateState, dismissed: null as string | null, whatsNew: null as WhatsNew | null };
@@ -23,6 +26,8 @@ let e2eArmed: string | null = null;
 export const AUTO_RESTART_KEY = "yoke.update.auto-restart";
 let automatic = false;
 let lastActivity = Date.now();
+/** The look for What's new at launch is over, whatever it found. */
+let looked = false;
 let watch: AbortController | null = null;
 let timer: ReturnType<typeof setInterval> | undefined;
 let unlistenReady: (() => void) | null = null;
@@ -46,6 +51,7 @@ export function stopUpdates() {
   watch?.abort(); watch = null;
   clearInterval(timer); timer = undefined;
   unlistenReady?.(); unlistenReady = null;
+  looked = false;
 }
 
 
@@ -107,10 +113,15 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     updates.version = await call<string>("app_version");
     schedule = await call<typeof schedule>("update_schedule");
   } catch {
+    looked = true;
+    render();
     return;
   }
   render();
-  void showWhatsNew(false);
+  void showWhatsNew(false).then(() => {
+    looked = true;
+    render();
+  });
   void listen<Outcome>("update-ready", (e) => {
     if (signal.aborted) return;
     updates.state = afterCheck(updates.state, false, e.payload);
@@ -129,6 +140,10 @@ async function showWhatsNew(again: boolean) {
   }
   render();
 }
+
+/** True until launch has shown What's new or found there is none, so nothing that must be read
+ *  comes up only to be covered. */
+export const upgradeNoticeDue = (): boolean => !looked;
 
 /** True while What's new or the update prompt holds the window's attention. */
 export function upgradeNoticeOpen(): boolean {
@@ -178,6 +193,7 @@ export function whatsNewModal(): HTMLElement | null {
       closeX(closeWhatsNew),
       h("h2", {}, `What's new in Yoke v${w.version}`),
       h("div", { class: "notes" }, ...releaseNotes(w.notes, w.version)),
+      h("p", { class: "credit" }, "Crafted with ❤️ by ", link(CONTRIBUTORS_URL, ["these contributors"])),
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());

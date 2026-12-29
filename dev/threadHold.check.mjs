@@ -107,11 +107,15 @@ async function held(engine) {
     // A reader at the very top stays there when what sits above the turns grows.
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 0; });
     await page.waitForTimeout(300);
-    const top = await page.evaluate(async () => {
+    await page.evaluate(async () => {
       const { state, render } = await import('/src/app.ts');
       state.notice = 'A notice above the turns, long enough to wrap onto a second line. '.repeat(4);
       render();
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    // The thread draws it once its scroll has been still for a moment, not in the next frame.
+    await page.locator('.thread .notice').waitFor({ state: 'attached' });
+    await page.waitForTimeout(300);
+    const top = await page.evaluate(() => {
       const t = document.querySelector('.thread');
       const n = t.querySelector('.notice');
       return { scrollTop: t.scrollTop, noticeShown: !!n && n.getBoundingClientRect().top >= t.getBoundingClientRect().top - 1 };
@@ -124,6 +128,9 @@ async function held(engine) {
       const { state, render } = await import('/src/app.ts');
       state.notice = null;
       render();
+    });
+    await page.locator('.thread .notice').waitFor({ state: 'detached' });
+    await page.evaluate(async () => {
       const t = document.querySelector('.thread');
       const details = t.querySelector('details.project-facts');
       if (details.open) details.querySelector('summary').click();

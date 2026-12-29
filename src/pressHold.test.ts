@@ -37,6 +37,45 @@ it("holds a redraw during a click on a button and runs it once, after the click"
   expect(holdForPress(draw)).toBe(false);
 });
 
+it("holds a redraw of its own for each view that asks, and drawing one leaves the other waiting", () => {
+  const app = vi.fn();
+  const older = vi.fn();
+  const list = vi.fn();
+  press("b");
+  expect(holdForPress(app)).toBe(true);
+  expect(holdForPress(older, "list")).toBe(true);
+  expect(holdForPress(list, "list")).toBe(true);
+  fire("click", "b");
+  // The click's own handler draws the list now, which leaves the app's redraw to come.
+  expect(holdForPress(list, "list")).toBe(false);
+  fire("pointerup", "b");
+  vi.advanceTimersByTime(0);
+  expect([app.mock.calls.length, older.mock.calls.length, list.mock.calls.length]).toEqual([1, 0, 0]);
+
+  press("b");
+  holdForPress(app);
+  holdForPress(list, "list");
+  fire("pointerup", "b");
+  vi.advanceTimersByTime(0);
+  expect([app.mock.calls.length, list.mock.calls.length]).toEqual([2, 1]);
+});
+
+it("runs every held redraw when one of them throws", () => {
+  const list = vi.fn();
+  const report = vi.fn();
+  vi.stubGlobal("reportError", report);
+  try {
+    press("b");
+    holdForPress(() => { throw new Error("no draw"); });
+    holdForPress(list, "list");
+    fire("pointermove", "b", 30, 10);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(report.mock.calls.map(([e]) => (e as Error).message)).toEqual(["no draw"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("doesn't hold for a press on something that isn't clickable", () => {
   press("d");
   expect(holdForPress(vi.fn())).toBe(false);

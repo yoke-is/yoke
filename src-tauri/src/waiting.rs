@@ -60,6 +60,11 @@ pub struct Entry {
     /// Its author, when an invited person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest: Option<String>,
+    /// It may have gone as a ticket of its own that Yoke has no id for. One that joined another
+    /// still waits for that one's turn, but isn't sent again from here after it: that could ask
+    /// twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe_sent: bool,
 }
 
 /// Whether a message that is a ticket of its own has a copy in the folder.
@@ -85,6 +90,7 @@ impl Entry {
             && self.ticket == other.ticket
             && self.first == other.first
             && self.resent == other.resent
+            && self.maybe_sent == other.maybe_sent
     }
 }
 
@@ -159,7 +165,7 @@ pub fn keep(dir: &Path, entry: Entry) -> io::Result<()> {
     })
 }
 
-/// Forgets `entry`, unless its message was sent again since `entry` was read.
+/// Forgets `entry`, unless its message was, or may have been, sent again since `entry` was read.
 pub fn forget(dir: &Path, entry: &Entry) -> io::Result<()> {
     change(dir, |s| s.entries.retain(|e| !e.is(entry)))
 }
@@ -183,16 +189,31 @@ pub fn set_copied(dir: &Path, entry: &Entry, copy: Copied) -> io::Result<bool> {
     })
 }
 
-/// What is kept of message `id`.
-pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let entries = read(dir).ok()?.entries;
-    entries.into_iter().find(|e| e.id == id)
+/// Message `id` may have gone as a ticket of its own that Yoke has no id for.
+pub fn may_have_gone(dir: &Path, id: &str) -> io::Result<()> {
+    change(dir, |s| {
+        if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) {
+            e.maybe_sent = true;
+        }
+    })
 }
 
-/// Whether `entry` is still what is kept of its message: it wasn't cancelled or sent again since.
-pub fn is_kept(dir: &Path, entry: &Entry) -> bool {
-    kept(dir, &entry.id).is_some_and(|e| e.is(entry))
+/// What is kept of message `id`, as far as that can be read.
+pub fn kept(dir: &Path, id: &str) -> Option<Entry> {
+    try_kept(dir, id).ok()?
+}
+
+/// What is kept of message `id`. On an error it may be kept, with a file in the folder.
+pub fn try_kept(dir: &Path, id: &str) -> io::Result<Option<Entry>> {
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let entries = read(dir)?.entries;
+    Ok(entries.into_iter().find(|e| e.id == id))
+}
+
+/// `entry` as it is kept now, unless its message was cancelled, or was or may have been sent again,
+/// since it was read.
+pub fn current(dir: &Path, entry: &Entry) -> Option<Entry> {
+    kept(dir, &entry.id).filter(|e| e.is(entry))
 }
 
 /// The messages kept for `thread`, oldest first.
@@ -254,8 +275,8 @@ pub fn ahead_in_script() -> String {
 /// What to do with a kept message, now that its ticket's state is known.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
-    /// It was answered or cancelled, or is a first message whose own ticket started: forget it
-    /// and delete its file.
+    /// It was answered or cancelled, is a first message whose own ticket started, or may have gone
+    /// again and the ticket it joined is over: forget it and delete its file.
     Done,
     /// Its ticket is still queued or running: leave it.
     Wait,
@@ -276,6 +297,8 @@ pub fn next(entry: &Entry, answered: bool, live: bool, over_for_ms: u64) -> Next
         Next::Wait
     } else if entry.resent {
         Next::Release
+    } else if entry.maybe_sent {
+        Next::Done
     } else {
         Next::Resend
     }
@@ -317,7 +340,20 @@ mod tests {
             first: false,
             copy: Copied::No,
             guest: None,
+            maybe_sent: false,
         }
+    }
+
+    #[test]
+    fn a_message_that_may_have_gone_since_it_was_read_isnt_the_one_that_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = entry("a", 10);
+        keep(dir.path(), read.clone()).unwrap();
+        assert!(current(dir.path(), &read).is_some());
+        // Asked again while the poll was about to send it again.
+        may_have_gone(dir.path(), "a").unwrap();
+        assert!(current(dir.path(), &read).is_none());
+        assert!(current(dir.path(), &kept(dir.path(), "a").unwrap()).is_some());
     }
 
     #[test]

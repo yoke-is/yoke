@@ -25,13 +25,15 @@ export const LEVELS: { key: Level; name: string }[] = [
 
 export const levelName = (l: Level): string => LEVELS.find((x) => x.key === l)?.name ?? l;
 
-/** What the agent does with other people's requests, at the level it is at while Settings is at `follows`. */
+/** What the agent does with other people's requests, at the level it is at while Settings is at `follows`. In a project someone
+ *  else runs, its own YOLO is enough (`lets_others_task`), unless Fine-tune says to ask. */
 export function requestsLine(level: Level, follows: Level, shown: string, approves: AutonomyPerson[]): string {
   const through = approves.map((p) => p.name);
   const but = through.length ? ` Requests from ${through.join(", ")} go ahead.` : "";
-  if (level === "yolo" && follows === "yolo") return `${shown} runs Admins' requests without asking you. Team leads' and Collaborators' wait for your Approve in your Inbox.${but} You stay responsible for what it runs.`;
+  const elsewhere = level === "yolo" ? " In a project someone else runs, messages to it can start without your Approve." : "";
+  if (level === "yolo" && follows === "yolo") return `${shown} runs Admins' requests without asking you. Team leads' and Collaborators' wait for your Approve in your Inbox.${but}${elsewhere} You stay responsible for what it runs.`;
   const until = level === "yolo" ? " while Settings is below YOLO" : "";
-  return `Other people's requests to ${shown} wait for your Approve in your Inbox${until}.${but}`;
+  return `Other people's requests to ${shown} wait for your Approve in your Inbox${until}.${but}${elsewhere}`;
 }
 
 /** The setting to save: `choice` "" follows Settings. */
