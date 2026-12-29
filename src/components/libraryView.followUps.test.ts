@@ -36,11 +36,6 @@ const threadText = (id: string) => [...row(id).querySelectorAll(".lib-thread > d
 const action = (id: string) => row(id).querySelector<HTMLElement>('[aria-label^="Write a follow-up"]');
 const press = (label: string) => [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === label)!.click();
 const write = (words: string) => (show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value = words);
-const clearBox = () => {
-  [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Paste content")!.click();
-  write("");
-  press("Cancel");
-};
 const sent = () => app.call.mock.calls.filter((c) => c[0] === "library_add").map((c) => (c[1] as { item: unknown }).item);
 const day = (d: number) => new Date(2026, 11, d, 12).getTime();
 const moment = note("m1", "The moment", day(1));
@@ -82,18 +77,29 @@ describe("a note that follows up an earlier item", () => {
     expect(show().querySelector(".lib-panel")).toBeNull();
   });
 
-  it("isn't linked after Don't link, Cancel, or closing the box", async () => {
+  it("is added without a link after Don't link, and opens empty after Cancel", async () => {
     await open([moment]);
-    const leave = [() => press("Don't link"), () => press("Cancel"), () => [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Paste content")!.click()];
-    for (const [n, how] of leave.entries()) {
-      action("m1")!.click();
-      how();
-      if (n) [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Paste content")!.click();
-      write("Unrelated");
-      press("Add to Library");
-      await flush();
-      expect(sent().at(-1), String(n)).toEqual({ kind: "text", title: "", titled: true, text: "Unrelated" });
-    }
+    action("m1")!.click();
+    write("Unrelated");
+    press("Cancel");
+    expect(show().querySelector(".lib-panel")).toBeNull();
+    action("m1")!.click();
+    expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("");
+    write("On its own");
+    press("Don't link");
+    expect(show().querySelector(".lib-follows-row")).toBeNull();
+    press("Add to Library");
+    await flush();
+    expect(sent()).toEqual([{ kind: "text", title: "", titled: true, text: "On its own" }]);
+  });
+
+  it("asks for words before it is added", async () => {
+    await open([moment]);
+    action("m1")!.click();
+    press("Add follow-up");
+    await flush();
+    expect(sent()).toEqual([]);
+    expect(show().querySelector('[role="alert"]')!.textContent).toBe("Write some words to add.");
   });
 
   it("keeps the words and the link when it can't be saved", async () => {
@@ -106,9 +112,19 @@ describe("a note that follows up an earlier item", () => {
     expect(show().querySelector('[role="alert"]')!.textContent).toBe("Couldn't add the follow-up: The item this follows up isn't in the Library any more. Add it without the link.");
     expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("Too late");
     expect(show().querySelector(".lib-follows-row")).not.toBeNull();
+    expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.readOnly).toBe(false);
   });
 
-  it("stays open for another item picked while the first is being saved", async () => {
+  it("keeps its words when another item is picked for it", async () => {
+    await open([note("o1", "Another", day(3)), moment]);
+    action("m1")!.click();
+    write("Half a thought");
+    action("o1")!.click();
+    expect(show().querySelector(".lib-follows-row")!.textContent).toContain("Follow-up to Another");
+    expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("Half a thought");
+  });
+
+  it("can't be changed, sent twice, cancelled or replaced while it is being saved", async () => {
     await open([note("o1", "Another", day(3)), moment]);
     action("m1")!.click();
     write("It still holds");
@@ -116,29 +132,18 @@ describe("a note that follows up an earlier item", () => {
     answer = () => new Promise((r) => (saved = r));
     press("Add follow-up");
     await flush();
-    action("o1")!.click();
+    const panel = show().querySelector(".lib-follow-panel")!;
+    expect([...panel.querySelectorAll("button")].map((b) => [b.textContent, b.disabled])).toEqual([["Don't link", true], ["Add follow-up", true], ["Cancel", true]]);
+    const box = panel.querySelector<HTMLTextAreaElement>(".lib-paste")!;
+    expect(box.readOnly).toBe(true);
+    expect((action("o1") as HTMLButtonElement).disabled).toBe(true);
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true }));
+    await flush();
+    expect(sent()).toHaveLength(1);
     saved(note("n1", "It still holds", day(4), "m1"));
     await flush();
-    expect(show().querySelector(".lib-follows-row")!.textContent).toContain("Follow-up to Another");
-    expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("");
-  });
-
-  it("isn't closed or unlinked by a link that finishes saving after it was opened", async () => {
-    await open([moment]);
-    [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Add a URL")!.click();
-    show().querySelector<HTMLInputElement>(".lib-url")!.value = "https://one.example";
-    let saved = (_: LibraryItem) => {};
-    answer = () => new Promise((r) => (saved = r));
-    press("Add link");
-    await flush();
-    action("m1")!.click();
-    write("Half a thought");
-    saved({ ...note("u1", "one.example", day(5)), kind: "url", url: "https://one.example" });
-    await flush();
-    expect(show().querySelector(".lib-follows-row")!.textContent).toContain("Follow-up to The moment");
-    expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("Half a thought");
-    press("Cancel");
-    clearBox();
+    expect(show().querySelector(".lib-follow-panel")).toBeNull();
+    expect((action("o1") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows a Viewer the links without offering to write one", async () => {

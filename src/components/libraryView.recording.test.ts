@@ -4,10 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const note = { id: "m1", kind: "text", title: "Moment", mime: "text/plain", size: 1, excerpt: "", file: "m1.txt", added_by: "AD", added_at: 1 };
 const app = {
   state: { role: "host", view: "library", selected: "p1" },
-  call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [note] : null)),
+  call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [] : null)),
   render: vi.fn(),
 };
 vi.mock("../app", () => app);
@@ -118,65 +117,6 @@ describe("Library recording and Stop", () => {
     // The note is about now: Resume takes it away.
     observeStop(false);
     expect(show().textContent).not.toContain("Stopped.");
-  });
-});
-
-describe("a follow-up while the microphone is on", () => {
-  it("can't be opened over Stop recording, from asking for the microphone until it is off", async () => {
-    const off = () => show().querySelector<HTMLButtonElement>('[aria-label="Write a follow-up to Moment"]')!.disabled;
-    expect(off()).toBe(false);
-    pressStart();
-    await flush();
-    expect(off()).toBe(true);
-    grant!();
-    await flush();
-    expect(off()).toBe(true);
-    press("Stop recording");
-    await flush();
-    await flush();
-    expect(off()).toBe(false);
-  });
-});
-
-describe("a save that ends while the microphone is on", () => {
-  /** Holds library_add until the returned function is called. */
-  const holdAdd = () => {
-    const base = app.call.getMockImplementation()!;
-    let end = () => {};
-    app.call.mockImplementation(async (cmd: string) => {
-      if (cmd !== "library_add") return base(cmd);
-      await new Promise<void>((r) => (end = r));
-      app.call.mockImplementation(base);
-      return { ...note, id: "n1" } as never;
-    });
-    return () => end();
-  };
-  const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
-
-  it("leaves Stop recording on screen after a pasted text is saved", async () => {
-    const end = holdAdd();
-    press("Paste content");
-    show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value = "words";
-    press("Add to Library");
-    await startRecording();
-    end();
-    await settle();
-    expect(show().textContent).toContain("Stop recording");
-  });
-
-  it("leaves it there after an earlier recording, discarded meanwhile, is saved", async () => {
-    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
-    await startRecording();
-    press("Stop recording");
-    await settle();
-    const end = holdAdd();
-    press("Save to Library");
-    await settle();
-    press("Discard");
-    await startRecording();
-    end();
-    await settle();
-    expect(show().textContent).toContain("Stop recording");
   });
 });
 

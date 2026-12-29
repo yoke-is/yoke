@@ -20,7 +20,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await item(from).getByRole('button', { name: `Write a follow-up to ${from}` }).click();
       assert.equal(await page.evaluate(() => document.activeElement?.className), 'lib-paste', 'the box has the focus');
       await page.keyboard.type(words);
-      await library.getByRole('textbox', { name: 'Title' }).fill(title);
+      await library.locator('.lib-follow-panel').getByRole('textbox', { name: 'Title' }).fill(title);
       await page.screenshot({ path: `${out}/${name}-write.png` });
       await library.getByRole('button', { name: 'Add follow-up' }).click();
       await item(title).waitFor();
