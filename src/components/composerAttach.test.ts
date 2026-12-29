@@ -314,6 +314,17 @@ it("takes an invited person's dropped pictures into the message, never asking wh
   }finally{Object.assign(app.state,{role:"host",joined:[]});}
 });
 
+it.each([
+  ["host",["bad.png","good.png","broken.png","b.txt"],["good.png","b.txt"],"Couldn't attach bad.png: That screenshot isn't a readable PNG. Couldn't attach broken.png: That screenshot isn't a readable PNG."],
+  ["guest",["1.png","2.png","3.png","4.png","5.png","six.png"],["1.png","2.png","3.png","4.png","5.png"],"Couldn't attach six.png: A message can carry 5 pictures. Send the rest in another message."],
+])("names each PNG a %s's drop refuses, and attaches the rest",async(role,names,kept,note)=>{
+  vi.resetModules();app.state.role=role;call.mockReset();call.mockImplementation(async(cmd,a)=>cmd==="dropped_paths"?["/Users/me/b.txt"]:cmd==="drawing_save"?"/tmp/x.png":cmd==="chat_attach"?{path:a?.path,name:"b.txt"}:null);
+  try{
+    const at=await import("./attachments");await at.attachDropped(p as never,names.map(n=>new File([/^b/.test(n)?"words":new Uint8Array([137,80,78,71,13,10,26,10])],n)));
+    expect([at.messageFor("p","").sent.map(f=>f.name),at.attachmentNote(p as never)?.textContent]).toEqual([kept,note]);
+  }finally{app.state.role="host";}
+});
+
 afterEach(()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text");if(box){box.value="";box.dispatchEvent(new Event("input"));}});
 /** A message half written in the box, which a sketch sent to the chat waits beside. */
 const writing=()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text")!;box.value="Look at this";box.dispatchEvent(new Event("input"));};

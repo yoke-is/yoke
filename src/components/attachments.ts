@@ -145,13 +145,12 @@ const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 /** A host gives their agents a readable path. An invited member sends the image in the room.
  *  One paste at a time: an invited member's pictures are fitted again together on each. */
 let pasting = Promise.resolve();
-export function attachPngFiles(p: Project, picked: File[]): Promise<void> {
-  const to = here(p);
-  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to));
+export function attachPngFiles(p: Project, picked: File[], to = here(p), refused = (e: unknown) => attachError(p, e, to)): Promise<void> {
+  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked, to, refused));
   return pasting;
 }
 
-async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
+async function attachPngFilesNow(p: Project, picked: File[], to: Spot, refused: (e: unknown) => void) {
   const guest = isGuestIn(p.id);
   const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
   let failed: { error: unknown } | undefined;
@@ -184,7 +183,7 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
       failed ??= { error: e };
     }
   }
-  if (failed && stillInProject()) attachError(p, failed.error, to);
+  if (failed && stillInProject()) refused(failed.error);
 }
 
 /** Attach files dropped on the message box as Attach a file does, by the paths macOS gave for the drop.
@@ -198,8 +197,10 @@ export async function attachDropped(p: Project, dropped: File[]) {
   // Asked at once: the paths are kept only for a moment.
   const asked = others.length && !guest ? call<(string | null)[]>("dropped_paths", { id: p.id, names: others.map((f) => f.name) }).catch(() => []) : [];
   notes.delete(heldAt(p.id, to.thread));
-  await attachPngFiles(p, dropped.filter(pasted));
-  const failed = [notes.get(heldAt(p.id, to.thread))?.text ?? ""];
+  const failed: string[] = [];
+  const refuse = (f: File, e: unknown) => void failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
+  // One at a time, so each that is refused is named.
+  for (const f of dropped.filter(pasted)) await attachPngFiles(p, [f], to, (e) => refuse(f, e));
   const paths = await asked;
   for (const [i, f] of others.entries()) {
     const path = paths[i];
@@ -211,10 +212,10 @@ export async function attachDropped(p: Project, dropped: File[]) {
       } else if (path) await attach(p, path, to);
       else throw new Error("Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
     } catch (e) {
-      failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
+      refuse(f, e);
     }
   }
-  const text = failed.filter(Boolean).join(" ");
+  const text = failed.join(" ");
   if (text) notes.set(heldAt(p.id, to.thread), { kind: "error", text });
   render();
 }
