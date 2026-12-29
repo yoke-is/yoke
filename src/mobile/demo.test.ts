@@ -97,7 +97,7 @@ describe("the demo", () => {
       expect(net).not.toHaveBeenCalled();
       // Leaving does the wake that was held off: it also retries what an offline unpair left undone.
       tap("Leave demo");
-      expect(core.invoke.mock.calls).toEqual([["link_wake"], ...(shared ? [["usage_opened", { signedIn: false }], ["usage_view"]] : [])]);
+      expect(core.invoke.mock.calls).toEqual([...(shared ? [["usage_opened", { signedIn: false }], ["usage_view"]] : []), ["link_wake"]]);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -112,6 +112,21 @@ describe("the demo", () => {
     core.on.get("link")!({ payload: { kind: "connecting", mac: "imac" } });
     expect(text()).toContain("Connecting to imac");
     expect(text()).not.toContain("Demo.");
+  });
+
+  it("says the app was opened once a paired Mac takes its place, with usage shared", async () => {
+    const answer = core.invoke.getMockImplementation()!;
+    core.invoke.mockImplementation(async (cmd: string) =>
+      cmd === "usage_view" ? { available: true, on: true, ask: false, sent: false } : answer(cmd));
+    await launch();
+    tap("Try a demo");
+    core.invoke.mockClear();
+    const opened = () => core.invoke.mock.calls.filter(([cmd]) => cmd === "usage_opened").length;
+    core.on.get("link")!({ payload: { kind: "unpaired" } });
+    expect(opened()).toBe(0);
+    core.on.get("link")!({ payload: { kind: "connecting", mac: "imac" } });
+    core.on.get("link")!({ payload: { kind: "connected", mac: "imac" } });
+    expect(opened()).toBe(1);
   });
 
   it("opens over a chat the phone lost its Mac in, and pairing again shows the projects, not that chat", async () => {

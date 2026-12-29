@@ -69,6 +69,8 @@ const usage = createUsage({
 });
 /** The tab the page was last drawn for. */
 let drawn: Tab | null = null;
+/** The demo was opened, and the app's own page hasn't been drawn since. */
+let inDemo = false;
 
 /** Who is signed in with their projects on screen; null while that isn't so. */
 function atProjects(): string | null {
@@ -82,6 +84,9 @@ function render() {
   if (state.link.kind !== "unpaired" || state.scanning) demo = null;
   if (demo) return;
   document.documentElement.classList.toggle("scanning", state.scanning);
+  // However the demo ended, the person is now in the app itself.
+  if (inDemo) usage.opened();
+  inDemo = false;
   const root = document.getElementById("app")!;
   const project = state.control?.projects?.find((p) => p.id === openProject);
   // Gone from the Mac, or the phone no longer reaches it as its owner: back to the list, which says why.
@@ -121,9 +126,9 @@ function openDemo() {
     render();
     // What coming back to the app does, which the demo held off.
     invoke("link_wake").catch(() => {});
-    usage.opened();
   });
   document.getElementById("app")!.replaceChildren(demo);
+  inDemo = true;
 }
 
 /** The project whose chat is open. */
