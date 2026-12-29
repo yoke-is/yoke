@@ -107,7 +107,7 @@ async function check() {
   const folder = join(unpacked, "yoke-server");
   const launcher = join(folder, "yoke-server.mjs");
   const notices = readFileSync(join(folder, "THIRD-PARTY-LICENSES.txt"), "utf8");
-  for (const notice of ["Copyright (c) 2018 Filip Skokan", "Copyright © 2017 Microlink", "Copyright (c) 2023 LobeHub", "Lucide Icons and Contributors", "CC0 1.0 Universal", "regex-automata 0.", "UNICODE LICENSE V3", "The Rust standard library"]) assert(notices.includes(notice), `the download leaves out "${notice}"`);
+  for (const notice of ["Copyright (c) 2018 Filip Skokan", "Copyright © 2017 Microlink", "Copyright (c) 2023 LobeHub", "Lucide Icons and Contributors", "CC0 1.0 Universal", "regex-automata 0.", "UNICODE LICENSE V3", "UNICODE, INC. LICENSE AGREEMENT", "The Rust standard library"]) assert(notices.includes(notice), `the download leaves out "${notice}"`);
   assert(readFileSync(join(folder, "COPYRIGHT-library.html"), "utf8").includes("Copyright notices for The Rust Standard Library"), "the download leaves out the notices of Rust's own library");
   console.log("PASS the download carries the license notices of what it bundles.");
   console.log(`packaged ${tarball.replace(dir, "$TMP")} (${readdirSync(folder).join(", ")})`);

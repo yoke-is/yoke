@@ -159,7 +159,7 @@ export function pick(files, read, changed, diff = "") {
     integration: changed.filter(integrationTest),
     binaries: changed.some(isBinary),
     relay: [...reached].some(isRelay),
-    selfhost: changed.some((f) => f.startsWith("relay/selfhost/") || /^relay\/(?:wrangler\.toml|src\/.+\.js|scripts\/(?:package-selfhost|selfhost-local)\.mjs)$/.test(f)),
+    selfhost: changed.some((f) => f.startsWith("relay/selfhost/") || /^relay\/(?:wrangler\.toml|redact-wasm\/Cargo\.(?:toml|lock)|src\/.+\.js|scripts\/(?:package-selfhost|selfhost-local)\.mjs)$/.test(f)),
     phone: changed.some(isPhone),
     checks: checksFor(files, read, changed, diff),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
