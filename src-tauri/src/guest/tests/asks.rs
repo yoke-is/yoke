@@ -192,6 +192,30 @@ impl Two {
         Ok(id)
     }
 
+    /// Kim's message to scout in `channel`, written there in private, as Kim's Yoke sends it.
+    fn kim_sends(&mut self, text: &str, channel: &str) {
+        let body = serde_json::json!({
+            "text": text, "to": crate::room::to_people(None), "channel": channel,
+            "agent": {"member": "m1", "name": "scout"},
+        });
+        let key = self.g.lock().unwrap().key.clone();
+        let f = Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(key.seal(
+                Sender::Guest,
+                "send",
+                ROOM,
+                "k1",
+                body.to_string().as_bytes(),
+            )),
+            ..Default::default()
+        };
+        let f = relayed(vec![f], "m2", &mut self.seq).remove(0);
+        let out = self.h.on_frame(f, &self.sous, &self.relay);
+        self.deliver(out);
+    }
+
     fn step(&self, node: &FakeNode) -> Done {
         step(&self.g, node, &|| true)
     }
@@ -912,25 +936,7 @@ fn a_private_message_to_an_owners_agent_stays_with_someone_taken_out_after_it_ca
     let both = vec!["m1".to_string(), "m2".into()];
     let (c, _) =
         crate::channels::add(&host, "P", "Plans", None, Some(both.clone()), "Dan").unwrap();
-    let body = serde_json::json!({
-        "text": "just us", "to": crate::room::to_people(None), "channel": c.id,
-        "agent": {"member": "m1", "name": "scout"},
-    });
-    let key = t.g.lock().unwrap().key.clone();
-    let f = Frame {
-        v: 1,
-        kind: "send".into(),
-        body: Some(key.seal(
-            Sender::Guest,
-            "send",
-            ROOM,
-            "k1",
-            body.to_string().as_bytes(),
-        )),
-        ..Default::default()
-    };
-    let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
-    t.h.on_frame(f, &t.sous, &t.relay);
+    t.kim_sends("just us", &c.id);
     let line = t.sous.events.borrow()[0].clone();
     crate::chat::Threads::new(&host)
         .add_from_server("P", std::slice::from_ref(&line))
@@ -946,6 +952,59 @@ fn a_private_message_to_an_owners_agent_stays_with_someone_taken_out_after_it_ca
         .readers()
         .into_iter()
         .eq(both.iter().map(String::as_str)));
+}
+
+#[test]
+fn an_owners_agents_answer_is_for_no_one_taken_out_of_the_channel_before_it() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    t.h.room.members.push(crate::room::Member {
+        id: "m3".into(),
+        name: "Cy".into(),
+        admitted: true,
+        ..Default::default()
+    });
+    let people = |ids: &[&str]| Some(ids.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+    let all = people(&["m1", "m2", "m3"]);
+    let (c, _) = crate::channels::add(&host, "P", "Plans", None, all, "Dan").unwrap();
+    let threads = crate::chat::Threads::new(&host);
+    t.kim_sends("just us", &c.id);
+    threads
+        .add_from_server("P", &t.sous.events.borrow())
+        .unwrap();
+    let before = t.sous.events.borrow().len();
+    crate::channels::set_people(&host, "P", &c.id, people(&["m1", "m2"]), "Dan").unwrap();
+    let node = FakeNode::new(true);
+    t.step(&node);
+    t.trade();
+    node.answers("the plan");
+    t.step(&node);
+    t.trade();
+    assert_eq!(t.last(), pair_of("bot", "the plan"));
+    threads
+        .add_from_server("P", &t.sous.events.borrow()[before..])
+        .unwrap();
+    crate::channels::set_people(&host, "P", &c.id, None, "Dan").unwrap();
+    let events = threads.load("P").unwrap();
+    let view = crate::channels::view(&host, "P").unwrap();
+    let written = crate::channels::written(&host, "P").unwrap();
+    let written = written.through(&view, &events);
+    let mut after = 0;
+    for (at, e) in events.iter().enumerate() {
+        assert_eq!(
+            crate::channels::message_of(e),
+            crate::channels::message_of(&events[0])
+        );
+        let spell = crate::channels::private_at(&view, &written, at, e).unwrap();
+        let readers = spell.readers().into_iter().collect::<Vec<_>>();
+        if at < before {
+            assert_eq!(readers, ["m1", "m2", "m3"], "{e:?}");
+        } else {
+            assert_eq!(readers, ["m1", "m2"], "{e:?}");
+            after += 1;
+        }
+    }
+    assert!(after > 0);
 }
 
 #[test]

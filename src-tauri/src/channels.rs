@@ -616,7 +616,9 @@ impl Written {
     /// Whether `e` is a message that was deleted, or an answer to one, which can repeat its words.
     pub fn deleted(&self, e: &crate::chat::Event) -> bool {
         let message = match e {
-            crate::chat::Event::Reply { id, .. } => Some(id.as_str()),
+            crate::chat::Event::Reply { id, .. } | crate::chat::Event::Bot { id, .. } => {
+                Some(id.as_str())
+            }
             _ => says(e),
         };
         message.is_some_and(|m| self.0.values().any(|p| p.deleted.contains(m)))
@@ -1688,6 +1690,7 @@ pub fn private_at<'a>(
 fn says(e: &crate::chat::Event) -> Option<&str> {
     use crate::chat::Event;
     match e {
+        Event::Bot { role, .. } if role != "me" => None,
         Event::Reply { .. }
         | Event::Cancelled { .. }
         | Event::Reaction { .. }

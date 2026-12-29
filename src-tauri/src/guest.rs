@@ -15431,6 +15431,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_owners_agents_answer_goes_to_no_one_taken_out_before_it() {
+        // Whether the room shares the answer before the channel is opened, and whether the
+        // message is deleted, which its answer then goes with.
+        for (shared, deleted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut t = Trio::new(&["m1", "m2"]);
+            let under = t.held_under();
+            let id = t.held_goes(under);
+            t.round();
+            if !deleted {
+                t.make_for(&[&["m2"]]);
+            }
+            let answer = Event::Bot {
+                id: id.clone(),
+                at: 6,
+                alias: "scout".into(),
+                role: "bot".into(),
+                from: "scout".into(),
+                text: "answer".into(),
+                author: Default::default(),
+            };
+            let threads = crate::chat::Threads::new(&t.dir());
+            threads
+                .add_from_server("P", std::slice::from_ref(&answer))
+                .unwrap();
+            if deleted {
+                t.deleted(&id);
+                t.make_for(&[&["m2"]]);
+            }
+            if shared {
+                t.round();
+            }
+            t.make_for(&[&[]]);
+            t.round();
+            t.round();
+            let had = |who: usize| t.guests[who].1.j.events.values().any(|e| *e == answer);
+            let case = format!("shared {shared}, deleted {deleted}");
+            assert_eq!([had(0), had(1), had(2)], [false, true, false], "{case}");
+        }
+    }
+
+    #[test]
     fn a_message_cancelled_but_not_deleted_still_reaches_those_it_was_for() {
         let mut t = Trio::new(&["m1", "m2"]);
         t.placed("first");
