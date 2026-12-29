@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn() }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
 const stop = vi.hoisted(() => ({ running: true, resume: () => {} }));
-vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f) }));
+const onStop = vi.hoisted(() => [] as (() => void)[]);
+vi.mock("./stopSignal", () => ({ connectionsRunning: () => stop.running, onResume: (f: () => void) => void (stop.resume = f), onStop: (f: () => void) => void onStop.push(f) }));
+const stopThenResume = () => {
+  stop.running = false;
+  for (const fn of onStop) fn();
+  stop.running = true;
+};
 const who = vi.hoisted(() => ({ id: "user_a" as string | null }));
 const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), signedInPerson: () => (who.id ? { user_id: who.id } : null),
   // As the real one: the person is forgotten, and `then` waits for the next sign-in.
@@ -15,6 +21,7 @@ const signin = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => v
     return true;
   }), back: () => {} }));
 vi.mock("./signin", () => signin);
+vi.mock("./components/toast", () => ({ toast: vi.fn() }));
 
 const P = { id: "p1", name: "Site" } as never;
 const Q = { id: "p2", name: "Other" } as never;
@@ -254,6 +261,234 @@ describe("support ticket", () => {
     // It closes the panels that would cover the ticket.
     expect(makeRoom.mock.calls).toEqual([["p1"]]);
     t.resetTicket();
+  });
+
+  const SELECTION = {
+    context: ["[Selected in Yoke]", "Board: the user dragged a box over part of the Yoke window and is asking about what it covers.", "Each line below is one element under the box, as Yoke describes it (no screenshot):",
+      '{"kind":"region","text":"Save is greyed out"}', '{"kind":"agent","name":"zqxv","busy":true}', "[End of selection]"].join("\n"),
+    picture: "data:image/png;base64,aGk=",
+  };
+  const MESSAGE = ["About “Save is greyed out” and 1 more", "", "Board",
+    "kind: region, text: Save is greyed out", "kind: agent, name: zqxv, busy: true"].join("\n");
+
+  it("makes one bug ticket about a selection with its picture, at once, and later words answer in it", async () => {
+    const t = await import("./supportTicket");
+    const { bugReport } = await import("./help");
+    const room = vi.fn();
+    t.provideSelectionTicket(room);
+    const made = deferred<unknown>();
+    app.call.mockReturnValueOnce(made.promise);
+    bugReport()!(P, SELECTION);
+    expect(room).toHaveBeenCalledExactlyOnceWith("p1");
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledExactlyOnceWith("support_ticket_create", { message: MESSAGE, bug: true, picture: SELECTION.picture }));
+    // While it is out: another press on the button, another selection, and Create ticket.
+    expect(await t.sendSelection()).toBe(false);
+    bugReport()!(P, { ...SELECTION, picture: "data:image/png;base64,eA==" });
+    t.startTicket(P, "I need support for...");
+    expect(t.openTicket()?.selection?.picture).toBe(SELECTION.picture);
+    expect(app.call).toHaveBeenCalledTimes(1);
+    made.resolve(ticket([["user", MESSAGE]]));
+    await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(42));
+    expect(await t.sendSelection()).toBe(false);
+    app.call.mockResolvedValueOnce(ticket([["user", MESSAGE], ["user", "Since today"]]));
+    expect(await t.sendTicket("Since today")).toBe(true);
+    expect(app.call).toHaveBeenLastCalledWith("support_ticket_send", { number: 42, message: "Since today" });
+    expect(app.call).toHaveBeenCalledTimes(2);
+    expect(t.openTicket()?.selection?.dropped).toBe(false);
+    t.resetTicket();
+  });
+
+  it("sends a selection's ticket again after a failure, but never once yoke.is has it", async () => {
+    const t = await import("./supportTicket");
+    app.call.mockRejectedValueOnce({ kind: "support", message: "Yoke couldn't reach yoke.is." });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()).toMatchObject({ ticket: null, sending: false, error: "Yoke couldn't reach yoke.is." }));
+    expect(await t.sendTicket("a comment")).toBe(false);
+    app.call.mockRejectedValueOnce({ kind: "support-made", message: "Yoke made the ticket but couldn't save its link on this Mac." });
+    expect(await t.sendSelection()).toBe(false);
+    expect(t.openTicket()).toMatchObject({ error: "Yoke made the ticket but couldn't save its link on this Mac.", selection: { made: true } });
+    expect(await t.sendSelection()).toBe(false);
+    expect(app.call).toHaveBeenCalledTimes(2);
+    t.resetTicket();
+  });
+
+  it("waits for the sign-in with a selection, makes one ticket from two presses, and none once closed or stopped", async () => {
+    const t = await import("./supportTicket");
+    const waiting: (() => void)[] = [];
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.reportSelection(P, SELECTION);
+    void t.sendSelection();
+    expect([waiting.length, app.call.mock.calls.length]).toEqual([2, 0]);
+    app.call.mockResolvedValueOnce(ticket([["user", MESSAGE]]));
+    waiting[0]();
+    await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(42));
+    waiting[1]();
+    await new Promise((r) => setTimeout(r));
+    expect(app.call).toHaveBeenCalledTimes(1);
+    t.reportSelection(P, SELECTION);
+    t.closeTicket();
+    waiting[2]();
+    t.reportSelection(P, SELECTION);
+    stop.running = false;
+    waiting[3]();
+    await new Promise((r) => setTimeout(r));
+    expect(app.call).toHaveBeenCalledTimes(1);
+    expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    t.resetTicket();
+  });
+
+  it("sends nothing when everything is stopped while the picture is being made smaller", async () => {
+    const t = await import("./supportTicket");
+    t.reportSelection(P, SELECTION);
+    expect(t.openTicket()?.sending).toBe(true);
+    stop.running = false;
+    await vi.waitFor(() => expect(t.openTicket()?.sending).toBe(false));
+    expect(app.call).not.toHaveBeenCalled();
+    expect(t.openTicket()?.error).toBe("Everything is stopped. Resume to send.");
+    t.resetTicket();
+  });
+
+  it("sends nothing for a press that Stop caught waiting, even once resumed: it takes another press", async () => {
+    const t = await import("./supportTicket");
+    const waiting: (() => void)[] = [];
+    const stopped = "Everything was stopped before this was sent. Try again.";
+    const settle = () => new Promise((r) => setTimeout(r));
+    // While the sign-in is being read.
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.reportSelection(P, SELECTION);
+    stopThenResume();
+    waiting[0]();
+    await settle();
+    expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([0, stopped]);
+    // The same when the sign-in ends while everything is still stopped.
+    void t.sendSelection();
+    stop.running = false;
+    waiting[1]();
+    await settle();
+    expect(t.ticketError(t.openTicket()!)).toBe("Everything is stopped. Resume to send.");
+    stop.running = true;
+    expect([app.call.mock.calls.length, t.ticketError(t.openTicket()!)]).toEqual([0, stopped]);
+    waiting.pop();
+    // While the picture is being made smaller.
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => then());
+    void t.sendSelection();
+    expect(t.openTicket()?.sending).toBe(true);
+    stopThenResume();
+    await settle();
+    expect([app.call.mock.calls.length, t.openTicket()?.error, t.openTicket()?.sending]).toEqual([0, stopped, false]);
+    // One already sent keeps what came of it.
+    const made = deferred<unknown>();
+    app.call.mockReturnValueOnce(made.promise);
+    const again = t.sendSelection();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledTimes(1));
+    stopThenResume();
+    made.resolve(ticket([["user", MESSAGE]]));
+    expect(await again).toBe(true);
+    expect([t.openTicket()?.ticket?.number, t.openTicket()?.error]).toEqual([42, null]);
+    t.resetTicket();
+    // Create ticket's first Send waits for the sign-in too.
+    signin.signedIn.mockImplementation((_what: string, then: () => void) => void waiting.push(then));
+    t.startTicket(P, "");
+    const send = t.sendTicket("My agents stopped");
+    stopThenResume();
+    waiting[1]();
+    expect(await send).toBe(false);
+    expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([1, stopped]);
+    // An old press that comes back after a new one made the ticket says nothing.
+    const late = t.sendTicket("My agents stopped");
+    stopThenResume();
+    app.call.mockResolvedValueOnce(ticket([["user", "My agents stopped"]]));
+    const fresh = t.sendTicket("My agents stopped");
+    waiting[3]();
+    expect(await fresh).toBe(true);
+    waiting[2]();
+    expect(await late).toBe(false);
+    expect([app.call.mock.calls.length, t.openTicket()?.error]).toEqual([2, null]);
+    t.resetTicket();
+  });
+
+  it("keeps an answer half written on another ticket when a selection's ticket is closed, sent or not", async () => {
+    const t = await import("./supportTicket");
+    const listed = { number: 42, subject: "Older", status: "awaiting_support", updated_at: "", url: URL_, signed_in: true };
+    app.call.mockResolvedValue(ticket([["user", "Hi"]]));
+    t.startTicket(P, "");
+    expect(await t.sendTicket("Hi")).toBe(true);
+    t.openTicket()!.draft = "It also happens on";
+    app.call.mockRejectedValueOnce({ kind: "support", message: "Yoke couldn't reach yoke.is." });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()?.error).toBe("Yoke couldn't reach yoke.is."));
+    t.closeTicket();
+    t.startTicket(P, "");
+    t.showTicket(listed);
+    expect(t.openTicket()).toMatchObject({ ticket: { number: 42 }, draft: "It also happens on" });
+    // Nor does closing one that went.
+    app.call.mockResolvedValueOnce({ ...ticket([["user", "About"]]), number: 43 });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(43));
+    t.closeTicket();
+    t.startTicket(P, "");
+    t.showTicket(listed);
+    expect(t.openTicket()?.draft).toBe("It also happens on");
+    // Closing that ticket's own panel throws them away, as before.
+    t.closeTicket();
+    t.startTicket(P, "");
+    t.showTicket(listed);
+    expect(t.openTicket()?.draft).toBe("");
+    t.resetTicket();
+  });
+
+  it("keeps the panel on the screen Get support was pressed on when another ticket is picked from the list there", async () => {
+    const t = await import("./supportTicket");
+    app.state.mode.kind = "settings";
+    try {
+      app.call.mockResolvedValue(ticket([["user", MESSAGE]]));
+      t.reportSelection(P, SELECTION);
+      await vi.waitFor(() => expect(t.openTicket()?.ticket?.number).toBe(42));
+      expect(t.ticketAskedHere()).toBe(true);
+      t.openTicketList();
+      t.showTicket({ number: 7, subject: "Older", status: "resolved", updated_at: "", url: URL_, signed_in: true });
+      expect([t.openTicket()?.ticket?.number, t.ticketAskedHere()]).toEqual([7, true]);
+      app.state.mode.kind = "inbox";
+      expect(t.ticketAskedHere()).toBe(false);
+      // One asked for in Help shows only in its project.
+      t.closeTicket();
+      t.startTicket(P, "");
+      expect(t.ticketAskedHere()).toBe(false);
+    } finally {
+      app.state.mode.kind = "view";
+      t.resetTicket();
+    }
+  });
+
+  it("says when the picture was left out: yoke.is had no room, or it couldn't be made small enough", async () => {
+    const t = await import("./supportTicket");
+    app.call.mockResolvedValueOnce({ ...ticket([["user", MESSAGE]]), picture_dropped: true });
+    t.reportSelection(P, SELECTION);
+    await vi.waitFor(() => expect(t.openTicket()?.selection?.dropped).toBe(true));
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce(ticket([["user", MESSAGE]]));
+    // No canvas here, so a picture over the limit can't be redrawn.
+    t.reportSelection(P, { ...SELECTION, picture: "data:image/png;base64,".padEnd(410 * 1024, "A") });
+    await vi.waitFor(() => expect(t.openTicket()?.ticket).toBeTruthy());
+    expect(app.call).toHaveBeenCalledExactlyOnceWith("support_ticket_create", { message: MESSAGE, bug: true });
+    expect(t.openTicket()?.selection?.dropped).toBe(true);
+    t.resetTicket();
+  });
+
+  it("names a folder without the person's account on this Mac", async () => {
+    const { selectionMessage } = await import("./supportTicket");
+    expect(selectionMessage('[Selected in Yoke]\nBoard\n{"kind":"project","name":"Site","folder":"/Users/zqxv/agents/site"}\n[End of selection]'))
+      .toBe("About project Site\n\nBoard\nkind: project, name: Site, folder: ~/agents/site");
+  });
+
+  it("cuts a selection's words to what one message takes, never through a character", async () => {
+    const { selectionMessage } = await import("./supportTicket");
+    for (const pad of ["", "x"]) {
+      const m = selectionMessage(["[Selected in Yoke]", "Chat", JSON.stringify({ kind: "region", text: pad + "😀".repeat(5000) }), "[End of selection]"].join("\n"));
+      expect(m.length).toBeLessThanOrEqual(8000);
+      expect(m.length).toBeGreaterThan(7990);
+      expect(m).toMatch(/😀…$/u);
+    }
   });
 });
 

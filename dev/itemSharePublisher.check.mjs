@@ -30,7 +30,9 @@ try {
     ]));
   }, turn);
   await openAfterModeCheck(page, mock);
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+  await page.waitForFunction(() => window.__app.loaded);
   await page.evaluate(async () => {
     const { state, setView } = await import('/src/app.ts');
     setView('chat');

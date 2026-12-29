@@ -1,72 +1,60 @@
 {
-  "version": "0.1.48",
-  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
+  "version": "0.1.54",
+  "source": "28c1980559bb16f7a9677b9c4ed81a3fafcdb52d",
   "images": [
     {
-      "id": "sketch-send",
-      "file": "sketch-send.png",
-      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
+      "id": "catch-up",
+      "file": "catch-up.png",
+      "alt": "Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided",
       "steps": [
         {
-          "text": "Send the sketch and its note to the chat.",
-          "x": 79.8,
-          "y": 77.3
+          "text": "What waits on you comes first.",
+          "x": 33.9,
+          "y": 12.4
         },
         {
-          "text": "Or pick one or more people to send it to as a DM.",
-          "x": 21.1,
-          "y": 85.4
+          "text": "Click a row to open that exact message.",
+          "x": 59.7,
+          "y": 20.6
+        },
+        {
+          "text": "Below: what you wait for, and what was decided.",
+          "x": 36.3,
+          "y": 30.5
         }
       ]
     },
     {
-      "id": "agent-queue",
-      "file": "agent-queue.png",
-      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
+      "id": "other-mac-login",
+      "file": "other-mac-login.png",
+      "alt": "Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code",
       "steps": [
         {
-          "text": "Approved once, this agent starts by itself when it’s its turn.",
-          "x": 46.1,
-          "y": 41.6
+          "text": "Your other Macs, and how many Claude logins each has.",
+          "x": 42.8,
+          "y": 46.2
         },
         {
-          "text": "Changed your mind? Deny it before it starts.",
-          "x": 92.3,
-          "y": 36.4
+          "text": "Sign in in your browser, then paste the code here.",
+          "x": 63.8,
+          "y": 67.5
         }
       ]
     },
     {
-      "id": "reply-model",
-      "file": "reply-model.png",
-      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
+      "id": "mention-viewers",
+      "file": "mention-viewers.png",
+      "alt": "An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer",
       "steps": [
         {
-          "text": "The Concierge’s reply, in the message’s thread.",
-          "x": 58.6,
-          "y": 41.9
+          "text": "In a project someone shared with you, type @ and part of a name.",
+          "x": 38.5,
+          "y": 77.1
         },
         {
-          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
-          "x": 61.7,
-          "y": 38.4
-        }
-      ]
-    },
-    {
-      "id": "selection-help",
-      "file": "selection-help.png",
-      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
-      "steps": [
-        {
-          "text": "Drag over any part of Yoke to select it.",
-          "x": 50,
-          "y": 48.6
-        },
-        {
-          "text": "Press Help to ask about it.",
-          "x": 63.2,
-          "y": 77.6
+          "text": "Viewers are in the @ list too.",
+          "x": 41.9,
+          "y": 70.5
         }
       ]
     }

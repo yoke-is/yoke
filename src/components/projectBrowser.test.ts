@@ -93,6 +93,8 @@ it("moves through every row of the menu with the arrows, Home and End", () => {
   expect(focused()).toBe("Yoke");
   key("End");
   key("ArrowUp");
+  expect(focused()).toBe("Rename Yoke…");
+  key("ArrowUp");
   expect(focused()).toBe("Browse all projects");
   key("Home");
   key("ArrowDown");
@@ -184,6 +186,16 @@ it("opens on the rename form from F2 in the menu, and Escape leaves the form bef
   // Taken by the form, so the dialog around it doesn't close.
   expect(key("Escape")).toBe(false);
   expect([$(".project-browser form.rename"), focused(), app.renameProject.mock.calls.length]).toEqual([null, "Yoke", 0]);
+});
+
+it("opens on the current project's rename form from Rename in the menu", async () => {
+  app.state.selected = "b";
+  setProjectMenu(true);
+  const rename = $<HTMLButtonElement>(".project-menu .rename-proj")!;
+  expect(rename.textContent).toBe("Rename Recipes…");
+  rename.click();
+  await settle();
+  expect([$(".project-menu"), document.activeElement!.getAttribute("aria-label"), (document.activeElement as HTMLInputElement).value]).toEqual([null, "Project name", "Recipes"]);
 });
 
 it("asks before forgetting a project, and keeps the window up to date with the list", () => {

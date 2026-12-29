@@ -68,6 +68,8 @@ async function six1280() {
   await page.keyboard.press('ArrowUp');
   assert.equal(await focused(), 'New project');
   await page.keyboard.press('ArrowUp');
+  assert.equal(await focused(), 'Rename Yoke…');
+  await page.keyboard.press('ArrowUp');
   assert.equal(await focused(), 'Browse all');
   await page.keyboard.press('Enter');
   await win.waitFor();
@@ -92,6 +94,15 @@ async function six1280() {
   assert.deepEqual(await listed(menu), ['Photo booth', 'Yoke', 'Recipes']);
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'detached' });
+
+  // Rename in the menu opens the window on the current project's form.
+  await trigger.click();
+  await menu.getByRole('button', { name: 'Rename Photo booth…' }).click();
+  await win.getByLabel('Project name').waitFor();
+  assert.equal(await win.getByLabel('Project name').inputValue(), 'Photo booth');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await win.waitFor({ state: 'detached' });
 
   // Rename in the window.
   await trigger.click();
@@ -167,6 +178,15 @@ async function small() {
   await menu.locator('.browse .unread-badge').waitFor();
   assert.deepEqual(await fits(menu), good);
   await page.screenshot({ path: `${out}/5-small-menu.png` });
+  // A long name is cut short in the Rename row, which stays one line inside the menu.
+  await menu.locator('.proj', { hasText: 'Neighborhood Market' }).click();
+  await trigger.click();
+  const rename = menu.locator('.rename-proj');
+  assert.equal(await rename.innerText(), 'Rename Neighborhood Market and Garden…');
+  assert.deepEqual(await fits(menu), good);
+  const [row, one] = [await rename.boundingBox(), await menu.locator('.add-proj').boundingBox()];
+  assert.ok(row.height <= one.height + 1 && row.x + row.width <= one.x + one.width + 1, `the Rename row fits: ${JSON.stringify([row, one])}`);
+  await page.screenshot({ path: `${out}/5-small-menu-long.png` });
   const clear = await menu.locator('.browse').evaluate((row) => {
     const words = document.createRange();
     words.selectNodeContents(row.querySelector('.label'));
@@ -194,7 +214,7 @@ async function allNeedYou() {
   const shape = await fits(menu);
   console.log('twenty', JSON.stringify({ red, listed: (await listed(menu)).length, ...shape }));
   await page.screenshot({ path: `${out}/7-twenty.png`, clip: { x: 0, y: 0, width: 460, height: 760 } });
-  assert.ok(shape.onScreen && shape.actions, 'Browse all and New project stay in sight');
+  assert.ok(shape.onScreen && shape.actions, 'Browse all, Rename and New project stay in sight');
   await page.close();
 }
 

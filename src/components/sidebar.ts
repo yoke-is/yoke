@@ -1,12 +1,14 @@
 import { commandPaletteButton } from "../commandPalette";
 // The symbol with the word to its right, one line, so the header stays short.
 import logoUrl from "../assets/yoke-lockup-line.svg";
+import { History } from "lucide";
+import { catchUpShown, openCatchUp } from "./catchUpView";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, Check, ChevronDown, Inbox, LayoutGrid, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, Check, ChevronDown, Inbox, LayoutGrid, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Pencil, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, menuProjectIds, unlistedAttention, type MenuProject } from "../projectMenuLogic";
 import { noteOpenProject, recentProjects } from "../recentProjects";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
@@ -93,7 +95,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   refreshProjectBrowser();
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
-  const sections = (browserGuest && (!open || open.on_mac) ? [] : [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows, browse);
   const nav = h(
     "nav",
@@ -116,8 +118,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -266,7 +268,7 @@ function menuArrows(e: KeyboardEvent): void {
   items[to]?.focus();
 }
 
-/** The current project as a button that opens the recent ones in a menu, with Browse all and New project. What
+/** The current project as a button that opens the recent ones in a menu, with Browse all, Rename and New project. What
  *  needs the person in the others is in the Inbox and the button's tooltip; a window with no Inbox
  *  (`inboxRow`) marks the button red instead. */
 function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[], browse: HTMLElement | null): HTMLElement {
@@ -308,6 +310,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     ? h("div", { class: "project-menu", role: "group", "aria-label": "Projects" },
         list,
         browse,
+        p ? renameRow(navigate, p) : null,
         newProjectButton(false, () => navigate(() => {
           setProjectMenu(false);
           setMode({ kind: "add" });
@@ -315,6 +318,16 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
     : null;
   menu?.addEventListener("keydown", menuArrows);
   return h("div", { class: "project-switcher" }, trigger, menu);
+}
+
+/** Rename in words, for the project on screen: F2 on a row is only in its
+ *  tooltip. It opens the Browse all window on that project's form. A joined project is its host's
+ *  to rename. */
+function renameRow(navigate: Navigate, p: Project): HTMLElement | null {
+  if (isGuestIn(p.id)) return null;
+  const b = button([icon(Pencil), h("span", { class: "label" }, `Rename ${p.name}…`)], () => browseProjects(navigate, p.id), "menu-act rename-proj");
+  b.setAttribute("aria-haspopup", "dialog");
+  return withContext(focusKeyed(b, "rename-project"), controlContext("Change this project's name and subtitle", p));
 }
 
 /** People, Library and Memory as the selected project's own pages, grouped under its name. */
@@ -340,6 +353,15 @@ function sideToggle(rail: boolean): HTMLElement {
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
 function label(text: string): HTMLElement {
   return h("span", { class: "label" }, text);
+}
+
+/** Opens what waits on the person in the selected project, what they wait for and what is new there. */
+function catchUpRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || !catchUpShown(p)) return null;
+  const row = button([icon(History), label("Catch up")], () => navigate(openCatchUp), "add");
+  if (state.mode.kind === "view" && state.view === "catchup") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you in this project, and what is new", p));
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
