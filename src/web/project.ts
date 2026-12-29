@@ -200,7 +200,7 @@ export class ServerProject {
     if (this.stopped) return;
     void (async () => {
       let greeting: Json;
-      try { greeting = await this.api.greeting(); } catch { return this.retry(); }
+      try { greeting = await this.api.greeting(); } catch (e) { return this.unsigned(e); }
       if (this.stopped) return;
       const ws = this.env.socket(this.api.relay.replace(/^http/, 'ws') + this.api.socketAt(this.id));
       this.socket = ws; this.heard = this.env.now();
@@ -217,12 +217,16 @@ export class ServerProject {
       // A browser can't ping, so after a minute's silence the connection is made again. On a dead
       // network close() waits for an answer that can't come (Chrome waits a minute), so don't wait for it.
       this.heartbeat = setInterval(() => {
-        if (this.env.now() - this.heard < 60_000) return;
+        if (this.env.now() - this.heard < 60_000) return this.beat(ws);
         if (ws === this.socket) this.closed(1006);
         ws.close();
       }, 20_000);
     })();
   }
+  /** What to do when the sign-in to connect with couldn't be had. */
+  protected unsigned(_error: unknown) { this.retry(); }
+  /** Called every 20 s while something is still heard from the server. */
+  protected beat(_ws: WebSocket) {}
   protected retry() {
     if (this.stopped) return;
     this.timer = setTimeout(() => this.connect(), this.backoff);

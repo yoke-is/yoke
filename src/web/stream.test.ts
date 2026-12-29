@@ -32,7 +32,7 @@ function fixture({ signIn = false } = {}) {
   open.push(p);
   const say = (m: object, s = sockets.at(-1)) => s.onmessage({ data: JSON.stringify(m) });
   const hello = (more: object = {}) => say({ type: 'hello', stream: STREAM, name: 'Garden', host: 'Hana', level: 'full', visibility: 'anyone', state: 'live', ...more });
-  const socket = (n: number) => vi.waitFor(() => expect(sockets).toHaveLength(n));
+  const socket = (n: number) => vi.waitFor(() => expect(sockets).toHaveLength(n), { timeout: 4000 });
   const start = async () => { await p.open(); await socket(1); hello(); await vi.waitFor(() => expect(p.shown).toBe(true)); };
   return { p, answers, asked, sockets, socket, token, say, hello, start, texts: () => p.thread().map((e) => (e as any).text), first: (n = 0) => { sockets[n].onopen(); return JSON.parse(sockets[n].send.mock.calls[0][0]); } };
 }
@@ -225,4 +225,102 @@ it('is full until its person tries again, but gets back by itself once it has sh
   f.sockets[1].onclose({ code: 4011 });
   await vi.advanceTimersByTimeAsync(60_000);
   expect(f.sockets).toHaveLength(3);
+});
+
+it('counts a task held back whole instead of showing it, and opens none', async () => {
+  const f = fixture(), held = { id: 't2', seq: 3, title: '\uE000x12\uE001', withheld: true };
+  f.answers['/tasks'].tasks.push(held, { seq: 4, title: '\uE000x12\uE001', withheld: true });
+  f.answers['/tasks/t2'] = { task: held, changes: [], earlier: 0, comments: 0 };
+  await f.start();
+  expect(f.p.beads().map((b) => b.id)).toEqual(['t1']);
+  expect(f.p.view().omitted_beads).toBe(2);
+  await expect(f.p.bead('t2')).rejects.toMatchObject({ code: 'not_found' });
+});
+
+it('stays connected while nothing happens, by asking the server every 20 seconds', async () => {
+  const f = fixture(); await f.start();
+  const send = f.sockets[0].send;
+  vi.useFakeTimers();
+  // The heartbeat began before the clock was held, so the connection is made again under it.
+  f.sockets[0].onclose({ code: 1006 });
+  await vi.advanceTimersByTimeAsync(1000);
+  f.hello(); await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(f.sockets[1].send).toHaveBeenLastCalledWith('{"type":"ping"}');
+  expect(send).not.toHaveBeenCalledWith('{"type":"ping"}');
+  f.say({ type: 'pong' });
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(f.sockets[1].send).toHaveBeenCalledTimes(3);
+  expect(f.p.state).toBe('live');
+});
+
+it.each([[{ kind: 'auth' }, 'sign-in', 1], [{ kind: 'unreachable' }, 'opening', 2]])('with a sign-in answering %j: %s', async (error, state, sockets) => {
+  const f = fixture({ signIn: true }); await f.p.open(); await f.socket(1);
+  f.token.mockRejectedValueOnce(error);
+  vi.useFakeTimers();
+  f.sockets[0].onclose({ code: 4012 });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.p.state).toBe(state);
+  expect(f.sockets).toHaveLength(sockets);
+});
+
+it.each([[{ kind: 'auth' }, 'sign-in', 0], [{ kind: 'unreachable' }, 'live', 1]])('when a sign-in ran out and a new one answers %j: %s', async (error, state, tasks) => {
+  const f = fixture({ signIn: true }); await f.start();
+  f.p.stream.signedIn = true;
+  f.token.mockRejectedValueOnce(error);
+  vi.useFakeTimers();
+  f.sockets[0].onclose({ code: 4002 });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(f.p.beads()).toHaveLength(tasks);
+  expect(f.sockets).toHaveLength(1 + tasks);
+  if (!tasks) expect(f.p.state).toBe(state);
+});
+
+it('tries a full stream once however often its button is pressed', async () => {
+  const f = fixture(); await f.p.open(); await f.socket(1);
+  f.sockets[0].onclose({ code: 4011 });
+  f.p.again(); f.p.again();
+  expect(f.p.state).toBe('opening');
+  await new Promise((done) => setTimeout(done, 5));
+  expect(f.sockets).toHaveLength(2);
+});
+
+it('reads the board after a pause that came before it could', async () => {
+  const f = fixture(); f.answers['/tasks'].omitted = 1; await f.start();
+  const board = { tasks: [{ id: 't9', title: 'Newest', status: 'open', seq: 9 }], omitted: 1, seq: 9 };
+  f.answers['/tasks'] = { error: 'paused', status: 423 };
+  vi.useFakeTimers();
+  f.say({ type: 'event', seq: 9, at: 9, kind: 'task', ref: 't9', data: { title: 'Newest', status: 'open' } });
+  await vi.advanceTimersByTimeAsync(5000);
+  f.say({ type: 'state', state: 'paused', visibility: 'anyone', level: 'full' });
+  await vi.advanceTimersByTimeAsync(30_000);
+  const reads = f.asked.length;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(f.asked).toHaveLength(reads);
+  f.answers['/tasks'] = board;
+  f.say({ type: 'state', state: 'live', visibility: 'anyone', level: 'full' });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.p.beads().map((b) => b.id)).toEqual(['t9']);
+});
+
+it('reads again at the next hello when the read after a change of level failed', async () => {
+  const f = fixture(); await f.p.open(); await f.socket(1);
+  let answer!: (a: object) => void;
+  const tasks = f.answers['/tasks'];
+  f.answers['/tasks'] = () => new Promise((done) => { answer = done; });
+  f.hello();
+  await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+  f.sockets[0].onclose({ code: 1006 });
+  await f.socket(2);
+  f.hello({ level: 'floor' });
+  await new Promise((done) => setTimeout(done, 5));
+  f.answers['/tasks'] = { error: 'failed', status: 500 };
+  answer(tasks);
+  await vi.waitFor(() => expect(f.sockets[1].close).toHaveBeenCalled());
+  expect(f.p.shown).toBe(false);
+  f.answers['/tasks'] = tasks;
+  f.sockets[1].onclose({ code: 1006 });
+  await vi.waitFor(() => expect(f.sockets).toHaveLength(3), { timeout: 4000 });
+  f.hello({ level: 'floor' });
+  await vi.waitFor(() => expect(f.p.beads()).toHaveLength(1));
 });

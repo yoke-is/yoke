@@ -95,10 +95,12 @@ function content(p: Project, presentation?: DetailPresentation) {
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
     show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
-    refer: watchingStream(p.id) ? undefined : (id) => referTo(p, id),
+    refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
+    // Nobody watching a live stream can write in its chat.
+    ...(watchingStream(p.id) && { refer: undefined }),
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
 }
 

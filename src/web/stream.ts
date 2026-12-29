@@ -48,7 +48,7 @@ const REFIT_WAIT = 5_000;
 export class StreamApi extends ProjectApi {
   /** Whether the server asked for a sign-in: until it does, it isn't told who is watching. */
   signedIn = false;
-  /** How many tasks the board last read left out to fit. */
+  /** How many tasks the board last read left out: to fit, or because the server couldn't hide what they hold. */
   omitted = 0;
   constructor(env: Pick<GuestEnv, 'fetch' | 'token'>, relay: string, private link: { room: string; stream: string; token: string }) { super(env, relay); }
   override socketAt() { return `/api/projects/${this.link.room}/streams/${this.link.stream}/ws`; }
@@ -71,10 +71,15 @@ export class StreamApi extends ProjectApi {
     } catch { throw new ApiError('unreachable', false, true); }
     const said = await r.json().catch(() => ({}));
     if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status === 404 || r.status === 403, r.status >= 500);
-    // Someone hidden has no id, nor has a task held back whole. Each still needs its own place here.
+    // Someone hidden has no id, and still needs a place of their own here.
     if (part === 'members') said.members = said.members.map((m: Json, i: number) => ({ id: `hidden-${i}`, admitted: true, ...m }));
-    if (part === 'tasks') this.omitted = said.omitted ?? 0;
-    if (part === 'tasks') said.tasks = said.tasks.map((t: Json, i: number) => ({ id: `withheld-${i}`, ...t }));
+    // One held back whole says nothing the board could place it by, so it is counted instead.
+    if (part === 'tasks') {
+      const all: Json[] = said.tasks;
+      said.tasks = all.filter((t) => !t.withheld);
+      this.omitted = (said.omitted ?? 0) + all.length - said.tasks.length;
+    }
+    if (said.task?.withheld) throw new ApiError('not_found', true);
     return said as T;
   }
 }
@@ -92,6 +97,8 @@ export class StreamProject extends ServerProject {
   /** Counts what was forgotten: an answer asked for before that is of another level, or of before a pause. */
   private era = 0;
   private refit?: ReturnType<typeof setTimeout>;
+  /** The tasks held may lack a change until they are read again. */
+  private owed = false;
   /** The oldest message read in each channel; null once there are none older. */
   private oldest = new Map<string, number | null>();
   private pagingBack = new Set<string>();
@@ -105,7 +112,14 @@ export class StreamProject extends ServerProject {
   get shown() { return this.loaded; }
 
   override async open() { this.set('opening'); this.connect(); }
-  again() { clearTimeout(this.timer); this.connect(); }
+  /** Tries a full stream once more. */
+  again() {
+    if (this.state !== 'full') return;
+    clearTimeout(this.timer);
+    this.set('opening');
+    this.connect();
+    this.env.changed();
+  }
   private set(state: StreamState) { this.state = state; }
 
   // Without a number the server starts from now, and everything before that is read once it says hello.
@@ -118,6 +132,7 @@ export class StreamProject extends ServerProject {
     // One still under way, from the connection before, began with what is forgotten now.
     await this.reading?.catch(() => {});
     this.forget();
+    this.loaded = this.owed = false;
     await this.read();
     this.taskChanges++;
   }
@@ -130,9 +145,9 @@ export class StreamProject extends ServerProject {
     return era === this.era ? all : [];
   }
   private async page(channel: string): Promise<LogEvent[]> {
-    const before = this.oldest.get(channel);
+    const before = this.oldest.get(channel), era = this.era;
     const { messages, more } = await this.call<{ messages: LogEvent[]; more: boolean }>('GET', `/channels/${channel}/messages${before ? `?before=${before}` : ''}`);
-    this.oldest.set(channel, more && messages.length ? messages[0].seq : null);
+    if (era === this.era) this.oldest.set(channel, more && messages.length ? messages[0].seq : null);
     return messages;
   }
   /** Reads a page of what was said before what is here, as someone scrolls up to it. */
@@ -192,7 +207,9 @@ export class StreamProject extends ServerProject {
   private async at(level: string) {
     if (this.level && level !== this.level) { this.forget(); this.loaded = false; this.env.changed(); }
     this.level = level;
-    if (!this.loaded && this.state === 'live') await this.fresh();
+    if (this.state !== 'live') return;
+    if (!this.loaded) await this.fresh();
+    else if (this.owed) this.fitAgain();
   }
 
   protected override async apply(e: LogEvent & { withheld?: true }) {
@@ -207,21 +224,31 @@ export class StreamProject extends ServerProject {
     if (e.kind === 'task') this.taskChanges++;
     return super.apply(e);
   }
-  /** Reads the board again soon, for which tasks fit now and how many don't. */
+  /** Reads the board again soon, for which tasks fit now and how many don't. One that can't be read
+   *  now stays owed, and is read once the stream is live again. */
   private fitAgain() {
+    this.owed = true;
     this.refit ??= setTimeout(() => {
       this.refit = undefined;
+      if (this.state !== 'live' || !this.owed) return;
       const era = this.era;
       void this.call('GET', '/tasks').then((t) => {
         if (this.stopped || era !== this.era) return;
-        this.tasks = new Map(t.tasks.map((task: { id: string; seq: number }) => {
-          const had = this.tasks.get(task.id);
-          return [task.id, had && had.seq > task.seq ? had : task];
-        }));
+        // What came by itself since that was read is newer than it.
+        const newer = [...this.tasks].filter(([, task]) => task.seq > t.seq);
+        this.tasks = new Map([...t.tasks.map((task: { id: string }) => [task.id, task] as const), ...newer]);
+        this.owed = false;
         this.taskChanges++;
         this.env.changed();
-      }).catch(() => {});
+      }).catch(() => { if (!this.stopped && era === this.era) this.fitAgain(); });
     }, REFIT_WAIT);
+  }
+
+  protected override beat(ws: WebSocket) { if (this.connected) ws.send('{"type":"ping"}'); }
+  protected override unsigned(error: unknown) {
+    // Only a sign-in that is over needs its person. A service out of reach is asked again.
+    if ((error as { kind?: string })?.kind === 'auth') { this.over('sign-in'); this.env.changed(); }
+    else this.retry();
   }
 
   protected override closed(code: number) {
@@ -231,7 +258,7 @@ export class StreamProject extends ServerProject {
     if (code === 4012 && this.hasSignIn() && !this.stream.signedIn) { this.stream.signedIn = true; this.connect(); }
     else if ((code === 4012 || code === 4002) && this.stream.signedIn && !this.renewed) {
       this.renewed = true;
-      this.stream.refreshSignIn().then(() => this.connect(), () => { this.over('sign-in'); this.env.changed(); });
+      this.stream.refreshSignIn().then(() => this.connect(), (e) => { this.renewed = false; this.unsigned(e); });
     } else if (code === 4012 || code === 4002) this.over('sign-in');
     else if (over[code]) this.over(over[code]);
     else if (code === 4017 || code === 4011) {

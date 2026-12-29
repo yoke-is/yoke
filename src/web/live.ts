@@ -27,7 +27,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 };
 
 /** What the page says when there is no project to show. */
-export const SAYS: Partial<Record<StreamState | 'no-link' | 'elsewhere', { title: string; detail?: string; act?: string }>> = {
+export const SAYS: Partial<Record<StreamState | 'no-link' | 'elsewhere' | 'broken', { title: string; detail?: string; act?: string }>> = {
   opening: { title: 'Opening the live stream…' },
   reconnecting: { title: 'Opening the live stream…' },
   paused: { title: 'This live stream is paused', detail: 'It opens here once it is live again.' },
@@ -37,6 +37,7 @@ export const SAYS: Partial<Record<StreamState | 'no-link' | 'elsewhere', { title
   'members-only': { title: 'This live stream is for project members', detail: 'Your Yoke account is not in this project.' },
   removed: { title: 'This live stream is for project members', detail: 'You are no longer in this project.' },
   'no-link': { title: 'Open the live stream’s link again', detail: 'For privacy, this page does not keep the link when it is reloaded.' },
+  broken: { title: 'The live stream couldn’t open', detail: 'Check your connection, then open its link again.' },
   elsewhere: { title: 'This live stream is on another server', detail: 'This page can’t open it. Ask for a new link.' },
 };
 /** What the banner says over a project that is on screen. */
@@ -83,7 +84,7 @@ export async function bootLive(link: LiveLink, config: WebAuthConfig & { trusted
   const relay = link.relay ?? config.relay;
   const listeners = new Map<string, Set<(e: { payload: unknown }) => void>>();
   const emit = (name: string) => listeners.get(name)?.forEach((fn) => fn({ payload: undefined }));
-  let shown = false;
+  let shown = false, broken = false;
   let channel: (room: string) => string = () => GENERAL;
   let readTasks = () => {}, tasksRead = 0;
   const env = {
@@ -107,6 +108,7 @@ export async function bootLive(link: LiveLink, config: WebAuthConfig & { trusted
 
   function draw() {
     const { state } = project;
+    if (broken) return;
     if (OVER.includes(state)) {
       // The project leaves the page with the stream: its window, and anything it opened over it.
       for (const child of [...document.body.children]) if (child !== banner && child !== screen && child.tagName !== 'SCRIPT') child.remove();
@@ -120,7 +122,7 @@ export async function bootLive(link: LiveLink, config: WebAuthConfig & { trusted
         channel = panel.currentChannel;
         readTasks = board.readTasksNow;
         screen.hidden = true; app.hidden = false; draw();
-      });
+      }).catch(() => { broken = true; project.stop(); say('broken'); });
     }
     if (screen.hidden) {
       banner.hidden = false;
