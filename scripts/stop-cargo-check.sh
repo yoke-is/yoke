@@ -46,8 +46,9 @@ if ! command -v "${YOKE_CARGO:-cargo}" >/dev/null 2>&1; then
 fi
 cargo_slot="$(cd "$(dirname "$0")" && pwd)/cargo-slot.sh"
 cd src-tauri || exit 0
-# Takes one of the machine-wide cargo slots, so many agents stopping at once don't all build.
-if ! out="$(bash "$cargo_slot" check --quiet --features dev-tools,update-e2e 2>&1)"; then
+# Takes one of the machine-wide cargo slots, so many agents stopping at once don't all build. Claude Code
+# ends this hook after 600 s (.claude/settings.json), so the wait for a slot leaves time for the check.
+if ! out="$(YOKE_SLOT_TIMEOUT=240 bash "$cargo_slot" check --quiet --features dev-tools,update-e2e 2>&1)"; then
   printf '%s\n' "$out" | tail -n 40 >&2
   echo "cargo check failed for this branch's Rust changes; fix it before stopping." >&2
   exit 2
