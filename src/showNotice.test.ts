@@ -69,29 +69,30 @@ it.each([
 });
 
 it.each([
-  ["covered", 500, false, 1],
-  ["not covered", 700, true, 0],
-])("while text is being selected, a notice waits for its redraw: %s", async (_, left, lines, toasts) => {
+  ["covered", 500, 1],
+  ["not covered", 700, 0],
+])("while text is being selected, a notice waits for its redraw: %s", async (_, left, toasts) => {
   state.notice = null;
   chatUnderThread(left);
   installPressHold(document);
   toast.mockClear();
   holdWhileSelecting();
-  showNotice("After the press", lines);
+  showNotice("After the press");
   expect(toast).not.toHaveBeenCalled();
   document.dispatchEvent(new Event("pointerup"));
   await vi.waitFor(() => expect(readFrom("After the press")).toEqual(["chat-notice-words"]));
   expect(toast).toHaveBeenCalledTimes(toasts);
 });
 
-it("task news held on a page with no line is still said when a plain notice follows it", async () => {
-  document.body.innerHTML = '<div class="window"><main class="library"></main></div>';
-  onRender(() => {});
+it.each([["covered", 500], ["not covered", 700]])("task news is said at once while text is being selected, whatever notice follows it: %s", async (_, left) => {
+  state.notice = null;
+  chatUnderThread(left);
   installPressHold(document);
-  toast.mockClear();
   holdWhileSelecting();
   showNotice("Done: a task", true);
+  expect(readFrom("Done: a task")).toEqual(["toast toast-lines"]);
   showNotice("Retired finch.");
+  expect(readFrom("Done: a task")).toEqual(["toast toast-lines"]);
   document.dispatchEvent(new Event("pointerup"));
-  await vi.waitFor(() => expect(toast.mock.calls.map(([words]) => words)).toEqual(["Done: a task"]));
+  await vi.waitFor(() => expect(readFrom("Retired finch.")).toEqual(["chat-notice-words"]));
 });
