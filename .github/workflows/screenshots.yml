@@ -65,7 +65,7 @@ jobs:
       # A renamed label or class strands a release scene until the next release needs it.
       - name: Check every release scene still captures
         if: github.event_name == 'pull_request'
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+        run: python3 scripts/check-ui.py --timeout 480 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -105,6 +105,10 @@ describe("the rail", () => {
     const el = mount();
     pointer(el, "pointermove", 0);
     expect(document.querySelector(".rail-text")?.textContent).toBe("Testing (ignore)\nA. The agent");
+    prompts[0].text = 'run `find -name "*.ts" -o -name "*.rs"`';
+    pointer(el, "pointerleave", 0);
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe('run find -name "*.ts" -o -name "*.rs"');
   });
 
   it("measures everything before it writes, and nothing when told of a place to go back to", () => {
