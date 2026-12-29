@@ -393,6 +393,11 @@ impl HostRoom {
                         at += 1;
                         continue;
                     }
+                    // It was sent when it was taken, so the refusal's "it didn't go" isn't true here.
+                    Some(WRITTEN_PRIVATE) => Some(format!(
+                        "this may have been written while its channel was private for other people \
+                         than now, so Yoke ended it. {person}'s Yoke may have it already."
+                    )),
                     why => why.map(str::to_string),
                 }
             };

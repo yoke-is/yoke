@@ -1042,7 +1042,11 @@ fn a_private_message_isnt_sent_again_to_an_agent_whose_person_was_taken_out_sinc
             let got = t.g.lock().unwrap().j.asks.len();
             assert_eq!(got, usize::from(!taken_out), "{case}");
             let (role, words) = t.last();
-            let ended = role == "note" && words.contains("private");
+            // It was sent once, so the thread never says that it didn't go.
+            let ended = role == "note"
+                && words.contains("private")
+                && words.contains("Sam's Yoke may have it already")
+                && !words.contains("didn't go");
             assert_eq!(ended, taken_out, "{case}: {role}: {words}");
         }
     }
