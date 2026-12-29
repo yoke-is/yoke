@@ -565,7 +565,7 @@ fn known_person() -> Option<Person> {
     if let Some(p) = tests::SIGNED_IN.with(|p| p.borrow().clone()) {
         return Some(p);
     }
-    crate::auth::known_person()
+    crate::auth::last_known_person()
 }
 
 fn from_sign_in(

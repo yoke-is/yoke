@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import answerPlaces from "../test-fixtures/answer-places.json";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
 import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
@@ -399,6 +400,11 @@ describe("turns", () => {
     // One that only said it was under way answered nothing.
     const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
     expect(under[0].answered).toBe(false);
+  });
+
+  it("numbers each answer in test-fixtures/answer-places.json as the Mac does", () => {
+    const shown = turns(answerPlaces.events as ChatEvent[]).flatMap((t) => t.replies.map((r, n) => [r.key.split("|")[2], `${t.id}#${n}`]));
+    expect(Object.fromEntries(shown)).toEqual(answerPlaces.places);
   });
 
   it("drops a reviewer's edit of an answer with the answer", () => {
@@ -862,7 +868,8 @@ describe("messages that wait on the person's answer", () => {
     const box: ChatEvent = { type: "agent_chat", id: "h1", at: 4, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
     const steer: ChatEvent = { type: "steered", id: "s1", at: 4, text: "go on", to: "p", label: "app", cook: "app", entered: true };
     const toBot: ChatEvent = { type: "bot", id: "b1", at: 4, alias: "grok", role: "me", from: "", text: "go on" };
-    for (const e of [sent("n", 4), box, steer, toBot]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
+    const toPerson = { ...sent("d", 4), text: "@Dana look at this", unwatched: true } as ChatEvent;
+    for (const e of [sent("n", 4), box, steer, toBot, toPerson]) expect([e.type, agentsPaused([paused, e])]).toEqual([e.type, false]);
     // Not by a guest, an agent, a bot, Yoke's own setup message or its handoff to Plow for the Concierge.
     const guest: Author = { id: "g", name: "Guest", role: "guest" };
     const still: ChatEvent[] = [settled, sent("g", 4, guest), { ...steer, author: guest }, { ...toBot, author: guest }, { ...toBot, role: "bot" }, { ...box, from: { name: "AD", project: "p" } }, { ...sent("u", 4), unwatched: true } as ChatEvent, { ...toBot, id: "plow-outbox-1.md" }];
@@ -1250,10 +1257,15 @@ describe("Yoke's notes that a message didn't get through", () => {
   });
 });
 
-describe("Yoke's note that an agent request wasn't delivered", () => {
+describe("Yoke's note that a request wasn't delivered or picked up", () => {
   const note = (to: { name: string; project: string; person?: boolean }): ChatEvent => ({
     type: "agent_chat", id: "not-delivered-r1", at: 2, from: { name: "Yoke", project: "p" }, to, reply_to: "r1", is_final: true,
     text: `${NEEDS_ANSWER_MARKER}\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.`,
+  });
+  it.each(["not-picked-up", "cut-short"])("a %s note waits on the person about their own message only", (kind) => {
+    const pickup = (to: { name: string; project: string; person?: boolean }) => ({ ...note(to), id: `${kind}-r1`, is_final: false, text: `${NEEDS_ANSWER_MARKER}\nNot picked up: AP is busy.` }) as ChatEvent;
+    expect(waitingAsks([pickup({ name: "sous", project: "p" })], HOST, new Set(["sous"]))).toEqual([]);
+    for (const to of [{ name: "you", project: "p" }, { name: "DROdio", project: "p", person: true }]) expect(waitingAsks([pickup(to)], HOST, new Set())).toHaveLength(1);
   });
   it("waits on no one when an agent sent the request, even saved marked before the upgrade", () => {
     expect(waitingAsks([note({ name: "Dragon", project: "p" })], HOST, new Set(["Dragon"]))).toEqual([]);

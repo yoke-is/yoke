@@ -2,9 +2,9 @@
 
 Status: proposed, for review before any code.
 
-Sources: DROdio's messages msg-01MAG2D9FAAR7C48XMH7F40F6Z (with the Ship capture, e0ac438f) and msg-01MAG3GQTD303D5EMXXPT9WVRB. The later message wins where they differ. Mockup: [ship-board.png](../../mockups/ship-board.png), drawn from the sketch in the capture.
+Sources: the founder's messages msg-01MAG2D9FAAR7C48XMH7F40F6Z (with the Ship capture, e0ac438f) and msg-01MAG3GQTD303D5EMXXPT9WVRB. The later message wins where they differ. Mockup: [ship-board.png](../../mockups/ship-board.png), drawn from the sketch in the capture.
 
-## 1. What DROdio asked for
+## 1. What the founder asked for
 
 - "A view of which tasks are in which pull request and a status of which ones are open, merged, and then delivered out to production."
 - Pills for the PRs, which expand to show their tasks, and a click through to the PR on GitHub.
@@ -17,7 +17,7 @@ The sketch has three columns, PR headings in each, and the Board's own task card
 
 Ship (the `deploy` view today, renamed by the header work) gets a switch: **Board** and **Deploys**. Deploys is today's page, unchanged: preview deploys, access, history, the deployment note, Knightwatch, CI and shipping stats. A project with a GitHub repository opens on Board. One without shows Deploys alone, with no switch.
 
-Three columns by default, named as DROdio did. A project can add one stage between the last two (§5).
+Three columns by default, named as the founder did. A project can add one stage between the last two (§5).
 
 | Column | Holds |
 |---|---|
@@ -121,7 +121,7 @@ The done-task line on the Board (`pull_request_stage`) uses the same shipment, i
 - **Rust:** each rule in §4 with recorded GitHub answers, including staging-only deployments with releases (asks, and nothing is delivered until picked), a production environment under another name (asks), the recommendation with one marked environment (that one, ahead of Releases), with two (Releases), with none marked as in this repository (Releases), and with none marked and no releases (none), an empty `production` environment beside a release, nothing to pick from (says GitHub has no record, doesn't ask), only prereleases, Releases picked and then all deleted, a tag Yoke won't use, None picked, a `ship-target.json` that can't be read (and isn't written over), a failed deployment after a good one, production deployments that all failed beside a release, a production deployment behind 30 newer staging ones, a cut-short comparison, a PR merged into another branch (not shown), a PR merged between the two reads, or in the same second as the first (Merged, never Delivered), the newest PR with a merge time later than its commit's date (Delivered once shipped) and a rollback. An added stage: a PR in staging only, one in staging and production (Delivered), a stage that can't be read, and one whose environment becomes production. The stop rule in §6, with nothing unshipped, with nothing known shipped, and with commits that have no PR. A PR with more commits than one page.
 - **TypeScript:** ids that aren't in the tracker are dropped; one task written both ways in a PR, or named in a commit and by its own close reason, shows once; a task in two PRs; a PR with none; one whose commits weren't all read; the heading's notice at the 100 and 500 limits, and none when everything was read; counts match the cards. Both sides test against the JSON in §8, kept as one fixture file.
 - **Headless check in the mock:** the three columns, folding, the task panel, the question, Change and Add a stage with Undo, Change still there in `failed`, `unread` and `none`, Stop, a failed read, and 300 open PRs.
-- **Column overflow:** DROdio reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
+- **Column overflow:** The founder reported that some Board columns scroll sideways. `.lane-cards` sets only `overflow-y`, which lets the browser scroll the other way too. The check asserts that no column on Board or Ship is wider inside than out, with a long unbroken title, at 1280, 900 and 700 px, in Chromium and WebKit.
 - **On this repository:** the numbers on the board against `gh` for the same minute.
 
 ## 8. Build order
@@ -268,7 +268,7 @@ Left out: invited people's Ship board, several shipments or more than one added 
 
 ## 9. Choices for review
 
-- **PRs open by default.** DROdio showed them open and said they expand. Open shows tasks moving, which is the larger goal.
+- **PRs open by default.** The founder showed them open and said they expand. Open shows tasks moving, which is the larger goal.
 - **One question instead of a guess** when a repository has deployments but none to `production`. The other way, using the release anyway, would call a site delivered when only its release was cut.
-- **Stages are offered, not added.** The other way, a column for every environment found, would crowd out the three that DROdio named.
+- **Stages are offered, not added.** The other way, a column for every environment found, would crowd out the three that the founder named.
 - **Any mention in a commit links a task.** Stricter rules would drop real links for projects that write ids differently.

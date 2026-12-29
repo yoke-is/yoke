@@ -51,7 +51,7 @@ for (const engine of [chromium, webkit]) for (const old of [false, true]) {
     await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
     await page.locator('main.board .card:not(.epic-card)').first().click();
     await page.locator('.drawer .task-chat').waitFor();
-    for (const box of ['.drawer .task-chat', null]) {
+    for (const box of ['.drawer .task-scroll', null]) {
       const scrolled = await page.evaluate(async (box) => {
         const { messageImage } = await import('/src/components/messageImage.ts');
         (await import('/src/chatImages.ts')).forgetImages();

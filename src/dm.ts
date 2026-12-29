@@ -116,12 +116,28 @@ export function startDmPolling(): void {
 export async function sendDm(text: string): Promise<string | null> {
   if (!open) return null;
   const { project, with: to } = open;
+  return sendDmTo(project, to, text);
+}
+
+/** Send `text` to `to` in `project`, open or not. Resolves with an error sentence, or null. */
+export async function sendDmTo(project: string, to: string, text: string): Promise<string | null> {
   try {
     await call("dm_send", { id: project, to, text });
   } catch (e) {
     return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that." });
   }
   await Promise.all([readThread(), readList(project)]);
+  return null;
+}
+
+/** Send `picture` with `text` to `to`, whichever conversation is open. An error sentence, or null. */
+export async function sendPictureDm(project: string, to: string, text: string, picture: string): Promise<string | null> {
+  try {
+    await call("dm_send", { id: project, to, text, picture });
+  } catch (e) {
+    return plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't send that." });
+  }
+  void Promise.all([readThread(), readList(project)]);
   return null;
 }
 
