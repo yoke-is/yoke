@@ -1229,7 +1229,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
-    ("set_environment", "change the project environment"),
     // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
     ("concierge_model", "check what the Concierge can run on"),
     ("set_concierge_model", "change what the Concierge runs on"),
@@ -1408,7 +1407,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "machine_state",
     "machine_unpair",
     "notify",
-    "project_registry",
     "remove_project",
     "rename_project",
     "set_badge",
