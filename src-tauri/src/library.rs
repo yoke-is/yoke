@@ -3614,6 +3614,12 @@ mod tests {
 
         l.restore(&moment.id, "AD", 22).unwrap();
         assert_eq!(links(), (true, Some(moment.id.clone())));
+
+        // The change log says what a follow-up was linked to before it is taken out.
+        l.remove(&next.id, "AD", 23).unwrap();
+        let log = fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["follows"], moment.id.as_str());
     }
 
     #[test]
