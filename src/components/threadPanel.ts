@@ -202,8 +202,9 @@ export function threadToEnd(project: string) {
   if (!d?.key.startsWith(`${project}|`)) return;
   goTo(d);
   const top = d.list.scrollTop;
-  // Words a refused send hands back are in the box again before `followBox` has seen it without them.
-  requestAnimationFrame(() => { if (d.list.scrollTop === top) goTo(d); });
+  // Words a refused send hands back are in the box again before `followBox` has seen it without them,
+  // and Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
+  requestAnimationFrame(() => { if (d.list.scrollTop === top || !d.reading()) goTo(d); });
 }
 
 /** Scroll to the message `show`, or to the end. */

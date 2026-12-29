@@ -162,7 +162,7 @@ interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus:
 /** What a redraw made, to go on the page in one step: `show` puts it there and answers with the
  *  message to go to, if one was asked for. `first`: the oldest turn it draws. */
 interface Next { show: () => string | null; refocus: boolean; first: string | null }
-/** Where the reader was reading when New messages took the view to the end: its place
+/** Where the reader was reading when New messages or Send took the view to the end: its place
  *  (`anchor`, or `top` when that message is gone) and when it was left. */
 interface Back { anchor: Anchor; top: number; at: number }
 /** The reader's place as the top visible message and how far its top sits from the view's top.
@@ -183,7 +183,7 @@ const SETTLED_MS = 150;
  *  WebKit's moves the reader by the height of what is added below them. */
 const readerScrolling = (s: Scroller) => s.inputAt !== undefined && performance.now() - s.inputAt < READER_MS;
 
-/** How long the rail marks the place a reader left by pressing New messages, and how long that mark then takes to fade. */
+/** How long the rail marks the place a reader left by pressing New messages or Send, and how long that mark then takes to fade. */
 export const BACK_MS = 30_000;
 export const BACK_FADE_MS = 4_000;
 
@@ -499,7 +499,7 @@ export function chatView(p: Project): HTMLElement {
   // An unopened message that @-mentions the viewer isn't: it can be thousands of messages back, and
   // each redraw costs about as much as what it draws. Its mark waits at the rail's end (`show`).
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
-  // The place New messages left stays drawn while its mark can take the reader back there.
+  // The place New messages or Send left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(threads.top(backId));
   const ids = groups.map(([first]) => first.id);
@@ -527,7 +527,7 @@ export function chatView(p: Project): HTMLElement {
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
-  s.pill ??= newMessagesPill(p.id, s);
+  s.pill ??= newMessagesPill(p.id);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
@@ -809,10 +809,8 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
 
 /** Shown while messages that came in wait below a reader further up: it goes to the end, and the
  *  rail's gray dot marks where they were. */
-function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
+function newMessagesPill(project: string): HTMLButtonElement {
   const pill = button([icon(ArrowDown, 14), "New messages"], () => {
-    const place = topVisible(s.el, true);
-    if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, at: Date.now() });
     chatToEnd(project);
     render();
   }, "chat-new-messages");
@@ -820,16 +818,26 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
   return pill;
 }
 
-/** The person pressed Send or New messages: `project`'s chat goes to its end, and follows it from there. */
+/** The person pressed Send or New messages: `project`'s chat goes to its end, and follows it from
+ *  there. The rail's gray dot marks where they were, if that was further up. */
 export function chatToEnd(project: string) {
   const s = scrollers.get(project);
   if (!s) return;
+  rememberScroll(s);
+  const place = s.win.atBottom ? null : topVisible(s.el, true);
+  if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, at: Date.now() });
   s.unseen = false;
   if (s.pill) s.pill.hidden = true;
   s.anchor = s.below = null;
   s.win.atBottom = true;
   pressing(s);
   pin(s);
+  // Chromium moves a smooth scroll one last step on the next frame, after this has ended it.
+  requestAnimationFrame(() => {
+    if (s.inputAt !== undefined || !s.el.isConnected) return;
+    s.win.atBottom = true;
+    pin(s);
+  });
 }
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
@@ -1594,7 +1602,7 @@ function regrow(s: Scroller) {
 }
 
 /** Offer New messages when `seen` holds one that wasn't there before, to a reader further up:
- *  whatever arrives, their own message too, leaves them where they are. */
+ *  whatever arrives leaves them where they are. Only pressing Send takes them there (`chatToEnd`). */
 function noteUnseen(s: Scroller, seen: NonNullable<Scroller["seen"]>) {
   if (s.seen && !s.win.atBottom && [...seen.ids].some((id) => !s.seen!.ids.has(id))) s.unseen = true;
   if (s.pill) s.pill.hidden = !s.unseen || s.win.atBottom;
