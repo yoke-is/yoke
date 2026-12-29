@@ -266,7 +266,9 @@ pub fn type_line(
     }
     let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
-        return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
+        return Err(BridgeError::NotDelivered(format!(
+            "{cook}'s screen is empty."
+        )));
     };
     // `--expect=…` keeps a value that starts with `-` a value.
     b.kitchen_call(
@@ -396,6 +398,19 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
+    let to = (name, folder, backend, account);
+    hire_if(b, project, to, profile, &|| Ok(()))
+}
+
+/// [`hire`], unless `may_start`, asked once every check has passed and just before kitchen starts
+/// the cook, says why not.
+pub(crate) fn hire_if(
+    b: &KitchenBridge,
+    project: &Project,
+    (name, folder, backend, account): (&str, &str, &str, Option<&str>),
+    profile: &Profile,
+    may_start: &dyn Fn() -> Result<()>,
+) -> Result<Hire> {
     // Not for `hire_as`: a replacement is the same agent, and may take its old name back.
     if let Err(e) = crate::preamble::refuse_help(name) {
         return Ok(Hire::Problem {
@@ -411,6 +426,7 @@ pub fn hire(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        may_start,
     )?;
     // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
@@ -451,6 +467,7 @@ pub fn hire_as(
         profile,
         &account_launch::kitchen_root(),
         account_launch::has_live_token,
+        &|| Ok(()),
     )
 }
 
@@ -623,6 +640,7 @@ fn hire_in(
     profile: &Profile,
     root: &Path,
     has_token: fn(&str) -> bool,
+    may_start: &dyn Fn() -> Result<()>,
 ) -> Result<Hire> {
     check_cook(name)?;
     if !HIRE_BACKENDS.contains(&backend) {
@@ -700,13 +718,7 @@ fn hire_in(
         k.host.clone()
     };
     // On a saved account the runtime's own login doesn't matter: only that it is installed.
-    let script = format!(
-        "set -- {} {} {}\n{HIRE_CHECK}",
-        sh_quote(backend),
-        sh_quote(folder),
-        if account.is_some() { "account" } else { "''" }
-    );
-    let out = b.run_script(&k.host, &script)?;
+    let out = hire_check(b, &k.host, backend, folder, account.is_some())?;
     if out.code == Some(SIGNED_OUT) && project.is_local() && backend == "claude" {
         // Host setup's sign-in runs the same claude the check found, wherever it is installed.
         if let Some(found) = out.stdout.lines().find_map(|l| l.strip_prefix("runtime=")) {
@@ -787,7 +799,7 @@ fn hire_in(
             None
         });
     }
-    let started = match &profile.role {
+    let started = may_start().and_then(|()| match &profile.role {
         // A kitchen role brings its own instructions.
         Some(role) => {
             args.extend(["--role", role, "--", name]);
@@ -797,7 +809,7 @@ fn hire_in(
             args.extend(["--", name]);
             crate::instructions::hire(b, &k, name, &args, &text)
         }
-    };
+    });
     if let Err(e) = started {
         // No cook started: its route goes back to what it was.
         if let Some(i) = &instance {
@@ -809,6 +821,39 @@ fn hire_in(
         return Err(e);
     }
     Ok(Hire::Hired)
+}
+
+/// Runs [`HIRE_CHECK`] on `host`.
+fn hire_check(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    folder: &str,
+    account: bool,
+) -> Result<crate::exec::Output> {
+    let script = format!(
+        "set -- {} {} {}\n{HIRE_CHECK}",
+        sh_quote(backend),
+        sh_quote(folder),
+        if account { "account" } else { "''" }
+    );
+    b.run_script(host, &script)
+}
+
+/// Why `backend` can't run on `host`'s own login, in a few words to put after its name; `None`
+/// when it can, or when it doesn't say.
+pub(crate) fn cant_run(
+    b: &KitchenBridge,
+    host: &str,
+    backend: &str,
+    place: &str,
+) -> Result<Option<String>> {
+    // "/" is always there, so only the runtime is asked about.
+    Ok(match hire_check(b, host, backend, "/", false)?.code {
+        Some(NO_RUNTIME) => Some(format!("not installed on {place}")),
+        Some(SIGNED_OUT) => Some(format!("not signed in on {place}")),
+        _ => None,
+    })
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
@@ -2038,7 +2083,7 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
             type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
-            Err(BridgeError::Failed(_))
+            Err(BridgeError::NotDelivered(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
     }
@@ -2115,6 +2160,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_concierge_picker_greys_out_what_its_mac_cant_run() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let unavailable = || -> Vec<(&str, Option<String>)> {
+            let offer = crate::concierge_model::offer(&rig.bridge, &p).unwrap();
+            let picks = offer.picks.into_iter();
+            picks.map(|x| (x.id, x.unavailable)).collect()
+        };
+        let codex = ("codex", Some("can't run a Concierge yet".to_string()));
+        let claude = |why: Option<&str>| {
+            ["default", "opus", "fable"]
+                .map(|id| (id, why.map(String::from)))
+                .to_vec()
+        };
+        let with_codex = |mut picks: Vec<(&'static str, Option<String>)>| {
+            picks.push(codex.clone());
+            picks
+        };
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
+        let out = Some("not signed in on this Mac");
+        assert_eq!(unavailable(), with_codex(claude(out)));
+        // A runtime that can't say where it stands isn't greyed out, nor is one on a Mac that
+        // can't be reached: the pick is saved here.
+        std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
+        assert_eq!(unavailable(), with_codex(claude(None)));
+        let away = rig.project("down", "chef", "/work/chef");
+        let offer = crate::concierge_model::offer(&rig.bridge, &away).unwrap();
+        assert!(offer.picks[..3].iter().all(|x| x.unavailable.is_none()));
+    }
+
     /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.
     fn hired(rig: &Rig) -> Vec<String> {
         let mut a = rig.calls().last().unwrap().clone();
@@ -2142,6 +2220,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| true,
+            &|| Ok(()),
         )
     }
 
@@ -2159,6 +2238,7 @@ mod tests {
                 profile,
                 &rig.dir.path().join("kroot"),
                 |_| true,
+                &|| Ok(()),
             )
             .unwrap()
         };
@@ -2711,6 +2791,7 @@ mod tests {
             &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| false,
+            &|| Ok(()),
         ));
         assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(

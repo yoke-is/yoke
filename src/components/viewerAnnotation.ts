@@ -14,7 +14,7 @@ export function createViewerAnnotation(
   const cancel = button("Cancel", () => complete(), "btn");
   const done = button("Done", () => void save(), "btn primary");
   done.disabled = true;
-  const el = h("section", { class: "viewer-annotation", "aria-label": "Annotate image" },
+  const el = h("section", { class: "viewer-annotation", "aria-label": "Sketch on image" },
     host, h("div", { class: "viewer-annotation-actions" }, cancel, done));
 
   let editor: CanvasEditor | undefined;
@@ -32,7 +32,7 @@ export function createViewerAnnotation(
     } catch {
       if (!active()) return;
       complete();
-      say("Couldn't open that image to annotate.");
+      say("Couldn't open that image to sketch on.");
       return;
     }
     done.disabled = false;
@@ -42,13 +42,13 @@ export function createViewerAnnotation(
   async function save() {
     if (!active() || !editor || done.disabled) return;
     done.disabled = cancel.disabled = host.inert = true;
-    say("Applying annotation…");
+    say("Adding your sketch…");
     let png: string;
     try {
       png = await blobToBase64(await editor.toPng());
     } catch {
       if (!active()) return;
-      say("Couldn't apply the annotation. Try again.");
+      say("Couldn't add your sketch. Try again.");
       done.disabled = cancel.disabled = host.inert = false;
       done.focus();
       return;
