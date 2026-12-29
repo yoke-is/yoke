@@ -52,6 +52,7 @@ pub mod devserver;
 pub mod dm;
 pub mod document;
 pub mod domains;
+pub mod drops;
 pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
@@ -230,6 +231,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "deploy_note_save",
+    "dropped_paths",
     "fleet_read",
     "hand_out_work",
     "hands_list",
@@ -557,7 +559,6 @@ const GUEST_SAFE: &[&str] = &[
     // inside their message, and the host's app checks their role when it comes.
     "chat_attach",
     "drawing_save",
-    "dropped_paths",
     "screenshot_access",
     "screenshot_open_settings",
     "screenshot_request_access",
@@ -9858,10 +9859,14 @@ async fn chat_attach(
     .await
 }
 
-/// The paths of the files last dragged on this Mac: the page is told only a dropped file's name.
+/// Where the files called `names`, just dropped on project `id`'s message box, are on this Mac.
 #[tauri::command]
-fn dropped_paths() -> Vec<String> {
-    capture::dropped_paths()
+fn dropped_paths(g: GuestState<'_>, id: String, names: Vec<String>) -> Vec<Option<String>> {
+    if g.hosts(&id) {
+        drops::take(&names)
+    } else {
+        vec![]
+    }
 }
 
 /// Pages `from`..`from + count` of the PDF at `path` on this Mac, drawn for the attachment viewer.
@@ -11067,6 +11072,10 @@ pub fn run() {
             // A link opened Yoke, or reached it while it runs.
             if let Ok(Some(urls)) = app.deep_link().get_current() {
                 keep_opened_links(app.handle(), &urls);
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                drops::watch(&window)?;
             }
             let opened = app.handle().clone();
             app.deep_link()

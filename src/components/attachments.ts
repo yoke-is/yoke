@@ -21,7 +21,6 @@ import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
-import { browserGuest } from "../platform";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
@@ -188,25 +187,29 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
   if (failed && stillInProject()) attachError(p, failed.error, to);
 }
 
-/** Attach files dropped on the message box as Attach a file does, by the paths macOS has for the drop.
- *  A PNG goes as a pasted one: a screenshot dragged as it is taken is gone from its path soon after. */
+/** Attach files dropped on the message box as Attach a file does, by the paths macOS gave for the drop.
+ *  A PNG goes as a pasted one: a screenshot dragged as it is taken is gone from its path soon after.
+ *  In a joined project any picture goes inside the message, so its path isn't asked for. */
 export async function attachDropped(p: Project, dropped: File[]) {
   const to = here(p);
   const pasted = (f: File) => isPng(f) && f.size <= MAX_PNG;
   const others = dropped.filter((f) => !pasted(f));
-  // Asked at once: the next drag takes their place.
-  const asked = others.length && !browserGuest ? call<string[]>("dropped_paths").catch(() => []) : [];
+  const guest = isGuestIn(p.id);
+  // Asked at once: the paths are kept only for a moment.
+  const asked = others.length && !guest ? call<(string | null)[]>("dropped_paths", { id: p.id, names: others.map((f) => f.name) }).catch(() => []) : [];
   notes.delete(heldAt(p.id, to.thread));
   await attachPngFiles(p, dropped.filter(pasted));
   const failed = [notes.get(heldAt(p.id, to.thread))?.text ?? ""];
   const paths = await asked;
-  // A slash in a Finder name is a colon on the disk.
-  const plain = (name: string) => name.normalize().replaceAll("/", ":");
-  for (const f of others) {
-    const at = paths.findIndex((path) => plain(path.split("/").pop()!) === plain(f.name));
+  for (const [i, f] of others.entries()) {
+    const path = paths[i];
     try {
-      if (at < 0) throw new Error(browserGuest ? "Only PNG pictures up to 20 MB can be attached in a browser." : "Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
-      await attach(p, paths.splice(at, 1)[0], to);
+      if (guest) {
+        const picture = f.type.startsWith("image/");
+        if (picture && f.size > MAX_PNG) throw new Error("Pictures can be up to 20 MB.");
+        await keepInRoom(p, { image: picture ? `data:${f.type};base64,${await blobToBase64(f)}` : undefined }, f.name, to);
+      } else if (path) await attach(p, path, to);
+      else throw new Error("Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
     } catch (e) {
       failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
     }
