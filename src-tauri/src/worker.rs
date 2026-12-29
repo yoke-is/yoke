@@ -4609,6 +4609,20 @@ esac
         let stop = Arc::new(crate::stop::Stop::load(dir.path()));
         (dir, Arc::new(bridge), stop, target, log)
     }
+    /// Kitchen refuses a plain open over a stopped swarm with a conversation, so Start must see one
+    /// it didn't make before it opens anything.
+    #[test]
+    fn start_opens_nothing_over_a_stopped_swarm_yoke_did_not_make() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[false]);
+        let ssh = dir.path().join("ssh");
+        let signed_in = std::fs::read_to_string(&ssh)
+            .unwrap()
+            .replace("supervisor_signed_in=0", "supervisor_signed_in=1");
+        std::fs::write(&ssh, signed_in).unwrap();
+        let e = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(e.to_string().contains("has a stopped swarm"), "{e}");
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "ls\n");
+    }
     /// `reuse_rig` with a swarm (running or not) in another folder than the one being set up, tools
     /// that work but aren't Yoke's latest, and an `install.sh` that only leaves its stamp.
     fn old_tools_rig(

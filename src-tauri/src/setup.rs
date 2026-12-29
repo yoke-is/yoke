@@ -394,7 +394,7 @@ fn open_in(
             let _ = std::fs::remove_dir(dir);
         }
         let detail = e.to_string();
-        let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
+        let message = if detail.contains("logged-in desktop session") || detail.contains("Bootstrap failed") {
             "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
         } else {
             "Could not prepare this project's swarm. Check its folder and setup, then retry."
@@ -662,9 +662,11 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
     if !out.success() {
         let why = out.stderr.trim();
         let why = why.strip_prefix("ERR_KITCHEN ").unwrap_or(why);
-        return Err(crate::bridge::BridgeError::Failed(format!(
-            "Could not start this project's swarm on its Mac: {why}"
-        )));
+        return Err(crate::bridge::BridgeError::Failed(if why.is_empty() {
+            "Could not start this project's swarm on its Mac.".into()
+        } else {
+            format!("Could not start this project's swarm on its Mac: {why}")
+        }));
     }
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(same_folder(b.list_kitchens(host)?))
@@ -1698,30 +1700,36 @@ mod tests {
             "{e}"
         );
         assert_eq!(opens(&rig).len(), 4);
+        // One with nothing to say leaves a whole sentence.
+        refusing(&rig, REFUSALS[0], "exit 1", &folder);
+        let e = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
+        assert!(e.to_string().ends_with("swarm on its Mac."), "{e}");
+        assert_eq!(opens(&rig).len(), 6);
 
         let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
         refusing(&rig, rex, ":", &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
         assert!(e.contains("outside Rex"), "{e}");
-        assert_eq!(opens(&rig).len(), 5);
+        assert_eq!(opens(&rig).len(), 7);
     }
 
     #[test]
     fn adding_a_project_on_a_mac_nobody_is_logged_in_to_says_to_log_in_there() {
         use std::os::unix::fs::PermissionsExt;
-        let rig = crate::bridge::tests::Rig::new();
-        let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
-        for (tool, does) in [("uname", "echo Darwin"), ("launchctl", "exit 1")] {
-            let file = rig.dir.path().join(tool);
-            std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // With no desktop session, and with one that takes no job.
+        let refused = "[ \"$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }";
+        for launchctl in ["exit 1", refused] {
+            let rig = crate::bridge::tests::Rig::new();
+            let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+            for (tool, does) in [("uname", "echo Darwin"), ("launchctl", launchctl)] {
+                let file = rig.dir.path().join(tool);
+                std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let e = open_named_on(&rig.bridge, "box", &folder, "Far").unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains("Log in to the selected Mac's desktop"), "{e}");
         }
-        let e = open_named_on(&rig.bridge, "box", &folder, "Far").unwrap_err();
-        assert!(
-            e.to_string()
-                .contains("Log in to the selected Mac's desktop"),
-            "{e}"
-        );
     }
 
     #[test]
