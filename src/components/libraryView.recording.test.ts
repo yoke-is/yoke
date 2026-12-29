@@ -4,9 +4,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const note = { id: "m1", kind: "text", title: "Moment", mime: "text/plain", size: 1, excerpt: "", file: "m1.txt", added_by: "AD", added_at: 1 };
 const app = {
   state: { role: "host", view: "library", selected: "p1" },
-  call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [] : null)),
+  call: vi.fn(async (cmd: string) => (cmd === "library_list" ? [note] : null)),
   render: vi.fn(),
 };
 vi.mock("../app", () => app);
@@ -117,6 +118,23 @@ describe("Library recording and Stop", () => {
     // The note is about now: Resume takes it away.
     observeStop(false);
     expect(show().textContent).not.toContain("Stopped.");
+  });
+});
+
+describe("a follow-up while the microphone is on", () => {
+  it("can't be opened over Stop recording, from asking for the microphone until it is off", async () => {
+    const off = () => show().querySelector<HTMLButtonElement>('[aria-label="Write a follow-up to Moment"]')!.disabled;
+    expect(off()).toBe(false);
+    pressStart();
+    await flush();
+    expect(off()).toBe(true);
+    grant!();
+    await flush();
+    expect(off()).toBe(true);
+    press("Stop recording");
+    await flush();
+    await flush();
+    expect(off()).toBe(false);
   });
 });
 

@@ -555,7 +555,9 @@ function inputs(p: Project) {
   return f;
 }
 
-function closeAdder(s: Shelf) {
+/** Closes the open panel; with `only`, unless another has been opened since. */
+function closeAdder(s: Shelf, only?: Adder) {
+  if (only && s.adder !== only) return;
   s.adder = null;
   s.follows = undefined;
 }
@@ -618,7 +620,7 @@ async function addMemoryFile(p: Project, file: File) {
     render();
     return;
   }
-  s.adder = null;
+  closeAdder(s, "memory-file");
   const added = await add(p, file.name, { kind: "file", title: file.name, mime: file.type, data: toBase64(bytes) });
   if (added) await makeMemories(p, added, true);
 }
@@ -634,7 +636,7 @@ async function addUrl(p: Project) {
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
     f.url.value = "";
-    shelf(p.id).adder = null;
+    closeAdder(shelf(p.id), "url");
     render();
   }
 }
@@ -707,7 +709,7 @@ async function saveTake(p: Project) {
   }
   if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
     if (take === t) discardTake();
-    shelf(p.id).adder = null;
+    closeAdder(shelf(p.id), "record");
     render();
   }
 }
@@ -865,6 +867,8 @@ function meta(p: Project, i: LibraryItem): HTMLElement {
   const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
   // Not among the actions beside the title: one more there leaves a card's title no room.
   const follow = rights(p).add ? iconButton(CornerDownRight, `Write a follow-up to ${i.title}`, () => followUp(p, i), "lib-icon") : null;
+  // The box for it would take the place of Stop recording.
+  if (follow) follow.disabled = recording?.project === p.id || asking === p.id;
   const label = changes(p, i) ? iconButton(Tag, `Label ${i.title}`, () => startEdit(p, i, "labels"), "lib-icon") : null;
   return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i),
     labelChips(shelf(p.id).labels, i, label || follow ? h("span", { class: "lib-meta-actions" }, label, follow) : null));

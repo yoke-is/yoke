@@ -36,6 +36,11 @@ const threadText = (id: string) => [...row(id).querySelectorAll(".lib-thread > d
 const action = (id: string) => row(id).querySelector<HTMLElement>('[aria-label^="Write a follow-up"]');
 const press = (label: string) => [...show().querySelectorAll<HTMLElement>(".lib-panel button")].find((b) => b.textContent === label)!.click();
 const write = (words: string) => (show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value = words);
+const clearBox = () => {
+  [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Paste content")!.click();
+  write("");
+  press("Cancel");
+};
 const sent = () => app.call.mock.calls.filter((c) => c[0] === "library_add").map((c) => (c[1] as { item: unknown }).item);
 const day = (d: number) => new Date(2026, 11, d, 12).getTime();
 const moment = note("m1", "The moment", day(1));
@@ -116,6 +121,24 @@ describe("a note that follows up an earlier item", () => {
     await flush();
     expect(show().querySelector(".lib-follows-row")!.textContent).toContain("Follow-up to Another");
     expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("");
+  });
+
+  it("isn't closed or unlinked by a link that finishes saving after it was opened", async () => {
+    await open([moment]);
+    [...show().querySelectorAll<HTMLElement>(".lib-add")].find((b) => b.textContent === "Add a URL")!.click();
+    show().querySelector<HTMLInputElement>(".lib-url")!.value = "https://one.example";
+    let saved = (_: LibraryItem) => {};
+    answer = () => new Promise((r) => (saved = r));
+    press("Add link");
+    await flush();
+    action("m1")!.click();
+    write("Half a thought");
+    saved({ ...note("u1", "one.example", day(5)), kind: "url", url: "https://one.example" });
+    await flush();
+    expect(show().querySelector(".lib-follows-row")!.textContent).toContain("Follow-up to The moment");
+    expect(show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value).toBe("Half a thought");
+    press("Cancel");
+    clearBox();
   });
 
   it("shows a Viewer the links without offering to write one", async () => {
