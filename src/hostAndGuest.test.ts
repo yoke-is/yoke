@@ -157,6 +157,8 @@ async function say(words: string) {
 async function launch() {
   stopAppTimers();
   vi.resetModules();
+  // A fresh copy: no pause before a redraw is on the page, as in src/vitestSetup.ts.
+  (await import("./scrollStill")).STILL.ms = 0;
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");

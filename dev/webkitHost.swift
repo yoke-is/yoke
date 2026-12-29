@@ -5,6 +5,7 @@
 //
 // One JSON object a line. In: {"id":1,"js":"..."} runs a script and answers with its value;
 // {"id":2,"glide":[px,...]} sends a trackpad scroll, one step each 25 ms (px > 0 scrolls up).
+// {"id":3,"pid":true} answers with the process id of the page's own web process.
 // Out: {"id":1,"value":...} or {"id":1,"error":"..."}, and {"said":...} for what the page posts to
 // webkit.messageHandlers.check. Closing stdin ends it.
 import AppKit
@@ -64,6 +65,10 @@ func wheel(_ px: Int32, _ phase: Int64) {
     }
     wheel(0, 4)
     out(["id": id, "value": glide.reduce(0, +)])
+  } else if order["pid"] != nil {
+    // Not in WebKit's public headers, so a later macOS may not have it.
+    let known = web.responds(to: NSSelectorFromString("_webProcessIdentifier"))
+    if known, let pid = web.value(forKey: "_webProcessIdentifier") as? Int, pid > 0 { out(["id": id, "value": pid]) } else { out(["id": id, "error": "WebKit doesn't say which process the page runs in"]) }
   }
 }
 

@@ -72,6 +72,22 @@ describe("the project's Accountable person in its details", () => {
     expect(row.querySelector("select")!.value).toBe("id:m1");
   });
 
+  it("shows a name its owner's way in the picker, and saves it as recorded", async () => {
+    choices.push({ id: "m2", name: "drodio" });
+    try {
+      projectAccountableHost(p);
+      await settle();
+      const select = projectAccountableHost(p).querySelector("select")!;
+      expect([...select.options].map((o) => o.textContent)).toEqual(["Dan", "Sam", "DROdio"]);
+      select.value = "id:m2";
+      select.dispatchEvent(new Event("change"));
+      await settle();
+      expect(call).toHaveBeenCalledWith("project_accountable_set", { id: "p", name: "drodio", member: "m2", version: 0 });
+    } finally {
+      choices.pop();
+    }
+  });
+
   it("shows a guest who it is, read only", async () => {
     sent = { host: "Dan", project: { name: "Sam", id: "m1", chosen: true } };
     expect(projectAccountableGuest(p)).toEqual([]);

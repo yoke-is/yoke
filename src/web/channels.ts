@@ -74,9 +74,9 @@ function openPrivate(record: RoomRecord, body: string): boolean {
   return false;
 }
 
-type Said = { type?: unknown; id?: unknown; channel?: unknown };
-/** The message an event belongs to; none for something posted unasked, which is in General. */
-const messageOf = (e: Said) => (e.type !== 'posted' && typeof e.id === 'string' ? e.id : undefined);
+type Said = { id?: unknown; channel?: unknown };
+/** The message an event belongs to; something posted unasked is its own. */
+const messageOf = (e: Said) => (typeof e.id === 'string' ? e.id : undefined);
 
 /** The channel of each message outside General: as the event says, or the list for older ones. */
 function placed(record: RoomRecord): Record<string, string> {
