@@ -220,6 +220,9 @@
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
 //                       mac-off|mac-exited: the other Mac's
 //   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
+//   start=up|held|slow|CODE  with restart=off or mac-off: Start agents is offered, and a press brings them
+//                       back, brings them back without their waiting work, takes 3 s, or is refused with
+//                       CODE (src/startAgentsLogic.ts)
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -478,6 +481,7 @@ const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
+let mockStart = params.get("start");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -2699,6 +2703,19 @@ mockIPC(async (cmd, args) => {
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
+    case "open_storage":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Storage");
+      return null;
+    case "agents_can_start":
+      return mockStart !== null;
+    case "start_agents": {
+      await new Promise((r) => setTimeout(r, mockStart === "slow" ? 3000 : 300));
+      if (mockStart && !["up", "held", "slow"].includes(mockStart)) return { state: "refused", code: mockStart, text: "Kitchen's own words about /work/chef.", held: false };
+      const held = mockStart === "held";
+      mockStart = "up";
+      mockRestart = null;
+      return { state: "up", attempt: "a1", held };
+    }
     case "open_spoken_content":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;

@@ -212,6 +212,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "agent_sessions",
+    "agents_can_start",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -284,6 +285,7 @@ const HOST_ONLY: &[&str] = &[
     "site_product_plan",
     "site_roll_back",
     "site_take_down",
+    "start_agents",
     "starter_ci_close",
     "starter_ci_open",
     "starter_ci_state",
@@ -518,6 +520,7 @@ const HOST_ONLY: &[&str] = &[
     "voices_set",
     // Opens the host Mac's own System Settings.
     "open_spoken_content",
+    "open_storage",
     // Claude logins on the person's other Macs.
     "remote_login_remove",
     "remote_logins",
@@ -3140,6 +3143,23 @@ async fn kitchen_status(
     .await
 }
 
+/// Whether Start agents can be offered for a project whose agents are down.
+#[tauri::command]
+async fn agents_can_start(b: State<'_, Bridge>, id: String) -> R<bool> {
+    blocking(&b, move |b| Ok(agents_start::offered(b, &id)?)).await
+}
+
+/// Start a project's agents again with their conversations, or say why not and change nothing.
+#[tauri::command]
+async fn start_agents(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<agents_start::Pressed> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| Ok(agents_start::press(b, &stop, &id))).await
+}
+
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
 /// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
@@ -4460,6 +4480,18 @@ async fn open_url(url: String) -> R<()> {
 async fn open_spoken_content() -> R<()> {
     // one-shot: opens System Settings at a fixed pane
     tauri::async_runtime::spawn_blocking(links::open_spoken_content)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn open_storage() -> R<()> {
+    // one-shot: opens System Settings at a fixed pane
+    tauri::async_runtime::spawn_blocking(links::open_storage)
         .await
         .map_err(|e| UiError {
             kind: "failed".into(),
@@ -11237,6 +11269,8 @@ pub fn run() {
             remove_project,
             list_kitchens,
             kitchen_status,
+            agents_can_start,
+            start_agents,
             has_beads,
             bd_init,
             kitchens_overview,
@@ -11335,6 +11369,7 @@ pub fn run() {
             pull_request_stage,
             ship_board,
             open_spoken_content,
+            open_storage,
             open_in_app,
             get_settings,
             capacity_estimate,

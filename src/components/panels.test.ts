@@ -1152,6 +1152,9 @@ describe("remote agents", () => {
     const { observeStop } = await import("../stopSignal");
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set(id, { kind: "not_running", message: "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume" });
+    observeStop(false);
+    // That Mac's Kitchen has no safe start; nothing is claimed until it has said so.
+    await vi.waitFor(() => expect(agentsPanel(p as never).querySelector(`${at}.restart-unsafe`)).not.toBeNull());
     for (const stopped of [false, true, false]) {
       observeStop(stopped);
       const panel = agentsPanel(p as never);

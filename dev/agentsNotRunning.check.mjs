@@ -1,7 +1,8 @@
 // Headless check of a project whose Concierge isn't running (the terminal it ran in was closed): the
 // agents panel says so in plain words, without kitchen's error, whether its whole kitchen is down or
 // only the Concierge exited, here and on another Mac; a project's own chat says it too. Kitchen's error
-// shows only under Details, and nothing offers to start them. File a ticket opens the report form, which
+// shows only under Details, and nothing offers to start them unless that Mac's Kitchen can do it safely:
+// then Start agents brings them back, or says why not with the cause's own fix as the main button. File a ticket opens the report form, which
 // once sent is only its confirmation; Troubleshoot in Claude Code opens the words to copy.
 //   python3 scripts/check-ui.py -- node dev/agentsNotRunning.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -12,7 +13,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_P
 /** The panel's picture, taken again when a poll drew a new panel in place of the one being taken. */
 const shoot = async (panel, path) => {
   for (let left = 5; ; left--) {
-    try { return await panel.screenshot({ path, animations: 'disabled' }); } catch (e) { if (!left || !/not attached/.test(e.message)) throw e; }
+    try { return await panel.screenshot({ path, animations: 'disabled' }); } catch (e) { if (!left || !/not attached|not visible|to be stable/.test(e.message)) throw e; }
   }
 };
 const says = { off: "This project's agents aren't running.", 'mac-off': "Agents on imac aren't running.", closed: "This project's agents aren't running.", refused: "Yoke couldn't read this project's agents.", exited: 'Not running', 'mac-exited': 'Not running' };
@@ -40,9 +41,12 @@ try {
         assert.ok((await strip.innerText()).startsWith(words), flag);
         assert.equal((await strip.innerText()).replace(/\s+/g, ' ').includes(UNSAFE), flag === 'off', flag);
         // A poll's redraw between the press and its toggle event closes it again: press once more.
-        for (let left = 5; left && !(await strip.locator('.restart-details p').innerText()); left--) await strip.locator('summary').click();
+        for (let left = 5; left; left--) {
+          await strip.locator('summary').click();
+          await page.evaluate(async () => (await import('/src/app.ts')).render());
+          if (await strip.locator('details').evaluate((d) => d.open)) break;
+        }
         assert.match(await strip.locator('.restart-details p').innerText(), /ERR_KITCHEN/);
-        await page.evaluate(async () => (await import('/src/app.ts')).render());
         assert.equal(await strip.locator('details').evaluate((d) => d.open), true, 'a redraw keeps it open');
         assert.equal(await panel.locator('details.restart-details').evaluate((d) => d.open), false, "the panel's is its own");
         await strip.locator('summary').click();
@@ -50,7 +54,7 @@ try {
       }
       assert.doesNotMatch(await panel.innerText(), /supervisor unavailable|kitchen open|No Concierge in swarm/, flag);
       // Every project's panel lists the same places: the person, This Mac, then the other Mac.
-      assert.deepEqual(await panel.locator('.owner-head, .mac-head .name').evaluateAll((els) => els.map((el) => el.matches('.owner-head') ? '#' : el.textContent.trim()).slice(0, 3)), ['#', 'This Mac', 'Pool House iMac'], `${flag}: the same rows as while its agents run`);
+      assert.deepEqual(await panel.locator('.owner-head, .mac-head .name').evaluateAll((els) => els.map((el) => el.matches('.owner-head') ? '#' : el.textContent.trim()).slice(0, 3)), ['#', 'This Mac', 'Sunroom iMac'], `${flag}: the same rows as while its agents run`);
       // Measured in one step, so a poll can't replace the panel between the line and its box.
       assert.equal(await page.evaluate((words) => {
         const box = document.querySelector('aside.panel').getBoundingClientRect();
@@ -61,6 +65,44 @@ try {
       await page.close();
     }
   }
+  // Start agents, where it can: a refusal in plain words with its fix, or the agents back.
+  await Promise.all(['light', 'dark'].flatMap((scheme) => [['off', 'disk_full', 'Free up space'], ['off', 'not_signed_in', 'Sign in to Claude'], ['off', 'survivor_unknown', null], ['mac-off', 'runtime_missing', null], ['off', 'held', null], ['off', 'up', null]].map(async ([restart, start, fix]) => {
+    const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme })).newPage();
+    page.setDefaultTimeout(20_000);
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?restart=${restart}&start=${start}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    const panel = page.locator('aside.panel');
+    const go = panel.getByRole('button', { name: /^Start agents/ });
+    await go.waitFor();
+    await page.screenshot({ path: `${out}/start-${restart}-${scheme}.png`, animations: 'disabled' });
+    await go.press('Enter');
+    if (start === 'up' || start === 'held') {
+      await panel.locator('.restart-off').waitFor({ state: 'detached' });
+      assert.equal(await page.locator('.restart-chat').count(), start === 'held' ? 1 : 0, start);
+      if (start === 'held') {
+        await page.screenshot({ path: `${out}/start-held-${scheme}.png`, animations: 'disabled' });
+        await page.locator('.restart-chat').getByRole('button', { name: /^Hand it out/ }).click();
+        await page.locator('.restart-chat').waitFor({ state: 'detached' });
+      }
+    } else {
+      await panel.locator('.restart-problem').waitFor();
+      const main = await panel.locator('.restart-acts .primary').allInnerTexts();
+      assert.deepEqual(main, [fix ?? 'Try again'], start);
+      assert.doesNotMatch(await page.locator('body').innerText(), /ERR_KITCHEN|Kitchen's own words/, start);
+      // The narrow panel holds every button whole.
+      assert.deepEqual(await panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return [...el.querySelectorAll('.restart-acts button, .restart-problem')].filter((b) => { const r = b.getBoundingClientRect(); return r.left < box.left || r.right > box.right || b.scrollWidth > b.clientWidth + 1; }).map((b) => b.textContent);
+      }), [], `${start}: fits`);
+      await page.screenshot({ path: `${out}/start-${start}-${scheme}.png`, animations: 'disabled' });
+      if (start === 'disk_full') {
+        await panel.getByRole('button', { name: /^Free up space/ }).click();
+        await page.waitForFunction(() => window.__opened?.includes('System Settings > Storage'));
+      }
+    }
+    await page.close();
+  })));
   for (const scheme of ['light', 'dark']) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme, permissions: ['clipboard-read', 'clipboard-write'] });
     const page = await context.newPage();

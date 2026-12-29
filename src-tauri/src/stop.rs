@@ -1329,6 +1329,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
+    ("start_agents", "start a project's agents"),
     // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
     ("concierge_model", "check what the Concierge can run on"),
     ("set_concierge_model", "change what the Concierge runs on"),
@@ -1596,6 +1597,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
+    "agents_can_start",
     "ai_status",
     "allow_memory_agents",
     "app_mode",
@@ -1635,6 +1637,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "op_vaults",
     "open_in_app",
     "open_spoken_content",
+    "open_storage",
     "open_url",
     "remove_bot_alias",
     "rename_bot_alias",

@@ -14,7 +14,7 @@
 //! that attempt is over.
 //!
 //! Agents that come back are handed no waiting work until `kitchen start-delivery` names their
-//! attempt. This module doesn't send that.
+//! attempt. `start` leaves that to its caller; `press`, the Start agents button, sends it.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
 use crate::stop::{Outcome, Stop};
@@ -36,6 +36,19 @@ const LOST_FOR: Duration = Duration::from_secs(300);
 /// The Kitchen command this needs, as `kitchen ls` lists it. A build without it isn't asked: it
 /// could only offer `open --resume`, which can replace the lead.
 const RESUME_ONLY: &str = "resume-only";
+
+/// The Kitchen command that hands agents that came back the work that waited.
+const START_DELIVERY: &str = "start-delivery";
+
+/// What a start needs free on the disk that holds the home folder there, in KiB: 1 GiB. An agent
+/// that can't write its conversation loses it.
+const MIN_FREE_KIB: u64 = 1024 * 1024;
+
+/// Why Yoke itself refused a start, beside Kitchen's own codes.
+const DISK_FULL: &str = "disk_full";
+
+/// The waits before each further try to release the waiting work.
+const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// How a press ended.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -60,6 +73,16 @@ pub enum Started {
     Unknown { problem: String },
     /// Any other failure.
     Failed { problem: String },
+}
+
+/// How a press of Start agents ended.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Pressed {
+    #[serde(flatten)]
+    pub started: Started,
+    /// They are back, and the work that waited for them couldn't be released: another press tries
+    /// that again.
+    pub held: bool,
 }
 
 /// Where the last attempt on a kitchen stands, read without changing anything.
@@ -131,6 +154,107 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
         }
     }
     started
+}
+
+/// Whether Start agents can be offered for project `id`: the Kitchen on its Mac can bring agents
+/// back without replacing any, and then hand them their work. Starts nothing.
+pub fn offered(b: &KitchenBridge, id: &str) -> crate::bridge::Result<bool> {
+    let host = b.store().get_project(id)?.kitchen.host;
+    let listed = list(b, &host)?;
+    Ok([RESUME_ONLY, START_DELIVERY]
+        .iter()
+        .all(|needed| listed.operations.iter().any(|o| o == needed)))
+}
+
+/// A person's press of Start agents for project `id`: checks that its Mac has room, starts them,
+/// and releases the work that waited once they are back.
+pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Pressed {
+    let ended = |started| Pressed {
+        started,
+        held: false,
+    };
+    let Ok(project) = b.store().get_project(id) else {
+        return ended(start(b, stop, id));
+    };
+    let k = &project.kitchen;
+    if !stop.is_stopped() && free_kib(b, &k.host).is_some_and(|free| free < MIN_FREE_KIB) {
+        return ended(Started::Refused {
+            code: DISK_FULL.into(),
+            text: String::new(),
+        });
+    }
+    let started = start(b, stop, id);
+    let Started::Up { attempt } = &started else {
+        return ended(started);
+    };
+    log(b, id);
+    let Some(attempt) = attempt else {
+        return ended(started);
+    };
+    match release(b, stop, k, attempt) {
+        Some(released) => Pressed {
+            started,
+            held: !released,
+        },
+        None => ended(Started::Stopped),
+    }
+}
+
+/// Hand out the work that waited for `attempt`, and whether that is done; None once everything is
+/// stopped. Asking again for the same attempt changes nothing.
+fn release(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, attempt: &str) -> Option<bool> {
+    let id = crate::kitchen_revive::last_id(b.store().dir(), k).unwrap_or_else(|| k.name.clone());
+    let args = [START_DELIVERY, attempt, "--kitchen-id", &id];
+    let mut waits = RELEASE_AGAIN.iter();
+    loop {
+        match stop.unless_stopped_in_turn(k, || b.kitchen_call(&k.host, "", &args))? {
+            Ok(answer) => {
+                let v: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
+                match v["code"].as_str() {
+                    Some("released") => return Some(true),
+                    // A hold, or another attempt since: asking again wouldn't change it.
+                    Some(_) => return Some(false),
+                    None => {}
+                }
+            }
+            Err(e) => eprintln!("yoke: couldn't release the work of kitchen {}: {e}", k.name),
+        }
+        let Some(wait) = waits.next() else {
+            return Some(false);
+        };
+        std::thread::sleep(*wait);
+    }
+}
+
+/// The free space on `host`'s home disk, in KiB. None when it can't be read, which stops nothing.
+fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
+    let out = b.run_script(host, "df -Pk \"$HOME\"").ok()?;
+    let fields: Vec<&str> = out.stdout.lines().last()?.split_whitespace().collect();
+    let used = fields.iter().rposition(|f| {
+        f.strip_suffix('%')
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+    })?;
+    fields.get(used.checked_sub(1)?)?.parse().ok()
+}
+
+/// The project's audit log says who started its agents, and how to undo it.
+fn log(b: &KitchenBridge, id: &str) {
+    let dir = b.store().dir();
+    let host = crate::audit::Actor {
+        name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
+        kind: "person".into(),
+        id: None,
+    };
+    let fact = crate::audit::Fact::new(
+        crate::yoked::log::now_secs(),
+        "start_agents",
+        "Started this project's agents again with their conversations; Stop everything stops them"
+            .to_string(),
+        host,
+    );
+    if let Err(e) = crate::audit::record(dir, id, &[fact]) {
+        crate::applog::write(&format!("audit log for {id} not written: {e}"));
+    }
 }
 
 /// Where the last attempt on project `id`'s kitchen stands. Starts nothing.
@@ -230,24 +354,28 @@ struct Target {
     can_resume: bool,
 }
 
+/// `kitchen ls`: the kitchens there, and what that build can do.
+#[derive(Deserialize)]
+struct Ls {
+    kitchens: Vec<KitchenInfo>,
+    #[serde(default)]
+    operations: Vec<String>,
+}
+
+fn list(b: &KitchenBridge, host: &str) -> crate::bridge::Result<Ls> {
+    let printed = b.kitchen_call(host, "", &["ls"])?;
+    serde_json::from_str(&printed).map_err(|e| BridgeError::Failed(format!("kitchen ls: {e}")))
+}
+
 /// The kitchen Yoke recorded for `project`, as its Mac lists it now.
 fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
-    #[derive(Deserialize)]
-    struct Ls {
-        kitchens: Vec<KitchenInfo>,
-        #[serde(default)]
-        operations: Vec<String>,
-    }
     let k = &project.kitchen;
     if k.name.is_empty() || project.folder.is_empty() {
         return Err(Started::Mismatch {
             problem: "Yoke has no agents recorded for this project.".into(),
         });
     }
-    let printed = b.kitchen_call(&k.host, "", &["ls"]).map_err(unanswered)?;
-    let listed: Ls = serde_json::from_str(&printed).map_err(|e| Started::Failed {
-        problem: format!("kitchen ls: {e}"),
-    })?;
+    let listed = list(b, &k.host).map_err(unanswered)?;
     let id = crate::kitchen_revive::last_id(b.store().dir(), k);
     let kitchen = choose(listed.kitchens, project, id.as_deref())
         .map_err(|problem| Started::Mismatch { problem })?;
@@ -384,12 +512,13 @@ mod tests {
     /// `resume-only` at a time start a lead, and tells the others which attempt is under way. Files
     /// in its folder steer it: `block` keeps a start from ending, `fails` makes it roll back,
     /// `old-kitchen` takes `resume-only` away, `namesake` lists another running `chef` (id i2, in
-    /// /work/other) first, and `up` is a lead that is up.
+    /// /work/other) first, and `up` is a lead that is up. `says` holds a code to refuse with, and
+    /// `no-release` makes `start-delivery` fail.
     const KITCHEN: &str = r#"  ls)
     root=$(dirname "$0"); running=false
     if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
     { [ -e "$root/up" ] || [ -d "$root/lock" ]; } && running=true
-    ops='"open","resume-only"'; [ -e "$root/old-kitchen" ] && ops='"open"'
+    ops='"open","resume-only","start-delivery"'; [ -e "$root/old-kitchen" ] && ops='"open"'
     other=; [ -e "$root/namesake" ] && other='{"id":"i2","name":"chef","cwd":"/work/other","running":true},'
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
   status)
@@ -399,6 +528,7 @@ mod tests {
     echo "{\"agents\":[{\"agent\":{\"name\":\"sous\",\"ready\":true},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
+    if [ -e "$root/says" ]; then echo "{\"code\":\"$(cat "$root/says")\",\"text\":\"Kitchen's words.\"}"; exit 0; fi
     if ! mkdir "$root/lock" 2>/dev/null; then echo '{"code":"starting","text":"t","attempt":"a1"}'; exit 0; fi
     if [ -e "$root/up" ]; then rmdir "$root/lock"; echo '{"code":"already_running","text":"t","attempt":"a1"}'; exit 0; fi
     echo lead >> "$root/leads"
@@ -406,6 +536,9 @@ mod tests {
     if [ -e "$root/fails" ]; then rmdir "$root/lock"; echo '{"code":"start_timed_out","text":"No check-in."}'; exit 0; fi
     : > "$root/up"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
+  start-delivery)
+    root=$(dirname "$0"); [ -e "$root/no-release" ] && exit 1
+    echo "$*" >> "$root/releases"; echo '{"released":true,"code":"released"}'; exit 0 ;;
   suspend)
     root=$(dirname "$0"); echo "$*" >> "$root/suspends"
     case "$*" in *i1*) rm -f "$root/up" ;; esac; exit 0 ;;"#;
@@ -486,6 +619,20 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 .filter(|call| call.split('\0').next() == Some(command))
                 .count()
         }
+        /// Every kitchen command so far, with its arguments.
+        fn calls(&self) -> Vec<String> {
+            fs::read_to_string(self.dir.path().join("kitchen.log"))
+                .unwrap_or_default()
+                .split('\x1e')
+                .filter(|call| !call.is_empty())
+                .map(|call| {
+                    call.split('\0')
+                        .filter(|a| !a.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        }
         /// Lead processes started so far.
         fn leads(&self) -> usize {
             fs::read_to_string(self.dir.path().join("leads"))
@@ -560,6 +707,150 @@ echo "Connection to box closed by remote host." >&2; exit 255
             assert_eq!(f.leads(), 1, "{host}: they already run");
             assert_eq!(f.asked("open"), 0);
         }
+    }
+
+    /// Every file under `dir`, with its bytes.
+    fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.extend(files(&path));
+            } else {
+                out.insert(path.clone(), fs::read(&path).unwrap());
+            }
+        }
+        out
+    }
+
+    fn free(f: &Fake, kib: u64) {
+        let df = format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho '/dev/disk3s5 1 1 {kib} 84% /My Disk'\n");
+        fs::write(f.dir.path().join("df"), df).unwrap();
+        fs::set_permissions(f.dir.path().join("df"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn pressed(started: Started) -> Pressed {
+        Pressed {
+            started,
+            held: false,
+        }
+    }
+
+    /// The codes a start can be refused with, which the window's own test has words for.
+    fn refusals() -> Vec<String> {
+        let all: Vec<String> = serde_json::from_str(include_str!(
+            "../../test-fixtures/start-agents-refusals.json"
+        ))
+        .unwrap();
+        assert!(all.len() > 10);
+        all
+    }
+
+    #[test]
+    fn a_refused_press_leaves_everything_saved_byte_for_byte() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            free(&f, 41_943_040);
+            // What Kitchen saved, which only its own commands may touch.
+            let saved = f.dir.path().join("saved");
+            fs::create_dir(&saved).unwrap();
+            fs::write(
+                saved.join("state.json"),
+                r#"{"agents":{"sous":{"session":"s1"}}}"#,
+            )
+            .unwrap();
+            let (store, before) = (f.b.store().dir().to_path_buf(), files(&saved));
+            let yoke = files(&store);
+            for code in refusals() {
+                let calls = f.calls().len();
+                let wanted: Vec<String> = if code == DISK_FULL {
+                    free(&f, 1_048_575);
+                    vec![]
+                } else {
+                    fs::write(f.dir.path().join("says"), &code).unwrap();
+                    vec!["ls".into(), "resume-only --kitchen-id i1".into()]
+                };
+                let Started::Refused { code: said, .. } = press(&f.b, &f.stop, &f.id).started
+                else {
+                    panic!("{code} on {host}");
+                };
+                assert_eq!(said, code);
+                assert_eq!(files(&saved), before, "{code} on {host}");
+                let now: Vec<_> = files(&store)
+                    .into_iter()
+                    .filter(|(p, bytes)| yoke.get(p) != Some(bytes))
+                    .map(|(p, _)| p)
+                    .collect();
+                assert!(ours(&f, &now), "{code} on {host}: {now:?}");
+                // Kitchen was asked for nothing else, so nothing could suspend, close or replace.
+                assert_eq!(f.calls()[calls..], wanted[..], "{code} on {host}");
+                free(&f, 41_943_040);
+            }
+            assert_eq!(f.leads(), 0, "{host}");
+        }
+    }
+
+    /// Whether every changed file is one the stand-ins write, not Yoke.
+    fn ours(f: &Fake, changed: &[PathBuf]) -> bool {
+        changed.iter().all(|p| {
+            ["says", "df", "kitchen.log"]
+                .iter()
+                .any(|n| *p == f.dir.path().join(n))
+        })
+    }
+
+    #[test]
+    fn a_press_that_works_hands_out_the_waiting_work_and_is_logged() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            free(&f, 1_048_576);
+            assert!(offered(&f.b, &f.id).unwrap());
+            assert_eq!(press(&f.b, &f.stop, &f.id), pressed(up()), "{host}");
+            assert_eq!(
+                f.calls().last().unwrap(),
+                "start-delivery a1 --kitchen-id i1"
+            );
+            let log = crate::audit::read(f.b.store().dir(), &f.id).unwrap();
+            assert_eq!(
+                log.entries.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
+                ["Started this project's agents again with their conversations; Stop everything stops them"]
+            );
+        }
+    }
+
+    #[test]
+    fn work_that_could_not_be_released_is_said_and_the_next_press_releases_it() {
+        let f = Fake::on("local");
+        f.set("no-release");
+        let held = press(&f.b, &f.stop, &f.id);
+        assert_eq!((held.started, held.held), (up(), true));
+        assert_eq!(f.asked("start-delivery"), 3);
+        f.unset("no-release");
+        assert_eq!(press(&f.b, &f.stop, &f.id), pressed(up()));
+        assert_eq!(f.leads(), 1);
+    }
+
+    #[test]
+    fn a_press_while_everything_is_stopped_asks_nothing() {
+        let f = Fake::on("local");
+        f.stop.stop("button");
+        assert_eq!(press(&f.b, &f.stop, &f.id), pressed(Started::Stopped));
+        assert_eq!(f.asked("resume-only") + f.asked("start-delivery"), 0);
+    }
+
+    #[test]
+    fn a_kitchen_without_a_safe_start_is_not_offered_one() {
+        let f = Fake::on("local");
+        f.set("old-kitchen");
+        assert!(!offered(&f.b, &f.id).unwrap());
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_read_stops_nothing() {
+        let f = Fake::on("local");
+        fs::write(f.dir.path().join("df"), "#!/bin/sh\necho nonsense\n").unwrap();
+        fs::set_permissions(f.dir.path().join("df"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(press(&f.b, &f.stop, &f.id), pressed(up()));
     }
 
     #[test]
