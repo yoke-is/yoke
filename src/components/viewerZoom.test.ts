@@ -18,7 +18,7 @@ function open() {
     return new DOMRect(x, y, 400 * s, 300 * s);
   };
   const before = vi.fn();
-  zoomable(img, dialog, scrim, before);
+  const { reset } = zoomable(img, dialog, scrim, before);
   const at = () => { const r = img.getBoundingClientRect(); return [r.x, r.y, r.width]; };
   const wheel = (init: WheelEventInit, on: Element = img) => {
     // happy-dom's wheel event leaves out what it has as a mouse event.
@@ -29,7 +29,7 @@ function open() {
   const pointer = (type: string, clientX: number, clientY: number) => img.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, button: 0, clientX, clientY }));
   /** Zoom to 4 times, in the middle. */
   const zoomIn = () => { wheel({ deltaY: -40, metaKey: true }); wheel({ deltaY: -40, metaKey: true }); wheel({ deltaY: -40, metaKey: true }); wheel({ deltaY: -18.63, metaKey: true }); before.mockClear(); };
-  return { dialog, share, before, at, wheel, pointer, zoomIn };
+  return { dialog, share, before, reset, at, wheel, pointer, zoomIn };
 }
 const near = (got: number[], want: number[]) => got.forEach((v, i) => expect(v).toBeCloseTo(want[i], 0));
 
@@ -69,5 +69,15 @@ describe("a zoomed picture", () => {
     near(v.at(), [-570, -430, 1600]);
     v.pointer("lostpointercapture", 230, 170);
     expect(v.dialog.classList.contains("panning")).toBe(false);
+  });
+
+  it("is dragged no more once it shows whole again, though the drag never ended", () => {
+    const v = open();
+    v.zoomIn();
+    v.pointer("pointerdown", 200, 150);
+    v.pointer("pointermove", 220, 160);
+    v.reset();
+    expect(v.dialog.classList.contains("panning")).toBe(false);
+    near(v.at(), [0, 0, 400]);
   });
 });

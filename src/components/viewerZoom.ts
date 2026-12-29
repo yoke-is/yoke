@@ -96,6 +96,8 @@ export function zoomable(img: HTMLImageElement, dialog: HTMLElement, scrim: HTML
   }
 
   function reset() {
+    // The viewer may have been taken off the page mid-drag, where the end of one never comes.
+    endDrag();
     scale = 1;
     draw();
   }
