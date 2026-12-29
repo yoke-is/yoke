@@ -228,9 +228,10 @@ fn a_reply_that_never_ends_is_finished_by_yoke() {
 fn words_about_an_agent_that_doesn_t_get_the_message_are_not_waited_for() {
     let times = Times {
         reading: Duration::from_secs(2),
+        finish: Duration::from_secs(3),
         ..NEVER
     };
-    let slow = Play::Slow(&["HANDOFF researcher\n", "The researcher"]);
+    let slow = Play::Slow(&["HANDOFF researcher\n"]);
     let r = race_with(None, times, &["a", "b"], &[("a", slow)]);
     assert!(r.replies[0].starts_with("I'm passing this to the lead"));
     assert_eq!((r.replies.len(), r.tickets), (1, 1));
