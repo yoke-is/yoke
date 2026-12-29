@@ -32,6 +32,7 @@ function core() {
   };
   const answers = {
     account_state: () => ({ kind: 'signed_in', person: { sub: 'u1', name: 'Sam', email: 'sam@example.com' } }),
+    own_pages: () => [],
     link_state: () => ({ kind: 'connected', mac: 'studio' }),
     control_state: () => structuredClone(mirror),
     send_message: () => `c${window.core.calls.length}`,

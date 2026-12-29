@@ -68,6 +68,10 @@ pub trait Host {
     ) -> BTreeMap<String, Result<Vec<AgentState>, String>> {
         BTreeMap::new()
     }
+    /// The project's named products that are up: each one's preview id and name.
+    fn pages(&self, _project: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// The tasks to show: they can be `beads::LIST_GAP` behind what others changed.
     fn beads(&self, project: &str) -> Result<Vec<crate::beads::Bead>, String>;
     /// The tasks as they are now, for a command that decides a write from one.
@@ -234,6 +238,7 @@ pub struct Look {
 struct ProjectLook {
     id: String,
     name: String,
+    pages: Vec<(String, String)>,
     agents: Result<Vec<AgentState>, String>,
     /// Every prompt on its agents' screens, those its lead has included.
     prompts: Vec<Ask>,
@@ -288,6 +293,7 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             unread |= beads.is_err();
             let thread = host.thread(&id).ok();
             ProjectLook {
+                pages: host.pages(&id),
                 id,
                 name,
                 agents,
@@ -991,9 +997,13 @@ impl Control {
         let mut found: Vec<Ask> = Vec::new();
         let mut unread: Vec<String> = Vec::new();
         for p in look.projects {
+            let pages = p.pages.iter();
+            let pages =
+                pages.map(|(id, name)| serde_json::json!({"id": id, "name": phone_text(name)}));
             roster.push(serde_json::json!({
                 "id": p.id,
                 "name": p.name,
+                "pages": pages.collect::<Vec<_>>(),
                 "agents": p.agents.as_ref().ok().map(|a| phone_agents(a)),
                 // A failed read's message can quote the command's output.
                 "error": p.agents.as_ref().err().map(|e| phone_text(e)),
@@ -1388,6 +1398,12 @@ impl Host for AppHost {
             }
             Err(e) => Err(e.to_string()),
         }
+    }
+    fn pages(&self, project: &str) -> Vec<(String, String)> {
+        crate::site_deploy::named(self.bridge.store(), project)
+            .into_iter()
+            .map(|p| (p.id, p.product.name))
+            .collect()
     }
     fn node_agents(
         &self,
@@ -2473,6 +2489,7 @@ mod tests {
         fail_move: RefCell<bool>,
         move_error: RefCell<Option<String>>,
         agents_error: RefCell<Option<String>>,
+        pages: RefCell<Vec<(String, String)>>,
     }
 
     impl Fake {
@@ -2499,6 +2516,9 @@ mod tests {
         }
         fn name(&self) -> String {
             "Dan Rodio".into()
+        }
+        fn pages(&self, _: &str) -> Vec<(String, String)> {
+            self.pages.borrow().clone()
         }
         fn agents(&self, _: &str) -> Result<Vec<AgentState>, String> {
             if let Some(e) = self.agents_error.borrow().clone() {
@@ -4372,6 +4392,50 @@ mod tests {
         assert!(paused.contains(crate::secrets::MARKER), "{paused}");
         // The prompt card still comes from the screen: the agent stays blocked.
         assert!(agents[0]["blocked"].is_object());
+    }
+
+    #[test]
+    fn the_phone_learns_what_a_projects_named_pages_are_called() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = control(dir.path());
+        let h = Fake::new();
+        let pages = |c: &Control, out: &[Wire]| {
+            let f = out.iter().find(|f| f.kind == "agents").expect("a roster");
+            open(c, f)["projects"][0]["pages"].clone()
+        };
+        let out = c.tick(&h);
+        assert_eq!(pages(&c, &out), serde_json::json!([]));
+        *h.pages.borrow_mut() = vec![("P.shop-1a2b".into(), "Shop stats".into())];
+        let out = c.tick(&h);
+        assert_eq!(
+            pages(&c, &out),
+            serde_json::json!([{"id": "P.shop-1a2b", "name": "Shop stats"}])
+        );
+    }
+
+    #[test]
+    fn a_projects_named_pages_come_from_what_this_mac_deployed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        let line = |id: &str, name: &str, action: &str| {
+            let product = serde_json::json!({"name": name, "folder": "site"});
+            serde_json::json!({"at": 1, "project": id, "product": product, "action": action, "ok": true})
+                .to_string()
+        };
+        let log = [
+            line("p1.shop", "Shop stats", "deploy"),
+            line("p1.gone", "Old shop", "deploy"),
+            line("p2.blog", "Blog", "deploy"),
+            line("p1.gone", "Old shop", "take_down"),
+        ];
+        std::fs::write(store.join("deploys.jsonl"), log.join("\n") + "\n").unwrap();
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&store)),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        assert_eq!(host.pages("p1"), [("p1.shop".into(), "Shop stats".into())]);
     }
 
     #[test]

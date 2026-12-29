@@ -5,6 +5,7 @@ mod account;
 pub mod auth;
 mod link;
 mod mirror;
+mod pages;
 mod pairing;
 mod push;
 mod reinstall;
@@ -351,6 +352,30 @@ async fn save_name_at(
     Ok(kept)
 }
 
+/// The person's own hosted pages that are up.
+#[tauri::command]
+async fn own_pages(session: tauri::State<'_, Session>) -> Result<Vec<pages::Page>, String> {
+    let (jwt, _) = own_token(&session).await?;
+    blocking(move || pages::list(auth::SIGN_IN_RELAY, &jwt)).await
+}
+
+/// Opens the page `name` in the person's browser, signed in.
+#[tauri::command]
+async fn open_page(
+    name: String,
+    app: tauri::AppHandle,
+    session: tauri::State<'_, Session>,
+) -> Result<(), String> {
+    let (jwt, _) = own_token(&session).await?;
+    blocking(move || {
+        let address = pages::address(auth::SIGN_IN_RELAY, &jwt, &name)?;
+        app.web_auth()
+            .open(&address)
+            .map_err(|_| "Your browser didn't open. Try again.".into())
+    })
+    .await
+}
+
 /// The session's access token and the id of the account it is for. The session isn't held while the
 /// token is used, so a slow server can't keep the link to the Mac waiting for one.
 async fn own_token(session: &Session) -> Result<(String, String), String> {
@@ -538,6 +563,8 @@ pub fn run() {
             account_state,
             name_needed,
             save_name,
+            own_pages,
+            open_page,
             sign_in,
             sign_out,
             link_state,

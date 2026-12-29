@@ -69,7 +69,8 @@ pub fn site_of(id: &str, folder: &Path) -> Option<PathBuf> {
 }
 
 /// A named product: what the person called it, and the folder they picked for it, relative to the
-/// project's. Both stay on this Mac, in `deploys.jsonl`.
+/// project's. Both are kept on this Mac, in `deploys.jsonl`; the name also goes, sealed, to a paired
+/// phone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Named {
     pub name: String,

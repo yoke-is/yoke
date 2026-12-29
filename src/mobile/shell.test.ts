@@ -14,6 +14,7 @@ function state(over: Partial<ShellState> = {}): ShellState {
     accountError: null,
     stop: { kind: "idle" },
     control: null,
+    pages: null,
     ...over,
   };
 }

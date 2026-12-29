@@ -8,6 +8,8 @@ export interface Project {
   /** Null when the Mac couldn't read the project's agents. */
   agents: unknown[] | null;
   error?: string | null;
+  /** Its named pages that are up, by preview id; absent from an older Mac. */
+  pages?: { id: string; name: string }[];
 }
 
 export interface Ask {

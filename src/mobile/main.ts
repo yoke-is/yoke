@@ -20,6 +20,7 @@ import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import { createNameAsk } from "./nameAsk";
+import { createPages, type Page } from "./pages";
 import { emptyState, type Link, type Tab } from "./shellLogic";
 import { phoneVoice } from "./voice";
 import "../theme.css";
@@ -40,6 +41,7 @@ const state: ShellState = {
   accountError: null,
   stop: { kind: "idle" },
   control: null,
+  pages: null,
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
@@ -55,6 +57,17 @@ const names = createNameAsk({
     render();
   },
 });
+
+const pages = createPages({
+  list: () => invoke<Page[]>("own_pages"),
+  open: (name) => invoke("open_page", { name }),
+  changed: () => render(),
+});
+
+/** Who is signed in with Projects open, whatever the Mac says: their pages don't need it. */
+function atPages(): string | null {
+  return state.tab === "projects" && !state.pending && !state.scanning && state.account?.kind === "signed_in" ? state.account.person.sub : null;
+}
 
 /** Who is signed in with their projects on screen; null while that isn't so. */
 function atProjects(): string | null {
@@ -89,6 +102,9 @@ function render() {
     return;
   }
   if (root.firstElementChild === chat.el) chat.left();
+  const who = atPages();
+  pages.see(who);
+  state.pages = who ? pages.view(state.control?.projects ?? null) : null;
   root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
   names.see(atProjects());
 }
@@ -124,7 +140,10 @@ function open(project: string) {
 }
 
 function go(tab: Tab) {
-  if (tab !== "projects") names.leave();
+  if (tab !== "projects") {
+    names.leave();
+    pages.leave();
+  }
   state.tab = tab;
   render();
 }
@@ -300,6 +319,9 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return chat.left();
   if (demo) return;
   notifications.reset();
+  // A page put up or taken down on the Mac meanwhile.
+  pages.leave();
+  render();
   invoke("link_wake").catch(() => {});
   refreshStop();
   chat.refresh();
