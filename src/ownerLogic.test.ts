@@ -22,6 +22,8 @@ describe("owner line", () => {
 describe("row owner line", () => {
   it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
     expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", { user_id: "user_signed_in", name: "Dan Rodio" })).toBe("Dan Rodio's agent · this Mac");
+    // Once they said it is theirs, their row needs no owner line.
+    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true, same_as: "user_signed_in" }, "local", { user_id: "user_signed_in", name: "Dan Rodio" })).toBeNull();
   });
 });
 

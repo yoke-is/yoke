@@ -261,6 +261,8 @@ else
   # shellcheck disable=SC2016 # expanded by the shell check-ui.py starts
   echo '  python3 scripts/check-ui.py --timeout 600 -- sh -c '\''YOKE_APP_DIR="$PWD" YOKE_APP_URL="$YOKE_MOCK_URL" PLAYWRIGHT_MODULE="$PWD/node_modules/playwright-core/index.mjs" node "$@"'\'' sh' \
     "YOKE_WEBSITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+  echo "In the same PR, list each pictured item of $tag in yoke-website's src/release-changes.js, with the changes"
+  echo "it covers or an empty list (tools/release-visuals.md there says how). Its Test run fails until you do."
   echo "Merge it. Once yoke-website's Test run has passed on main's tip, deploy that tip, all 40 characters,"
   echo "with yoke-is/yoke-site's Deploy workflow (it refuses any other commit):"
   # shellcheck disable=SC2016 # run by the person, who pastes it
