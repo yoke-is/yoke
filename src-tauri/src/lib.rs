@@ -13,6 +13,7 @@ pub mod agent_models;
 pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
+pub mod agents_start;
 pub mod ai;
 pub mod applog;
 pub mod arci_lists;
@@ -120,6 +121,7 @@ mod project_forget;
 pub mod project_tasks;
 mod prompt_route;
 pub mod pull_requests;
+pub mod question_count;
 pub mod quote;
 mod readings;
 pub mod redact;
@@ -7758,7 +7760,10 @@ async fn room_view(r: RoomsState<'_>, id: String) -> R<Option<rooms::RoomView>> 
 #[tauri::command]
 async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
     on_rooms(r, move |r| {
-        r.with(&id, |h, _, _| (Ok(h.take_canvas()), Vec::new()))
+        r.with(&id, |h, sous, _| {
+            let (take, settled) = h.offer_canvas(sous);
+            (Ok(take), settled)
+        })
     })
     .await
 }

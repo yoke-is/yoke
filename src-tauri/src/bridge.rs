@@ -442,6 +442,15 @@ impl KitchenBridge {
         b
     }
 
+    /// `open` for a tool that only reads: nothing it looks up is saved, and a config it can't read
+    /// is an error, left where it is.
+    pub(crate) fn open_read_only(store: Store) -> Result<Self> {
+        let config = store.load_config()?;
+        let b = Self::build(store, config, store::home().join(".yoke/ssh"), false);
+        b.resolve_tools();
+        Ok(b)
+    }
+
     /// Load config only; call `resolve_tools` next (e.g. on another thread).
     /// Until it finishes, calls needing a local tool wait for it.
     pub fn open_unresolved(store: Store) -> Self {
@@ -1228,7 +1237,11 @@ impl KitchenBridge {
         let program = self.tool(host, first)?;
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
-        let script = if first == "kitchen" && rest.first().map(String::as_str) == Some("open") {
+        let starts_agents = matches!(
+            rest.first().map(String::as_str),
+            Some("open" | "resume-only")
+        );
+        let script = if first == "kitchen" && starts_agents {
             remote_resume_script(cwd, &full, timeout)
         } else {
             remote_script(cwd, &full)
@@ -1356,6 +1369,12 @@ impl KitchenBridge {
             let out = tried?;
             if out.code != Some(SSH_UNREACHABLE) {
                 return Ok((out, tailnet));
+            }
+            // The command may have run there before the connection dropped. Another address could
+            // run it twice, or fail in words that say it never went.
+            if !never_connected(&out.stderr) {
+                let why = out.stderr.trim();
+                return Err(BridgeError::Unreachable(format!("{host}: {why}")));
             }
             if out.stderr.contains("Host key verification failed") {
                 let why = host_key_unconfirmed(host, &tailnet, Some(&key));
@@ -3947,6 +3966,9 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
     )
 }
 
+/// What `remote_resume_script` says when it stops waiting for a start that may yet go through.
+pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
+
 /// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
@@ -3970,7 +3992,7 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 domain="gui/$(id -u)"
 launchctl print "$domain" >/dev/null 2>&1 || {{
-  echo 'Resume requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try Resume again.' >&2
+  echo 'Starting agents requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try again.' >&2
   exit 1
 }}
 dir=$(umask 077; mktemp -d /tmp/yoke-resume.XXXXXXXX) || exit 1
@@ -4000,7 +4022,7 @@ loaded=true
 launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
 while [ ! -f "$dir/result" ]; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo 'Resume took too long to confirm and may still finish. Check its status before retrying.' >&2
+    echo 'Starting agents took too long to confirm and {MAY_STILL_FINISH}. Check its status before retrying.' >&2
     exit 1
   fi
   sleep 0.1
@@ -5818,8 +5840,9 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     /// A rig for a Mac away from home: `mini` and `mini.local` don't resolve, while the Mac is
     /// online on the tailnet as `mini.tail1.ts.net`. That address answers only to ssh checking
     /// it under the host key name in `known` (the name this Mac saved the Mini's key under), and
-    /// never when `impostor` exists (another machine's key); `ts-down` makes it time out, and
-    /// `home` makes `mini.local` answer again. `tailnet` is the status Tailscale reports.
+    /// never when `impostor` exists (another machine's key); `ts-down` makes it time out,
+    /// `ts-drops` cuts the connection once the command has run there, and `home` makes
+    /// `mini.local` answer again. `tailnet` is the status Tailscale reports.
     fn tailnet_rig(known: &str, tailnet: Option<&str>) -> Rig {
         use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new();
@@ -5848,7 +5871,11 @@ case "$name" in
     [ "${{alias:-$name}}" = "$(cat {root}/known)" ] || {{ echo 'Host key verification failed.' >&2; exit 255; }} ;;
   *) echo "ssh: Could not resolve hostname $name: nodename nor servname provided, or not known" >&2; exit 255 ;;
 esac
-HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
+export HOME={root} ZDOTDIR={root} SHELL=/bin/sh
+if [ "$name" = mini.tail1.ts.net ] && [ -f {root}/ts-drops ]; then
+  /bin/sh -s; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255
+fi
+exec /bin/sh -s
 "#, root = sh_quote(d.to_str().unwrap()))).unwrap();
         fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
         let cli = d.join("tailscale");
@@ -5927,6 +5954,27 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 &(at.to_string(), Some(key.to_string())),
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn a_ticket_cut_off_at_the_tailnet_address_is_not_sent_again_and_may_have_gone() {
+        for home in [true, false] {
+            let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+            let project = rig.project("mini", "chef", "/work/chef");
+            rig.bridge.status(&project).unwrap();
+            let at = |file: &str| fs::write(rig.dir.path().join(file), "").unwrap();
+            at("ts-drops");
+            match home {
+                true => at("home"),
+                false => rig.bridge.set_tailscale(Vec::new()),
+            }
+            let sent = rig.bridge.send_desk_prompt(&project, "desk", "m1", "Hi");
+            assert!(matches!(sent, Err(BridgeError::Unconfirmed(_))), "{sent:?}");
+            let tickets = rig.calls().iter().filter(|c| c[0] == "ticket").count();
+            assert_eq!(tickets, 1, "home: {home}");
+            // The next call starts from the Mac's name again.
+            assert_eq!(rig.bridge.status(&project).is_ok(), home);
         }
     }
 
@@ -6404,6 +6452,19 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// A second copy of Yoke, with an app folder of its own and the same Macs and tools.
+        pub(crate) fn another_yoke(&self) -> KitchenBridge {
+            let config = self.bridge.config.lock().unwrap().clone();
+            let d = self.dir.path();
+            let mut bridge = KitchenBridge::with_config(
+                Store::new(d.join("support-2")),
+                config,
+                d.join("control-2"),
+            );
+            bridge.local_home = Some(d.to_path_buf());
+            bridge
+        }
+
         /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
         /// `kitchen` when given.
         pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
@@ -6446,6 +6507,21 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             let kitchen = self.dir.path().join("kitchen");
             self.bridge.config.lock().unwrap().tools.kitchen =
                 Some(kitchen.to_str().unwrap().into());
+        }
+
+        /// From here until the returned call, a remote Mac answers everything but a ticket: ssh
+        /// can't connect to send one.
+        pub(crate) fn unreachable_for_tickets(&self) -> impl FnOnce() {
+            let ssh = self.dir.path().join("ssh");
+            let up = fs::read_to_string(&ssh).unwrap();
+            let asleep = r#"said=$(cat)
+case "$said" in *"kitchen ticket "*)
+  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
+printf '%s\n' "$said" | "#;
+            let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
+            let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
+            fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+            move || fs::write(&ssh, up).unwrap()
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
@@ -6531,7 +6607,7 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open)
+  open|resume-only)
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -6546,6 +6622,17 @@ esac
         fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(d.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    #[test]
+    fn a_remote_resume_only_runs_in_the_desktop_session() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+        let out = rig
+            .bridge
+            .kitchen_call("box", "", &["resume-only", "--kitchen-id", "i1"])
+            .unwrap();
+        assert_eq!(out, "resume-only\n--kitchen-id\ni1\n");
     }
 
     #[test]
