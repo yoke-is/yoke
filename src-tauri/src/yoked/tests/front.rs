@@ -518,6 +518,7 @@ fn a_session_that_couldn_t_be_saved_leaves_nothing_behind() {
 struct AppDesk {
     node: PathBuf,
     dir: PathBuf,
+    ai: Arc<AtomicBool>,
 }
 
 impl pool::Desk for AppDesk {
@@ -528,7 +529,7 @@ impl pool::Desk for AppDesk {
     fn switches(&self) -> Switches {
         Switches {
             stopped: false,
-            ai: true,
+            ai: self.ai.load(Ordering::SeqCst),
         }
     }
 
@@ -551,6 +552,7 @@ fn the_pool_keeps_two_spares_on_the_node_and_each_conversation_apart() {
     let pool = Pool::with(Box::new(AppDesk {
         node: s.n.dir.clone(),
         dir: s._d.path().join("app"),
+        ai: Arc::new(AtomicBool::new(true)),
     }));
     let count = |state: &str, bound: bool| {
         let all = s.n.shared.front().listed();
@@ -573,6 +575,26 @@ fn the_pool_keeps_two_spares_on_the_node_and_each_conversation_apart() {
     });
     drop(pool);
     wait_for("the end of all", &|| s.all_ended());
+}
+
+#[test]
+fn the_pool_ends_sessions_still_warming_up_once_ai_is_off() {
+    let s = stage();
+    let hold = s.notes.join("hold");
+    fs::write(&hold, "").unwrap();
+    let ai = Arc::new(AtomicBool::new(true));
+    let _pool = Pool::with(Box::new(AppDesk {
+        node: s.n.dir.clone(),
+        dir: s._d.path().join("app"),
+        ai: ai.clone(),
+    }));
+    wait_for("two processes and a child of each", &|| s.pids().len() == 4);
+    assert!(!s.all_ended());
+    ai.store(false, Ordering::SeqCst);
+    wait_for("the end of all", &|| s.all_ended());
+    wait_for("the node to forget them", &|| {
+        s.n.shared.front().listed().is_empty()
+    });
 }
 
 #[test]

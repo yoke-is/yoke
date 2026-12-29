@@ -43,6 +43,8 @@ type Waiting = Arc<Mutex<Option<HashMap<String, Sender<Message>>>>>;
 
 pub struct FrontLine {
     out: Arc<Mutex<UnixStream>>,
+    /// The same connection, so closing it never waits for a write that is stuck.
+    conn: UnixStream,
     waiting: Waiting,
 }
 
@@ -66,6 +68,7 @@ impl FrontLine {
         let out = Arc::new(Mutex::new(conn.try_clone().map_err(unreachable)?));
         let line = FrontLine {
             out: out.clone(),
+            conn: conn.try_clone().map_err(unreachable)?,
             waiting: Arc::new(Mutex::new(Some(HashMap::new()))),
         };
         let waiting = line.waiting.clone();
@@ -141,8 +144,7 @@ impl FrontLine {
 
     /// Close the connection. A request still waiting fails with [`Reason::Gone`].
     pub fn close(&self) {
-        let out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = out.shutdown(Shutdown::Both);
+        let _ = self.conn.shutdown(Shutdown::Both);
     }
 
     fn answer(

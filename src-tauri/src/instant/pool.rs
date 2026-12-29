@@ -54,6 +54,7 @@ const PAUSE: Duration = Duration::from_secs(5);
 
 /// What a person reads when a session won't start on any account.
 const NOT_STARTED: &str = "This Mac's Yoke node couldn't start an instant-reply session.";
+const NOT_READY: &str = "This Mac's Yoke node isn't ready yet.";
 
 /// How often the pool looks at the settings, memory and the sessions' ages.
 const LOOK: Duration = Duration::from_secs(1);
@@ -412,6 +413,8 @@ struct State {
     node: Option<Arc<dyn Node>>,
     /// Why there is no `node`.
     unreachable: String,
+    /// When it last tried to reach one, unless its sessions were ended on purpose since.
+    tried: Option<Instant>,
     rooms: Option<Vec<AccountId>>,
     /// AI Enabled is on and nothing is stopped, as last looked at.
     ai: bool,
@@ -480,7 +483,8 @@ impl Pool {
             state: Mutex::new(State {
                 book: Book::default(),
                 node: None,
-                unreachable: "This Mac's Yoke node isn't ready yet.".into(),
+                unreachable: NOT_READY.into(),
+                tried: None,
                 rooms: None,
                 ai: false,
                 halted: false,
@@ -618,16 +622,21 @@ impl Taken {
             let node = s.node.clone().filter(|_| held);
             node.ok_or_else(|| gone("That session has ended."))?
         };
-        let current = || match self.inner.desk.epochs(&self.scope.project) {
-            Ok(e) => {
-                let bound = self.session.bound();
-                let same = bound.is_some_and(|b| b.is_current(&self.scope.project, &e));
-                same.then_some(())
-                    .ok_or_else(|| gone("Who can read this channel changed."))
+        let current = || {
+            if !self.inner.still_on() {
+                return Err(gone(&NoSession::Off.to_string()));
             }
-            Err(e) => {
-                eprintln!("yoke: couldn't check who an instant reply is for: {e}");
-                Err(gone(&NoSession::Unchecked.to_string()))
+            match self.inner.desk.epochs(&self.scope.project) {
+                Ok(e) => {
+                    let bound = self.session.bound();
+                    let same = bound.is_some_and(|b| b.is_current(&self.scope.project, &e));
+                    same.then_some(())
+                        .ok_or_else(|| gone("Who can read this channel changed."))
+                }
+                Err(e) => {
+                    eprintln!("yoke: couldn't check who an instant reply is for: {e}");
+                    Err(gone(&NoSession::Unchecked.to_string()))
+                }
             }
         };
         let answer = current().and_then(|()| {
@@ -691,15 +700,31 @@ impl Inner {
         }
     }
 
+    /// Read the app's switches now: whether a message may still be given and answered.
+    fn still_on(self: &Arc<Self>) -> bool {
+        let switches = self.desk.switches();
+        let mut s = self.lock();
+        self.switch(&mut s, switches);
+        if !s.on() {
+            self.tend(&mut s);
+        }
+        s.on()
+    }
+
     /// Do what the book says is due.
     fn tend(self: &Arc<Self>, s: &mut State) {
         let Some(node) = s.node.clone() else {
             return;
         };
         if !s.on() {
-            let mut ids = s.book.end_where(|_| true);
-            ids.extend(s.book.unended());
-            self.end_each(s, ids);
+            // The node ends all this connection started, even those not ready yet, whose ids
+            // nobody here knows. A start still waiting fails, and is no part of the next book.
+            // The node counts one towards its own limit until nothing of it runs.
+            s.node = None;
+            s.unreachable = NOT_READY.into();
+            s.tried = None;
+            s.book = Book::default();
+            node.close();
             return;
         }
         let now = Instant::now();
@@ -769,10 +794,10 @@ impl Inner {
 
     /// Look at everything the book goes by, every [`LOOK`], until the pool is dropped.
     fn keep(self: Arc<Self>) {
-        let (mut counted, mut tried) = (Instant::now(), None::<Instant>);
+        let mut counted = Instant::now();
         loop {
-            let switches = self.desk.switches();
             let low = self.desk.memory_low();
+            let switches = self.desk.switches();
             let (node, projects) = {
                 let mut s = self.lock();
                 if s.closed {
@@ -788,10 +813,10 @@ impl Inner {
                     s.unreachable = "This Mac's Yoke node closed the connection.".into();
                     s.book = Book::default();
                 }
-                let due = tried.is_none_or(|t| t.elapsed() >= RECONNECT);
+                let due = s.tried.is_none_or(|t| t.elapsed() >= RECONNECT);
                 if s.on() && s.node.is_none() && due {
+                    s.tried = Some(Instant::now());
                     drop(s);
-                    tried = Some(Instant::now());
                     self.connect();
                     s = self.lock();
                 }
@@ -901,14 +926,8 @@ impl Halt for Halts {
     }
 
     fn settle(&self) {
-        let Some(inner) = self.0.upgrade() else {
-            return;
-        };
-        let until = Instant::now() + stop::SETTLE_LIMIT;
-        let mut s = inner.lock();
-        while !s.book.ending.is_empty() && Instant::now() < until {
-            s = inner.wait(s, until.saturating_duration_since(Instant::now()));
-        }
+        // Halting closed their connection: whatever the node still ends is no part of the pool,
+        // and what starts next has a connection of its own.
     }
 
     fn resume(&self) {

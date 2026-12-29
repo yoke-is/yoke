@@ -361,7 +361,7 @@ fn an_account_a_session_can_t_start_on_waits_longer_each_time() {
     assert_eq!(book.plan(Some(&only), false, after(t, 5)).start.len(), 1);
 }
 
-/// A node that keeps its sessions in memory. `hold` keeps each start from finishing.
+/// A node that keeps its sessions in memory. `hold` keeps each from being ready once it runs.
 #[derive(Default)]
 struct Fake {
     runs: Mutex<BTreeSet<String>>,
@@ -382,12 +382,27 @@ fn gone() -> Failed {
     }
 }
 
-impl Node for Fake {
+/// One connection to the node, which ends its sessions once it closes.
+struct Line {
+    node: Arc<Fake>,
+    closed: Mutex<bool>,
+}
+
+fn line(node: Arc<Fake>) -> Arc<dyn Node> {
+    let closed = Mutex::new(false);
+    Arc::new(Line { node, closed })
+}
+
+impl std::ops::Deref for Line {
+    type Target = Fake;
+    fn deref(&self) -> &Fake {
+        &self.node
+    }
+}
+
+impl Node for Line {
     fn start(&self, start: &Start) -> Result<Session, Failed> {
         assert_eq!(start.system, said::INSTRUCTIONS);
-        while *self.hold.lock().unwrap() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
         if let Some(reason) = *self.refuse.lock().unwrap() {
             let why = "zqxv".into();
             return Err(Failed { reason, why });
@@ -397,10 +412,21 @@ impl Node for Fake {
             *made += 1;
             format!("fl-{made}")
         };
-        let mut runs = self.runs.lock().unwrap();
-        runs.insert(id.clone());
-        let mut most = self.most.lock().unwrap();
-        *most = runs.len().max(*most);
+        {
+            let mut runs = self.runs.lock().unwrap();
+            if *self.closed.lock().unwrap() {
+                return Err(gone());
+            }
+            runs.insert(id.clone());
+            let mut most = self.most.lock().unwrap();
+            *most = runs.len().max(*most);
+        }
+        while *self.hold.lock().unwrap() {
+            std::thread::sleep(Duration::from_millis(5));
+            if !self.runs.lock().unwrap().contains(&id) {
+                return Err(gone());
+            }
+        }
         let account = start.account.clone();
         Ok(Session::spare(&id, "mac", "claude", &start.model, account))
     }
@@ -451,7 +477,9 @@ impl Node for Fake {
 
     fn close(&self) {
         // A test that failed holding it still names itself: a second panic would end them all.
-        self.runs.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        runs.clear();
     }
 }
 
@@ -463,13 +491,15 @@ struct Set {
     low: Mutex<bool>,
     /// How often the switches were read.
     looks: Mutex<usize>,
+    /// The keeper waits for `low`, which a test holds.
+    parked: Mutex<bool>,
     dir: tempfile::TempDir,
 }
 
 impl Desk for Arc<Set> {
     fn connect(&self) -> Result<Arc<dyn Node>, String> {
         let node = self.node.lock().unwrap().clone()?;
-        Ok(node)
+        Ok(line(node))
     }
 
     fn switches(&self) -> Switches {
@@ -486,6 +516,10 @@ impl Desk for Arc<Set> {
     }
 
     fn memory_low(&self) -> bool {
+        if let Ok(low) = self.low.try_lock() {
+            return *low;
+        }
+        *self.parked.lock().unwrap() = true;
         *self.low.lock().unwrap()
     }
 }
@@ -512,9 +546,17 @@ fn set() -> (Arc<Set>, Arc<Fake>) {
         rooms: Mutex::new(rooms(&["a", "b"])),
         low: Mutex::new(false),
         looks: Mutex::new(0),
+        parked: Mutex::new(false),
         dir: tempfile::tempdir().unwrap(),
     };
     (Arc::new(set), node)
+}
+
+/// Keep the pool from looking at anything by itself until the guard is dropped.
+fn park(set: &Set) -> MutexGuard<'_, bool> {
+    let held = set.low.lock().unwrap();
+    wait_for("the keeper", || *set.parked.lock().unwrap());
+    held
 }
 
 fn ready(pool: &Pool) -> usize {
@@ -635,6 +677,63 @@ fn with_ai_off_every_session_ends_and_none_starts() {
     assert_eq!(*node.made.lock().unwrap(), made);
     set.switches.lock().unwrap().ai = true;
     wait_for("two spares", || ready(&pool) == 2);
+}
+
+#[test]
+fn a_session_taken_before_ai_went_off_answers_nothing() {
+    let general = scope("general", Writer::Host);
+    for writing in [false, true] {
+        let (pool, set, node) = open();
+        let taken = pool.take(&general, HANG).unwrap();
+        wait_for("its replacement", || ready(&pool) == 2);
+        // Only the message itself can notice.
+        let parked = park(&set);
+        let off = || set.switches.lock().unwrap().ai = false;
+        if !writing {
+            off();
+        }
+        let e = taken.send("Hello?", |_| off()).unwrap_err();
+        assert_eq!(
+            (e.reason, e.why.as_str()),
+            (Reason::Gone, "Instant replies are off.")
+        );
+        assert_eq!(node.said.lock().unwrap().len(), usize::from(writing));
+        assert_eq!(node.runs.lock().unwrap().len(), 0);
+        drop(parked);
+    }
+}
+
+#[test]
+fn sessions_still_starting_end_with_ai_off_or_a_stop_and_none_is_used_after() {
+    for stop in [false, true] {
+        let (set, node) = set();
+        *node.hold.lock().unwrap() = true;
+        let pool = Pool::with(Box::new(set.clone()));
+        let halts = Halts(Arc::downgrade(&pool.0));
+        wait_for("two starting", || node.runs.lock().unwrap().len() == 2);
+        if stop {
+            halts.halt();
+            halts.settle();
+            assert_eq!(node.runs.lock().unwrap().len(), 0);
+        } else {
+            set.switches.lock().unwrap().ai = false;
+            wait_for("their end", || node.runs.lock().unwrap().is_empty());
+        }
+        // It connects again at once, without the wait after a node that couldn't be reached.
+        assert_eq!(pool.0.lock().tried, None);
+        if stop {
+            halts.resume();
+        } else {
+            set.switches.lock().unwrap().ai = true;
+        }
+        wait_for("two others", || node.runs.lock().unwrap().len() == 2);
+        *node.hold.lock().unwrap() = false;
+        wait_for("two spares", || ready(&pool) == 2);
+        let s = pool.0.lock();
+        let held = s.book.held.iter().map(|h| h.session.session.clone());
+        assert_eq!(held.collect::<BTreeSet<_>>(), *node.runs.lock().unwrap());
+        assert!(s.book.starting.is_empty() && s.book.resting.is_empty());
+    }
 }
 
 #[test]
@@ -859,7 +958,7 @@ fn a_refusal_that_is_over_isn_t_said_of_an_account_that_still_rests() {
     *set.switches.lock().unwrap() = Switches { ai: false, ..ON };
     *set.rooms.lock().unwrap() = rooms(&["a"]);
     let pool = Pool::with(Box::new(set.clone()));
-    wait_for("the first look", || *set.looks.lock().unwrap() >= 2);
+    let _parked = park(&set);
     let mut s = pool.0.lock();
     // Two starts were under way: one failed, and then the node was being updated.
     let failed = |reason| Failed {
@@ -873,7 +972,7 @@ fn a_refusal_that_is_over_isn_t_said_of_an_account_that_still_rests() {
     s.book
         .started(&acc("a"), Err(&failed(Reason::Replacing)), then);
     s.rooms = Some(rooms(&["a"]));
-    s.node = Some(Arc::new(Fake::default()));
+    s.node = Some(line(Arc::default()));
     drop(s);
     set.switches.lock().unwrap().ai = true;
     let got = pool.take(&scope("general", Writer::Host), HANG).err();
