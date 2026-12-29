@@ -2199,6 +2199,7 @@ mod tests {
         ] {
             let of = |name: &str| name.replace('|', part);
             let (dana, zoe, jean) = (of("Dana|Example"), of("Zoë|Smithson"), of("Jean-Luc|Test"));
+            let junior = of("Dana|Example Jr.");
             for said in [dana.as_str(), "DanaExample", "Dana Example", "dana.example"] {
                 for (names, whole) in [(vec![&*dana], vec![]), (vec![], vec![&*dana])] {
                     let got = hides(&names, &whole, &format!("so {said} said"));
@@ -2210,6 +2211,7 @@ mod tests {
                 (&dana, "Dana said", "<n4> said"),
                 (&zoe, "Zoë and Zoe Smithson", "Zoë and <n12>"),
                 (&jean, "Jean-Luc said", "<n8> said"),
+                (&junior, "Dana Example Jr. said", "<n16> said"),
             ] {
                 assert_eq!(hides(&[name], &[], said), want, "{name:?}");
             }
