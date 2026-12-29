@@ -1033,7 +1033,14 @@ fn take_back(bd: &Bd, server: &dyn Server, unsure: bool, why: String) -> Failed 
         }
         Err(r) => match r.gone() {
             Some(why) => return gone(bd, why),
-            None if unsure => return keep_shut(bd, Failed::Unknown(of_move(r.why, UNREAD))),
+            None if unsure => {
+                // Someone else signed in is refused here too, maybe in words that don't say so.
+                let why = match why == NOT_THEIRS {
+                    true => why,
+                    false => of_move(r.why, UNREAD),
+                };
+                return keep_shut(bd, Failed::Unknown(why));
+            }
             None => true,
         },
     };

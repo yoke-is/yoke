@@ -7780,10 +7780,12 @@ fn shared_bd(b: &KitchenBridge, project: &Project, room: &str) -> Option<String>
         let path = b.local_search_path()?;
         let mut others = b.store().load_projects()?.unwrap_or_default();
         let plans = b.store().storage_plans()?;
+        // `project` stays wherever its tasks are kept now: with it gone, it counts as removed from Yoke.
         others.retain(|o| {
-            plans.get(&o.id).is_none_or(|plan| {
-                plan.tasks == storage::Tasks::Beads || plan.memories == storage::Memories::Beads
-            })
+            o.id == project.id
+                || plans.get(&o.id).is_none_or(|plan| {
+                    plan.tasks == storage::Tasks::Beads || plan.memories == storage::Memories::Beads
+                })
         });
         let bd = |p: &Project| project_tasks::Bd {
             folder: p.folder.clone().into(),
@@ -13246,6 +13248,27 @@ mod tests {
         assert!(refused(&remote.id).contains("Back up from the Mac"));
         let (p, c) = super::env_setup(&rig.bridge, &local.id).unwrap();
         assert_eq!((p.id, c), (local.id, choice));
+    }
+
+    #[test]
+    fn a_move_settled_after_its_tasks_left_bd_isnt_taken_for_a_removed_project() {
+        use crate::storage::{Memories, Plan, Tasks};
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        let project = rig.project(crate::store::LOCAL, "chef", &folder);
+        let elsewhere = Plan {
+            tasks: Tasks::Postgres,
+            memories: Memories::Postgres,
+            ..Default::default()
+        };
+        let store = rig.bridge.store();
+        store
+            .change_storage(&project.id, |_| Ok(elsewhere), |_, save| Ok(save()?))
+            .unwrap();
+        let removed = Some("This project was just removed from Yoke.".to_string());
+        assert_ne!(super::shared_bd(&rig.bridge, &project, "r1"), removed);
+        store.remove_project(&project.id).unwrap();
+        assert_eq!(super::shared_bd(&rig.bridge, &project, "r1"), removed);
     }
 
     #[test]

@@ -718,6 +718,30 @@ fn a_stop_while_finishing_an_earlier_move_never_says_nothing_moved() {
 }
 
 #[test]
+fn a_viewer_who_finishes_a_move_is_told_who_can() {
+    let Some(rig) = Rig::new() else { return };
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.bd.lock().unwrap();
+    // The server checks what the person may do in the project before whose it is.
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        let said = match what.starts_with("GET") {
+            true => refusal(Some("host_only"), project_tasks::NOT_THEIRS),
+            false => refusal(
+                Some("viewer"),
+                "The project server refused what Yoke asked.",
+            ),
+        };
+        Some(Err(said))
+    });
+    assert_eq!(
+        rig.run(&server).unwrap_err(),
+        format!("{UNSURE} {}", project_tasks::NOT_THEIRS)
+    );
+    assert!(!rig.bd_takes_writes());
+}
+
+#[test]
 fn a_records_server_is_signed_in_to_only_when_yoke_knows_it() {
     let app = tempfile::tempdir().unwrap();
     let binding = Binding {
@@ -1065,12 +1089,15 @@ fn a_project_whose_bd_another_one_uses_isnt_moved() {
         let room = String::new();
         Bd { folder, path, room }.home()
     };
-    let shared = |others: &[Project]| shared_bd(&rig.project, others, &home);
+    let shared = |others: &[Project]| {
+        let all = [std::slice::from_ref(&rig.project), others].concat();
+        shared_bd(&rig.project, &all, &home)
+    };
 
     // Itself, one with no bd, and one on another Mac.
     let none = project("p2", "Green", "local", elsewhere.path());
     let far = project("p3", "Far", "mini", root);
-    assert_eq!(shared(&[rig.project.clone(), none.clone(), far]), None);
+    assert_eq!(shared(&[none.clone(), far]), None);
     // A git worktree of the same repository uses its bd.
     let blue = project("p4", "Blue", "local", &tree);
     let others = [none, blue];
@@ -1274,11 +1301,68 @@ fn a_project_whose_bd_settings_are_a_link_to_anothers_isnt_moved() {
     other.name = "Blue".into();
     other.folder = blue.path().display().to_string();
     let why = "uses the same bd settings file as";
-    let said = shared_bd(&rig.project, &[other.clone()], &home).unwrap();
+    let both = [rig.project.clone(), other.clone()];
+    let said = shared_bd(&rig.project, &both, &home).unwrap();
     assert!(said.starts_with(&format!("Blue {why}")), "{said}");
     // Whichever of the two is the link.
-    let said = shared_bd(&other, std::slice::from_ref(&rig.project), &home).unwrap();
+    let said = shared_bd(&other, &both, &home).unwrap();
     assert!(said.starts_with(&format!("Site {why}")), "{said}");
+}
+
+#[test]
+fn a_bd_left_shut_is_opened_where_its_renamed_folder_is_now() {
+    let Some(mut rig) = Rig::new() else { return };
+    let old = rig.bd.folder.clone();
+    write(rig.dir(), ID, &started()).unwrap();
+    rig.bd.lock().unwrap();
+    // The move is settled before the project is told where its folder went.
+    let new = old.with_extension("renamed");
+    std::fs::rename(&old, &new).unwrap();
+    let why = rig.run(&Fake::default()).unwrap_err();
+    assert_eq!(why, project_tasks::NO_FOLDER);
+    rig.bd.folder = new.clone();
+    let shut = |_: &str| rig.bd.shut_here().unwrap();
+    {
+        let _moving = no_other(&ONE_MOVE).unwrap();
+        let why = keep_folder(rig.dir(), ID, &new, &shut).unwrap_err();
+        assert_eq!(why, MOVING_NOW);
+    }
+    assert_eq!(keep_folder(rig.dir(), ID, &new, &shut), Ok(()));
+    // The project can be removed from Yoke now, and bd is opened all the same.
+    assert_eq!(keep_room(rig.dir(), ID), Ok(()));
+    let path = rig.bd.path.clone();
+    open_left(rig.dir(), &|| true, &|| 7, &mut || Ok(path.clone())).unwrap();
+    assert!(!rig.bd.shut_here().unwrap());
+    assert_eq!(read(rig.dir(), ID).unwrap(), None);
+    std::fs::rename(&new, &old).unwrap();
+    assert!(rig.bd_takes_writes());
+}
+
+#[test]
+fn a_project_removed_as_its_move_began_isnt_moved() {
+    let Some(rig) = Rig::new() else { return };
+    let config = rig.config();
+    let home = |p: &Project| {
+        let (folder, path) = (p.folder.clone().into(), rig.bd.path.clone());
+        let room = String::new();
+        Bd { folder, path, room }.home()
+    };
+    let why = shared_bd(&rig.project, &[], &home);
+    assert_eq!(
+        why.as_deref(),
+        Some("This project was just removed from Yoke.")
+    );
+    // Removed while its tasks were sent, it is seen before the finish.
+    let fake = Fake::default();
+    let server = Seen::new(&fake, |what, _| {
+        if what == "POST /import" {
+            rig.refused.replace(why.clone());
+        }
+        None
+    });
+    assert_eq!(rig.run(&server).unwrap_err(), why.clone().unwrap());
+    assert!(!server.finished());
+    rig.unmoved(&config);
 }
 
 #[test]
@@ -1348,6 +1432,8 @@ fn a_projects_folder_only_changes_to_where_the_bd_its_move_shut_is_now() {
         write(rig.dir(), ID, b).unwrap();
         assert_eq!(may(&copy), Ok(()), "{b:?}");
         assert!(may(other.path()).is_err(), "{b:?}");
+        // Chosen again, such as when the edit itself wasn't saved.
+        assert_eq!(may(&copy), Ok(()), "{b:?}");
     }
     std::fs::rename(&copy, &old).unwrap();
     std::fs::write(path(rig.dir(), ID), "{").unwrap();
