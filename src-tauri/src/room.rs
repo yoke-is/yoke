@@ -2083,6 +2083,7 @@ impl HostRoom {
             let h = h.as_object_mut().unwrap();
             h.remove("in_private");
             h.remove("spell");
+            h.remove("private_list");
         }
         write_room(&self.path, &serde_json::from_value(saved).unwrap()).unwrap();
         let mut h = HostRoom::load(app_dir, &self.room.project)
