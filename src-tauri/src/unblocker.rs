@@ -831,9 +831,11 @@ fn for_reviewer(
     // and later reactions.
     let written: BTreeSet<&str> = (heard.iter())
         .filter_map(|e| match e {
-            Event::Sent { id, .. } | Event::Posted { id, .. } | Event::AgentChat { id, .. } => {
-                Some(id.as_str())
-            }
+            Event::Sent { id, .. }
+            | Event::Steered { id, .. }
+            | Event::Posted { id, .. }
+            | Event::AgentChat { id, .. } => Some(id.as_str()),
+            Event::Bot { id, role, .. } if role == "me" => Some(id.as_str()),
             _ => None,
         })
         .collect();
@@ -1576,6 +1578,7 @@ Ship it?","by_concierge":true}),
             .clone();
         crate::channels::place(&dir, &p.id, "private-post", &secret).unwrap();
         crate::channels::place(&dir, &p.id, "private-ask", &secret).unwrap();
+        crate::channels::place(&dir, &p.id, "answered-late", &secret).unwrap();
         let sent = |id: &str, text: &str| {
             serde_json::json!({"type":"sent","id":id,"at":1,"text":text,"to":p.id,"label":"P",
                 "author":{"role":"host","name":"H"}})
@@ -1590,6 +1593,7 @@ Ship it?","by_concierge":true}),
         };
         let chat = [
             sent("private-ask", "Keep this here"),
+            sent("answered-late", "Keep this here too"),
             sent("phone", "<!-- yoke:imessage -->\nFrom my phone"),
             sent("gone", "Pasted by mistake"),
             sent("open-ask", "Ship it"),
@@ -1603,6 +1607,12 @@ Ship it?","by_concierge":true}),
             post("about-phone", Some("phone")),
             post("about-gone", Some("gone")),
             post("open-post", None),
+            serde_json::json!({"type":"steered","id":"steer","at":3,"text":"Use the blue one",
+                "to":p.id,"label":"P","cook":"eng","entered":true}),
+            post("about-steer", Some("steer")),
+            serde_json::json!({"type":"bot","id":"plow","at":3,"alias":"a","role":"me",
+                "from":"H","text":"Which one?"}),
+            post("about-plow", Some("plow")),
             serde_json::to_value(crate::chat::Event::Delivery {
                 id: "gone".into(),
                 at: 4,
@@ -1628,7 +1638,10 @@ Ship it?","by_concierge":true}),
             "private-post",
             "about-phone",
             "about-gone",
+            "answered-late",
             "open-post",
+            "about-steer",
+            "about-plow",
             "unknown",
         ] {
             let need = hands::Need {
@@ -1640,7 +1653,7 @@ Ship it?","by_concierge":true}),
         }
         let threads = Arc::new(crate::chat::Threads::new(&dir));
         let all = hands::open_questions(&threads.latest(&p.id, RECENT_CHAT).unwrap());
-        assert_eq!(all.len(), 8, "each asks something before the filter");
+        assert_eq!(all.len(), 10, "each asks something before the filter");
         let reviews = Controller::new(
             Arc::clone(&bridge),
             threads,
@@ -1655,14 +1668,18 @@ Ship it?","by_concierge":true}),
         let only_the_open_ones = || {
             let asks = port.asks(&p).unwrap();
             let ids: Vec<_> = asks.questions.iter().map(|q| q.id.as_str()).collect();
-            assert_eq!(ids, ["open-ask", "open-post"]);
+            assert_eq!(ids, ["open-ask", "open-post", "about-steer", "about-plow"]);
             let mut items: Vec<_> = asks.checklist.iter().map(|a| a.id.as_str()).collect();
             items.sort();
-            assert_eq!(items, ["open-ask", "open-post"]);
+            assert_eq!(
+                items,
+                ["about-plow", "about-steer", "open-ask", "open-post"]
+            );
         };
         only_the_open_ones();
 
-        // Opening the channel, then a line added to a message from before, shows none of it.
+        // Opening the channel, then a line added to a message from before, shows none of it, nor
+        // does an answer that comes only then.
         crate::channels::set_people(&dir, &p.id, &secret, None, "host").unwrap();
         for id in ["private-ask", "private-post"] {
             let later = crate::chat::Event::Reaction {
@@ -1675,6 +1692,8 @@ Ship it?","by_concierge":true}),
             };
             reviews.live.threads.append(&p.id, &[later]).unwrap();
         }
+        let late = serde_json::from_value(reply("answered-late")).unwrap();
+        reviews.live.threads.append(&p.id, &[late]).unwrap();
         only_the_open_ones();
     }
     #[test]
