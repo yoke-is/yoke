@@ -34,6 +34,7 @@ import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -220,7 +221,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
 }
 
 /** A waiting reply opens the question itself, rather than the message it replied to. */
-function answerKey(item: Pick<InboxItem, "key" | "at" | "text">, turn: Turn | undefined): string {
+export function answerKey(item: Pick<InboxItem, "key" | "at" | "text">, turn: Turn | undefined): string {
   const replies = turn?.replies ?? [];
   let fallback = item.key;
   for (let n = replies.length - 1; n >= 0; n--) {
@@ -653,7 +654,7 @@ const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: Readonl
 
 /** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
-function myThreads(p: Project): MyThread[] {
+export function myThreads(p: Project): MyThread[] {
   const events = chat.threads.get(p.id);
   const view = channelsOf(p.id);
   const me = ownHandles(p);
@@ -665,7 +666,7 @@ function myThreads(p: Project): MyThread[] {
 }
 
 /** One open on screen is being read: its panel, drawn after the list, marks it so. */
-const listedUnread = (p: Project, { root, sum }: MyThread) =>
+export const listedUnread = (p: Project, { root, sum }: MyThread) =>
   !(openThread(p.id)?.root === root.id && document.visibilityState === "visible") && !!sum.lastOther && threadUnread(p.id, root.id, sum.lastOther);
 
 /** How many threads the list shows at first, and adds with each press of its last button. */
@@ -955,7 +956,7 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
 }
 
-function lastReplyAt(at: number): string {
+export function lastReplyAt(at: number): string {
   const today = new Date().toDateString() === new Date(at).toDateString();
   return today ? time(at) : new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
@@ -1033,7 +1034,7 @@ function answerName(p: Project, t: Turn, group: TurnGroup): string {
 }
 
 /** Who answers `t`: the bot, else that project's Concierge (the label, if its project is gone). */
-function answererOf(p: Project, t: Turn): string {
+export function answererOf(p: Project, t: Turn): string {
   const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
   return isHelpTurn(t) ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
 }
@@ -1459,16 +1460,17 @@ function step(s: Scroller) {
   else if (s.fromBottom !== null) readEarlier(s);
   const place = placeNow(s);
   let target: string | null = null;
-  const room = s.win.atBottom && s.fromBottom === null ? makeRoom(s) : 0;
+  const room = s.fromBottom === null ? makeRoom(s) : 0;
   keepingFocus(() => { target = next.show(); });
   s.restore = { ...place, target, refocus: next.refocus };
   if (target !== null) dropRoom(s);
   putBack(s, target === null ? room : 0);
 }
 
-/** Room below the thread for a step taken at the end, and how much; `pin` drops it. A thread that gets shorter
- *  (older turns leave the window as new ones come in) would otherwise be moved up by the browser,
- *  to a position: that undoes a scroll the page hasn't heard of, as a written one does. */
+/** Room below the thread for a step taken at the end or near it, and how much; `putBack` drops it. A
+ *  thread that gets shorter (older turns leave the window as new ones come in, or a waiting line
+ *  becomes a shorter bar) would otherwise be moved up by the browser, to a position: that undoes a
+ *  scroll the page hasn't heard of, as a written one does, and reads as the reader's own move. */
 function makeRoom({ el, col }: Scroller): number {
   if (!col) return 0;
   const before = el.scrollHeight;
@@ -1525,6 +1527,10 @@ function putBack(s: Scroller, room = 0) {
     s.anchor = restore.anchor && { ...restore.anchor, offset: restore.anchor.offset - moved };
     s.pinned = null;
     hold(s);
+    if (room) {
+      dropRoom(s);
+      s.top = s.el.scrollTop;
+    }
     // The redraw took that message away: keep the place by another from here on.
     if (s.anchor && !anchorIn(s.el, s.anchor)) s.anchor = topVisible(s.el);
   }
@@ -2425,6 +2431,8 @@ function facts(p: Project): HTMLElement {
       ...(isGuestIn(p.id) ? [] : [
         h("dt", {}, "Project ID"),
         h("dd", {}, h("code", { class: "project-id" }, p.id), " ", copyButton(() => p.id, "Copy the project ID")),
+        h("dt", {}, "Environment"),
+        h("dd", {}, environments[p.storage?.environment ?? "local"]),
         h("dt", {}, "Local web"),
         h("dd", {}, localWeb(p)),
       ]),

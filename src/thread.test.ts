@@ -1,4 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
+import answerPlaces from "../test-fixtures/answer-places.json";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
 import { agentsPaused, leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, asksByAsker, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, oldestWaiting, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey, drawnPlaces, goneFrom } from "./thread";
@@ -399,6 +400,11 @@ describe("turns", () => {
     // One that only said it was under way answered nothing.
     const under = turns([sent, { ...answer, is_final: false }, { type: "cancelled", id: "a/r1.md", at: 9, deleted: true }]);
     expect(under[0].answered).toBe(false);
+  });
+
+  it("numbers each answer in test-fixtures/answer-places.json as the Mac does", () => {
+    const shown = turns(answerPlaces.events as ChatEvent[]).flatMap((t) => t.replies.map((r, n) => [r.key.split("|")[2], `${t.id}#${n}`]));
+    expect(Object.fromEntries(shown)).toEqual(answerPlaces.places);
   });
 
   it("drops a reviewer's edit of an answer with the answer", () => {

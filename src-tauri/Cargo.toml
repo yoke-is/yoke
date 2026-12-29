@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.50"
+version = "0.1.53"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -76,6 +76,10 @@ required-features = ["voice"]
 name = "yoke-voice-probe"
 path = "src/bin/yoke-voice-probe.rs"
 required-features = ["voice", "dev-tools"]
+
+[[example]]
+name = "power-loss"
+required-features = ["dev-tools"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

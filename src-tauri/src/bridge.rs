@@ -168,6 +168,9 @@ pub struct AgentState {
     /// Present only when Kitchen supports an in-place lead account cutover.
     #[serde(default, skip_serializing, deserialize_with = "lead_cutover_status")]
     pub(crate) lead_cutover: Option<LeadCutover>,
+    /// Its plan's usage windows (`remote_limits`). Never serialized: rooms and the phone get the rest.
+    #[serde(default, skip_serializing)]
+    pub(crate) rate_limits: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -3010,10 +3013,11 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`.
+    /// Leave the person's Here/Away for agents in `~/.yoke/presence.json` on `host`, and beside it
+    /// the picture check they run on a reply ([`crate::reply_pictures::CHECK`]).
     pub fn publish_presence(&self, host: &str, json: &str) -> Result<()> {
         self.no_guest()?;
-        let script = format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json));
+        let script = presence_script(json);
         let out = if host == LOCAL {
             self.run_script(host, &script)?
         } else {
@@ -3710,11 +3714,26 @@ done
 /// Short, so an asleep Mac holds up the presence loop (and Stop) only briefly.
 pub(crate) const PRESENCE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Replaced whole (temporary file, then rename), so an agent never reads half of it.
+/// `set -- JSON CHECK`. Each file is replaced whole (temporary file, then rename), so an agent never
+/// reads half of it. The check is written only when it differs, and failing to doesn't fail presence.
 const PRESENCE_SCRIPT: &str = r#"d="$HOME/.yoke"; mkdir -p "$d" || exit 1
 t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
 printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
+c="$d/check-pictures.pl"
+[ "$(cat "$c" 2>/dev/null)" != "$2" ] || exit 0
+t=$(mktemp "$c.XXXXXXXX") || exit 0
+printf '%s\n' "$2" > "$t" && mv -f "$t" "$c" || rm -f "$t"
+exit 0
 "#;
+
+fn presence_script(json: &str) -> String {
+    let check = crate::reply_pictures::CHECK.trim_end();
+    format!(
+        "set -- {} {}\n{PRESENCE_SCRIPT}",
+        sh_quote(json),
+        sh_quote(check)
+    )
+}
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
 /// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
@@ -4314,16 +4333,11 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
-    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
-    let mut s = St::deserialize(&raw).map_err(parse)?;
-    let rows = raw["agents"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for (a, row) in s.agents.iter_mut().zip(rows) {
+    let mut s: St = serde_json::from_str(stdout)
+        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
+    for a in &mut s.agents {
         if a.state == "paused" && a.paused.is_none() {
-            a.paused = window_used_up(&row["rate_limits"]);
+            a.paused = a.rate_limits.as_ref().and_then(window_used_up);
         }
     }
     Ok(KitchenStatus {
@@ -5111,7 +5125,7 @@ pub(crate) mod tests {
         let write = |json: &str| {
             let out = std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(format!("set -- {}\n{PRESENCE_SCRIPT}", sh_quote(json)))
+                .arg(presence_script(json))
                 .env_clear()
                 .env("HOME", home.path())
                 .output()
@@ -5119,17 +5133,52 @@ pub(crate) mod tests {
             assert!(out.status.success(), "{out:?}");
         };
         let d = home.path().join(".yoke");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("check-pictures.pl"), "an older check").unwrap();
         write(r#"{"mode":"away","automatic":true}"#);
         write(r#"{"mode":"here","automatic":false}"#);
         assert_eq!(
             fs::read_to_string(d.join("presence.json")).unwrap(),
             "{\"mode\":\"here\",\"automatic\":false}\n"
         );
-        let names: Vec<_> = fs::read_dir(&d)
+        assert_eq!(
+            fs::read_to_string(d.join("check-pictures.pl")).unwrap(),
+            crate::reply_pictures::CHECK
+        );
+        let mut names: Vec<_> = fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(names, ["presence.json"]);
+        names.sort();
+        assert_eq!(names, ["check-pictures.pl", "presence.json"]);
+        // Presence is still written when the check can't be.
+        fs::write(d.join("check-pictures.pl"), "an older check").unwrap();
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let mv = bin.join("mv");
+        fs::write(
+            &mv,
+            "#!/bin/sh\ncase $3 in *check-pictures.pl) exit 1 ;; esac\nexec /bin/mv \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mv, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(presence_script(r#"{"mode":"away","automatic":false}"#))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(fs::read_to_string(d.join("presence.json"))
+            .unwrap()
+            .contains("away"));
+        assert_eq!(
+            fs::read_to_string(d.join("check-pictures.pl")).unwrap(),
+            "an older check"
+        );
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2, "no temporary file");
     }
 
     #[test]
@@ -6267,8 +6316,9 @@ if [ "$host" = bare ]; then
   : >{home}/bare-asked; exit 0
 fi
 shift
-# A fake Mac keeps its kitchen under its own HOME, not the test runner's KITCHEN_HOME.
-unset KITCHEN_HOME
+# A fake Mac keeps its kitchen under its own HOME, not the test runner's KITCHEN_HOME,
+# and its Codex logins there too.
+unset KITCHEN_HOME CODEX_HOME
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
                     home = sh_quote(d.to_str().unwrap())
@@ -6963,15 +7013,7 @@ esac
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
             let store = rig.bridge.store();
-            store
-                .registry(
-                    &p.id,
-                    Some(crate::registry::Edit {
-                        revision: 0,
-                        repositories: vec!["team/site".into()],
-                    }),
-                )
-                .unwrap();
+            store.save_repositories(&p.id, &["team/site"]);
             crate::room::HostRoom::new(
                 store.dir(),
                 crate::room::new_room(&p.id, "https://relay.test", "abc123", "org", 0),
