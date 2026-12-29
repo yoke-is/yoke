@@ -12,6 +12,7 @@
   "binding_mismatch",
   "binding_unknown",
   "version_unsupported",
+  "supervisor_older",
   "survivor_unknown",
   "start_timed_out",
   "still_exiting"

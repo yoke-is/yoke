@@ -48,6 +48,9 @@ const MIN_FREE_KIB: u64 = 1024 * 1024;
 /// Why Yoke itself refused a start, beside Kitchen's own codes.
 const DISK_FULL: &str = "disk_full";
 
+/// Kitchen's `version_unsupported` where its running supervisor is the older one.
+const SUPERVISOR_OLDER: &str = "supervisor_older";
+
 /// The waits before each further try to release the waiting work.
 const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
@@ -498,10 +501,12 @@ fn read_answer(answer: &str) -> Started {
     match v["code"].as_str() {
         Some("resumed" | "already_running") => Started::Up { attempt },
         Some("starting" | "busy") => Started::Busy { attempt },
-        Some(code) => Started::Refused {
-            code: code.into(),
-            text: text(&v["text"]).unwrap_or_default(),
-        },
+        Some(code) => {
+            let text = text(&v["text"]).unwrap_or_default();
+            let older = crate::kitchen_revive::supervisor_is_older(&text);
+            let code = if older { SUPERVISOR_OLDER } else { code }.into();
+            Started::Refused { code, text }
+        }
         // It ran, and didn't say how it ended.
         None => Started::Unknown {
             problem: "Kitchen's answer couldn't be read.".into(),
@@ -1112,6 +1117,19 @@ echo "Connection to box closed by remote host." >&2; exit 255
         assert_eq!(f.stop.suspend_started(&k, "i1"), Some(Outcome::Suspended));
         assert!(!f.has("up"));
         assert!(f.stop.state().kitchens[0].reopens());
+    }
+
+    #[test]
+    fn an_older_supervisor_is_not_called_a_newer_version() {
+        for (text, code) in [
+            ("A newer kitchen saved this one: its state.json uses format 17, and this build reads up to 16.", "version_unsupported"),
+            ("UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build, kitchen 0.1.0 (39)", SUPERVISOR_OLDER),
+            ("UNSUPPORTED: this kitchen doesn't know the request op \"resume-only\".", SUPERVISOR_OLDER),
+        ] {
+            let answer = serde_json::json!({"code": "version_unsupported", "text": text});
+            let (code, text) = (code.into(), text.into());
+            assert_eq!(read_answer(&answer.to_string()), Started::Refused { code, text });
+        }
     }
 
     #[test]

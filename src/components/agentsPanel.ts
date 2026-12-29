@@ -252,7 +252,8 @@ export function agentsPanelOpener(p: Project): HTMLElement {
   const why = (r: Project): "starting" | "failed" | "off" | "unread" | null => {
     const st = state.status.get(r.id);
     if (!st || typeof st !== "object" || !("kind" in st)) return null;
-    return restartOf(st)?.state ?? "unread";
+    const restart = restartOf(st);
+    return !restart || restart.state === "version" ? "unread" : restart.state;
   };
   const own = why(p);
   const others = macs.slice(1).map(why);
