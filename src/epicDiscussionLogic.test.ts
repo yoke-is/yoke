@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discussionMessage, discussionOf, discussionSignature, withComments } from "./epicDiscussionLogic";
+import { discussionMessage, discussionOf, discussionSignature, sendingLines, withComments } from "./epicDiscussionLogic";
 import { parseMarkdown } from "./markdown";
 import { HOST, turns, type ChatEvent } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
@@ -71,6 +71,19 @@ describe("discussionOf", () => {
   });
 });
 
+describe("sendingLines", () => {
+  it("shows a card's messages on their way as the thread will, and tells them from ones that have gone", () => {
+    const waiting = [
+      { id: "01A", at: 5, text: "@otter re: task-7k2 is this done?" },
+      { id: "01B", at: 6, text: "re: task-9zz another card" },
+    ];
+    const lines = sendingLines(waiting, "yoke-7k2", { name: "Ana", role: "host" });
+    expect(lines).toEqual([{ key: "01A", turn: "01A", who: "Ana", at: 5, text: "@otter is this done?", reply: false, mine: true, sending: true }]);
+    // Same id and words once it has gone, so only the mark tells a redraw is due.
+    expect(discussionSignature(lines)).not.toBe(discussionSignature([{ ...lines[0], sending: undefined }]));
+  });
+});
+
 describe("withComments", () => {
   it("places each comment by time before the next whole line, never between a message and its replies", () => {
     const thread = turns([sent("01A", 10, "re: yoke-ep1 first"), reply("01A", 40, "late answer"), sent("01B", 50, "re: yoke-ep1 second")]);
@@ -125,6 +138,14 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-ep1", "@nobody hi", cooks).message).toBe("re: epic-ep1 @nobody hi");
     // A bare agent's name goes as written, for the chat to ask for words.
     expect(discussionMessage("yoke-ep1", "@otter ", cooks)).toEqual({ message: "@otter", recipient: "@otter" });
+  });
+  it("leaves out the status line an agent's report ends with, and says one that is nothing else in words", () => {
+    const said = (text: string) => discussionOf([], "yoke-ep1", [{ type: "agent_chat", id: "r", at: 1, from: { project: "p", name: "otter" }, to: { project: "p", name: "sous" }, text: `epic-ep1 ${text}` } as AgentChat])[0].text;
+    expect(said("is up for review.\n\nSTATUS: DONE")).toBe("epic-ep1 is up for review.");
+    expect(said("waits on the key.\n\n**STATUS: BLOCKED**")).toBe("epic-ep1 waits on the key.");
+    expect(said("prints `STATUS: DONE` when it ends.")).toBe("epic-ep1 prints `STATUS: DONE` when it ends.");
+    expect(said("ends like this:\n```\nSTATUS: DONE\n```")).toBe("epic-ep1 ends like this:\n```\nSTATUS: DONE\n```");
+    expect(withComments([], [{ author: "otter", text: "STATUS: DONE_WITH_CONCERNS", created_at: "2026-12-27T00:00:00Z" }]).map((l) => l.text)).toEqual(["Done, with concerns."]);
   });
   it("starts a quote, list or code fence on its own line, so the chat and the discussion draw it", () => {
     expect(discussionMessage("yoke-ep1", "> quoted\nyes", cooks)).toEqual({ message: "re: epic-ep1\n> quoted\nyes", recipient: "> quoted\nyes" });

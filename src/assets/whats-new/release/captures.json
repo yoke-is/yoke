@@ -1,26 +1,21 @@
 {
-  "version": "0.1.34",
-  "source": "f46d4e1b0237a8c152b7295712976e9ddb55441b",
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
   "images": [
     {
-      "id": "reply",
-      "file": "reply.png",
-      "alt": "A message and its reply in a thread, open beside the chat",
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
       "steps": [
         {
-          "text": "The message opens here with its replies.",
-          "x": 75,
-          "y": 25.1
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
         },
         {
-          "text": "Write here to answer in the thread.",
-          "x": 75,
-          "y": 89.3
-        },
-        {
-          "text": "Close it, or press Escape, to go back to the channel.",
-          "x": 97.8,
-          "y": 11.9
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
         }
       ]
     }

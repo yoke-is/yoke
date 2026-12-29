@@ -15,12 +15,14 @@ import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
 import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
-import { isPersonMention } from "../peopleMentionLogic";
+import { isPersonMention, type Person } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
+import { openAsksIn } from "../taskAsks";
 import { memberAvatar, photoAt } from "../photos";
-import { featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
+import { roleName } from "../roleNames";
 import { roomMembers } from "../room";
-import { authorName, type Author, type ChatEvent } from "../thread";
+import { authorName, authorPlace, type Author, type ChatEvent } from "../thread";
 import { beadChip } from "./beadChip";
 import { knownMentions, showAnswerInChat, showInChat } from "./chatView";
 import { handsIn, handsTaskIds } from "./hands";
@@ -28,6 +30,7 @@ import { libraryItemsIn, libraryTile } from "./libraryView";
 import { needsYouTasks } from "./needsYouTasks";
 import { messageTarget } from "./personPill";
 import { sidePanel } from "./sidePanel";
+import { hostOnlyMark } from "../imessageLogic";
 
 /** Past this many, the newest are listed: neither list holds anything that waits on a person. */
 const MESSAGES_SHOWN = 20;
@@ -36,26 +39,38 @@ const ITEMS_SHOWN = 12;
 /** What this window knows of `who` in `p`: name, role, photo, and a note such as not being let in. */
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
-  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? state.joined?.host ?? null : null);
+  const facts = personFacts(who, guest ? null : roomMembers(p), guest ? joinedIn(p.id)?.host ?? null : null);
   // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
   // someone is still in the project: those may have changed since.
-  return guest && who.role === "guest" && who.id ? { ...facts, photo: rosterPhoto(p.id, who.id) } : facts;
+  if (!guest || who.role !== "guest" || !who.id) return facts;
+  const own = who.id === joinedIn(p.id)?.member ? joinedIn(p.id)?.access : null;
+  return { ...facts, role: own ? roleName(own) : null, photo: rosterPhoto(p.id, who.id) };
+}
+
+/** What stands before the time of what `who` wrote: their place in the project, when this window
+ *  knows it, and a comma. */
+export function placeBefore(p: Project, who: Author): string {
+  const place = who.role === "guest" ? factsIn(p, who).role?.toLowerCase() : authorPlace(who);
+  return place ? `${place}, ` : "";
 }
 
 /** Whether `who` is the person at this window. */
-function isViewer(p: Project, who: Author): boolean {
-  return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === state.joined?.member : who.role === "host";
+export function isViewer(p: Project, who: Author): boolean {
+  return isGuestIn(p.id) ? who.role === "guest" && !!who.id && who.id === joinedIn(p.id)?.member : who.role === "host";
 }
 
 /** Whether each collapsible section is open, kept across redraws; Needs starts open, Only closed. */
 const opened = { needs: true, only: false };
 
 function section(kind: keyof typeof opened, title: string, count: number, rows: HTMLElement[], empty: string): HTMLElement {
+  const summary = h("summary", {}, title, count ? h("span", { class: "person-count" }, String(count)) : null);
   const box = h("details", { class: `person-section person-${kind}` },
-    h("summary", {}, title, count ? h("span", { class: "person-count" }, String(count)) : null),
-    ...(rows.length ? rows : [h("p", { class: "muted" }, empty)]));
-  (box as HTMLDetailsElement).open = opened[kind];
-  box.addEventListener("toggle", () => { opened[kind] = (box as HTMLDetailsElement).open; });
+    summary,
+    ...(rows.length ? rows : [h("p", { class: "muted" }, empty)])) as HTMLDetailsElement;
+  box.open = opened[kind];
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  summary.addEventListener("click", (e) => { if (!e.defaultPrevented) opened[kind] = !box.open; });
+  box.addEventListener("toggle", () => { opened[kind] = box.open; });
   return box;
 }
 
@@ -73,14 +88,20 @@ function asker(p: Project, e: ChatEvent): string {
 /** The agents' questions waiting on `who`'s answer in the chat, and for the project's owner its tasks
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
-  const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
-  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
+  // Someone else of the same name has handles of their own.
+  const named = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const hostKnown = named.some((m) => m.person.host);
+  const theirs = (x: Person) => (who.role === "host" ? !hostKnown || !!x.host : !x.host && (!who.id || !x.id || x.id === who.id));
+  const handles = named.filter((m) => theirs(m.person)).map((m) => m.handle);
+  const events = chat.threads.get(p.id) ?? [];
+  const still = new Set(openAsksIn(p.id, events, who, writableAgents(p)));
+  const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host").filter((e) => still.has(e));
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
     const row = button([by ? h("b", {}, by) : null, h("span", {}, firstLine(e.text, 120))], () => showAnswerInChat(item), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), e.id), row);
   });
   const listed = you ? handsTaskIds(p.id) : new Set<string>();
   const tasks = who.role === "host" ? needsYouTasks(p.id).filter((id) => !listed.has(id)) : [];
@@ -94,7 +115,7 @@ function only(p: Project, who: Author, you: boolean, name: string): HTMLElement 
   const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
-    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;
+    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. ${callOwner("Yoke keeps that list for the project owner.", p.id)}`;
   return section("only", you ? "Only you can do" : `Only ${name} can do`, count, rows, empty);
 }
 
@@ -104,7 +125,7 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
   const rows = sent.slice(0, MESSAGES_SHOWN).map((t) => {
     const row = button([h("span", { class: "muted person-when" }, ago(now - t.at)), h("span", {}, t.text.trim() ? firstLine(t.text, 120) : "A message with attachments")], () => showInChat(p.id, t.id), "person-row");
     row.title = "Show it in the chat";
-    return h("li", {}, row);
+    return h("li", hostOnlyMark(chat.threads.get(p.id), t.id), row);
   });
   return h("section", { class: "person-section person-messages", "aria-label": "Messages" },
     h("h4", {}, "Messages"),
@@ -130,7 +151,7 @@ function library(p: Project, name: string, fresh: boolean): HTMLElement | null {
 }
 
 /** "Message Mark": a direct message to them, where this window may write to them. */
-function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement | null {
+export function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement | null {
   const to = messageTarget(p, who, facts.note);
   if (!to) return null;
   return button(`Message ${facts.name.split(/\s+/)[0]}`, () => {
@@ -208,7 +229,7 @@ export function personPanel(p: Project): HTMLElement | null {
   if (title) title.textContent = facts.name;
   drawn.body.replaceChildren(
     h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null),
-      h("div", {}, h("span", {}, facts.role), facts.note ? h("span", { class: "muted" }, facts.note) : null)),
+      h("div", {}, facts.role ? h("span", {}, facts.role) : null, facts.note ? h("span", { class: "muted" }, facts.note) : null)),
     ...personDetails(p, open.who, opening));
   return drawn.panel;
 }

@@ -1,28 +1,31 @@
 import { commandPaletteButton } from "../commandPalette";
 // The symbol with the word to its right, one line, so the header stays short.
 import logoUrl from "../assets/yoke-lockup-line.svg";
+import { History } from "lucide";
+import { catchUpShown, openCatchUp } from "./catchUpView";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
 import { guestDmPick } from "../dmLogic";
-import { allocationBadge, shareLabel, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
+import { openHelp } from "./helpCard";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn, onServer } from "../role";
-import { guestLeaveButton, openBrowserRoom } from "../guest";
+import { featuresIn, guestWindow, isGuestIn, joinedIn, onServer } from "../role";
+import { guestLeaveButton, noneListed, openBrowserRoom, showLater } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
@@ -70,7 +73,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const rail = !drawer && sideCollapsed();
   if (rail || (menuOpen && state.mode.kind !== "rename" && where() !== openedOn)) menuOpen = false;
   ensureLights();
-  syncAllocation();
   const list = h("ul", { class: "projects" });
   const mentions = mentionCounts();
   const rows: MenuProject[] = [];
@@ -97,14 +99,12 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
-      const badge = allocationBadge(p.id);
-      if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
-      // A name cut short, and the share a narrow sidebar hides, are in the row's tooltip.
+      // A name cut short is in the row's tooltip.
       const counts = rail ? [unread ? `${unread} new` : "", mentioned ? `${mentioned} mentioning you` : ""].filter(Boolean).join(", ") : "";
-      row.setAttribute("title", [p.name, counts, shareLabel(p.id)].filter(Boolean).join(". "));
+      row.setAttribute("title", [p.name, counts].filter(Boolean).join(". "));
       if (!rail && !isGuestIn(p.id)) {
-        row.setAttribute("title", [p.name, shareLabel(p.id), "Double-click (or F2) to rename"].filter(Boolean).join(". "));
+        row.setAttribute("title", `${p.name}. Double-click (or F2) to rename`);
         row.addEventListener("dblclick", () => setMode({ kind: "rename", id: p.id }));
         row.addEventListener("keydown", (ev) => {
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
@@ -119,7 +119,9 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
-  const sections = [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  // With no project open in the web app, there are no pages of one to list.
+  const open = selectedProject();
+  const sections = (browserGuest && (!open || open.on_mac) ? [] : [catchUpRow(navigate), peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -143,6 +145,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
     ...(rail ? sections : []),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -153,10 +156,28 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   return nav;
 }
 
+/** Folded, puts the shortcut pill of the control pointed at, and of the one focused, level with it: fixed to the
+ *  window so the scrolling list can't cut them off, they don't move with it by themselves. One whose row is scrolled
+ *  out of the list goes off screen. Kept on the root, as a style on a row would read as a changed sidebar. */
+function levelPills(): void {
+  for (const how of ["hover", "focus-visible"]) {
+    const el = document.querySelector(`nav.side.collapsed [data-shortcut]:${how}`);
+    if (!el) continue;
+    const { top, height } = el.getBoundingClientRect();
+    const y = top + height / 2;
+    const list = el.closest(".side-lists")?.getBoundingClientRect();
+    document.documentElement.style.setProperty(`--pill-${how}-y`, list && (y < list.top || y > list.bottom) ? "-99px" : `${y}px`);
+  }
+}
+for (const on of ["pointerover", "focusin", "scroll", "resize"]) window.addEventListener(on, levelPills, true);
+
 /** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {
   setProjectMenu(false);
-  if (browserGuest) void openBrowserRoom(id);
+  if (browserGuest) {
+    if (state.projects.find((p) => p.id === id)?.on_mac) showLater(id);
+    else void openBrowserRoom(id);
+  }
   else {
     // People follows the picked project, as Library and Memory do.
     const people = state.mode.kind === "people";
@@ -185,14 +206,14 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const marks = h(
     "span",
     { class: "switch-marks" },
-    state.role === "guest" && hidden.needYou.length ? h("span", { class: "need-mark", role: "img", "aria-label": hiddenText({ ...hidden, mentions: 0, unread: 0 }) }) : null,
+    guestWindow() && hidden.needYou.length ? h("span", { class: "need-mark", role: "img", "aria-label": hiddenText({ ...hidden, mentions: 0, unread: 0 }) }) : null,
     mentionBadge(hidden.mentions),
     unreadBadge(hidden.unread, "new in other projects' chats"),
   );
   const trigger = button(
     [
       h("span", { class: `mono ${light?.color ?? ""}` }, p ? initial(p.name) : "?"),
-      h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : "No projects yet"))),
+      h("span", { class: "name" }, h("span", { class: "name-text" }, p?.name ?? (rows.length ? "Choose a project" : noneListed()))),
       p ? h("span", { class: "sub" }, subtitle(p)) : null,
       marks,
       icon(ChevronDown),
@@ -230,18 +251,28 @@ function projectSections(rows: HTMLElement[]): HTMLElement | null {
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
-  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+  return focusKeyed(iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
     // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
     if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
+    // WebKit doesn't focus a clicked button, so the redraw had no focus to give back.
     document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
-  }, "side-toggle");
+  }, "side-toggle"), "side-toggle");
 }
 
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
 function label(text: string): HTMLElement {
   return h("span", { class: "label" }, text);
+}
+
+/** Opens what waits on the person in the selected project, what they wait for and what is new there. */
+function catchUpRow(navigate: Navigate): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || !catchUpShown(p)) return null;
+  const row = button([icon(History), label("Catch up")], () => navigate(openCatchUp), "add");
+  if (state.mode.kind === "view" && state.view === "catchup") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show what waits on you in this project, and what is new", p));
 }
 
 /** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
@@ -271,7 +302,7 @@ function memoryRow(): HTMLElement | null {
 /** Opens your inbox across every project, with how many items wait there: a red pill while any of
  *  them is unread, white once all have been seen. The host's: a guest's one room is its chat. */
 function inboxRow(navigate: Navigate, rail: boolean): HTMLElement | null {
-  if (state.role === "guest") return null;
+  if (guestWindow()) return null;
   const n = inboxBadge();
   const unread = n ? inboxUnreadCount() : 0;
   const badge = n
@@ -340,8 +371,8 @@ function subtitle(p: Project): string {
   const at = onServer(p.id)?.at;
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
-    const host = state.joined?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    const host = joinedIn(p.id)?.host?.name;
+    return own || (host ? `Shared by ${spelled(host)}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
   return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);

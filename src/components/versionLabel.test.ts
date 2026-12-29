@@ -58,6 +58,17 @@ describe("what's new", () => {
     expect(call).toHaveBeenCalledWith("whats_new_seen", { version: "0.2.0" });
   });
 
+  it("credits the people who built Yoke under the notes, with a link to their page", async () => {
+    backend.whats_new = () => notes;
+    const { whatsNewModal } = await launch();
+    const credit = whatsNewModal()!.querySelector(".notes + .credit")!;
+    expect(credit.textContent).toBe("Crafted with ❤️ by these contributors");
+    const to = credit.querySelector<HTMLElement>('[role="link"]')!;
+    expect(to.textContent).toBe("these contributors");
+    to.click();
+    expect(call).toHaveBeenCalledWith("open_url", { url: "https://yoke.is/contributors" });
+  });
+
   it("keeps the reader's place in the notes when the window renders again", async () => {
     backend.whats_new = () => notes;
     const { whatsNewModal } = await launch();
@@ -190,5 +201,14 @@ describe("what's new", () => {
     expect(updated.upgradeNoticeOpen()).toBe(true);
     updated.whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(updated.upgradeNoticeOpen()).toBe(false);
+  });
+
+  it("says What's new may still come until launch has looked for it", async () => {
+    let answer = (_: null) => {};
+    backend.whats_new = () => new Promise((r) => (answer = r)) as never;
+    const m = await launch();
+    expect([m.upgradeNoticeDue(), m.upgradeNoticeOpen()]).toEqual([true, false]);
+    answer(null);
+    await vi.waitFor(() => expect(m.upgradeNoticeDue()).toBe(false));
   });
 });

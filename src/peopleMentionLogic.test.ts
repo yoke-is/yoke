@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
+import { mentionAuthor, mentionsAny, personMentions, spacedNameRuns, sentPeople, type Person } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -22,6 +22,40 @@ describe("personMentions", () => {
 
   it("leaves an agent's or Concierge's handle to them", () => {
     expect(handles([{ name: "Atlas Jones" }, { name: "AD" }], ["atlas", "AD"])).toEqual([["Atlas-Jones", "Atlas Jones"]]);
+  });
+
+  it("keeps two people of one whole name apart, numbered alike on every Mac", () => {
+    const host = { id: "u9", name: "Ana Lee", host: true };
+    const [a, b] = [{ id: "m1", name: "Ana Lee" }, { id: "m2", name: "ana lee" }];
+    for (const people of [[host, a, b], [b, a, host], [a, { ...host, self: true }, b]]) {
+      const got = personMentions("p", people, []);
+      expect(Object.fromEntries(got.map((m) => [m.person.id, m.handle]))).toEqual({ u9: "Ana-Lee", m1: "Ana-Lee-2", m2: "ana-lee-3" });
+    }
+    // A number someone else's name already has is passed over.
+    expect(handles([a, b, { id: "m3", name: "Ana Lee 2" }])).toContainEqual(["ana-lee-3", "ana lee"]);
+    // The numbered handle reads as one whole mention, in Chinese too.
+    const wei = personMentions("p", [{ id: "m1", name: "李雷" }, { id: "m2", name: "李雷" }], []);
+    expect(wei.map((m) => m.handle)).toEqual(["李雷", "李雷-2"]);
+    expect(mentionsAny("问 @李雷-2 吧", ["李雷-2"])).toBe(true);
+    expect(mentionsAny("问 @李雷-2 吧", ["李雷"])).toBe(false);
+  });
+
+  it("gives two people of one name the same handles in every window, Viewers included", () => {
+    const mark = (id: string) => ({ id, name: "Mark Smith" });
+    const all = [mark("m1"), mark("m2"), { id: "m3", name: "Lee" }];
+    const handlesById = (people: Person[]) => Object.fromEntries(personMentions("p", people, []).map((m) => [m.person.id, m.handle]));
+    const want = { u1: "Dana", m1: "Mark-Smith", m2: "Mark-Smith-2", m3: "Lee" };
+    const host = { id: "u1", name: "Dana", host: true };
+    expect(handlesById([{ ...host, self: true }, ...all])).toEqual(want);
+    // How many of the three may be Accountable; the rest are Viewers, as the host's app sends them.
+    for (const [choices, viewers] of [[[], all], [[all[1]], [all[0], all[2]]], [all, []]] as [Person[], Person[]][]) {
+      const sent = { host: "danas-mac", people: ["danas-mac"], choices: ["danas-mac", ...choices], viewers };
+      for (const me of all) expect(handlesById([host, { ...me, self: true }, ...sentPeople(sent, { member: me.id, name: me.name }, { id: "u1", named: true })]), `${me.id}, ${viewers.length} Viewers`).toEqual(want);
+    }
+  });
+
+  it("lists the same member once, whatever name each copy has", () => {
+    expect(handles([{ id: "m1", name: "Kim" }, { id: "m1", name: "Kim Park" }])).toEqual([["Kim", "Kim"]]);
   });
 
   it("lists a person once, marking the viewer, and skips names with nothing to mention by", () => {

@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { onUsed } from "./called";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { boardView, stopBoard } from "./board";
 import type { Bead } from "./boardLogic";
 import { beads, room, hostProject as host } from "./boardTestFixtures";
 
+const counted: string[] = [];
+beforeEach(() => onUsed((f) => counted.push(f)));
 afterEach(() => {
+  onUsed(null);
+  counted.length = 0;
   stopBoard();
   document.body.replaceChildren();
 });
@@ -13,7 +18,7 @@ const epic: Bead = { ...beads[0], id: "yoke-e1", title: "Search", issue_type: "e
 const kid = (id: string, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, title: `Task ${id}`, parent: "yoke-e1", ...over });
 
 /** A host's board over a bead store that status writes change, as bd would. */
-const board = (all: Bead[], project = host, failFor: string[] = []) => {
+const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: string[] = []) => {
   const store = all.map((b) => ({ ...b }));
   const ctl = { failList: false, tellOk: true };
   const writes: { bead: string; kind: string; status?: string; text?: string }[] = [];
@@ -25,6 +30,7 @@ const board = (all: Bead[], project = host, failFor: string[] = []) => {
     if (cmd === "bead_write") {
       const w = args!.write as { kind: string; status?: string; text?: string };
       if (w.kind === "status" && failFor.includes(args!.bead as string)) throw new Error("bd is busy");
+      if (w.kind === "status" && unsureFor.includes(args!.bead as string)) throw { kind: "unconfirmed", message: "not confirmed: unread" };
       writes.push({ bead: args!.bead as string, ...w });
       const b = store.find((x) => x.id === args!.bead)!;
       if (w.kind === "status") b.status = w.status!;
@@ -77,6 +83,7 @@ describe("dragging an epic card between lanes", () => {
     // Its lane follows its tasks, so the toast says when it will show In progress rather than claiming it does.
     await vi.waitFor(() => expect(toast(el)).toContain("Asked the Concierge to start epic-e1. It shows In progress once one of its tasks starts."));
     expect(el.querySelector(".board-prompt")).toBeNull();
+    expect(counted).toEqual(["task_moved"]);
     // Undo takes the start back.
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(tell).toHaveBeenCalledWith("Moved yoke-e1 “Search” back to Backlog on the board before any of its tasks started. Don't start its work."));
@@ -85,6 +92,7 @@ describe("dragging an epic card between lanes", () => {
       { bead: "yoke-e1", kind: "comment", text: "Moved to Backlog by DROdio: not started yet" },
     ]);
     await vi.waitFor(() => expect(toast(el)).toContain("Moved epic-e1 back to Backlog."));
+    expect(counted).toEqual(["task_moved", "task_moved"]);
   });
 
   it("isn't asked to start twice, and a drag back before any task started takes the start back", async () => {
@@ -123,6 +131,7 @@ describe("dragging an epic card between lanes", () => {
     expect(el.querySelector(".board-prompt")).toBeNull();
     await new Promise((r) => setTimeout(r, 20));
     expect(writes).toEqual([]);
+    expect(counted).toEqual([]);
     expect(tell).not.toHaveBeenCalled();
   });
 
@@ -148,6 +157,7 @@ describe("dragging an epic card between lanes", () => {
       "Moved yoke-e1 “Search” back to Backlog on the board. Stop all work on it: yoke-e1.1 “Task yoke-e1.1” (eng1) and yoke-e1.2 “Task yoke-e1.2” (eng2) are back in Backlog. Tell their agents to stop.",
     );
     await vi.waitFor(() => expect(toast(el)).toContain("Stopped 2 tasks on epic-e1."));
+    expect(counted, "one drag counts once, whatever it writes and tells").toEqual(["task_moved"]);
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
     expect(writes.filter((w) => w.kind === "status").slice(2)).toEqual([
@@ -200,11 +210,49 @@ describe("dragging an epic card between lanes", () => {
     await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
     await press(el, "Stop work");
     await vi.waitFor(() => expect(toast(el)).toContain("Stopped 2 tasks on epic-e1. 1 couldn't be moved."));
+    counted.length = 0;
     // Someone else picks task 2 up again before Undo.
     store.find((b) => b.id === "yoke-e1.2")!.assignee = "eng9";
     el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
     await vi.waitFor(() => expect(toast(el)).toContain("Restarted 1 task on epic-e1. 1 changed since the stop and was left as it is."));
+    expect(counted).toEqual(["task_moved"]);
     expect(writes.filter((w) => w.kind === "status" && w.status === "in_progress")).toEqual([{ bead: "yoke-e1.1", kind: "status", status: "in_progress" }]);
+  });
+
+  it("counts a task nobody can tell was moved apart from those moved and those not", async () => {
+    const under = { status: "in_progress", assignee: "eng1" };
+    const maybe: string[] = [];
+    const { el, tell } = board([epic, kid("yoke-e1.1", under), kid("yoke-e1.2", under), kid("yoke-e1.3", under)], host, ["yoke-e1.3"], maybe);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    maybe.push("yoke-e1.2");
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(toast(el)).toContain("Stopped 1 task on epic-e1. 1 couldn't be moved. Yoke can't tell whether 1 moved, so it didn't tell the Concierge."));
+    expect(tell.mock.calls[0][0]).not.toContain("yoke-e1.2");
+    maybe.push("yoke-e1.1");
+    el.querySelector<HTMLButtonElement>(".board-toast button")!.click();
+    await vi.waitFor(() => expect(toast(el)).toBe("Restarted nothing on epic-e1 for certain. Yoke can't tell whether 1 moved, so it didn't tell the Concierge."));
+  });
+
+  it("doesn't say nothing stopped when the one task may have", async () => {
+    const { el, tell } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" })], host, [], ["yoke-e1.1"]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(toast(el)).toBe("Stopped nothing on epic-e1 for certain. Yoke can't tell whether 1 moved, so it didn't tell the Concierge."));
+    expect(tell).not.toHaveBeenCalled();
+  });
+
+  it("still counts a task that couldn't be moved when nothing stopped for certain", async () => {
+    const under = { status: "in_progress", assignee: "eng1" };
+    const { el } = board([epic, kid("yoke-e1.1", under), kid("yoke-e1.2", under)], host, ["yoke-e1.2"], ["yoke-e1.1"]);
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    await press(el, "Stop work");
+    await vi.waitFor(() => expect(toast(el)).toBe("Stopped nothing on epic-e1 for certain. 1 couldn't be moved. Yoke can't tell whether 1 moved, so it didn't tell the Concierge."));
   });
 
   it("stops nothing when the board can't be read again", async () => {

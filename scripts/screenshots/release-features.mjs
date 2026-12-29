@@ -10,26 +10,11 @@ import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { featureDemos } from '../changelog/release-copy.mjs';
 import { SCENES } from './release-scenes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = join(root, 'src/assets/whats-new/release');
-
-/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
-export function featureDemos(notes) {
-  const ids = [], missing = [];
-  let section = null;
-  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
-    if (/^## /.test(line)) break;
-    const heading = line.match(/^### (.+)/);
-    if (heading) section = heading[1].trim();
-    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
-      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
-      if (id) ids.push(id); else missing.push(line.trim());
-    }
-  }
-  return { ids, missing };
-}
 
 /** The middle of the part of `box` inside `clip`, in percent of the clip; null when none of it shows. */
 export function pointIn(box, clip) {
@@ -64,6 +49,20 @@ export async function ready(page, selector, steps = []) {
 }
 
 /**
+ * The mock page's code with the other Mac in its sample data called Sunroom iMac everywhere: a
+ * release picture shows made-up names only.
+ */
+export function madeUpMac(code) {
+  const name = code.match(/id:\s*"01SEEDREMOTE",\s*name:\s*"([^"]+)"/)?.[1];
+  if (!name) throw Error('The other Mac (01SEEDREMOTE) is not in dev/mock.ts, so its name could show in a picture');
+  const words = name.split(' ').map((w) => w.replace(/[^\w]/g, '\\$&')).join('([ -]?)');
+  return code.replace(RegExp(words, 'gi'), (found, gap) => {
+    const made = `Sunroom${gap}iMac`;
+    return found === found.toLowerCase() ? made.toLowerCase() : made;
+  });
+}
+
+/**
  * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
  * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
  */
@@ -74,8 +73,13 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      // Tries again only when the connection is reset.
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    await page.route('**/dev/mock.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: madeUpMac(await response.text()) });
     });
     // A maintainer's own local dumps (real accounts, beads) never show in a picture.
     await page.route('**/dev/*.local.*', (route) => route.abort());
@@ -153,7 +157,7 @@ const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
  * redraw dropped what frame() marked or took a control away as it was measured, or a wait timed
  * out, as any can on a loaded Mac. A control that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
-export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
+export async function captureScene(id, scene, open, shoot, { flaky = [], retried = false } = {}) {
   let page, navigated = null;
   try {
     page = await open(scene.query);
@@ -186,7 +190,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
       console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
       await page?.context().close().catch(() => {});
       page = null;
-      const shot = await captureScene(id, scene, open, shoot, flaky, true);
+      const shot = await captureScene(id, scene, open, shoot, { flaky, retried: true });
       flaky.push(`${id}: ${again}`);
       return shot;
     }
@@ -200,7 +204,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
 export async function captureScenes(ids, scenes, open, shoot) {
   const images = [], flaky = [];
   try {
-    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, flaky));
+    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, { flaky }));
   } finally {
     if (flaky.length) console.error(`Passed only on the second try, so still worth fixing (${flaky.length}):\n${flaky.map((f) => `  ${f}`).join('\n')}`);
     // On the CI run's page too, since the job is green. Escaped as GitHub asks, so the text stays one command.

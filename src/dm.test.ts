@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: null as unknown } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), guest: false, state: { projects: [{ id: "p", name: "P" }] as unknown[], joined: [] as unknown[] } }));
 vi.mock("./app", () => app);
 vi.mock("./chat", () => ({ chat: { threads: new Map() } }));
-vi.mock("./role", () => ({ isGuestIn: () => false }));
+vi.mock("./role", () => ({ isGuestIn: () => app.guest, joinedIn: () => ({ host_id: "host", host: { name: "Marlow" } }) }));
+vi.mock("./people", () => ({ projectPeople: () => [{ id: "me", name: "Me", self: true }, { id: "kim", name: "Kim Lee" }] }));
 vi.mock("./room", () => ({ roomMembers: () => null }));
 
 const list = (unread: number) => ({ me: "me", conversations: [{ with: "ann", last: { id: "1", from: "ann", to: "me", text: "hi", at: 1, delivered: true, when: 1 }, unread }] });
@@ -42,6 +43,16 @@ describe("direct message state", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(dm.dmOpen("p")).toBe("bo");
     expect(dm.openThread()?.got?.messages).toEqual([]);
+  });
+
+  it("names someone an invited person knows only from the project's people, who wrote nothing in its chat", async () => {
+    const dm = await import("./dm");
+    app.guest = true;
+    try {
+      expect(["host", "kim", "gone"].map((id) => dm.dmName("p", id))).toEqual(["Marlow", "Kim Lee", dm.UNNAMED]);
+    } finally {
+      app.guest = false;
+    }
   });
 
   it("says why a send failed and doesn't count it sent", async () => {

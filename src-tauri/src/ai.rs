@@ -66,8 +66,9 @@ pub fn status(enabled: bool) -> Status {
 
 fn balance(base: &str, token: &crate::relay::Token) -> Result<u64, String> {
     let endpoint = endpoint(base)?;
-    let token =
-        token().map_err(|_| "Sign up or log in to Yoke to see your credits.".to_string())?;
+    let token = token(base).map_err(|e| {
+        crate::relay::token_refusal(e, "Sign up or log in to Yoke to see your credits.")
+    })?;
     let response = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(5))
         .redirects(0)
@@ -173,7 +174,7 @@ mod tests {
     #[test]
     fn rejects_untrusted_or_insecure_relays_before_asking_for_a_token() {
         let token: crate::relay::Token =
-            Arc::new(|| panic!("must validate before reading a token"));
+            Arc::new(|_| panic!("must validate before reading a token"));
         for base in [
             "https://untrusted.example",
             "http://untrusted.example",
@@ -190,7 +191,7 @@ mod tests {
     }
 
     fn test_token() -> crate::relay::Token {
-        Arc::new(|| Ok("test-only-token".into()))
+        Arc::new(|_| Ok("test-only-token".into()))
     }
 
     #[test]
@@ -233,7 +234,7 @@ mod tests {
             assert!(!error.contains("private"));
             assert!(!error.contains("token"));
         }
-        let missing: crate::relay::Token = Arc::new(|| Err("private-token-error".into()));
+        let missing: crate::relay::Token = Arc::new(|_| Err("private-token-error".into()));
         assert_eq!(
             balance("http://127.0.0.1:1", &missing),
             Err("Sign up or log in to Yoke to see your credits.".into())

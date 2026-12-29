@@ -16,6 +16,8 @@ const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
 const attachments = vi.hoisted(() => ({ screenshot: vi.fn(async () => {}) }));
 vi.mock("./components/attachments", () => attachments);
+const sketches = vi.hoisted(() => ({ keep: vi.fn() }));
+vi.mock("./components/inlineSketch", () => ({ keepInlineSketch: sketches.keep }));
 const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, profile: false, account: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
@@ -428,6 +430,13 @@ it("marks a control with its pill and keys, leaving its text and title alone", (
   expect([b.title, b.textContent]).toEqual(["Board", "Board"]);
 });
 
+it("shows the chat on ⌘⇧C with an open sketch closed and its drawing kept, as the Chat tab does", () => {
+  dispose = installShortcuts();
+  press("KeyC", { metaKey: true, shiftKey: true });
+  expect(app.setView).toHaveBeenCalledWith("chat");
+  expect(sketches.keep).toHaveBeenCalledWith("a");
+});
+
 const pressedAnywhere = () => (events.listen.mock.calls.find(([n]) => n === "capture-anywhere")![1] as () => void)();
 
 it("takes a screenshot into the message box on screen when ⌘⇧2 is pressed in any app", () => {
@@ -450,7 +459,7 @@ it("takes no screenshot from ⌘⇧2 in a guest's window or with no project open
 
 it("takes no screenshot from ⌘⇧2 on a Mac that hosts while the project it joined is on screen", () => {
   dispose = installShortcuts();
-  Object.assign(app.state, { selected: "b", joined: { room: "b" } });
+  Object.assign(app.state, { selected: "b", joined: [{ room: "b" }] });
   app.selectedProject.mockReturnValueOnce({ id: "b" });
   pressedAnywhere();
   expect(attachments.screenshot).not.toHaveBeenCalled();
@@ -458,7 +467,7 @@ it("takes no screenshot from ⌘⇧2 on a Mac that hosts while the project it jo
   app.state.selected = "a";
   pressedAnywhere();
   expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
-  Object.assign(app.state, { joined: undefined });
+  Object.assign(app.state, { joined: [] });
 });
 
 it("takes the screenshot from ⌘⇧2 inside Yoke too, and leaves ⌘2 to the second project", () => {

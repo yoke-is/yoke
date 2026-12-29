@@ -1,5 +1,5 @@
-// Headless check that a Concierge red for its questions says so on its row, opens the chat at the
-// oldest one, and says where they are when the person types in its live view. `?agentpaused&asks`:
+// Headless check that a Concierge red for its questions says where they are when the person types
+// in its live view, and that its row in the agents panel adds no line for them. `?agentpaused&asks`:
 // Yoke's pause note, said apart, and one question of the Concierge's.
 //   python3 scripts/check-ui.py -- node dev/agentAsks.check.mjs OUT_DIR [before]
 import { chromium } from 'playwright-core';
@@ -26,8 +26,7 @@ try {
   if (before) {
     console.log('before screenshots taken');
   } else {
-    const line = ad.locator('.agent-asks');
-    assert.match(await line.textContent(), /^Waiting on your answer · 1 question since /);
+    assert.doesNotMatch(await ad.textContent(), /Waiting on your answer/, 'the row adds no line for its questions');
     // Its live view: typing there says where the question is.
     // The mock's own Concierge has no screen to preview, so its live view opens as the row's would.
     await page.evaluate(async () => {
@@ -41,13 +40,6 @@ try {
     assert.match(await note.textContent(), /questions are in the chat, so typing here doesn't answer them: Waiting on your answer · 1 question since /);
     await page.waitForTimeout(300);
     await live.screenshot({ path: `${out}/2-live-${tag}.png`, animations: 'disabled' });
-    await live.locator('header > .live-close:not(.live-popout)').click();
-    // The row's line opens the chat at the question.
-    await line.click();
-    const asked = page.locator('main').getByText('Should the relay keep frames for 24 h or 7 days?').first();
-    await asked.waitFor();
-    await page.waitForTimeout(800);
-    await page.screenshot({ path: `${out}/3-chat-${tag}.png`, animations: 'disabled' });
   }
   assert.deepEqual(errors, []);
   console.log(`ok agent asks (${tag})`);

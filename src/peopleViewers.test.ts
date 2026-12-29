@@ -7,13 +7,14 @@ let sent: unknown = null;
 const app = {
   call: vi.fn(async (cmd: string) => (cmd === "room_accountable" ? sent : null)),
   render: vi.fn(),
-  state: { role: "guest", joined: null as unknown, projects: [p] },
+  state: { role: "guest", joined: [] as unknown[], projects: [p] },
 };
 vi.mock("./app", () => app);
 
 /** Everyone the window lists once the host's answer is in, and the handle each is offered by. */
 async function listed(joined: object) {
-  app.state.joined = { room: "p", host: { name: "Ana Lee" }, admitted: true, ...joined };
+  // This Mac has joined another project first, where it is known by another id.
+  app.state.joined = [{ room: "elsewhere", member: "m3", name: "Lee", admitted: true }, { room: "p", host: { name: "Ana Lee" }, admitted: true, ...joined }];
   const { peopleMentions, projectPeople } = await import("./people");
   projectPeople(p as never);
   await new Promise((r) => setTimeout(r, 0));
