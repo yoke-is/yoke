@@ -28,8 +28,8 @@ const WIDTH: Record<StreamVisibility, number> = { members: 0, anyone: 1 };
 const STATES: readonly string[] = ["live", "paused"];
 
 const refused = (error: string, status: number): StreamAnswer => ({ status, body: { error } });
-const view = (row: Pick<Row, "visibility" | "hide" | "level" | "state" | "ends_at">): Record<string, unknown> =>
-  ({ visibility: row.visibility, hide: row.hide === 1, level: row.level, state: row.state, ends_at: row.ends_at, viewers: 0 });
+const view = (row: Pick<Row, "visibility" | "hide" | "level" | "state" | "ends_at">, viewers = 0): Record<string, unknown> =>
+  ({ visibility: row.visibility, hide: row.hide === 1, level: row.level, state: row.state, ends_at: row.ends_at, viewers });
 const told = (id: string, row: Pick<Row, "visibility" | "hide">, state: StreamEvent["state"]) =>
   ({ id, data: { visibility: row.visibility, hide: row.hide === 1, state } });
 
@@ -75,13 +75,27 @@ function row(sql: SqlStorage, id: string): Row | undefined {
   return sql.exec<Row>("SELECT id, visibility, hide, level, token_hash, state, ends_at, ended, state_change, visibility_change FROM streams WHERE id = ?", id).toArray()[0];
 }
 
+/** Whether this room ever had a stream: a room that didn't gets no table for being asked. */
+const made = (sql: SqlStorage) => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'streams'").toArray().length > 0;
+
+/** A stream that can still be watched. */
+export type OpenStream = Row & { token_hash: string };
+
+/** Stream `id` as it is now, or undefined once it has ended or run out of time. Read only: a viewer asks. */
+export function openStream(sql: SqlStorage, id: string, now: number): OpenStream | undefined {
+  if (!made(sql)) return undefined;
+  ready(sql);
+  const found = row(sql, id);
+  return found && !found.ended && found.ends_at > now && found.token_hash ? (found as OpenStream) : undefined;
+}
+
 /** The project's streams that haven't ended, for its creator's Mac: who can watch each, whether it
- *  is paused, when it ends and how many watch it now. */
-export function listStreams(sql: SqlStorage, now: number): StreamAnswer {
+ *  is paused, when it ends and how many watch it now (`viewers`). */
+export function listStreams(sql: SqlStorage, now: number, viewers: (id: string) => number): StreamAnswer {
   ready(sql);
   expire(sql, now);
   const rows = sql.exec<Row>("SELECT id, visibility, hide, level, token_hash, state, ends_at, ended FROM streams WHERE ended = 0 ORDER BY created_at").toArray();
-  return { status: 200, body: { streams: rows.map((r) => ({ id: r.id, ...view(r) })) } };
+  return { status: 200, body: { streams: rows.map((r) => ({ id: r.id, ...view(r, viewers(r.id)) })) } };
 }
 
 /** Records stream `id`, or answers a retry of the same create. Anyone with the link needs Hide,
@@ -113,8 +127,8 @@ export function createStream(sql: SqlStorage, id: string, body: Record<string, u
     "INSERT INTO streams (id, visibility, hide, level, token_hash, state, created_at, ends_at) VALUES (?, ?, ?, ?, ?, 'live', ?, ?)",
     id, visibility, hide ? 1 : 0, level, hash, now, ends,
   );
-  const made = { visibility: visibility as StreamVisibility, hide: hide ? 1 : 0, level, state: "live" as const, ends_at: ends };
-  return { status: 201, body: view(made), event: told(id, made, "live") };
+  const stream = { visibility: visibility as StreamVisibility, hide: hide ? 1 : 0, level, state: "live" as const, ends_at: ends };
+  return { status: 201, body: view(stream), event: told(id, stream, "live") };
 }
 
 /** Changes who can watch stream `id`, or pauses or resumes it. Each read is redacted at the
@@ -167,8 +181,7 @@ export function endStream(sql: SqlStorage, id: string, now: number): StreamAnswe
 /** Ends every stream, as when the project's creator deletes their account. A room that never
  *  streamed gets no table for it. */
 export function endAllStreams(sql: SqlStorage) {
-  const made = sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'streams'").toArray().length > 0;
-  if (made) {
+  if (made(sql)) {
     ready(sql);
     sql.exec("UPDATE streams SET ended = 1, token_hash = NULL");
   }

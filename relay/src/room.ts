@@ -15,6 +15,8 @@ import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
 import { webAppForRelay } from "./join";
 import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
+import { CLOSE, PING, PONG, StreamSockets, type Viewer } from "./streamSocket";
+import { senderAddress } from "./senderAddress";
 import { readCallAsk } from "../../src/callFormats";
 import { CallServer, type CallServerEnv } from "./callServer";
 import { Calls, canOf } from "./calls";
@@ -221,6 +223,9 @@ interface Attachment {
   /** A client of the project's log, which gets its events and none of the room's frames: still being
    *  sent what it missed, up to `since`, or up to date and sent each event as it happens. */
   log?: "behind" | "live";
+  /** Someone watching a live stream (./streamSocket.ts). They are no member, so this socket never has
+   *  a `member`, and nothing meant for one reaches it. */
+  stream?: Viewer;
 }
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, CallServerEnv {
@@ -357,6 +362,20 @@ export class Room extends DurableObject<RoomEnv> {
     later: (work) => this.ctx.waitUntil(work),
     schedule: () => this.schedule(),
     relayKeys: () => !!this.meta("tasks_on_server"),
+  });
+  private streams = new StreamSockets({
+    sql: this.ctx.storage.sql,
+    env: this.env,
+    sockets: () => this.ctx.getWebSockets(),
+    log: () => (this.meta("kind") === "project" && this.meta("tasks_on_server") && !this.meta("shares_closed") ? this.log : null),
+    people: () => this.streamPeople(),
+    admitted: (user) => !!this.access(user),
+    person: (user, issuer) => this.person(user, issuer),
+    gone: () => this.ownerDeleted(),
+    schedule: () => this.schedule(),
+    checkAgain: (user, now) => this.checkAgain(user, now),
+    shut,
+    post,
   });
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
@@ -706,6 +725,7 @@ export class Room extends DurableObject<RoomEnv> {
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).log) shut(ws, CLOSE_DELETED, "room deleted");
     }
+    this.streams.end();
     if (!await this.endVideos()) throw new Error("some videos are still to delete");
   }
 
@@ -1220,7 +1240,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Nothing awaited from here until the write: a stop can't be undone by a late create.
     if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
     const now = Date.now();
-    if (!id) return streamResponse(listStreams(this.sql, now));
+    if (!id) return streamResponse(listStreams(this.sql, now, (id) => this.streams.count(id)));
     const author = { user: actor.user };
     // A room erased with its creator's account has no log, and its streams ended with it.
     const logged = (run: () => StreamAnswer) =>
@@ -1234,7 +1254,10 @@ export class Room extends DurableObject<RoomEnv> {
       if (!this.meta("tasks_on_server")) return error("tasks_not_here", 409);
       return streamResponse(logged(() => createStream(this.sql, id, body, now)));
     }
-    return streamResponse(logged(() => changeStream(this.sql, id, body, now)));
+    const answer = logged(() => changeStream(this.sql, id, body, now));
+    // A members' stream asks again about who watches it.
+    await this.schedule();
+    return streamResponse(answer);
   }
 
   /** Keeps the room's own id, which one made by an early relay didn't: the notes in people's directories
@@ -1275,11 +1298,9 @@ export class Room extends DurableObject<RoomEnv> {
       // A client that was away when the room was deleted reconnects here: close its socket the
       // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
       if ((pathname === "/ws" || pathname === "/project/ws") && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        const [client, server] = Object.values(new WebSocketPair());
-        server.accept();
-        server.close(CLOSE_DELETED, "room deleted");
-        return new Response(null, { status: 101, webSocket: client });
+        return refusedSocket(CLOSE_DELETED, "room deleted");
       }
+      if (STREAM_WS.test(pathname) && request.headers.get("upgrade")?.toLowerCase() === "websocket") return refusedSocket(CLOSE.ended, "ended");
       return error("no_room", 404);
     }
     const method = request.method;
@@ -1473,6 +1494,7 @@ export class Room extends DurableObject<RoomEnv> {
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, code, reason);
     }
+    this.streams.removed(member);
     this.openLog()?.forget(member);
     this.callRole(member, had);
     this.noteRole(member, had);
@@ -1630,8 +1652,28 @@ export class Room extends DurableObject<RoomEnv> {
       }));
   }
 
+  /** Everyone let in, for a live stream to show or hide. */
+  private streamPeople() {
+    const host = this.meta("owner")!;
+    const people = (this.members(host, "viewer") as { id: string; name: string; photo: string | null; role: RoomRole; online: boolean }[])
+      .map(({ id, name, photo, role, online }) => ({ id, name, photo, role, online }));
+    return { host: people.find((p) => p.id === host) ?? { id: host, name: "" }, members: people, project: this.meta("name") ?? "" };
+  }
+
+  /** A live stream's viewer (`/streams/<id>/…`): its socket, or one of its reads. */
+  private async watch(request: Request, id: string, path: string): Promise<Response> {
+    if (path !== "ws") return this.streams.read(request, id, path);
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
+    const address = senderAddress(request);
+    if (!this.streams.hasRoom(address)) return refusedSocket(CLOSE.busy, "busy");
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    return this.accept({ stream: { id, at: "waiting", address, since: 0 } });
+  }
+
   /** The project API (`/api/projects/<id>/…`): every client reads and writes the log here. */
   private async project(request: Request, path: string): Promise<Response> {
+    const stream = /^\/streams\/([0-9a-f]{32})\/(.+)$/.exec(path);
+    if (stream) return this.watch(request, stream[1], stream[2]);
     if (this.meta("kind") !== "project") return error("not_found", 404);
     // Said apart from a room that is gone or a caller who isn't in it, before any sign-in: a Mac whose
     // account went with this log can't sign in as it, and opens the project's bd again only on this.
@@ -1639,7 +1681,7 @@ export class Room extends DurableObject<RoomEnv> {
     const method = request.method;
     if (path === "/ws") {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
-      return this.accept("behind");
+      return this.accept({ log: "behind" });
     }
     if (path === "/join" && method === "POST") return this.join(request);
     const caller = await this.caller(request);
@@ -2134,6 +2176,7 @@ export class Room extends DurableObject<RoomEnv> {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.log === "live" && att.admitted && this.log.reader(att.member!)(event)) post(ws, text);
     }
+    this.streams.tell(event);
     if (!this.poking) {
       this.poking = true;
       queueMicrotask(() => {
@@ -2408,6 +2451,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("DELETE FROM meta WHERE k = 'listed'");
     this.calls.end();
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
+    this.streams.end();
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
     }
@@ -2673,11 +2717,11 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  private async accept(log?: "behind"): Promise<Response> {
+  private async accept(as: Pick<Attachment, "log" | "stream"> = {}): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
-    server.serializeAttachment({ deadline, ...(log && { log }) } satisfies Attachment);
+    server.serializeAttachment({ deadline, ...as } satisfies Attachment);
     await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -2708,20 +2752,24 @@ export class Room extends DurableObject<RoomEnv> {
     return due + CLEANUP_SLACK_MS;
   }
 
+  /** When Clerk is next asked about someone with a socket open. */
+  private checkAgain(user: string, now: number): number {
+    const checked = this.sql.exec<{ c: number }>("SELECT checked AS c FROM people WHERE id = ?", user).toArray()[0]?.c ?? 0;
+    return Math.max(checked + MEMBER_TTL_MS, now + RETRY_MS);
+  }
+
   /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune, the call's next step. */
   private async schedule() {
     const now = Date.now();
     let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity) : Infinity;
-    next = Math.min(next, this.calls.due());
+    next = Math.min(next, this.calls.due(), this.streams.due(now));
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
       const att = ws.deserializeAttachment() as Attachment;
+      if (att.stream) continue;
       if (!att.member) next = Math.min(next, att.deadline);
-      else if (att.exp) {
-        const checked = this.sql.exec<{ c: number }>("SELECT checked AS c FROM people WHERE id = ?", att.member).toArray()[0]?.c ?? 0;
-        next = Math.min(next, att.exp, Math.max(checked + MEMBER_TTL_MS, now + RETRY_MS));
-      }
+      else if (att.exp) next = Math.min(next, att.exp, this.checkAgain(att.member, now));
     }
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
@@ -2734,7 +2782,7 @@ export class Room extends DurableObject<RoomEnv> {
     const recheck = new Map<string, string | undefined>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
-      if (att.closed) continue;
+      if (att.closed || att.stream) continue;
       if (!att.member) {
         if (att.deadline <= now) shut(ws, 4001, "auth timeout");
       } else if (att.exp && att.exp <= now) {
@@ -2768,6 +2816,7 @@ export class Room extends DurableObject<RoomEnv> {
       }
       for (const ws of this.sockets(user)) shut(ws, ...end);
     }
+    await this.streams.alarm(now);
     await calls;
     await this.schedule();
   }
@@ -2826,6 +2875,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Not readyState: a client's own close leaves the frames it sent before it still to be read.
     const att = ws.deserializeAttachment() as Attachment;
     if (att.closed) return;
+    if (att.stream) return this.streams.message(ws, message);
     if (!att.member && pastSignIn(message)) return shut(ws, 1009, "sign in first");
     let msg: Record<string, unknown>;
     try {
@@ -3026,6 +3076,17 @@ export class Room extends DurableObject<RoomEnv> {
       // Already closed.
     }
   }
+}
+
+/** A live stream's socket, as the room is asked for it. */
+const STREAM_WS = /^\/project\/streams\/[0-9a-f]{32}\/ws$/;
+
+/** A socket accepted only to be closed: a browser can't read why an upgrade was refused. */
+function refusedSocket(code: number, reason: string): Response {
+  const [client, server] = Object.values(new WebSocketPair());
+  server.accept();
+  server.close(code, reason);
+  return new Response(null, { status: 101, webSocket: client });
 }
 
 /** Whether a socket is told about the project's call: everyone let in, on a Mac or in a browser. */
