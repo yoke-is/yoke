@@ -35,6 +35,39 @@ describe("Settings section navigation", () => {
     }
   });
 
+  it("keeps a sign-in on another Mac open through a save", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "remote_logins") return [{ host: "mini", logins: 1, added: [] }];
+      if (cmd === "remote_signin_start" || cmd === "remote_signin_poll") return { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true", code: null };
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const reads = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).length;
+    try {
+      await flush();
+      el.querySelector<HTMLButtonElement>(".mac-sign-in")!.click();
+      await flush();
+      const code = el.querySelector<HTMLInputElement>('.mac-logins input[name="signin-code"]')!;
+      code.value = "half-typed";
+      const before = reads("get_settings");
+      const guidelines = el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!;
+      [...guidelines.closest("section")!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await vi.waitFor(() => expect(reads("get_settings")).toBeGreaterThan(before));
+      await flush();
+      expect(code.isConnected).toBe(true);
+      expect(code.value).toBe("half-typed");
+      expect(reads("remote_logins"), "a redraw asks no Mac again").toBe(1);
+    } finally {
+      el.remove();
+      closeSettings();
+    }
+  });
+
   it("lists each section, jumps to it, and follows scrolling after a save", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };

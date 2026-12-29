@@ -336,6 +336,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
+  const otherMacLogins = macLogins(call);
   const phone = phoneSection(call);
   stopRoomList?.();
   const roomList = roomListSection(call);
@@ -816,7 +817,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
-      macLogins(call),
+      otherMacLogins,
       phone,
       roomList.el,
       h(
