@@ -5,6 +5,18 @@ use hmac::{Hmac, Mac as _};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+/// A local fingerprint of the joined project reference, never chosen by a room snapshot.
+pub fn project(relay: &str, room: &str) -> String {
+    use sha2::Digest;
+    let mut hash = Sha256::new();
+    hash.update(b"yoke-agent-project/1\0");
+    for part in [relay.trim_end_matches('/').as_bytes(), room.as_bytes()] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    URL_SAFE_NO_PAD.encode(hash.finalize())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mac {
     pub id: String,
@@ -32,10 +44,12 @@ impl Mac {
         }
     }
 
+    pub fn valid_id(id: &str) -> bool {
+        URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32)
+    }
+
     pub fn valid(&self) -> bool {
-        URL_SAFE_NO_PAD
-            .decode(&self.id)
-            .is_ok_and(|v| v.len() == 32)
+        Self::valid_id(&self.id)
             && !self.name.trim().is_empty()
             && self.name.chars().count() <= 100
             && !self.name.chars().any(char::is_control)
@@ -73,6 +87,24 @@ impl Local {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_mac_project_reference_includes_the_relay() {
+        let scope = project("https://relay.test", "0123456789abcdef0123456789abcdef");
+        assert_eq!(scope, "oGLsUH8Gmbb1nNkaBQqwHmwWMW3B92bwMxsINQLfunI");
+        assert_eq!(
+            scope,
+            project("https://relay.test/", "0123456789abcdef0123456789abcdef")
+        );
+        assert_ne!(
+            scope,
+            project("https://other.test", "0123456789abcdef0123456789abcdef")
+        );
+        assert_ne!(
+            project("https://relay.test", "a"),
+            project("https://relay.test", "b")
+        );
+    }
 
     #[test]
     fn same_members_macs_are_stable_distinct_and_project_scoped() {

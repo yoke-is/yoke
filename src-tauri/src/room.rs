@@ -532,9 +532,6 @@ pub struct Room {
     pub project: String,
     pub relay: String,
     pub room: String,
-    /// The project's original room id, kept when its relay or room changes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac_scope: Option<String>,
     /// The Clerk organization the room belongs to. Required: a room saved
     /// before Clerk sign-in has none and reads as unreadable, so the host is
     /// offered "Forget saved room" instead of a room that can never reconnect.
@@ -805,7 +802,6 @@ impl Room {
     /// none of the old room's invites, which stay on its relay. `host` is the host's member id.
     pub fn moved_to(&self, relay: &str, room: &str, org: &str, host: &str, at: u64) -> Room {
         let mut r = self.clone();
-        r.mac_scope = Some(self.mac_scope.as_deref().unwrap_or(&self.room).into());
         r.moved_from = Some(MovedFrom {
             relay: self.relay.clone(),
             room: self.room.clone(),
@@ -1506,6 +1502,9 @@ pub enum OwnerAsk {
         runtime: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mac: Option<crate::agent_mac::Mac>,
+        /// Its prior scoped id, only when this Mac followed that project's move.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_mac: Option<String>,
         /// Refresh only a joined agent's location; never join or hold an agent again.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         location_only: bool,
@@ -3726,6 +3725,13 @@ impl HostRoom {
                 OwnerAsk::OfferAgent { mac: Some(mac), .. } if !mac.valid() => {
                     (Vec::new(), Err("That Mac location isn't valid.".into()))
                 }
+                OwnerAsk::OfferAgent {
+                    previous_mac: Some(id),
+                    ..
+                } if !crate::agent_mac::Mac::valid_id(id) => (
+                    Vec::new(),
+                    Err("That previous Mac location isn't valid.".into()),
+                ),
                 OwnerAsk::OfferAgent { runtime, .. }
                     if !OWNER_RUNTIMES.contains(&runtime.as_str()) =>
                 {
@@ -3752,6 +3758,7 @@ impl HostRoom {
                     runtime,
                     mac,
                     location_only: true,
+                    previous_mac,
                 } => {
                     let mut before = None;
                     let done = match self.room.owner_agents.iter_mut().find(|a| {
@@ -3762,8 +3769,10 @@ impl HostRoom {
                         Some(a) => {
                             // A stale report from another Mac cannot take over the location.
                             if let Some(mac) = mac.as_ref().filter(|mac| {
-                                a.mac.as_ref().is_none_or(|kept| kept.id == mac.id)
-                                    && a.mac.as_ref() != Some(mac)
+                                a.mac.as_ref().is_none_or(|kept| {
+                                    kept.id == mac.id
+                                        || previous_mac.as_deref() == Some(kept.id.as_str())
+                                }) && a.mac.as_ref() != Some(mac)
                             }) {
                                 before = Some(a.mac.clone());
                                 a.mac = Some(mac.clone());
@@ -4092,6 +4101,7 @@ impl HostRoom {
             runtime: x.runtime.clone(),
             mac: x.mac.clone(),
             location_only: false,
+            previous_mac: None,
         };
         let done = if m.role != RoomRole::Owner {
             Err(OWNERS_OFFER.to_string())
@@ -6894,6 +6904,7 @@ impl HostRoom {
                 runtime: x.runtime,
                 mac: x.mac,
                 location_only: false,
+                previous_mac: None,
             };
             self.log_ask(member, &ask, &Err(DECLINED.into()));
         }
@@ -7606,10 +7617,6 @@ impl HostRoom {
             let mut v = value.clone();
             if let Some(o) = v.as_object_mut() {
                 o.insert("owner_agent_mac".into(), serde_json::json!(true));
-                o.insert(
-                    "owner_agent_mac_scope".into(),
-                    serde_json::json!(self.room.mac_scope.as_deref().unwrap_or(&self.room.room)),
-                );
                 if !self.room.owner_agents.is_empty() {
                     o.insert(
                         "owner_agents".into(),
@@ -8644,7 +8651,6 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         project: project.into(),
         relay: relay.trim_end_matches('/').into(),
         room: room.into(),
-        mac_scope: None,
         org: org.into(),
         key: RoomKey::random().encode(),
         item_shares_only: false,
