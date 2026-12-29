@@ -84,6 +84,10 @@ export function talkIn(events: ChatEvent[]): { talk: ChatEvent[]; at: readonly n
 /** The event each drawn message's or reply's words came from, which `readPart` keeps its readings by. */
 const behind = new WeakMap<ReplyPart | Turn, ChatEvent>();
 
+/** The event a drawn message or reply is, whatever a reviewer's edit or a published page put in place
+ *  of its words. */
+export const eventOf = (r: ReplyPart | Turn): ChatEvent | undefined => behind.get(r);
+
 /** The durable event behind a folded message, so cached readings survive another fold. */
 export const sourceOfPart = (part: ReplyPart | Turn): object => behind.get(part) ?? part;
 
@@ -94,7 +98,7 @@ export type ChatEvent =
   | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to. `group_id` ties one message's deliveries together.
-   *  `unwatched`: Yoke's own setup message, sent as the host's. */
+   *  `unwatched`: Yoke's own setup message, sent as the host's, or a message to people (`toPeople`). */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string; group_id?: string; unwatched?: boolean }
   | { type: "reply"; id: string; at: number; file: string; seq: number | null; is_final: boolean; text: string; from?: string }
   /** A message the Concierge posted unasked, from its outbox. */
@@ -144,9 +148,20 @@ export interface Review {
   original: string;
 }
 
+/** Whether `e` is a message a person wrote to other people, naming no agent: `to_people` in
+ *  src-tauri/src/chat/people.rs, which decides it as the message is sent. Yoke's own setup
+ *  message is unwatched too, but is always the host's and mentions no one. */
+function toPeople(e: ChatEvent): boolean {
+  if (e.type !== "sent" || !e.unwatched) return false;
+  const role = (e.author ?? HOST).role;
+  return role === "guest" || (role === "host" && authoredMentions(e.text).length > 0);
+}
+
 /** One message from the human and what came back for it. */
 export interface Turn {
   id: string;
+  /** Written to people, not to an agent: no agent's answer is awaited, though one may come. */
+  toPeople?: boolean;
   /** Shared by deliveries of one message. Each delivery keeps its own id for actions and replies. */
   group_id?: string;
   at: number;
@@ -226,7 +241,7 @@ export function authorPlace(a: Author): string {
  */
 export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
   if (mine.to === undefined) return null;
-  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !t.toPeople && !t.notSent && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
   const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
   return before.find((t, i) =>
     !t.answered && !t.cancelled && !t.handedOff && (t.foundAt ?? 0) <= mine.at && !isMine(t, viewer) && now - Math.max(t.at, t.foundAt ?? 0) < SLOW_MS
@@ -274,6 +289,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
+      if (toPeople(e)) t.toPeople = true;
       byId.set(e.id, t);
       out.push(part(e, t));
     } else if (e.type === "bot" && e.role === "me") {
@@ -410,6 +426,8 @@ export function noAnswerYet(t: Turn, now: number): { tries: number; at: number; 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
   if (t.answered) return "answered";
   if (t.cancelled) return "cancelled";
+  // An answer may come, but nobody waits on one.
+  if (t.toPeople) return "answered";
   return now - waitingSince(t) >= SLOW_MS ? "slow" : "working";
 }
 
@@ -421,11 +439,15 @@ export function waitingSince(t: Turn): number {
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
 export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
+/** Whether a person's message still waits for an agent's answer. Steers, a front desk's handoff, Yoke's
+ *  notices and what never went to an agent don't. */
+export const awaitsAgent = (t: Turn): boolean => !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent;
+
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && awaitsAgent(t) && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 
@@ -1014,7 +1036,7 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
 
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
- * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the Concierge's and bots' questions before it, unless they deleted it. An agent's question in agent chat stays open until
  * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
  * project's current ones). A question from any other agent, one since retired or from another
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
@@ -1104,6 +1126,8 @@ function findWaitingAsks(events: ChatEvent[], viewer: Author, reachable: Readonl
       continue;
     }
     if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      // One they deleted answers nothing any more.
+      if (gone(e)) continue;
       wrote = true;
       if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
@@ -1360,8 +1384,8 @@ function hostSpoke(e: ChatEvent): boolean {
 /** Whether `e` is a line Yoke sent under the host's name that the host didn't write: an unwatched
  *  setup message (src/components/keepImproving.ts) or the Concierge's handoff to a Plow chat
  *  (`plow-outbox-` in PLOW_HANDOFF in src-tauri/src/audit.rs). */
-function yokeSentAsHost(e: ChatEvent): boolean {
-  return (e.type === "sent" && !!e.unwatched) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
+export function yokeSentAsHost(e: ChatEvent): boolean {
+  return (e.type === "sent" && !!e.unwatched && !toPeople(e)) || (e.type === "bot" && e.role === "me" && e.id.startsWith("plow-outbox-"));
 }
 
 /** Whether Yoke holds the project's agents' thread: its note is in the chat, and the host hasn't
@@ -1554,7 +1578,7 @@ function bareOk(text: string): boolean {
  * and replies still coming.
  */
 export function notFiled(t: Turn, known: Iterable<string>, filed: readonly string[] = []): boolean {
-  if (!t.answered || t.bot || filed.length) return false;
+  if (!t.answered || t.bot || t.toPeople || filed.length) return false;
   const text = t.text.trim();
   const words = text.split(/\s+/).filter(Boolean).length;
   if (words < MIN_ASK_WORDS || text.endsWith("?") || text === OPENING_QUESTION || bareOk(text)) return false;
