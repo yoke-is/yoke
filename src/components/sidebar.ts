@@ -120,8 +120,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
   const sections = (browserGuest && (!open || open.on_mac) ? [] : [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
-  // A live stream is one project, with no other to switch to.
-  const switcher = rail || watchingStream() ? null : projectSwitcher(navigate, list, rows);
+  const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
@@ -194,7 +193,9 @@ function addProjectButton(add: () => void): HTMLElement {
 /** The current project as a button that opens every project in a menu, headed by Add project. What
  *  needs the person in the others is in the Inbox and the button's tooltip; a window with no Inbox
  *  (`inboxRow`) marks the button red instead. */
-function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement {
+function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement | null {
+  // A live stream is one project, with no other to switch to.
+  if (watchingStream()) return null;
   listenForMenuClose();
   // A rename happens in its row, so the menu stays open through it.
   const open = menuOpen || state.mode.kind === "rename";
