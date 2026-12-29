@@ -171,6 +171,14 @@ pub(crate) fn project_removed(dir: &Path) -> io::Result<()> {
     load(dir).map(|_| ())
 }
 
+/// Delete the answers from linked projects lying with `project`'s agents, before it is removed.
+pub(crate) fn leaving(bridge: &KitchenBridge, project: &str) {
+    let links = ProjectLinks::new(bridge).holding();
+    if let Some((reader, _)) = links.iter().find(|(reader, _)| reader.id == project) {
+        bridge.clear_linked(reader, &[]);
+    }
+}
+
 /// Why something here was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -223,6 +231,11 @@ impl<'a> ProjectLinks<'a> {
     /// On in development builds only.
     pub fn new(bridge: &'a KitchenBridge) -> Self {
         let on = tauri::is_dev();
+        ProjectLinks { bridge, on }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn switched(bridge: &'a KitchenBridge, on: bool) -> Self {
         ProjectLinks { bridge, on }
     }
 
@@ -287,6 +300,43 @@ impl<'a> ProjectLinks<'a> {
             "offers": offers.collect::<Vec<_>>(),
             "left_out": elsewhere.then_some("elsewhere"),
         }))
+    }
+
+    /// Each link that lets a project read another now, as the reader and its source. None when that
+    /// can't be told.
+    fn holding(&self) -> Vec<(Project, Project)> {
+        let _writing = writing();
+        let Ok((saved, all)) = self.load() else {
+            return Vec::new();
+        };
+        let find = |id: &str| all.iter().find(|p| p.id == id).cloned();
+        (saved.links.iter())
+            .filter(|l| self.holds(&saved, &all, l))
+            .filter_map(|l| Some((find(&l.reader)?, find(&l.source)?)))
+            .collect()
+    }
+
+    /// The projects `reader`'s agents may read now.
+    pub fn sources(&self, reader: &str) -> Vec<Project> {
+        let links = self.holding().into_iter();
+        links
+            .filter_map(|(r, s)| (r.id == reader).then_some(s))
+            .collect()
+    }
+
+    /// Make `change`, then delete at once the answers lying with agents who may no longer read the
+    /// project they came from. A link that ends another way has them deleted when Yoke next looks in
+    /// that project's outbox.
+    pub fn change(&self, change: impl FnOnce(&Self) -> Result<(), Refused>) -> Result<(), Refused> {
+        let before = self.holding();
+        change(self)?;
+        for (reader, source) in before {
+            let now = self.sources(&reader.id);
+            if !now.iter().any(|s| s.id == source.id) {
+                self.bridge.clear_linked(&reader, &now);
+            }
+        }
+        Ok(())
     }
 
     /// Set who may share `project`'s data, as the Owner, named `by`.

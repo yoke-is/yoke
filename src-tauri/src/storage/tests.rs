@@ -65,6 +65,25 @@ pub(super) fn linear_api() -> String {
     LINEAR.with_borrow(Clone::clone)
 }
 
+/// Puts project `id` on Linear, with Markdown memories, as an earlier version saved it: the plan in
+/// the projects file, the key in the Keychain.
+fn on_linear(store: &Store, id: &str) {
+    let file = store.dir().join("projects.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved["storage"][id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    keychain::set(SERVICE, id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+}
+
+/// `on_linear`, on a stand-in that has only an issue ENG-2 with this title and description.
+pub(crate) fn with_linear_issue(store: &Store, id: &str, title: &str, description: &str) {
+    on_linear(store, id);
+    let issue = serde_json::json!({"id":"u1","identifier":"ENG-2","title":title,"description":description,"priority":1,"team":{"id":"t"},"project":{"id":"p"},"state":{"type":"started","name":"Doing"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
+    let page = serde_json::json!({"data":{"team":{"issues":{"nodes":[issue],"pageInfo":{"hasNextPage":false}}}}});
+    LINEAR.set(responses(vec![("200 OK", page.to_string().leak())]).0);
+}
+
 #[test]
 fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
     use crate::{
@@ -98,13 +117,7 @@ fn a_project_already_on_linear_loads_edits_syncs_and_switches_back() {
         name: "example".into(),
     };
     let id = store.add_project("Old", "/example", kitchen).unwrap().id;
-    // As an earlier version saved it: the plan in the projects file, the key in the Keychain.
-    let file = tmp.path().join("projects.json");
-    let mut saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    saved["storage"][&id] = serde_json::json!({"environment":"local","tasks":"linear","memories":"markdown","chat":"jsonl"});
-    std::fs::write(&file, saved.to_string()).unwrap();
-    keychain::set(SERVICE, &id, br#"{"database":"","linear":"key","team":"ENG","team_id":"t","linear_project":"p","endpoint":"","memorystack":"","memorycloud":"","archive":"","username":"","password":""}"#).unwrap();
+    on_linear(&store, &id);
 
     let b = KitchenBridge::open_unresolved(Store::new(tmp.path().into()));
     let p = b.store().get_project(&id).unwrap();

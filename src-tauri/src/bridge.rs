@@ -223,12 +223,14 @@ pub struct Reply {
 }
 
 /// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, that it was
-/// not sent, or the secret link it asked for, for its sender alone.
+/// not sent, or what it asked for, for its sender alone: a secret link, or what a linked project
+/// answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxNote {
     Held,
     Refused,
     Link,
+    Linked,
 }
 
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
@@ -2867,7 +2869,7 @@ impl crate::stop::Halt for ShareNotices {
 
 impl KitchenBridge {
     /// What the preamble tells the sous about the project it answers for.
-    fn scope(&self, project: &Project) -> preamble::Scope {
+    pub(crate) fn scope(&self, project: &Project) -> preamble::Scope {
         let projects = match self.store.load_projects() {
             Ok(p) => p.unwrap_or_default(),
             Err(e) => {
@@ -2887,6 +2889,8 @@ impl KitchenBridge {
                 .ok()
                 .and_then(|l| l.agents_brief());
         }
+        let linked = crate::project_links::ProjectLinks::new(self).sources(&scope.id);
+        scope.linked = linked.into_iter().map(|p| (p.id, p.name)).collect();
         scope.next_task_script = self.next_task_script(&project.kitchen.host);
         scope
     }
@@ -3023,10 +3027,21 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Delete the answers from linked projects lying with `reader`'s agents, other than those from
+    /// `sources`. Where that fails, the next read of its outbox does it.
+    pub(crate) fn clear_linked(&self, reader: &Project, sources: &[Project]) {
+        let script = linked_script(reader, sources);
+        let done = self.run_script(&reader.kitchen.host, &script);
+        if !done.as_ref().is_ok_and(Output::success) {
+            eprintln!("yoke: deleting answers from linked projects: {done:?}");
+        }
+    }
+
     /// Finished files in the project's outbox on the sous's machine, by name.
     pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
         check_id(&project.id)?;
-        let script = format!("set -- {}\n{OUTBOX_POLL_SCRIPT}", sh_quote(&project.id));
+        let sources = crate::project_links::ProjectLinks::new(self).sources(&project.id);
+        let script = format!("{}{OUTBOX_POLL_SCRIPT}", linked_script(project, &sources));
         let out = self.run_script(&project.kitchen.host, &script)?;
         Ok(parse_files(&out.stdout)
             .into_iter()
@@ -3054,6 +3069,7 @@ impl KitchenBridge {
             OutboxNote::Held => "held",
             OutboxNote::Refused => "why",
             OutboxNote::Link => "link",
+            OutboxNote::Linked => "linked",
         };
         let script = format!(
             "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
@@ -3643,6 +3659,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         helper_reply: None,
         context: None,
         library: None,
+        linked: Vec::new(),
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
@@ -3852,6 +3869,23 @@ for pair; do
 done
 "#;
 
+/// `set -- READER SOURCE...`: deletes the answers left for the project's agents that aren't from one
+/// of the sources, which their first line names, or are an hour old.
+const LINKED_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"
+for f in "$d/claimed"/*.md.linked "$d/sent"/*.md.linked; do
+  [ -f "$f" ] || continue
+  IFS= read -r l < "$f"; l=${l#"<!-- yoke:linked-read "}; l=${l%" -->"}
+  case " $* " in *" $l "*) [ -n "$(find "$f" -mmin +59)" ] || continue ;; esac
+  rm -f "$f"
+done
+"#;
+
+fn linked_script(reader: &Project, sources: &[Project]) -> String {
+    let sources: Vec<String> = sources.iter().map(|p| p.id.clone()).collect();
+    let (reader, sources) = (sh_quote(&reader.id), sh_join(&sources));
+    format!("set -- {reader} {sources}\n{LINKED_SCRIPT}")
+}
+
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked, oldest first by when they were written (a rename keeps
@@ -3903,7 +3937,7 @@ fn presence_script(json: &str) -> String {
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
 /// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
-/// `mktemp` makes it. The ack removes a `held` note and moves a `why` or `link` note into `sent/`
+/// `mktemp` makes it. The ack removes a `held` note and moves any other into `sent/`
 /// with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
@@ -3923,9 +3957,9 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/claimed/$n.held"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/sent/$n.link" "$d/sent/$n.linked" "$d/claimed/$n.held"
   # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
-  for k in why link; do
+  for k in why link linked; do
     [ -e "$d/claimed/$n.$k" ] || continue
     mv -f "$d/claimed/$n.$k" "$d/sent/$n.$k" 2>/dev/null || rm -f "$d/claimed/$n.$k"
   done

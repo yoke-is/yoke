@@ -39,6 +39,7 @@ mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
+mod linked_read;
 mod memory;
 mod people;
 mod reaction;
@@ -2735,6 +2736,21 @@ impl Threads {
                         continue;
                     }
                     match self.agent_link(bridge, project, &post, deliver) {
+                        Ok(true) => files.push(post.file),
+                        Ok(false) => {}
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(linked_read::MARKER) {
+                    // It starts an agent's work on another project's data, so it waits for Resume.
+                    if !deliver() {
+                        continue;
+                    }
+                    let links = crate::project_links::ProjectLinks::new(bridge);
+                    match self.linked_read(bridge, &links, project, &post, deliver) {
                         Ok(true) => files.push(post.file),
                         Ok(false) => {}
                         Err(error) => {

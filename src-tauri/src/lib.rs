@@ -2114,6 +2114,7 @@ async fn remove_project(
     let stop = Arc::clone(s.inner());
     let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
+        project_links::leaving(b, &id);
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
@@ -9851,7 +9852,8 @@ async fn change_links(
     let joined = !g.projects().is_empty();
     blocking(&b, move |b| {
         let links = project_links::ProjectLinks::new(b);
-        change(&links, &project, &b.host_author().name)
+        links
+            .change(|links| change(links, &project, &b.host_author().name))
             .and_then(|_| links.view(&project, joined))
             .map_err(|r| BridgeError::from(r).into())
     })

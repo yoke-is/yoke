@@ -86,6 +86,7 @@ pub fn held(b: &KitchenBridge, id: &str) -> crate::bridge::Result<Option<&'stati
 /// them; the caller starts `crate::preview_cleanup::start` when the project may have deployed, and
 /// otherwise the next launch or Resume runs the queue.
 pub fn remove_unasked(b: &KitchenBridge, id: &str) -> std::io::Result<()> {
+    crate::project_links::leaving(b, id);
     b.store()
         .remove_project_with_preview_cleanup(id, &crate::relay::base())?;
     forget_memory(b, id);
