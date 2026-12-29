@@ -104,32 +104,23 @@ async function held(engine) {
       if (!seen.has(line) && seen.size < 10) { seen.add(line); console.log(line); }
     }
 
-    // A reader at the very top stays there when a notice takes some of its height.
+    // A reader at the very top stays there when what sits above the turns grows.
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = 0; });
     await page.waitForTimeout(300);
-    await page.evaluate(async () => {
-      const { state, render } = await import('/src/app.ts');
-      state.notice = 'A notice under the turns, long enough to wrap onto a second line. '.repeat(4);
-      render();
-    });
-    // The thread draws it once its scroll has been still for a moment, not in the next frame.
-    await page.locator('main.chat > .notice').waitFor({ state: 'attached' });
-    await page.waitForTimeout(300);
-    const top = await page.evaluate(() => {
+    const top = await page.evaluate(async () => {
       const t = document.querySelector('.thread');
-      const n = document.querySelector('main.chat > .notice');
-      return { scrollTop: t.scrollTop, noticeShown: !!n && n.getBoundingClientRect().top >= t.getBoundingClientRect().top - 1 };
+      const facts = t.querySelector('.facts-box');
+      const before = facts.offsetHeight;
+      facts.style.paddingBottom = '80px';
+      await new Promise((r) => setTimeout(r, 300));
+      const got = { scrollTop: t.scrollTop, grew: facts.isConnected ? facts.offsetHeight - before : 0 };
+      facts.style.paddingBottom = '';
+      return got;
     });
-    console.log(`${engine.name()}: at the top, a notice appears: ${JSON.stringify(top)}`);
+    console.log(`${engine.name()}: at the top, what is above the turns grows: ${JSON.stringify(top)}`);
 
     // Just below the top, after a redraw has kept the reader's place, opening Project details
     // leaves the summary where it was, so what it reveals shows below it.
-    await page.evaluate(async () => {
-      const { state, render } = await import('/src/app.ts');
-      state.notice = null;
-      render();
-    });
-    await page.locator('main.chat > .notice').waitFor({ state: 'detached' });
     await page.evaluate(async () => {
       const t = document.querySelector('.thread');
       const details = t.querySelector('details.project-facts');
@@ -152,7 +143,7 @@ async function held(engine) {
     const details = { shut, opened, open: await page.evaluate(() => document.querySelector('.thread details.project-facts').open) };
     console.log(`${engine.name()}: opening Project details: ${JSON.stringify(details)}`);
     assert.deepEqual(errors, []);
-    return { moved: moved.length, leftTop: top.scrollTop !== 0 || !top.noticeShown, details: !details.open || Math.abs(details.opened - details.shut) > 1 };
+    return { moved: moved.length, leftTop: top.scrollTop !== 0 || top.grew !== 80, details: !details.open || Math.abs(details.opened - details.shut) > 1 };
   } finally {
     await browser.close();
   }

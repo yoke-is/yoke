@@ -1,6 +1,6 @@
 // Headless check: what a press led to (showNotice) is in sight in a chat longer than the window, read at
 // its newest messages, and in a status a screen reader reads out. It stays put through redraws and
-// goes when closed. In a narrow window with the agents over the chat, a toast says it.
+// goes when closed. With a thread open over it, or the agents in a narrow window, a toast says it.
 //   python3 scripts/check-ui.py --base origin/main -- node dev/chatNotice.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -79,6 +79,13 @@ try {
   await notice.waitFor();
   await page.waitForTimeout(500);
   assert.deepEqual(await place(), was);
+  assert.equal(await page.locator('.toast').count(), 0);
+
+  await page.locator('.thread .thread-bar').last().click();
+  await page.locator('.thread-panel').waitFor();
+  await page.evaluate(async () => (await import('/src/app.ts')).showNotice('Under the thread'));
+  await page.locator('.toast', { hasText: 'Under the thread' }).waitFor();
+  await page.screenshot({ path: `${out}/chat-notice-thread-${tag}.png` });
   await page.close();
 
   const narrow = await open('mode=guest', 600);

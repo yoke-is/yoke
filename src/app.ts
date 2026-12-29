@@ -268,13 +268,21 @@ export function lastBuildView(): "chat" | "board" {
   return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
-/** Say `msg` in the chat or on the Board. A narrow window can have another pane over them, which is
- *  where the press was: a toast says it there. `lines`: task news, one task to a line. */
+/** Whether something lies over the notice drawn in `main`: another pane in a narrow window, or an
+ *  open thread or task, which take the right side of a wide one. */
+function covered(main: HTMLElement, line: Element): boolean {
+  const { right } = line.getBoundingClientRect();
+  return main.inert || [...document.querySelectorAll(".window > :is(.thread-panel, .task-panel)")].some((over) => over.getBoundingClientRect().left < right);
+}
+
+/** Say `msg` where the chat and the Board show it, and in a toast when that is covered. `lines`: task
+ *  news, one task to a line, which a toast says on the pages with no such place too. */
 export function showNotice(msg: string, lines = false) {
   state.notice = msg;
   render();
-  const drawn = state.mode.kind === "view" && (state.view === "chat" || state.view === "board");
-  if (drawn ? document.querySelector("main")?.inert : lines) toast(msg, { lines, plain: lines });
+  const main = document.querySelector("main");
+  const line = main?.querySelector(":scope > .notice");
+  if (main && line ? covered(main, line) : lines) toast(msg, { lines, plain: lines });
 }
 
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
