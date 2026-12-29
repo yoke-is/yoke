@@ -12090,6 +12090,62 @@ mod tests {
         assert!(!log.contains("#k="));
     }
 
+    /// Stop as an agent's link is made leaves the agent and the audit log nothing. After Resume the
+    /// agent gets that link, or, if its request was cancelled meanwhile, a reason that is true
+    /// though the link is live.
+    #[test]
+    fn a_link_made_as_stop_comes_is_given_and_logged_only_after_resume() {
+        use crate::item_shares::{Kind, Target};
+        for cancelled in [false, true] {
+            let d = LinkDesk::new(&[]);
+            d.say("m1", "Ship it on Friday");
+            d.say("m2", "Make me a link to that");
+            let target = Target {
+                kind: Kind::Message,
+                id: "m1".into(),
+            };
+            let live = || d.shares.get(&d.p.id, &target, &d.room).unwrap();
+            let outbox = d.home.path().join(".yoke/outbox").join(&d.p.id);
+            std::fs::create_dir_all(&outbox).unwrap();
+            let body = r#"{"from":"AD","asked":"msg-m2","message":"msg-m1"}"#;
+            let text = format!("<!-- yoke:secret-link -->\n{body}");
+            std::fs::write(outbox.join("a.md"), text).unwrap();
+            let left = |file: &str| std::fs::read_to_string(outbox.join(file)).ok();
+            let log = d.bridge.store().dir().join("audit");
+            let log = log.join(format!("{}.jsonl", d.p.id));
+            let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+
+            // Everything is stopped from the moment the link is there.
+            let running = || live().is_none();
+            (d.threads.outbox_while(&d.bridge, &d.p.id, &running)).unwrap();
+            let url = live().expect("the link was made").url;
+            assert!(left("claimed/a.md").is_some());
+            assert!(left("claimed/a.md.link").is_none() && left("sent/a.md.link").is_none());
+            assert!(!logged().contains("secret link"));
+
+            if cancelled {
+                let event = serde_json::json!({ "type": "cancelled", "id": "m2", "at": 1 });
+                let event = serde_json::from_value(event).unwrap();
+                d.threads.append(&d.p.id, &[event]).unwrap();
+            }
+            d.threads.outbox(&d.bridge, &d.p.id).unwrap();
+            let (link, why) = (left("sent/a.md.link"), left("sent/a.md.why"));
+            let given = logged().matches("the secret link to msg-m1").count();
+            if cancelled {
+                let said =
+                    "No link was given: the owner cancelled the message that asked for it.\n";
+                assert_eq!((link, why.as_deref(), given), (None, Some(said), 0));
+            } else {
+                assert_eq!(link.unwrap().lines().next(), Some(url.as_str()));
+                assert_eq!((why, given), (None, 1));
+            }
+            assert_eq!(live().unwrap().url, url);
+            d.request();
+            assert!(d.requests.try_recv().is_err(), "one link in all");
+            assert!(!logged().contains("#k="));
+        }
+    }
+
     /// An agent's link to its answer opens that answer's words alone, and is the one the answer's own
     /// button shows. A link already where another answer stood is never handed out for this one.
     #[test]
@@ -12281,7 +12337,7 @@ mod tests {
             assert_eq!(link, None, "{what}");
             assert_eq!(
                 why.unwrap(),
-                format!("No link was made: {said}.\n"),
+                format!("No link was given: {said}.\n"),
                 "{what}"
             );
         }
