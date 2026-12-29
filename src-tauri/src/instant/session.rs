@@ -52,7 +52,7 @@ impl Bound {
 }
 
 /// The id of the account a session runs on: never empty, so a session can't be made without one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AccountId(String);
 
