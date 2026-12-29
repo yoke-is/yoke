@@ -3083,7 +3083,8 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
 }
 
 /// The ids of messages their sender deleted, which no one sees any more. One that went to several
-/// agents is gone only once every send of it is deleted, as in the window.
+/// agents is gone only once every send of it is deleted, as in the window. A reviewer's edit of a
+/// deleted answer or post is gone with it, and so is an edit of that edit.
 pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
     let mut gone: HashSet<String> = (events.iter())
         .filter_map(|e| match e {
@@ -3112,7 +3113,47 @@ pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
             gone.remove(id);
         }
     }
+    for (edit, of) in events.iter().filter_map(crate::project_chat::edit_lines) {
+        if gone.contains(&of) {
+            gone.insert(edit);
+        }
+    }
     gone
+}
+
+/// Answers to `ask` and posts, one of each with a reviewer's edit and an edit of that edit, the
+/// turn Memory knows each by, and the deletes of what those edits correct.
+#[cfg(test)]
+pub(crate) fn edits_for_test(ask: &str) -> (Vec<Event>, Vec<String>, Vec<Event>) {
+    let said = [("a", ""), ("a2", "a"), ("a3", "a2"), ("b", ""), ("b2", "b")];
+    let (mut events, mut turns) = (Vec::new(), Vec::new());
+    for (name, of) in said {
+        let text = |mark: String| format!("Ship it{}", if of.is_empty() { "" } else { &mark });
+        events.push(Event::Reply {
+            id: ask.into(),
+            at: 5,
+            file: format!("{name}.md"),
+            seq: None,
+            is_final: true,
+            text: text(format!("\n\n<!-- yoke:reviews {of}.md -->")),
+            from: None,
+        });
+        events.push(Event::Posted {
+            id: name.into(),
+            at: 5,
+            file: format!("{name}.md"),
+            text: text(format!("\n\nReply check for msg-{of}.")),
+            by_concierge: true,
+            answers: None,
+        });
+        turns.extend([format!("reply-{ask}-{name}.md"), format!("posted-{name}")]);
+    }
+    let deletes = [format!("{ask}/a.md"), "a".into()].map(|id| Event::Cancelled {
+        id,
+        at: 6,
+        deleted: true,
+    });
+    (events, turns, deletes.into())
 }
 
 /// (message id, target project id) of messages with no final reply, sent
