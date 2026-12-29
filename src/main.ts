@@ -11,7 +11,7 @@ import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
 import { addOrJoin, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
-import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
+import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow, watchingStream } from "./role";
 import { browserGuest } from "./platform";
 import { startTheme } from "./theme";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -194,7 +194,7 @@ function renderWindow(came?: ReadonlySet<string>) {
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
   // A guest in the browser holds no links of its own to list.
-  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
+  const top = [browserGuest && !watchingStream() ? browserMacBanner() : null, browserGuest && !watchingStream() ? invitations(start) : null, bar, limits, ownerAskBar(), browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
   root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;

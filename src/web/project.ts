@@ -23,8 +23,8 @@ export function relayHost(relay: string): string | undefined {
 /** `uncounted`: their own verified addresses that can't use an invite sent to them. */
 export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean; uncounted?: string[] }
 
-type Json = Record<string, any>;
-interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
+export type Json = Record<string, any>;
+export interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
 type Task = Bead & { seq: number };
 /** A task a Mac took, as the server lists it (relay/README.md, "Leases, takeover and Stop"). */
 interface Lease { task: string; state: TaskLease['state']; user: string; agent: string; requester: string; outcome: StopOutcome | null; takeover?: { at: number; from: { user: string; agent: string } } }
@@ -60,7 +60,10 @@ export class ApiError extends Error {
 const newId = (): string => crypto.randomUUID();
 
 export class ProjectApi {
-  constructor(private env: Pick<GuestEnv, 'fetch' | 'token'>, readonly relay: string) {}
+  constructor(protected env: Pick<GuestEnv, 'fetch' | 'token'>, readonly relay: string) {}
+  /** Where project `id` is listened to, and what is said first there. */
+  socketAt(id: string) { return `/api/projects/${id}/ws`; }
+  async greeting(): Promise<Json> { return { type: 'auth', token: await this.env.token() }; }
   async call<T = Json>(method: string, path: string, body?: Json): Promise<T> {
     let r: Response;
     const token = await this.env.token();
@@ -107,12 +110,12 @@ export class ProjectApi {
 }
 
 export class ServerProject {
-  private tasks = new Map<string, Task>();
-  private said = new Map<string, LogEvent>();
-  private channels: Channel[] = [];
-  private people = new Map<string, Person>(); private host = '';
+  protected tasks = new Map<string, Task>();
+  protected said = new Map<string, LogEvent>();
+  protected channels: Channel[] = [];
+  protected people = new Map<string, Person>(); private host = '';
   /** Names outlive membership: what someone wrote stays theirs after they go. */
-  private names = new Map<string, string>();
+  protected names = new Map<string, string>();
   private requests: Record<string, { state: string; reason?: string }> = {};
   private leases = new Map<string, Lease>();
   /** The newest event the leases read here take in. */
@@ -120,11 +123,11 @@ export class ServerProject {
   /** Tasks a Mac finished while this tab watched, which that list leaves out. `late`: before a Stop reached it. */
   private finished = new Map<string, { user: string; agent: string; late: boolean }>();
   private sending: Sending[] = [];
-  private seq = 0;
-  private socket: WebSocket | null = null; private connected = false; private stopped = false;
-  private removed = false; private deleted = false; private left_org = false; private loaded = false;
-  private backoff = 1000; private resend?: ReturnType<typeof setTimeout>; private resendIn = 2000; private timer?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>;
-  private heard = 0; private reading?: Promise<void>; private flushing = false;
+  protected seq = 0;
+  protected socket: WebSocket | null = null; protected connected = false; protected stopped = false;
+  private removed = false; private deleted = false; private left_org = false; protected loaded = false;
+  protected backoff = 1000; private resend?: ReturnType<typeof setTimeout>; private resendIn = 2000; protected timer?: ReturnType<typeof setTimeout>; protected heartbeat?: ReturnType<typeof setInterval>;
+  private heard = 0; protected reading?: Promise<void>; private flushing = false;
 
   constructor(readonly api: ProjectApi, readonly me: { id: string; name: string }, public listed: Listed, readonly env: GuestEnv) {}
   get id() { return this.listed.project; }
@@ -138,7 +141,7 @@ export class ServerProject {
   }
 
   /** Everything as it is now. Events from the lowest number read here come after, and applying one twice changes nothing. */
-  private read(): Promise<void> {
+  protected read(): Promise<void> {
     return (this.reading ??= (async () => {
       const [c, t, m, r, leasesFrom] = await Promise.all([
         this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'), this.readLeases(),
@@ -172,31 +175,37 @@ export class ServerProject {
     for (const p of named) this.names.set(p.id, p.name);
   }
   /** The channels this person can read now. What was said in one they can't any more goes at once. */
-  private async takeChannels(channels: { id: string; name: string; agents: string[] | null; people: string[] | null }[]) {
+  protected async takeChannels(channels: { id: string; name: string; agents: string[] | null; people: string[] | null }[]) {
     const had = new Set(this.channels.map(c => c.id));
     this.channels = channels.map(c => ({ id: c.id, name: c.name, at: 0, ...(c.agents && { agents: c.agents }), ...(c.people && { people: c.people }) }));
     const now = new Set(channels.map(c => c.id));
     for (const [id, e] of this.said) if (!now.has(e.ref)) this.said.delete(id);
     await Promise.all(channels.filter(c => !had.has(c.id)).map(async c => {
-      const { messages } = await this.call<{ messages: LogEvent[] }>('GET', `/channels/${c.id}/messages`);
+      const messages = await this.latest(c.id);
       if (this.channels.some(x => x.id === c.id)) for (const e of messages) this.hear(e);
     }));
   }
-  private hear(e: LogEvent) {
+  /** What was said last in a channel. */
+  protected async latest(channel: string): Promise<LogEvent[]> {
+    return (await this.call<{ messages: LogEvent[] }>('GET', `/channels/${channel}/messages`)).messages;
+  }
+  /** The number of the last event held, for the server to go on from. */
+  protected since(): number | undefined { return this.seq; }
+  protected hear(e: LogEvent) {
     this.said.set(e.data.id, e);
     this.sending = this.sending.filter(s => s.id !== e.data.id);
   }
 
-  private connect() {
+  protected connect() {
     if (this.stopped) return;
     void (async () => {
-      let token: string;
-      try { token = await this.env.token(); } catch { return this.retry(); }
+      let greeting: Json;
+      try { greeting = await this.api.greeting(); } catch { return this.retry(); }
       if (this.stopped) return;
-      const ws = this.env.socket(`${this.api.relay.replace(/^http/, 'ws')}/api/projects/${this.id}/ws`);
+      const ws = this.env.socket(this.api.relay.replace(/^http/, 'ws') + this.api.socketAt(this.id));
       this.socket = ws; this.heard = this.env.now();
       let events = Promise.resolve();
-      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.seq }));
+      ws.onopen = () => ws.send(JSON.stringify({ ...greeting, since: this.since() }));
       ws.onmessage = e => {
         if (ws === this.socket) this.heard = this.env.now();
         // One that can't be taken in ends the connection: the next one starts again from the last that was.
@@ -214,12 +223,12 @@ export class ServerProject {
       }, 20_000);
     })();
   }
-  private retry() {
+  protected retry() {
     if (this.stopped) return;
     this.timer = setTimeout(() => this.connect(), this.backoff);
     this.backoff = Math.min(30_000, this.backoff * 2);
   }
-  private closed(code: number) {
+  protected closed(code: number) {
     this.socket = null; this.connected = false; clearInterval(this.heartbeat);
     // 4001 is a sign-in the server didn't take in time as well as a place that is gone, so ask which.
     if (code === 4001) {
@@ -235,11 +244,11 @@ export class ServerProject {
     this.env.changed();
   }
   /** Out of the project: nothing of it stays in this tab. */
-  private forget() {
+  protected forget() {
     this.tasks.clear(); this.said.clear(); this.people.clear(); this.channels = []; this.sending = []; this.requests = {}; this.leases.clear(); this.finished.clear();
   }
 
-  private async take(m: Json) {
+  protected async take(m: Json) {
     if (this.stopped) return;
     if (m.type === 'hello') {
       const was = this.listed.admitted;
@@ -258,7 +267,7 @@ export class ServerProject {
     } else return;
     this.env.changed();
   }
-  private async apply(e: LogEvent) {
+  protected async apply(e: LogEvent) {
     switch (e.kind) {
       case 'task': {
         const had = this.tasks.get(e.ref);
@@ -330,10 +339,10 @@ export class ServerProject {
   dismiss(id: string) { this.sending = this.sending.filter(s => s.id !== id || !s.error); this.env.changed(); }
 
   /** The agents known here and whose each is: those that have written in the chat. The server keeps no list of them. */
-  private agents(): { name: string; owner: string }[] {
+  protected agents(): { name: string; owner: string }[] {
     return [...new Map([...this.said.values()].flatMap(e => e.agent && this.people.has(e.by) ? [[`${e.by}/${e.agent}`, { name: e.agent, owner: e.by }] as const] : [])).values()];
   }
-  private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name || 'you' : 'Someone who left'); }
+  protected name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name || 'you' : 'Someone who left'); }
 
   thread(): ChatEvent[] {
     return [...this.said.values()].sort((a, b) => a.seq - b.seq).map(e => {
@@ -423,7 +432,7 @@ export class ServerProject {
   async invites() { return (await this.call('GET', '/invites')).invites; }
   async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
   async admit(member: string) { await this.write('POST', `/members/${member}/admit`, {}); await this.readPeople(); }
-  private async readPeople() { this.takePeople((await this.call('GET', '/members')).members); this.env.changed(); }
+  protected async readPeople() { this.takePeople((await this.call('GET', '/members')).members); this.env.changed(); }
   members(): Person[] { return [...this.people.values()]; }
 
   view(): GuestView {

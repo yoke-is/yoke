@@ -23,6 +23,9 @@ export function isGuestIn(id: Id): boolean {
   return guestWindow() || (state.role === "host" && !!joinedIn(id));
 }
 
+/** Whether project `id` is watched through a live stream's link: whoever does isn't in it, and can change nothing. */
+export const watchingStream = (id: Id = state.selected): boolean => !!joinedIn(id)?.stream;
+
 /** The server's side of project `id`, when it is on the server rather than someone's Mac; else undefined. */
 export const onServer = (id: Id) => joinedIn(id)?.server;
 

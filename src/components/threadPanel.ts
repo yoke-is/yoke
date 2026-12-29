@@ -4,6 +4,7 @@ import { ArrowDown } from "lucide";
 import { render, state } from "../app";
 import { onReaderScroll, READER_MS, whenStill } from "../scrollStill";
 import { button, h, mount } from "../dom";
+import { watchingStream } from "../role";
 import type { Project } from "../logic";
 import { icon } from "./icons";
 import { repliesLabel } from "../threadLogic";
@@ -172,7 +173,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));
   if (known) d.unseen.push(...now.filter((m) => !known.has(idOf(m)) && !m.classList.contains("me")).map(idOf));
   d.known = new Set(now.map(idOf));
-  mount(d.box, [composer(p, open.root)]);
+  mount(d.box, [watchingStream(p.id) ? null : composer(p, open.root)]);
   redrawListen(d.list);
   // Once the panel is on the page.
   queueMicrotask(() => watchMentions());

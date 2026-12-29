@@ -17,6 +17,8 @@ export interface ReplyThread {
   choose: (ref: ReplyReference) => void;
   /** Whether a reply here opens a thread; Help's messages have none. */
   thread?: boolean;
+  /** Nobody here can write, so no Reply is offered. */
+  readOnly?: boolean;
   show: (anchor: string) => void;
 }
 
@@ -35,7 +37,7 @@ export function replyActions(
   const words = thread.thread === false ? "Reply" : "Reply in thread";
   reply.setAttribute("aria-label", words);
   reply.dataset.tip = words;
-  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
+  return [...(thread.readOnly ? [] : [reply]), ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */

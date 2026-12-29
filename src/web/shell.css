@@ -64,3 +64,13 @@ body { display: flex; flex-direction: column; height: 100dvh; }
   .web-start input[name="project-name"] { min-height: 44px; font-size: 16px; }
   .web-start .web-back { min-height: 44px; }
 }
+
+/* A live stream (src/web/live.ts): its banner above the app's window, or a page of its own when there is no project to show. */
+.live-banner { margin: 0; padding: .45rem 1rem; text-align: center; font-size: .85rem; font-weight: 600; background: var(--side); color: var(--ink); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.live-banner::before { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-right: .5rem; border-radius: 50%; background: var(--muted); }
+.live-banner[data-state="live"]::before { background: var(--ok); }
+.live-screen:not([hidden]) { flex: 1; display: grid; align-content: center; justify-items: center; gap: .6rem; padding: 2rem 1.25rem; text-align: center; }
+.live-screen h1 { margin: 0; font-size: 1.3rem; text-wrap: balance; }
+.live-screen p { margin: 0; color: var(--muted); text-wrap: balance; }
+.live-screen .btn { min-height: 44px; margin-top: .5rem; }
+.redacted { display: inline-block; max-width: 100%; overflow: hidden; border-radius: 4px; background: currentColor; opacity: .25; filter: blur(4px); white-space: pre; vertical-align: -.1em; line-height: 1; user-select: none; }

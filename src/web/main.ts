@@ -5,10 +5,14 @@ import { keepSharedItem, takeKeptSharedItem, takeStartupLinks } from "./sharedIt
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
 import { startTheme } from "../theme";
+import { bootLive } from "./live";
+import { takeKeptLiveLink, takeLiveLink } from "./stream";
 import "./shell.css";
 
 startTheme();
 
+// Before anything reads the fragment as an invite: this one holds a live stream's token.
+const liveLink = takeLiveLink(location, history);
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;
 const { invite: initialInvite, sharedItem: initialSharedItem } = takeStartupLinks(location, history);
@@ -44,10 +48,19 @@ async function bootWeb() {
   const invite = takeSignInInvite(sessionStorage);
   const link = takeSignInLink(sessionStorage);
   const item = takeKeptSharedItem(sessionStorage);
+  const keptLive = takeKeptLiveLink(sessionStorage);
   const response = await fetch("/web-config.json", { redirect: "error" });
   if (!response.ok) throw new Error("Web configuration unavailable");
   const { issuer, clientId, relay, trustedRelays } = await response.json() as Omit<WebAuthConfig, "redirect"> & { trustedRelays: string[] };
   const env = browserEnv();
+  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  // Back from the sign-in page, the address has the stream but no longer its token.
+  const cameBack = liveLink && !liveLink.token && entry?.type === "back_forward" && keptLive?.room === liveLink.room && keptLive.stream === liveLink.stream;
+  const live = callback ? keptLive : cameBack ? keptLive : liveLink;
+  if (live) {
+    history.replaceState(null, "", `/live/${live.room}/${live.stream}`);
+    return bootLive(live, { issuer, clientId, relay, trustedRelays, redirect: location.origin + callbackPath }, env, callback);
+  }
   const transport = {
     fetch: env.fetch,
     socket: (url: string) => new WebSocket(url),
@@ -69,7 +82,6 @@ async function bootWeb() {
   });
 
   // Only Back from the sign-in page is the same person returning to the link they had.
-  const [entry] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
   const back = !callback && !initialInvite && !initialSharedItem && entry?.type === "back_forward";
   const returned = back ? invite ?? link : null;
   if (back && !returned) sharedItem = item;

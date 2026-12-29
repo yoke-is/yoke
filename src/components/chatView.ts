@@ -124,7 +124,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn, watchingStream } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
@@ -630,7 +630,7 @@ export function chatView(p: Project): HTMLElement {
   // there, and Chromium drops a smooth scroll under way when it does.
   for (const name of main.getAttributeNames()) if (name !== "class") main.removeAttribute(name);
   main.className = main.classList.contains("narrow") ? "chat narrow" : "chat";
-  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), body, composer(p), terminalDrawer(p)]);
+  mount(main, [problem ? unreachableBanner(p, problem) : chatRestart(p) ?? guestBanner(p), teamLine(p), body, watchingStream(p.id) ? null : composer(p), terminalDrawer(p)]);
   return main;
 }
 
@@ -1801,6 +1801,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
     thread: !isHelpTurn(t),
+    readOnly: watchingStream(p.id),
     show: (key) => showInChat(p.id, key),
   };
   // A posted message has no asker: it is this project's Concierge speaking.

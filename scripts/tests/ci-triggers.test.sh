@@ -307,14 +307,16 @@ else
 fi
 web_leg "runs the web app checks in the app leg" "      - name: Web app checks" "        if: matrix.part == 'app'"
 web_leg "runs the web project check in the project leg" "      - name: Web project check" "        if: matrix.part == 'project'"
+web_leg "runs the live stream check in the project leg" "      - name: Live stream check" "        if: matrix.part == 'project'"
 web_leg "names each leg's artifact for the leg, as two of one name fail the upload" \
   "          name: queue-web-project-\${{ matrix.part }}-\${{ github.sha }}"
 # Any other condition could leave a step out of both legs, and the job would pass without it. YAML
 # reads a quoted key as the same key, takes any space after a step's dash, and allows a step in braces.
-if [ "$(grep -cE "(^ +(-[[:space:]]+)?|[{,][[:space:]]*)['\"]?(if|continue-on-error)['\"]?[[:space:]]*:" <<<"$web_job")" = 4 ] && grep -qxF '        if: failure()' <<<"$web_job"; then
+if [ "$(grep -cE "(^ +(-[[:space:]]+)?|[{,][[:space:]]*)['\"]?(if|continue-on-error)['\"]?[[:space:]]*:" <<<"$web_job")" = 7 ] && grep -qxF '        if: failure()' <<<"$web_job" &&
+  [ "$(grep -cxF "        if: matrix.part == 'project'" <<<"$web_job")" = 4 ]; then
   echo "ok   web-project has no other condition"
 else
-  echo "FAIL web-project may have only its own if, one for each part and failure() on the upload"
+  echo "FAIL web-project may have only its own if, one on the app checks, one on each of the project leg's four steps and failure() on the upload"
   fail=1
 fi
 # Run the project leg's step with its check passing and failing: the step must end as the check does.
@@ -374,7 +376,7 @@ fi
 # A PR whose files can't be read runs it.
 web_project_case pull_request fail true
 for changed in relay/src/projectLog.ts relay/package-lock.json src/web/main.ts src/logic.ts web/worker.mjs \
-  dev/webProject.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
+  dev/webProject.check.mjs dev/streamViewer.check.mjs vite.web.config.ts vite.config.ts web.html tsconfig.json public/fonts/a.woff2 \
   scripts/web-bundle-origin.ts scripts/check-web-build.mjs scripts/screenshots/install-chromium.sh \
   package-lock.json .github/workflows/ci.yml; do
   web_project_case merge_group "$changed" true

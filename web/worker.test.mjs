@@ -20,10 +20,12 @@ describe("browser app hosting", () => {
     await worker.fetch(request("/"), env);
     await worker.fetch(request("/oauth/callback?code=fake-code&state=fake-state"), env);
     await worker.fetch(request("/join/00000000000000000000000000000000"), env);
+    await worker.fetch(request("/live/00000000000000000000000000000000/11111111111111111111111111111111"), env);
     env.ASSETS.fetch.mockResolvedValueOnce(new Response("missing", { status: 404 }));
     const missing = await worker.fetch(request("/unrecognized"), env);
     const assetRequests = env.ASSETS.fetch.mock.calls.map(([asset]) => asset.url);
     expect(assetRequests).toEqual([
+      origin + "/index.html",
       origin + "/index.html",
       origin + "/index.html",
       origin + "/index.html",

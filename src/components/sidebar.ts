@@ -17,7 +17,7 @@ import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { openHelp } from "./helpCard";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, guestWindow, isGuestIn, joinedIn, onServer } from "../role";
+import { featuresIn, guestWindow, isGuestIn, joinedIn, onServer, watchingStream } from "../role";
 import { guestLeaveButton, noneListed, openBrowserRoom, showLater } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -120,7 +120,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   // With no project open in the web app, there are no pages of one to list.
   const open = selectedProject();
   const sections = (browserGuest && (!open || open.on_mac) ? [] : [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()]).filter((x): x is HTMLElement => !!x);
-  const switcher = rail ? null : projectSwitcher(navigate, list, rows);
+  // A live stream is one project, with no other to switch to.
+  const switcher = rail || watchingStream() ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
@@ -134,7 +135,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           "div",
           { class: "side-head" },
           h("h2", {}, "Projects"),
-          addProjectButton(() => navigate(() => setMode({ kind: "add" }))),
+          watchingStream() ? null : addProjectButton(() => navigate(() => setMode({ kind: "add" }))),
         )
       : null,
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
@@ -143,8 +144,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
     ...(rail ? sections : []),
-    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
-    accountMenu(),
+    watchingStream() ? null : withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
+    watchingStream() ? null : accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
   if (rail) for (const b of nav.querySelectorAll<HTMLElement>("button")) {

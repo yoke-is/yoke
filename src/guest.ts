@@ -22,7 +22,7 @@ import { ownSpeaker } from "./components/messageFace";
 import { dropComposers, editAgain } from "./components/composer";
 import { sendingBubble } from "./components/sendingTurns";
 import { openJobs } from "./components/dialogs";
-import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf } from "./role";
+import { callOwner, admittedOwner, isGuestIn, joinedIn, onServer, shutOut, shutOutWhy, viewerIn, viewerOf, watchingStream } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -775,7 +775,8 @@ async function refreshGuest(room: string) {
 /** The line above a joined project's thread when something stands between this guest and the host. */
 export function guestBanner(p: Project): HTMLElement | null {
   const v = joinedIn(p.id);
-  if (!v || !isGuestIn(p.id)) return null;
+  // A live stream's page says how it stands above the window.
+  if (!v || !isGuestIn(p.id) || watchingStream(p.id)) return null;
   const ended = shutOutWhy(v);
   const why = ended
     ? `${ended}. ${v.server && v.deleted ? "Leave it to close it here." : v.left_org && !v.deleted ? "Ask the owner for a new link, or leave it." : "Leave it to take it off your projects."}`
@@ -812,7 +813,7 @@ export function guestBanner(p: Project): HTMLElement | null {
 /** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
 export function guestLeaveButton(p: Project): HTMLElement | null {
   const v = joinedIn(p.id);
-  if (!v || !isGuestIn(p.id) || v.server?.mine) return null;
+  if (!v || !isGuestIn(p.id) || v.server?.mine || watchingStream(p.id)) return null;
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
@@ -864,8 +865,8 @@ export function guestFacts(p: Project): HTMLElement {
   return h(
     "dl",
     { class: "facts" },
-    h("dt", {}, "You"),
-    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : spelled(v.name)}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`),
+    ...(watchingStream(p.id) ? [] : [h("dt", {}, "You"),
+    h("dd", {}, `${me?.user_id === v.member ? shownName(me) : spelled(v.name)}${v.access ? ` · ${roleLabel(v.access)}` : ", invited to this project"}`)]),
     ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
@@ -873,7 +874,7 @@ export function guestFacts(p: Project): HTMLElement {
     ...(v.server ? [] : [h("dt", {}, "Jobs"),
     h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => openJobs(p.id), "link"))]),
     // The person who made a project on the server can't leave it.
-    ...(v.server?.mine ? [] : [h("dt", {}, "Project"), h("dd", {}, leave)]),
+    ...(v.server?.mine || watchingStream(p.id) ? [] : [h("dt", {}, "Project"), h("dd", {}, leave)]),
   );
 }
 
