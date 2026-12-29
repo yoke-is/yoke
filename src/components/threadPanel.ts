@@ -10,7 +10,7 @@ import { repliesLabel } from "../threadLogic";
 import { closeThreadList, dropThread, markThreadRead, openThread } from "../threadOpen";
 import { channelName, currentChannel } from "./channelsPanel";
 import { ThreadIcon } from "./icons";
-import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./chatView";
+import { SHOWN_MS, threadFollow, threadMessages, threadSecretLink, watchMentions } from "./chatView";
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
@@ -18,7 +18,7 @@ import { sidePanel } from "./sidePanel";
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
  *  person has scrolled to, which `more` offers to go to. `callOff` drops a
  *  move to the end that waits for the person's scroll to be over. */
-interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; follow: HTMLButtonElement; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -120,15 +120,30 @@ function make(key: string, beside: string): Drawn {
   more.hidden = true;
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, h("div", { class: "thread-new-slot" }, more), box);
   panel.classList.add("thread-panel");
+  const follow = button("Follow", () => {}, "thread-follow");
+  panel.querySelector(".side-panel-close")!.before(follow);
   // The box has had the key by now: an open @ menu or a recording took it for itself.
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: null, unseen: [], more, reading };
+  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, follow, beside, known: null, unseen: [], more, reading };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
+}
+
+/** Follow, for a thread the person takes no part in, or Following, which stops it. A thread they do take
+ *  part in is in their Threads already, so it only has Following, when they chose that before. */
+function drawFollow(d: Drawn, p: Project, root: string) {
+  const { on, takesPart, set } = threadFollow(p, root);
+  const b = d.follow;
+  b.textContent = on ? "Following" : "Follow";
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? "Stop following this thread" : "Show this thread and its new replies in your Threads";
+  b.onclick = () => set(!on);
+  if (!on && takesPart && document.activeElement === b) d.list.focus({ preventScroll: true });
+  b.hidden = !on && takesPart;
 }
 
 /** The open thread of `p`, over its chat. `beside`: the side panel on screen, if any; another one
@@ -167,6 +182,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     if (link) d.panel.querySelector(".side-panel-close")!.before(link);
     d.link = link;
   }
+  drawFollow(d, p, open.root);
   mount(d.list, [...top, d.line, ...rest]);
   // A progress note isn't counted as a reply, here or in the thread's own count.
   const now = rows(d.list).filter((m) => !m.classList.contains("progress"));

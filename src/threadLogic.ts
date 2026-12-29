@@ -124,14 +124,22 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   return sum;
 }
 
-/** One thread the viewer is in, for the list of them all. `named`: when someone else last @-mentioned
+/** One thread the viewer is in or follows, for the list of them all. `named`: when someone else last @-mentioned
  *  them there, 0 for never. */
 export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary; named: number }
 
-/** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
- *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
- *  one they are in. */
-export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string): MyThread[] {
+/** When someone else last @-mentioned `viewer`, by one of the handles `me`, in `turns`; 0 for never. */
+const lastNamed = (turns: readonly Turn[], viewer: Author, me: readonly string[]): number =>
+  Math.max(0, ...turns.flatMap((t) => [!isMine(t, viewer) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0))]));
+
+/** Whether a thread made of `turns` is the viewer's without following it: they wrote in it or are named there. */
+export const takesPart = (turns: readonly Turn[], viewer: Author, me: readonly string[]): boolean =>
+  turns.some((t) => isMine(t, viewer)) || lastNamed(turns, viewer, me) > 0;
+
+/** The threads with replies that `viewer` started, wrote in, was @-mentioned in (by one of the
+ *  handles `me`) or follows (`followed`, by first message), in every channel of `view`, the one with
+ *  the newest reply first. `project` is the one they are in. */
+export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Author, me: readonly string[], project: string, followed: ReadonlySet<string> = new Set()): MyThread[] {
   const byChannel = new Map<string, Turn[]>();
   for (const t of turns) {
     const channel = channelOf(t, view);
@@ -140,7 +148,6 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     else byChannel.set(channel, [t]);
   }
   const mine = (t: Turn) => isMine(t, viewer);
-  const namedAt = (t: Turn) => Math.max(!mine(t) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0)));
   const out: MyThread[] = [];
   for (const [channel, there] of byChannel) {
     const { groups, firstId } = groupTurns(there);
@@ -151,8 +158,8 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const replies = under.get(root.id) ?? [];
       const sum = summarize(group, replies, mine, project);
       const turns = [group, ...replies].flat();
-      const named = Math.max(...turns.map(namedAt));
-      if (sum?.count && (named || turns.some(mine))) out.push({ root, turns, channel, sum, named });
+      const named = lastNamed(turns, viewer, me);
+      if (sum?.count && (named || turns.some(mine) || followed.has(root.id))) out.push({ root, turns, channel, sum, named });
     }
   }
   return out.sort((a, b) => b.sum.last - a.sum.last);

@@ -72,8 +72,8 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
+import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, takesPart, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, followedThreads, followThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -651,7 +651,21 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
   mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
 
-/** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
+/** Whose choice of threads to follow it is: a joined project's member, or the account signed in on this Mac. */
+const follower = (p: Project): string => viewerIn(p.id).id ?? signedInPerson()?.user_id ?? "host";
+
+/** Whether the viewer follows the thread under `root`, and whether it is in their Threads anyway. */
+export function threadFollow(p: Project, root: string): { on: boolean; takesPart: boolean; set: (on: boolean) => void } {
+  const { groups, threads } = channelThreads(p);
+  const turns = [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])].flat();
+  return {
+    on: followedThreads(p.id, follower(p)).has(root),
+    takesPart: takesPart(turns, viewerIn(p.id), ownHandles(p)),
+    set: (on) => { followThread(p.id, follower(p), root, on); render(); },
+  };
+}
+
+/** The threads the viewer is in or follows as last worked out, kept while no message, channel, name or follow changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
 function myThreads(p: Project): MyThread[] {
   const events = chat.threads.get(p.id);
@@ -659,8 +673,9 @@ function myThreads(p: Project): MyThread[] {
   const me = ownHandles(p);
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
-  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id) };
+  const followed = followedThreads(p.id, follower(p));
+  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly], [...followed]]);
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, followed) };
   return inThreads.threads;
 }
 
@@ -714,7 +729,7 @@ function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): 
   }));
 }
 
-/** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
+/** The threads the viewer is in or follows, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
     const el = h("section", { class: "threads-list", "aria-label": "Threads" });
@@ -742,7 +757,7 @@ export function threadsView(p: Project): HTMLElement {
       // The line is gone from All, and the keyboard's place with it.
       if (document.activeElement === document.body) document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]')?.focus({ preventScroll: true });
     }, "link threads-owed")] : []),
-    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in, follow or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, due, asks)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
