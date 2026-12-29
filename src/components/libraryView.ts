@@ -475,6 +475,11 @@ function inputs(p: Project) {
   return f;
 }
 
+/** Closes panel `from`, unless another has been opened since. */
+function closeAdder(s: Shelf, from: Adder) {
+  if (s.adder === from) s.adder = null;
+}
+
 async function addPaste(p: Project, find = false) {
   if (find && !connectionsRunning()) return;
   const f = inputs(p);
@@ -495,7 +500,7 @@ async function addPaste(p: Project, find = false) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
     if (f.paste.value === text) f.kept.paste.sent();
     if (f.pasteTitle.value === title) f.kept.pasteTitle.sent();
-    if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
+    if (!f.paste.value && !f.pasteTitle.value) closeAdder(shelf(p.id), "paste");
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -535,7 +540,7 @@ async function addUrl(p: Project) {
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
     f.kept.url.sent();
-    shelf(p.id).adder = null;
+    closeAdder(shelf(p.id), "url");
     render();
   }
 }
@@ -607,8 +612,11 @@ async function saveTake(p: Project) {
     return;
   }
   if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
-    if (take === t) discardTake();
-    shelf(p.id).adder = null;
+    // Discarded meanwhile: the panel may hold a new recording by now.
+    if (take === t) {
+      discardTake();
+      closeAdder(shelf(p.id), "record");
+    }
     render();
   }
 }

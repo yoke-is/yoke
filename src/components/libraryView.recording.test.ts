@@ -120,6 +120,51 @@ describe("Library recording and Stop", () => {
   });
 });
 
+describe("a save that ends while the microphone is on", () => {
+  /** Holds library_add until the returned function is called. */
+  const holdAdd = () => {
+    const base = app.call.getMockImplementation()!;
+    let end = () => {};
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd !== "library_add") return base(cmd);
+      await new Promise<void>((r) => (end = r));
+      app.call.mockImplementation(base);
+      return { id: "n1", kind: "text", title: "Saved", added_at: 0 } as never;
+    });
+    return () => end();
+  };
+  const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
+
+  it.each([
+    ["pasted text", "Paste content", ".lib-paste", "words", "Add to Library"],
+    ["link", "Add a URL", ".lib-panel input", "https://example.com", "Add link"],
+  ])("leaves Stop recording on screen after a %s is saved", async (_, open, box, words, save) => {
+    const end = holdAdd();
+    press(open);
+    show().querySelector<HTMLInputElement>(box)!.value = words;
+    press(save);
+    await startRecording();
+    end();
+    await settle();
+    expect(show().textContent).toContain("Stop recording");
+  });
+
+  it("leaves it there after an earlier recording, discarded meanwhile, is saved", async () => {
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+    await startRecording();
+    press("Stop recording");
+    await settle();
+    const end = holdAdd();
+    press("Save to Library");
+    await settle();
+    press("Discard");
+    await startRecording();
+    end();
+    await settle();
+    expect(show().textContent).toContain("Stop recording");
+  });
+});
+
 describe("the microphone prompt", () => {
   it("doesn't promise audio stays on this Mac, since a shared Library keeps recordings on the host's", () => {
     const plist = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/Info.plist"), "utf8");
