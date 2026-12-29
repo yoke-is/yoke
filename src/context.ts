@@ -17,7 +17,7 @@ export type YokeContext =
   /** Visible text under a selection that covers no described element. */
   | { kind: "region"; text: string }
   | { kind: "bead"; id: string; title: string; status: string; column: string; epic: string | null; assignee: string | null }
-  | { kind: "epic"; id: string; title: string; done: number; total: number; blocked: number };
+  | { kind: "epic"; id: string; title: string; done?: number; total?: number; blocked?: number };
 
 export const CONTEXT_ATTR = "data-yoke-context";
 
@@ -67,8 +67,9 @@ export function beadContext(
   return { kind: "bead", id: b.id, title: b.title, status: b.status, column, epic, assignee: b.assignee };
 }
 
-export function epicContext(e: { id: string; title: string }, done: number, total: number, blocked: number): YokeContext {
-  return { kind: "epic", id: e.id, title: e.title, done, total, blocked };
+/** `counts` of the epic's tasks, or null when this window may not hold them all. */
+export function epicContext(e: { id: string; title: string }, counts: { done: number; total: number; blocked: number } | null): YokeContext {
+  return { kind: "epic", id: e.id, title: e.title, ...(counts && { done: counts.done, total: counts.total, blocked: counts.blocked }) };
 }
 
 /** Stamp `ctx` on `el` and return `el`, so it can wrap a constructor call. */
