@@ -271,9 +271,9 @@ export class StreamSockets {
         const seen = this.view(id).live(this.context(row), event);
         const text = JSON.stringify({ type: "event", ...seen });
         if (seen) for (const ws of live) this.room.post(ws, text);
-        // A channel viewers could read may be gone or private now. Its own event is for its people
+        // A channel viewers could read is gone or private now. Its own event is for its people
         // alone, so viewers are only told to read the channels again.
-        else if (event.kind === "channel" || event.kind === "channel_left") for (const ws of live) this.room.post(ws, CHANNELS);
+        else if (this.room.log()!.closed(event)) for (const ws of live) this.room.post(ws, CHANNELS);
       } catch (e) {
         // The write itself is stored. Whoever watches connects again and is sent what they missed.
         console.error(`stream: an event wasn't sent (${e instanceof Error ? e.name : "error"})`);

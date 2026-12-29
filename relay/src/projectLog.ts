@@ -442,6 +442,15 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq, ...(was && { was }) } };
   }
 
+  /** Whether event `e` closed a channel that was everyone's: made it private, or removed it. True once
+   *  for each such change, though it records an event for everyone who lost the channel too. */
+  closed(e: Event): boolean {
+    const turned = e.kind === "channel" && e.data.people !== null;
+    if (!turned && !(e.kind === "channel_left" && e.data.member === this.host)) return false;
+    const was = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'channel' AND ref = ? AND seq < ? ORDER BY seq DESC LIMIT 1", e.ref, e.seq).toArray()[0];
+    return !!was && JSON.parse(was.data).people === null;
+  }
+
   /** Runs a change to one of the project's live streams and, in the same transaction, records what
    *  it changed as a `stream` event every member reads, so no one learns from elsewhere that their
    *  project is shown outside it. */

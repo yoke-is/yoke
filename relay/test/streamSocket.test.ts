@@ -376,6 +376,32 @@ it("opens to the web app alone in a browser", async () => {
   expect(read.headers.get("cache-control")).toBe("no-store");
 });
 
+it("tells viewers once that a channel closed, and nothing of one that was always private", async () => {
+  const p = await project();
+  const [dana] = [await p.member("dana"), await p.member("eve"), await p.member("fay")];
+  const s = await stream(p);
+  const channel = async (name: string, people?: string[]) => (await p.api(p.host, "POST", "/channels", { name, people })).body.id as string;
+  const [open, unused] = [await channel("Open"), await channel("Unused")];
+  const v = await watching(p, s);
+  const change = async (method: string, id: string, body: Msg) => expect((await p.api(p.host, method, `/channels/${id}`, body)).status).toBe(200);
+  const told = async (mark: string) => {
+    await say(p, mark);
+    await v.until((m) => m.data?.text === mark);
+    return v.got.filter((m) => m.type === "channels").length;
+  };
+  const hidden = await channel("Hidden", [dana.user]);
+  await change("PATCH", hidden, { name: "Hidden still" });
+  await change("PATCH", hidden, { people: [] });
+  await change("DELETE", hidden, {});
+  expect(await told("one")).toBe(0);
+  await change("PATCH", open, { people: [dana.user] });
+  expect(await told("two")).toBe(1);
+  await change("PATCH", open, { name: "Closed" });
+  expect(await told("three")).toBe(1);
+  await change("DELETE", unused, {});
+  expect(await told("four")).toBe(2);
+});
+
 /** Changes what is kept on each viewer's socket. */
 const kept = (p: Project, change: (att: Msg) => void) => runInDurableObject(p.stub, (_, state) => {
   for (const ws of state.getWebSockets()) {
