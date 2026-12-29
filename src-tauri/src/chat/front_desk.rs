@@ -393,22 +393,22 @@ fn confirmed_dispatch(b: &KitchenBridge, id: &str) -> Result<Option<Dispatch>> {
 pub(super) const FIND_FOR_LEAD: &str = "The project lead handed you the person's original request below. Look into it and write your findings in Yoke. They show in the chat, and Yoke then asks the lead to answer from them. Leave any work it asks for, staffing, reviews and merges to the lead.";
 
 /// Message `id`'s words `original` as an agent it was handed on to reads them, answering in the
-/// reply file `reply_id`; `handed` says who handed it on and what for. `to` is that agent, and
-/// `events` are those of `thread`, where the message is.
+/// reply file `reply_id`; `handed` says who handed it on and what for.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handed_on(
     b: &KitchenBridge,
     project: &Project,
     id: &str,
+    to: &str,
+    thread: &str,
+    events: &[Event],
     reply_id: &str,
     author: &Author,
     context: Option<&str>,
     handed: &str,
     original: &str,
-    to: &str,
-    thread: &str,
-    events: &[Event],
 ) -> Result<String> {
+    // Whether a post by `to` can go where the message is: `events` are its thread's.
     let reaches = thread == project.id
         && crate::channels::view(b.store().dir(), thread)
             .is_ok_and(|view| super::channel_post::answered(&view, events, id, Some(to)).is_ok());
@@ -679,14 +679,14 @@ impl Threads {
             b,
             project,
             id,
+            &helper,
+            thread,
+            &events,
             &reply_id,
             author,
             context.as_deref(),
             handed,
             &original,
-            &helper,
-            thread,
-            &events,
         )?;
 
         let mut dispatch = Dispatch {
