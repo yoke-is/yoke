@@ -184,6 +184,9 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   return ids;
 }
 
+/** A line of a thread as `private_lines` in channels.rs names it. */
+export const lineKey = (e: { id: string; at: number }): string => `${e.id}@${e.at}`;
+
 /** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
 export const THREAD_NAME_MAX = 60;
 const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
@@ -199,16 +202,16 @@ function short(text: string): string {
   return `${cut.replace(/\s+\S*$/, "") || cut}…`;
 }
 
-/** The name the thread under `root` got from its answers: the first one that gave it any, so a later
+/** The name the thread under `root` got from its answers, and that answer's line: the first one that gave it any, so a later
  *  answer never renames what someone is reading. An answer only the host may see gives none, since
  *  the name goes where the thread does, and neither does one that was deleted. */
-export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): { name: string; line: string } | null {
   for (const e of events) {
     if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id) || goneFrom(events)(e)) continue;
     const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
-    if (name) return name;
+    if (name) return { name, line: lineKey(e) };
   }
-  return "";
+  return null;
 }
 
 /** What a thread is called until it has a name: the first words of its first message. */

@@ -72,7 +72,7 @@ describe("threads", () => {
 describe("a thread's name", () => {
   const named = (id: string, at: number, text: string, over: object = {}) => ({ ...said(id, at), text, ...over });
   const mark = (name: string) => `Done.\n\n<!-- yoke:thread-name ${name} -->`;
-  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a");
+  const name = (...events: object[]) => nameFromAnswers(events as ChatEvent[], threads(...events), "a")?.name ?? "";
 
   it("is the first one an answer in it gives, whatever later ones say", () => {
     const first = [sent("a", 1), named("a", 2, "No name here."), sent("b", 3, of("a")), named("b", 4, mark("Checkout crash"))];

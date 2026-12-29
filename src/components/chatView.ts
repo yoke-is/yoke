@@ -74,7 +74,7 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, firstWords, groupTurns, mentionsFirst, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { answersInThread, firstWords, groupTurns, mentionsFirst, lineKey, nameFromAnswers, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
 import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
@@ -1047,7 +1047,7 @@ export function answererOf(p: Project, t: Turn): string {
 export function threadTitle(p: Project, root: string, turns?: Turn[]): { name: string; named: boolean; may: boolean } {
   const { groups, threads } = channelThreads(p, turns);
   const first = groups.find(([t]) => t.id === root)?.[0];
-  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root);
+  const name = threadNamed(p.id, root) || nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root)?.name;
   const words = first?.posted ? first.replies[0]?.text ?? "" : sentWithFiles(first?.text ?? "");
   return { name: name || firstWords(words), named: !!name, may: !isGuestIn(p.id) && mayShare(p, root) };
 }
@@ -1059,20 +1059,20 @@ const mayShare = (p: Project, id: string) => read(() => !privateIds(chat.threads
 export function threadSecretLink(p: Project, root: string): HTMLButtonElement | null {
   return mayShare(p, root) ? secretLinkButton(p.id, () => {
     const { groups, threads } = channelThreads(p);
-    const rows: { who: string; at: number; text: string }[] = [];
+    const rows: { who: string; at: number; text: string; line: string }[] = [];
     for (const group of [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])]) {
       const [first] = group;
       if (!group.every((t) => mayShare(p, t.id)) || first.interrupted) continue;
-      if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)) });
+      if (!first.posted) rows.push({ who: authorName(first.author), at: first.at, text: stripMarkers(sentWithFiles(first.text)), line: lineKey(first) });
       for (const t of group) for (const r of t.steered ? [] : t.replies) {
-        if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)) });
+        if (!r.note) rows.push({ who: r.from || answererOf(p, t), at: r.at, text: withoutTicket(stripMarkers(r.text)), line: lineKey({ id: t.id, at: r.at }) });
       }
     }
     const title = threadTitle(p, root);
     // The first stays first, whatever the clocks of those who answered it say.
     const [top, ...rest] = rows;
     if (!top) return { kind: "message", id: threadLinkId(root), title: "Thread", text: "" };
-    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]) };
+    return { kind: "message", id: threadLinkId(root), title: `${title.named ? `${title.name} · ` : ""}Thread started by ${top.who}, ${threadTime(top.at)}`, author: top.who, text: threadText([top, ...rest.sort((a, b) => a.at - b.at)]), lines: rows.map((r) => r.line), named: threadNamed(p.id, root) ? root : nameFromAnswers(chat.threads.get(p.id) ?? [], threads, root)?.line };
   }) : null;
 }
 

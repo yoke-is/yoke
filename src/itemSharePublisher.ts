@@ -3,7 +3,7 @@ import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { rereadMadeBefore } from "./components/madeBeforeHide";
-import { openSecretShare, type SecretShareLink } from "./components/secretShare";
+import { openSecretShare, type SecretShareItem, type SecretShareLink } from "./components/secretShare";
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
 import { roleIn } from "./role";
@@ -17,6 +17,7 @@ type SelectedItem = {
   title: string;
   text: string;
   author?: string;
+  lines?: string[]; named?: string;
 };
 
 function canShare(project: string): boolean {
@@ -66,12 +67,20 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement, again = false): Promise<boolean> {
+  open({ project, kind, id, title, text, author, lines = [], named }: SelectedItem, opener: HTMLButtonElement, again = false): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
     const openingIsCurrent = () => selectionIsCurrent() && opener.isConnected;
     const item = { id: project, target: { kind, id } };
+    const root = kind === "message" ? threadLinked(id) : null;
+    /** What of the thread was private when written, if anything. */
+    async function held(): Promise<SecretShareItem["private"]> {
+      if (root === null) return undefined;
+      const all = new Set(await call<string[]>("item_share_private", { id: project, root }));
+      const found = { name: named !== undefined && all.has(named), messages: lines.filter((line) => all.has(line)).length };
+      return found.name || found.messages ? found : undefined;
+    }
     // Signing in first takes too long for the click to still count, so that path opens without copying
     // or making a link.
     // Made again from the notice, the new link isn't copied: the press wasn't on this item.
@@ -93,10 +102,11 @@ export const itemSharePublisher = {
       if (!account || !openingIsCurrent()) return false;
       const sameAccount = () => signedInPerson()?.user_id === account;
       try {
-        const [link, membersApart] = await Promise.all([
+        const [link, membersApart, kept] = await Promise.all([
           call<SecretShareLink | null>("item_share_get", item),
           // Only the wording depends on it: an unanswered check leaves the usual words.
           call<boolean>("item_share_members_apart", { id: project }).catch(() => false),
+          held().catch(() => "unread" as const),
         ]);
         if (!sameAccount() || !openingIsCurrent()) return false;
 
@@ -114,7 +124,10 @@ export const itemSharePublisher = {
           const { who, names } = mentionTable(project);
           return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
         };
-        openSecretShare({ title, ...copies, ...(kind === "message" && threadLinked(id) !== null ? { thread: true } : {}), link: link ?? undefined, membersApart }, {
+        // The host reads what was private first: no link is made, or made again, until they press.
+        const wait = kept && (!link || again);
+        if (wait) clip?.give(null);
+        openSecretShare({ title, ...copies, ...(root !== null ? { thread: true } : {}), ...(kept ? { private: kept } : {}), link: link ?? undefined, membersApart }, {
           addressLink: (visibility, hide, signal) =>
             change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide, address: true }),
           createLink: (visibility, hide, signal) =>
@@ -125,7 +138,7 @@ export const itemSharePublisher = {
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.
-        }, again ? { again } : fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
+        }, wait ? {} : again ? { again } : fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
         return true;
       } catch (e) {
         if (!sameAccount() || !openingIsCurrent()) return false;

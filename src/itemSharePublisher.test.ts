@@ -193,6 +193,23 @@ it("one click opens the dialog to make the link, and copies the address it hands
   await expect(opening!.copied).resolves.toBe(true);
 });
 
+it.each([
+  [["r@1", "r"], null, { name: true, messages: 1 }, {}],
+  [["r@2", "x@9"], null, { name: false, messages: 1 }, {}],
+  [["r"], link, { name: true, messages: 0 }, { create: true }],
+  [["x@9"], null, undefined, { create: true }],
+  [null, null, "unread", {}],
+] as const)("a thread holding private lines %j (link: %j) says %j, and makes no link until asked", async (lines, made, held, opening) => {
+  call.mockImplementation(async (cmd) => cmd === "item_share_get" ? made : lines ?? Promise.reject(new Error("unread")));
+  const copied = itemSharePublisher.open({ ...selected, id: "thread-r", lines: ["r@1", "r@2"], named: "r" }, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const [[item, , how]] = showDialog.mock.calls;
+  expect(item.private).toEqual(held);
+  if ("create" in opening) return expect(how).toMatchObject(opening);
+  expect(how).toEqual({});
+  await expect(copied).resolves.toBe(false);
+});
+
 it("copies nothing when no link comes of the click", async () => {
   const copied = itemSharePublisher.open(selected, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());

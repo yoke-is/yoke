@@ -913,6 +913,14 @@ const mockChannels = (project: string) => {
   if (!saved) channelStore.set(project, saved = { channels: [], placed: {} });
   return saved;
 };
+/** As channels.rs's private_lines: what was said or named while its channel was private. */
+const saidPrivate = new Set<string>();
+const privateLines = ({ id, root }: { id: string; root: string }) => {
+  const { channels, placed, threads } = mockChannels(id);
+  const now = (m: string) => channels.some((c) => c.id === placed[m] && c.people);
+  const all = [...thread(id).map((e) => `${e.id}@${e.at}`), ...(threads?.[root] ? [root] : [])];
+  return all.filter((line) => now(line.split("@")[0]) || saidPrivate.has(line));
+};
 const channelsView = (project: string) => {
   const saved = mockChannels(project);
   return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}), ...(saved.threads ? { threads: { ...saved.threads } } : {}) };
@@ -1800,6 +1808,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 
 mockIPC(async (cmd, args) => {
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
+  if (cmd === "item_share_private") return privateLines(args as { id: string; root: string });
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
   if (cmd === "item_shares_made_before") return madeBeforeMock(params.has("madebefore") ? load()[0].id : null, params.has("idsshown") ? load()[0].id : null);
@@ -2477,6 +2486,7 @@ mockIPC(async (cmd, args) => {
       if (people) c.people = [...new Set(people)];
       else {
         if (c.people && c.joined) c.joined = [...new Set([...c.joined, ...c.people])];
+        for (const m of Object.keys(mockChannels(a.id).placed)) for (const line of privateLines({ id: a.id, root: m })) saidPrivate.add(line);
         delete c.people;
       }
       return { view: channelsView(a.id), before };

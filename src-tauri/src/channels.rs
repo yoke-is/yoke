@@ -1438,6 +1438,22 @@ pub fn threads_shared(
         .collect()
 }
 
+/// Which of `project`'s lines belong to a time their channel was private, each as its message's id
+/// and time (`id@at`, never its words), with `root` itself when the name the host gave that thread does.
+pub fn private_lines(dir: &Path, project: &str, root: &str) -> Result<Vec<String>> {
+    let events = crate::chat::Threads::new(dir).load(project)?;
+    // Read after the thread: a message is in its channel before it is in the thread.
+    let view = view(dir, project)?;
+    let written = written_unsaved(dir, project)?.through(&view, &events);
+    let name = written.1.get(root).and_then(|names| names.last());
+    let named = name.is_some_and(|(name, nth)| !name.is_empty() && nth.is_some());
+    Ok((events.iter().enumerate())
+        .filter(|(at, e)| private_at(&view, &written, *at, e).is_some())
+        .filter_map(|(_, e)| Some(format!("{}@{}", message_of(e)?, e.at())))
+        .chain(named.then(|| root.to_string()))
+        .collect())
+}
+
 /// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
@@ -2354,6 +2370,38 @@ mod tests {
             let reads = |m| !threads_shared(&v, &w, &v.channels, m).is_empty();
             assert_eq!(["m1", "m2"].map(reads), readers, "{turned:?} {older}");
         }
+    }
+
+    #[test]
+    fn what_was_private_when_written_or_named_is_listed_after_its_channel_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "P", "Plans", None, None, "Ana").unwrap();
+        let turn = |people| set_people(d.path(), "P", &c.id, people, "Ana").unwrap();
+        let say = |id: &str, at: u64| {
+            place(d.path(), "P", id, &c.id).unwrap();
+            let said =
+                serde_json::json!({"type": "posted", "id": id, "at": at, "file": "f", "text": ""});
+            let said = serde_json::from_value(said).unwrap();
+            (crate::chat::Threads::new(d.path()).add_from_server("P", &[said])).unwrap();
+        };
+        let name = |to: &str| name_thread(d.path(), "P", "M1", to, "Ana", false).unwrap();
+        let lines = || private_lines(d.path(), "P", "M1").unwrap();
+        say("M1", 1);
+        name("Launch");
+        assert!(lines().is_empty());
+        turn(Some(vec!["m1".into()]));
+        say("M2", 2);
+        assert_eq!(lines(), ["M2@2"], "still private");
+        name("Launch slips");
+        turn(None);
+        say("M3", 3);
+        assert_eq!(lines(), ["M2@2", "M1"]);
+        name("Launch day");
+        assert_eq!(lines(), ["M2@2"]);
+        let thread = d.path().join("threads/P.jsonl");
+        std::fs::remove_file(&thread).unwrap();
+        std::fs::create_dir(&thread).unwrap();
+        assert!(private_lines(d.path(), "P", "M1").is_err(), "unread");
     }
 
     #[test]
