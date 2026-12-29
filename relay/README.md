@@ -26,7 +26,7 @@ ends are upgraded.
 
 The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
-and the deploys run first). That needs Rust stable with its WebAssembly target:
+and the deploys run first; `wrangler dev`, and so `dev/webProject.check.mjs`, needs it run by hand). That needs Rust stable with its WebAssembly target:
 `rustup target add wasm32-unknown-unknown`.
 
 ```sh
@@ -855,6 +855,44 @@ project takes them out of its private channels.
 
 Keep the highest `seq` received from an event, `more` or `live`, and reconnect with it. The socket only
 reads; writes go through the routes above.
+
+### Live streams
+
+A project's creator starts a live stream from their Mac (`/api/rooms/<room id>/streams`), and whoever holds its
+link watches the project without being in it. The link's token (32 bytes, as 64 hex characters; the server keeps the SHA-256 of the bytes) opens
+the routes and socket below and nothing else, and none of them changes anything. What they answer is redacted
+at the stream's level: anyone with the link sees it with Hide sensitive data on, and members, on a members' stream, as it is.
+Private channels are in none of it (`src/streamView.ts`, `src/streamSocket.ts`).
+
+`GET /api/projects/<room id>/streams/<stream id>/` and one of `tasks`, `tasks/<id>`, `channels`,
+`channels/<id>/messages?before=<seq>` and `members`. The token goes in `X-Yoke-Stream`; a members' stream also
+takes a member's Clerk access token in `Authorization`. 404 `ended` for a stream that is over, was never
+there or has another token; then 423 `paused`, 401 `sign_in`, 403 `members_only`, 503 `identity_unavailable`.
+
+The socket is `/api/projects/<room id>/streams/<stream id>/ws`:
+
+1. Within 5 s, send `{"type":"watch","token","since"?,"auth"?}`, `auth` being the Clerk access token a members' stream takes.
+2. The server answers `{"type":"hello","stream","name","host","level","visibility","state"}`, then what came after
+   `since`, in pages that end in `more` or `live` as the project's socket does. Without `since` it starts from now.
+3. Then each event as it happens. `{"type":"state","state","visibility","level"}` says the stream was paused, resumed
+   or opened to others: at another `level`, read everything again. `{"type":"channels"}` says to read the channels again, since one
+   may no longer be readable, and `{"type":"truncated"}` that too much was missed to send, so read the project again.
+
+While a stream is paused an open socket gets nothing after that `state`, and at the Resume what it missed. A viewer
+may send only `attach` and `{"type":"ping"}` (answered `{"type":"pong"}`) after `watch`; anything else closes it with 1008.
+At most 100 watch one stream at once.
+
+| Close | Why |
+|---|---|
+| 4002 | The member's sign-in ran out: connect again with a new one |
+| 4003 | They were taken out of the project, or left it |
+| 4010 | Stopped, over, deleted, never there, or the wrong token |
+| 4011 | 100 are watching |
+| 4012, 4014 | A members' stream: sign in; signed in, but not a member |
+| 4013 | Clerk couldn't be asked: try again |
+| 4015 | No `watch` in time |
+| 4017 | Paused: try again later |
+| 1011, 1013 | The server failed, or too many are connecting: try again |
 
 ### On plain workerd
 

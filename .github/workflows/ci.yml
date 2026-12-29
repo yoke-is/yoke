@@ -382,6 +382,14 @@ jobs:
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
         working-directory: relay
+      # The relay under wrangler dev holds the Mac's redactor, built to WebAssembly.
+      - uses: ./.github/actions/rust
+        if: matrix.part == 'project'
+        with:
+          targets: wasm32-unknown-unknown
+      - run: npm run build:redact
+        if: matrix.part == 'project'
+        working-directory: relay
       - run: bash scripts/screenshots/install-chromium.sh webkit
       - run: npm run build:web
       - name: Web app checks

@@ -1655,8 +1655,13 @@ export class Room extends DurableObject<RoomEnv> {
   /** Everyone let in, for a live stream to show or hide. */
   private streamPeople() {
     const host = this.meta("owner")!;
-    const people = (this.members(host, "viewer") as { id: string; name: string; photo: string | null; role: RoomRole; online: boolean }[])
-      .map(({ id, name, photo, role, online }) => ({ id, name, photo, role, online }));
+    const online = new Set(this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.OPEN).map((ws) => (ws.deserializeAttachment() as Attachment).member));
+    const people = this.sql
+      .exec<{ id: string; name: string; photo: string | null; role: RoomRole | null }>(
+        "SELECT p.id, p.name, p.photo, m.role FROM people p LEFT JOIN members m USING (id) WHERE p.id = ?1 OR m.admitted = 1 ORDER BY p.id != ?1, m.created", host,
+      )
+      .toArray()
+      .map((p) => ({ id: p.id, name: personName(p.name), photo: p.photo, role: p.role ?? ("owner" as const), online: online.has(p.id) }));
     return { host: people.find((p) => p.id === host) ?? { id: host, name: "" }, members: people, project: this.meta("name") ?? "" };
   }
 
@@ -2752,17 +2757,11 @@ export class Room extends DurableObject<RoomEnv> {
     return due + CLEANUP_SLACK_MS;
   }
 
-  /** When Clerk is next asked about someone with a socket open. */
-  private checkAgain(user: string, now: number): number {
-    const checked = this.sql.exec<{ c: number }>("SELECT checked AS c FROM people WHERE id = ?", user).toArray()[0]?.c ?? 0;
-    return Math.max(checked + MEMBER_TTL_MS, now + RETRY_MS);
-  }
-
   /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune, the call's next step. */
   private async schedule() {
     const now = Date.now();
     let next = this.exists() ? Math.min(this.cleanupDue(), this.videos.due(), this.openLog()?.due() ?? Infinity) : Infinity;
-    next = Math.min(next, this.calls.due(), this.streams.due(now));
+    next = Math.min(next, this.calls.due());
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -2771,6 +2770,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!att.member) next = Math.min(next, att.deadline);
       else if (att.exp) next = Math.min(next, att.exp, this.checkAgain(att.member, now));
     }
+    next = Math.min(next, this.streams.due(now));
     if (next !== Infinity) await this.ctx.storage.setAlarm(next);
   }
 
@@ -2790,6 +2790,7 @@ export class Room extends DurableObject<RoomEnv> {
       // A socket that kept its issuer wins over one that didn't (undefined: not kept).
       } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
+    const watching = this.streams.close(now);
     // Someone in the call may have no connection here, and would otherwise never be asked about again.
     for (const user of this.calls.holders()) {
       // A relay from before calls may have changed what they may do, and told the call nothing.
@@ -2816,9 +2817,15 @@ export class Room extends DurableObject<RoomEnv> {
       }
       for (const ws of this.sockets(user)) shut(ws, ...end);
     }
-    await this.streams.alarm(now);
+    await this.streams.recheck(watching);
     await calls;
     await this.schedule();
+  }
+
+  /** When Clerk is next asked about someone with a socket open. */
+  private checkAgain(user: string, now: number): number {
+    const checked = this.sql.exec<{ c: number }>("SELECT checked AS c FROM people WHERE id = ?", user).toArray()[0]?.c ?? 0;
+    return Math.max(checked + MEMBER_TTL_MS, now + RETRY_MS);
   }
 
   private sockets(member: string): WebSocket[] {

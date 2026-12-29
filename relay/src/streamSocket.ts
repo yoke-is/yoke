@@ -13,6 +13,8 @@ export const VIEWERS_MAX = 100;
 /** Sockets that may be open in a room without having shown a stream's token yet, and from one address. */
 export const WAITING_MAX = 200;
 export const WAITING_PER_ADDRESS = 20;
+/** The longest a token and a sign-in may take to check. */
+const CHECK_MS = 20_000;
 
 /** Why a stream's socket is closed. Each is one the viewer's page may see. */
 export const CLOSE = {
@@ -40,6 +42,8 @@ const ENDED: Ending = { code: CLOSE.ended, reason: "ended", status: 404, error: 
 const PAUSED: Ending = { code: CLOSE.paused, reason: "paused", status: 423, error: "paused" };
 const SIGN_IN: Ending = { code: CLOSE.signIn, reason: "sign in", status: 401, error: "sign_in" };
 const MEMBERS_ONLY: Ending = { code: CLOSE.membersOnly, reason: "members only", status: 403, error: "members_only" };
+const EXPIRED = { code: CLOSE.expired, reason: "token expired" };
+const FAILED = { code: CLOSE.failed, reason: "failed" };
 const UNAVAILABLE: Ending = { code: CLOSE.unavailable, reason: "identity unavailable", status: 503, error: "identity_unavailable" };
 
 /** Kept on a viewer's socket, so it survives hibernation. */
@@ -80,6 +84,8 @@ export interface StreamRoom {
 /** A viewer's ping and its answer, which the runtime gives by itself without waking the room. */
 export const PING = '{"type":"ping"}';
 export const PONG = '{"type":"pong"}';
+/** Tells a viewer that the channels it can read may be others now. */
+const CHANNELS = '{"type":"channels"}';
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const attachmentOf = (ws: WebSocket) => ws.deserializeAttachment() as Attachment;
@@ -212,8 +218,17 @@ export class StreamSockets {
     if (m?.type !== "watch" || viewer.at !== "waiting") return this.room.shut(ws, CLOSE.refused, "viewers send nothing else");
 
     viewer.at = "checking";
+    // A restart during the check leaves this socket as it is, and the alarm then closes it.
+    att.deadline = Date.now() + CHECK_MS;
     ws.serializeAttachment(att);
-    const admitted = await this.admit(viewer.id, m.token, m.auth);
+    await this.room.schedule();
+    let admitted: Awaited<ReturnType<StreamSockets["admit"]>>;
+    try {
+      admitted = await this.admit(viewer.id, m.token, m.auth);
+    } catch (e) {
+      console.error(`stream: a viewer couldn't be checked (${e instanceof Error ? e.name : "error"})`);
+      return this.room.shut(ws, FAILED.code, FAILED.reason);
+    }
     if (attachmentOf(ws).closed) return;
     if ("code" in admitted) return this.room.shut(ws, admitted.code, admitted.reason);
     if (this.count(viewer.id) >= VIEWERS_MAX) return this.room.shut(ws, CLOSE.full, "full");
@@ -224,17 +239,20 @@ export class StreamSockets {
     Object.assign(viewer, { since, ...(who && { who }) });
     const ctx = this.context(row);
     this.room.post(ws, JSON.stringify({ type: "hello", stream: viewer.id, name: this.view(viewer.id).project(ctx).name, host: ctx.host.id, level: row.level, visibility: row.visibility, state: row.state }));
-    this.catchUp(ws, att, row);
+    this.catchUp(ws, att, row, ctx);
     await this.room.schedule();
   }
 
   /** Sends the next page of what a viewer missed. `truncated` says some of it is too old to send, so
    *  the viewer reads the project again. */
-  private catchUp(ws: WebSocket, att: Attachment, row: OpenStream) {
+  private catchUp(ws: WebSocket, att: Attachment, row: OpenStream, ctx = this.context(row)) {
     const viewer = att.stream!;
-    const page = this.view(viewer.id).since(this.context(row), viewer.since);
+    const from = viewer.since;
+    const page = this.view(viewer.id).since(ctx, from);
     if (page.truncated) this.room.post(ws, '{"type":"truncated"}');
     for (const event of page.events) this.room.post(ws, JSON.stringify({ type: "event", ...event }));
+    // One of these may have closed a channel to viewers, whose own event they aren't sent.
+    if (page.seq > from) this.room.post(ws, CHANNELS);
     viewer.since = page.seq;
     viewer.at = page.more ? "behind" : "live";
     ws.serializeAttachment(att);
@@ -260,7 +278,7 @@ export class StreamSockets {
       } catch (e) {
         // The write itself is stored. Whoever watches connects again and is sent what they missed.
         console.error(`stream: an event wasn't sent (${e instanceof Error ? e.name : "error"})`);
-        for (const ws of live) this.room.shut(ws, CLOSE.failed, "failed");
+        for (const ws of live) this.room.shut(ws, FAILED.code, FAILED.reason);
       }
     }
   }
@@ -271,7 +289,7 @@ export class StreamSockets {
   /** A channel viewers could read is gone or private now. Its own event is for its people alone, so
    *  viewers are only told to read the channels again. */
   private tellChannels(id: string, live: WebSocket[]) {
-    if (this.channels.get(id) !== this.readable(id)) for (const ws of live) this.room.post(ws, '{"type":"channels"}');
+    if (this.channels.get(id) !== this.readable(id)) for (const ws of live) this.room.post(ws, CHANNELS);
   }
 
   /** The stream was changed, paused, resumed or ended by the event numbered `seq`. */
@@ -279,9 +297,13 @@ export class StreamSockets {
     const row = openStream(this.room.sql, id, Date.now());
     if (!row) return this.end(id);
     const state = JSON.stringify({ type: "state", state: row.state, visibility: row.visibility, level: row.level });
+    // The same for everyone here, and it reads every socket of the room.
+    const ctx = this.context(row);
+    const now = Date.now();
     for (const { ws, att, viewer } of this.watching(id)) {
-      if (row.visibility === "members" && !(viewer.who && this.room.admitted(viewer.who.user))) {
-        const why = viewer.who ? MEMBERS_ONLY : SIGN_IN;
+      const { who } = viewer;
+      const why = row.visibility !== "members" ? null : !who ? SIGN_IN : who.exp <= now ? EXPIRED : this.room.admitted(who.user) ? null : MEMBERS_ONLY;
+      if (why) {
         this.room.shut(ws, why.code, why.reason);
         continue;
       }
@@ -291,7 +313,7 @@ export class StreamSockets {
         viewer.since = seq;
         viewer.at = "behind";
         ws.serializeAttachment(att);
-      } else if (row.state === "live" && viewer.at === "behind") this.catchUp(ws, att, row);
+      } else if (row.state === "live" && viewer.at === "behind") this.catchUp(ws, att, row, ctx);
     }
   }
 
@@ -318,8 +340,10 @@ export class StreamSockets {
     let next = Infinity;
     const ends = new Map<string, OpenStream | undefined>();
     for (const { att, viewer } of this.viewers()) {
-      if (viewer.at === "waiting") next = Math.min(next, att.deadline);
-      if (viewer.at !== "live" && viewer.at !== "behind") continue;
+      if (viewer.at !== "live" && viewer.at !== "behind") {
+        next = Math.min(next, att.deadline);
+        continue;
+      }
       if (!ends.has(viewer.id)) ends.set(viewer.id, openStream(this.room.sql, viewer.id, now));
       const row = ends.get(viewer.id);
       next = Math.min(next, row?.ends_at ?? now);
@@ -328,20 +352,29 @@ export class StreamSockets {
     return next;
   }
 
-  /** Closes what is out of time, and asks again about the members who watch as members. */
-  async alarm(now: number): Promise<void> {
-    const recheck = new Map<string, string>();
+  /** Closes what is out of time. Nothing here waits. Answers who watches as a member, and under which
+   *  issuer, for `recheck`. */
+  close(now: number): Map<string, string> {
+    const members = new Map<string, string>();
     for (const { ws, att, viewer } of this.viewers()) {
-      if (viewer.at === "waiting" && att.deadline <= now) this.room.shut(ws, CLOSE.silent, "no watch");
-      if (viewer.at !== "live" && viewer.at !== "behind") continue;
+      if (viewer.at !== "live" && viewer.at !== "behind") {
+        const why = viewer.at === "waiting" ? { code: CLOSE.silent, reason: "no watch" } : FAILED;
+        if (att.deadline <= now) this.room.shut(ws, why.code, why.reason);
+        continue;
+      }
       const row = openStream(this.room.sql, viewer.id, now);
       if (!row) this.end(viewer.id);
       else if (row.visibility === "members" && viewer.who) {
-        if (viewer.who.exp <= now) this.room.shut(ws, CLOSE.expired, "token expired");
-        else recheck.set(viewer.who.user, viewer.who.issuer);
+        if (viewer.who.exp <= now) this.room.shut(ws, EXPIRED.code, EXPIRED.reason);
+        else members.set(viewer.who.user, viewer.who.issuer);
       }
     }
-    for (const [user, issuer] of recheck) {
+    return members;
+  }
+
+  /** Asks again whether `members` are still in the project, and closes what those who aren't watch. */
+  async recheck(members: Map<string, string>): Promise<void> {
+    for (const [user, issuer] of members) {
       let end = MEMBERS_ONLY;
       try {
         if (await this.room.person(user, issuer)) continue;

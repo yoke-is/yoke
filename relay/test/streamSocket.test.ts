@@ -2,7 +2,7 @@ import { SELF, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test
 import { beforeEach, expect, it, vi } from "vitest";
 import { VIEWERS_MAX, WAITING_PER_ADDRESS } from "../src/streamSocket";
 import { tokenHash } from "../src/streams";
-import { BASE, call, clerk, gone, mockClerk, person, project, requestId, type Msg, type Someone } from "./projectFixture";
+import { BASE, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
 
@@ -374,4 +374,78 @@ it("opens to the web app alone in a browser", async () => {
   const read = await SELF.fetch(`${at}/tasks`, { headers: { origin: "https://app.yoke.is", "x-yoke-stream": s.token } });
   expect(read.headers.get("access-control-allow-origin")).toBe("https://app.yoke.is");
   expect(read.headers.get("cache-control")).toBe("no-store");
+});
+
+/** Changes what is kept on each viewer's socket. */
+const kept = (p: Project, change: (att: Msg) => void) => runInDurableObject(p.stub, (_, state) => {
+  for (const ws of state.getWebSockets()) {
+    const att = ws.deserializeAttachment() as Msg;
+    if (att.stream) { change(att); ws.serializeAttachment(att); }
+  }
+});
+
+it("closes a viewer whose check fails or never ends", async () => {
+  const p = await project();
+  const s = await stream(p);
+  // As a restart leaves one in the middle of its check.
+  const stuck = await viewer(p.room, s.id, null);
+  await kept(p, (att) => { att.deadline = 0; att.stream.at = "checking"; });
+  await runDurableObjectAlarm(p.stub);
+  expect(await stuck.closed).toBe(1011);
+  await runInDurableObject(p.stub, (room) => {
+    (room as unknown as { ownerDeleted(): Promise<boolean> }).ownerDeleted = async () => { throw new Error("directory down"); };
+  });
+  expect(await (await viewer(p.room, s.id, { token: s.token })).closed).toBe(1011);
+});
+
+it("tells a viewer to read the channels again when one turned private while it was paused or away", async () => {
+  const p = await project();
+  const dana = await p.member("dana");
+  const channel = async (name: string) => (await p.api(p.host, "POST", "/channels", { name })).body.id as string;
+  const [one, two] = [await channel("One"), await channel("Two")];
+  const s = await stream(p);
+  const v = await watching(p, s);
+  const { body: { seq } } = await s.read("tasks");
+  const number = await s.change({ state: "paused" });
+  expect((await p.api(p.host, "PATCH", `/channels/${one}`, { people: [dana.user] })).status).toBe(200);
+  await s.change({ state: "live", undoes: number });
+  await v.until((m) => m.type === "channels");
+  expect((await p.api(p.host, "PATCH", `/channels/${two}`, { people: [dana.user] })).status).toBe(200);
+  const back = await watching(p, s, { since: seq });
+  expect(back.got.some((m) => m.type === "channels")).toBe(true);
+});
+
+it("closes a member whose sign-in ran out while anyone could watch, when it narrows again", async () => {
+  const p = await project();
+  const dana = await p.member("dana");
+  const s = await stream(p);
+  const number = await s.change({ visibility: "members" });
+  const v = await watching(p, s, { auth: dana.token });
+  await s.change({ visibility: "anyone", undoes: number });
+  await v.until((m) => m.type === "state" && m.level === "full");
+  await kept(p, (att) => { att.stream.who.exp = Date.now() - 1; });
+  const had = v.got.length;
+  await s.change({ visibility: "members" });
+  expect(await v.closed).toBe(4002);
+  expect(v.got).toHaveLength(had);
+});
+
+it("closes what is out of time without waiting for Clerk", async () => {
+  const p = await project();
+  const dana = await p.member("dana");
+  const s = await stream(p);
+  await (await socket(p.room, dana)).until((m) => m.type === "live");
+  const silent = await viewer(p.room, s.id, null);
+  await kept(p, (att) => { att.deadline = 0; });
+  await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE people SET checked = 0"));
+  let open = () => {};
+  clerk.gate = new Promise((r) => { open = r; });
+  const alarm = runDurableObjectAlarm(p.stub);
+  try {
+    expect(await Promise.race([silent.closed, new Promise((r) => setTimeout(() => r("still open"), 1000))])).toBe(4015);
+  } finally {
+    clerk.gate = null;
+    open();
+  }
+  await alarm;
 });
