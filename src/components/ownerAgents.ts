@@ -47,12 +47,12 @@ export function ownerAgentsGroup(p: Project): HTMLElement | null {
       { class: "owner-agents" },
       ...(own
         ? [
-            head(own.name, { name: "", rest: "Your agents" }, "Your own agents, on this Mac", " own"),
+            head(own.name, "Your agents", "Your own agents, on this Mac", " own"),
             ...own.offers.map((o) => offerRow(p, o)),
           ]
         : []),
       ...groups.flatMap((g) => [
-        g.member === me ? head(g.name, { name: "", rest: "Your agents" }, "Your own agents, on your Mac", " own") : head(g.name, g.heading, `${g.heading.name}${g.heading.rest}, on their Mac`),
+        g.member === me ? head(g.name, "Your agents", "Your own agents, on your Mac", " own") : head(g.name, g.heading, `${g.heading}, on their Mac`),
         ...g.agents.map((a) => row(p, a, host)),
       ]),
     ),
@@ -121,8 +121,7 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   );
 }
 
-/** A person's heading over their agents. The name shortens to fit; the rest stays whole. */
-function head(person: string, { name, rest }: { name: string; rest: string }, title: string, own = ""): HTMLElement {
-  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null),
-    h("h2", { "aria-label": name + rest }, name ? h("span", { class: "owner-name" }, name) : null, h("span", { class: "owner-rest" }, rest)));
+/** A person's heading over their agents. */
+function head(person: string, heading: string, title: string, own = ""): HTMLElement {
+  return h("li", { class: `owner-agents-head${own}`, title }, avatar(person, null), h("h2", { class: "owner-name" }, heading));
 }

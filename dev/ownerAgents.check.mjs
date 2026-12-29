@@ -34,8 +34,7 @@ try {
   await group.waitFor();
   const owner = (await group.locator('.owner-agents-head .owner-name').innerText()).trim();
   console.log(`Owner: ${JSON.stringify(owner)}`);
-  assert.equal(owner, 'Sam Ortiz');
-  assert.ok(await group.getByRole('heading', { name: "Sam Ortiz's agents", exact: true }).isVisible());
+  assert.equal(owner, "Sam Ortiz's agents");
   assert.equal(await group.locator('.owner-agents-head').count(), 1, "one Owner's group");
   const rows = await group.locator('.owner-agent').allInnerTexts();
   console.log(`Rows: ${JSON.stringify(rows)}`);
@@ -69,24 +68,20 @@ try {
   await group.locator('.owner-agent', { hasText: 'finch' }).waitFor({ state: 'detached' });
   assert.deepEqual((await group.locator('.owner-agent .name').allInnerTexts()), ['scout']);
 
-  // Several people: a heading each, on one line inside the panel, with only a long name cut short.
+  // Several people: a whole heading each, inside the panel at its usual width and at its narrowest.
   mockUrl.searchParams.set('manyowners', '1');
   await page.goto(mockUrl.href);
-  for (const width of [1280, 700]) {
+  for (const [width, panel] of [[1280, 300], [640, 196]]) {
     await page.setViewportSize({ width, height: 820 });
-    const heads = await page.waitForFunction(() => {
+    const heads = await page.waitForFunction((w) => {
       const all = [...document.querySelectorAll('.owner-agents-head')];
       all.at(-1)?.scrollIntoView({ block: 'end' });
-      return all.length === 4 && all.every((x) => x.offsetWidth) && all.map((x) => {
-        const [name, rest] = ['.owner-name', '.owner-rest'].map((s) => x.querySelector(s));
-        return { text: x.querySelector('h2').textContent, cut: !!name && name.scrollWidth > name.clientWidth, height: x.offsetHeight,
-          fits: rest.getBoundingClientRect().right <= x.getBoundingClientRect().right + 0.5 };
-      });
-    }).then((x) => x.jsonValue());
-    console.log(`At ${width}px: ${JSON.stringify(heads)}`);
-    assert.deepEqual(heads.map((x) => [x.text, x.cut]), [["Maximiliana Featherstonehaugh-Villanueva's agents", true], ["Sam Ortiz's agents (…q7Kd)", false], ["Sam Ortiz's agents (…q9Xw)", false], ['Agents of someone who joined', false]]);
-    assert.ok(heads.every((x) => x.fits && x.height <= 28), 'each heading keeps to one line in the panel');
-    await shot(group, `owner-agents-several-${width}`);
+      return document.querySelector('aside.panel')?.offsetWidth === w && all.length === 4
+        && all.map((x) => [x.innerText.replace(/^\S\s+/, ''), [x, x.querySelector('h2')].every((e) => e.scrollWidth <= e.clientWidth)]);
+    }, panel).then((x) => x.jsonValue());
+    console.log(`Panel ${panel}px: ${JSON.stringify(heads)}`);
+    assert.deepEqual(heads, [["Maximiliana Featherstonehaugh-Villanueva's agents", true], ["Sam Ortiz's agents (…q7Kd)", true], ["Sam Ortiz's agents (…q9Xw)", true], ['Agents of someone who joined', true]]);
+    await shot(group, `owner-agents-several-${panel}`);
   }
   assert.deepEqual(errors, []);
   console.log('ok');

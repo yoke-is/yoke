@@ -20,9 +20,9 @@ export interface SharedOwnerAgent {
 export interface OwnerAgentGroup {
   member: string;
   name: string;
-  /** Their heading: `name` may be cut to fit; `rest` never is, since it holds what tells two people
-   *  of one name apart, the end of their id, as the Accountable picker shows it. */
-  heading: { name: string; rest: string };
+  /** Whose agents these are. Two people of one name are told apart by the end of their id, as in
+   *  the Accountable picker. */
+  heading: string;
   agents: SharedOwnerAgent[];
 }
 
@@ -34,7 +34,7 @@ const NO_NAME = "Someone who joined";
 export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentGroup[] {
   const groups = new Map<string, OwnerAgentGroup>();
   for (const a of list) {
-    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, heading: { name: "", rest: "" }, agents: [] };
+    const g = groups.get(a.member) ?? { member: a.member, name: a.owner.trim() || NO_NAME, heading: "", agents: [] };
     g.agents.push(a);
     groups.set(a.member, g);
   }
@@ -45,7 +45,7 @@ export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentG
     g.agents.sort((x, y) => Number(!!x.waiting) - Number(!!y.waiting) || x.name.localeCompare(y.name));
     const name = spelled(g.name);
     const apart = label(people[i]).slice(name.length);
-    g.heading = g.name === NO_NAME ? { name: "", rest: `Agents of someone who joined${apart}` } : { name, rest: `'s agents${apart}` };
+    g.heading = `${g.name === NO_NAME ? "Agents of someone who joined" : `${name}'s agents`}${apart}`;
   });
   return all.sort((x, y) => x.name.localeCompare(y.name));
 }
