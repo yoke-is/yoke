@@ -616,6 +616,15 @@ impl Bd {
             .any(|l| l.trim_end() == lock_line(&self.room)))
     }
 
+    /// The room bd is shut for, whichever project's it is. None when no move shut it.
+    pub(crate) fn shut_for(&self) -> Result<Option<String>, String> {
+        let (_, config) = self.settings()?;
+        Ok(config.lines().find_map(|l| {
+            let room = l.trim_end().strip_prefix(LOCK)?.strip_prefix(" (room ")?;
+            Some(room.strip_suffix(')')?.to_string())
+        }))
+    }
+
     /// Makes bd refuse writes for this project, and checks that it does. A bd shut for another one is
     /// refused.
     pub(crate) fn lock(&self) -> Result<(), String> {

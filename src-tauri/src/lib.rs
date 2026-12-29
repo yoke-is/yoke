@@ -9439,6 +9439,24 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
+/// What the Board of `project`, which has no move of its own, says when another project's move shut
+/// the bd they share. Nothing when its tasks aren't in bd on this Mac, or bd can't say: the Board
+/// shows that by itself.
+fn bd_shut_by_another(b: &KitchenBridge, project: &Project) -> Option<String> {
+    let plan = b.store().storage(&project.id).ok()?;
+    if !project.is_local() || plan.tasks != storage::Tasks::Beads {
+        return None;
+    }
+    let bd = project_tasks::Bd {
+        folder: project.folder.clone().into(),
+        path: b.local_search_path().ok()?,
+        room: String::new(),
+    };
+    let room = bd.shut_for().ok()??;
+    let projects = b.store().load_projects().ok()?.unwrap_or_default();
+    server_move::shut_by_another(b.store().dir(), &room, &projects)
+}
+
 /// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
 /// else one run now (`bd_mirror::for_board`). None for a project whose bd isn't a copy of a server
 /// this Mac keeps. While a pass is already under way, or everything is stopped, the copy is as the
@@ -9458,7 +9476,7 @@ async fn bd_mirror_now(
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let dir = b.store().dir();
         let running = || !s.is_stopped();
-        Ok(bd_mirror::on_board(dir, &project, || {
+        let copy = || {
             bd_mirror::for_board(
                 dir,
                 &project,
@@ -9467,6 +9485,9 @@ async fn bd_mirror_now(
                 &running,
                 &chat::now_ms,
             )
+        };
+        Ok(bd_mirror::on_board(dir, &project, copy, || {
+            bd_shut_by_another(b, &project)
         })?)
     })
     .await
@@ -13269,6 +13290,81 @@ mod tests {
         assert_ne!(super::shared_bd(&rig.bridge, &project, "r1"), removed);
         store.remove_project(&project.id).unwrap();
         assert_eq!(super::shared_bd(&rig.bridge, &project, "r1"), removed);
+    }
+
+    #[test]
+    fn the_board_of_a_project_on_another_moved_projects_bd_says_whose_copy_it_is() {
+        use crate::project_tasks::{tests::tracker, Bd};
+        // Nothing is said while a move is under way, another test's included.
+        let moves = &crate::server_move::tests::MOVES;
+        let _alone = moves.lock().unwrap_or_else(|e| e.into_inner());
+        let rig = crate::bridge::tests::Rig::new();
+        let Some((site, bd)) = tracker() else { return };
+        // `keep_moved` says it went to this room.
+        let bd = Bd {
+            room: "room".into(),
+            ..bd
+        };
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(site.path())
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{said}");
+        };
+        let tree = rig.dir.path().join("tree");
+        let tree = tree.to_str().unwrap();
+        git(&["commit", "-q", "--allow-empty", "--no-verify", "-m", "x"]);
+        git(&["worktree", "add", "-q", tree]);
+        let mut moved = rig.project(crate::store::LOCAL, "chef", site.path().to_str().unwrap());
+        let mut blue = rig.project(crate::store::LOCAL, "sous", tree);
+        for (p, name) in [(&mut moved, "Site"), (&mut blue, "Blue")] {
+            *p = rig
+                .bridge
+                .store()
+                .rename_project(&p.id, name, None)
+                .unwrap();
+        }
+        // The rig's tools are stand-ins: this asks the real bd, as `tracker` does.
+        let tool = std::env::split_paths(&bd.path).map(|d| d.join("bd"));
+        let tool = tool.into_iter().find(|f| f.is_file()).unwrap();
+        rig.bridge.set_tool("bd", tool.to_str()).unwrap();
+        let store = rig.bridge.store();
+        let board = |p: &crate::store::Project| {
+            let copy = || Ok(crate::bd_mirror::Copy::default());
+            let another = || super::bd_shut_by_another(&rig.bridge, p);
+            let said = crate::bd_mirror::on_board(store.dir(), p, copy, another).unwrap();
+            said.map(|c| c.unread)
+        };
+        // One bd, which takes writes.
+        assert_eq!(board(&blue), None);
+        bd.lock().unwrap();
+        crate::server_move::keep_moved(store.dir(), &moved.id);
+        assert_eq!(board(&blue).flatten().unwrap(), "This project uses the same bd as Site, which moved to its project server. bd here is a read-only copy of the tasks of Site, so change them in Site.");
+        // The moved one has its own copy to tell of, and one on another Mac uses that Mac's bd.
+        assert_eq!(board(&moved), Some(None));
+        let mut far = blue.clone();
+        far.kitchen.host = "mini".into();
+        assert_eq!(board(&far), None);
+
+        crate::server_move::keep_unsettled(store.dir(), &moved.id);
+        assert_eq!(board(&blue).flatten().unwrap(), "This project uses the same bd as Site, whose move to its project server isn't settled, so bd here is read-only. Press Finish the move in Project details of Site.");
+
+        // One whose tasks were taken out of bd shows none of bd's.
+        use crate::storage::{Memories, Plan, Tasks};
+        let elsewhere = Plan {
+            tasks: Tasks::Postgres,
+            memories: Memories::Postgres,
+            ..Default::default()
+        };
+        store
+            .change_storage(&blue.id, |_| Ok(elsewhere), |_, save| Ok(save()?))
+            .unwrap();
+        assert_eq!(board(&blue), None);
     }
 
     #[test]

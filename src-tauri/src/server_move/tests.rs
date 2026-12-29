@@ -1246,7 +1246,7 @@ fn the_board_says_a_move_was_cut_off_but_not_while_one_is_under_way() {
     let Some(rig) = Rig::new() else { return };
     let board = || {
         let copy = || unreachable!("bd here isn't a copy yet");
-        let said = crate::bd_mirror::on_board(rig.dir(), &rig.project, copy).unwrap();
+        let said = crate::bd_mirror::on_board(rig.dir(), &rig.project, copy, || None).unwrap();
         said.and_then(|c| c.unread)
     };
     assert_eq!(board(), None);
@@ -1264,6 +1264,32 @@ fn the_board_says_a_move_was_cut_off_but_not_while_one_is_under_way() {
         !during.is_empty() && during.iter().all(Option::is_none),
         "{during:?}"
     );
+}
+
+#[test]
+fn the_board_says_another_projects_move_shut_bd_even_when_yoke_no_longer_has_that_project() {
+    let _alone = MOVES.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let said = || shut_by_another(dir.path(), "r1", &[]);
+    let unknown = "bd in this project's folder is read-only: a move to a project server made it so, and Yoke can't find a record of which project moved.";
+    assert_eq!(said().as_deref(), Some(unknown));
+    // Nor is it a project that moved to another room, or a record that can't be read.
+    keep_moved(dir.path(), "p2");
+    std::fs::write(path(dir.path(), "p3"), "{").unwrap();
+    assert_eq!(said().as_deref(), Some(unknown));
+
+    write(dir.path(), ID, &started()).unwrap();
+    assert_eq!(said().as_deref(), Some("This project uses the same bd as another project, whose move to its project server isn't settled and which isn't in Yoke on this Mac any more, so bd here is read-only."));
+    {
+        let _moving = Moving::now();
+        assert_eq!(said(), None);
+    }
+    let moved = Binding {
+        moved: Some(2),
+        ..started()
+    };
+    write(dir.path(), ID, &moved).unwrap();
+    assert_eq!(said().as_deref(), Some("This project uses the same bd as another project, which moved to its project server and isn't in Yoke on this Mac any more. bd here is a read-only copy of that project's tasks, so they can't be changed here."));
 }
 
 #[test]

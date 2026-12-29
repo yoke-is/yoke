@@ -451,6 +451,32 @@ pub fn unsettled(dir: &Path, project: &str) -> Option<&'static str> {
     (OFFERED && cut_off && !MOVING.load(Ordering::SeqCst)).then_some(UNSETTLED)
 }
 
+/// What the Board says of a project with no move of its own, whose bd is shut for `room`: a move of
+/// another project that uses the same bd did it, which is named when it is one of `projects`. Nothing
+/// while a move is under way.
+pub fn shut_by_another(dir: &Path, room: &str, projects: &[Project]) -> Option<String> {
+    let files = std::fs::read_dir(dir.join(DIR)).into_iter().flatten();
+    let by = files.flatten().find_map(|file| {
+        let name = file.file_name().to_string_lossy().to_string();
+        let id = name.strip_suffix(".json")?;
+        let b = read(dir, id).ok()?.filter(|b| b.room == room)?;
+        Some((id.to_string(), b.moved.is_some()))
+    });
+    let Some((id, moved)) = by else {
+        return Some("bd in this project's folder is read-only: a move to a project server made it so, and Yoke can't find a record of which project moved.".into());
+    };
+    let name = projects.iter().find(|p| p.id == id).map(|p| &p.name);
+    if !moved && MOVING.load(Ordering::SeqCst) {
+        return None;
+    }
+    Some(match (moved, name) {
+        (true, Some(name)) => format!("This project uses the same bd as {name}, which moved to its project server. bd here is a read-only copy of the tasks of {name}, so change them in {name}."),
+        (true, None) => "This project uses the same bd as another project, which moved to its project server and isn't in Yoke on this Mac any more. bd here is a read-only copy of that project's tasks, so they can't be changed here.".into(),
+        (false, Some(name)) => format!("This project uses the same bd as {name}, whose move to its project server isn't settled, so bd here is read-only. Press Finish the move in Project details of {name}."),
+        (false, None) => "This project uses the same bd as another project, whose move to its project server isn't settled and which isn't in Yoke on this Mac any more, so bd here is read-only.".into(),
+    })
+}
+
 /// Opens each bd that a move left shut though the server holds nothing, once it can be: its folder
 /// was away, or couldn't be written to. Its project may be gone from Yoke since.
 pub fn open_left(
@@ -692,12 +718,23 @@ impl Move<'_> {
 /// Keeps a record that `project` moved, for a test of what a moved project does.
 #[cfg(test)]
 pub(crate) fn keep_moved(dir: &Path, project: &str) {
+    keep(dir, project, Some(2));
+}
+
+/// Keeps a record of a move of `project` that was cut off.
+#[cfg(test)]
+pub(crate) fn keep_unsettled(dir: &Path, project: &str) {
+    keep(dir, project, None);
+}
+
+#[cfg(test)]
+fn keep(dir: &Path, project: &str, moved: Option<u64>) {
     let binding = Binding {
         relay: crate::relay::base(),
         room: "room".into(),
         by: "Ada".into(),
         asked: 1,
-        moved: Some(2),
+        moved,
         nothing_there: false,
         folder: None,
         chat_from: None,

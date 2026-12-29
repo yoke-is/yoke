@@ -1,6 +1,7 @@
 // Headless check: the Board of a project moved to its server says what this Mac's bd copy found,
 // naming each task, epic and memory by its pill, which opens it. "Got it" clears the tasks it put
 // back while what only bd has stays listed. A task change redraws the note and leaves focus where it was.
+// The Board of a project that shares a moved project's bd says whose copy that is.
 //   python3 scripts/check-ui.py -- node dev/bdCopy.check.mjs OUT_DIR [chromium|webkit]
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
@@ -57,6 +58,14 @@ try {
   await page.locator('.drawer button.close').click();
   await note.locator('.mem-pill').click();
   await page.locator('main.memory').waitFor();
+
+  await page.goto(`${process.env.YOKE_MOCK_URL}?bdcopy=shared&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  await note.waitFor();
+  assert.deepEqual(await note.locator('p').allTextContents(), ['This project uses the same bd as Blue, which moved to its project server. bd here is a read-only copy of the tasks of Blue, so change them in Blue.']);
+  assert.equal(await note.locator('button').count(), 0, 'nothing to press');
+  await page.screenshot({ path: `${out}/bd-shared-board.png` });
 
   assert.deepEqual(errors, []);
   console.log(`bd copy check (${name}): ok`);
