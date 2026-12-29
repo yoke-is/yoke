@@ -284,8 +284,9 @@ export function showNotice(msg: string, lines = false) {
   render();
   // A press in progress holds that redraw, and what covers the line shows only once it's drawn. Task
   // news doesn't wait: a notice after it would take its place, unseen, and a guest finds it nowhere else.
+  // Said then, it may be read out again from the chat's status once that is drawn.
   if (lines && pressInProgress()) return toast(msg, { lines, plain: true });
-  const tell = () => toastUnseen(msg, lines);
+  const tell = () => state.notice === msg && toastUnseen(msg, lines);
   if (!holdForPress(tell, "notice")) tell();
 }
 

@@ -96,3 +96,15 @@ it.each([["covered", 500], ["not covered", 700]])("task news is said at once whi
   document.dispatchEvent(new Event("pointerup"));
   await vi.waitFor(() => expect(readFrom("Retired finch.")).toEqual(["chat-notice-words"]));
 });
+
+it("a notice held by a press isn't said over task news that came after it", async () => {
+  state.notice = null;
+  chatUnderThread(500);
+  installPressHold(document);
+  holdWhileSelecting();
+  showNotice("Retired finch.");
+  showNotice("Done: a task", true);
+  document.dispatchEvent(new Event("pointerup"));
+  await vi.waitFor(() => expect(document.querySelector(".chat-notice-words")?.textContent).toBe("Done: a task"));
+  expect(document.querySelector(".toast")?.textContent).toBe("Done: a task");
+});
