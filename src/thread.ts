@@ -117,10 +117,12 @@ export type ChatEvent =
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor }
   /** `author` asked again for an answer to message `id`, which waits afresh from `at`. `resent`: its
    *  words went again, since its agent no longer had it; otherwise its agent was reminded of it. */
-  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; unconfirmed?: boolean; author?: Author }
+  | { type: "asked_again"; id: string; at: number; resent: boolean; ticket?: string; retry?: number; author?: Author }
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
   | { type: "delivery"; id: string; at: number; attempt: number; state: "saved" | "sending" | "queued" | "unconfirmed" | "refused"; ticket?: string; lead?: string }
+  /** As above, by an invited person, when the swarm didn't say it took it, so it may not have. */
+  | { type: "asked_again"; id: string; at: number; resent: boolean; unconfirmed: true; ticket?: string; retry?: number; author?: Author }
   /** The Concierge's reply `file` to message `id` was written by `model`, as its session log names it. */
   | { type: "model"; id: string; at: number; file: string; model: string };
 
@@ -324,7 +326,7 @@ function buildTurns(events: ChatEvent[]): Turn[] {
     if (e.type === "asked_again") {
       const asked = byId.get(e.id);
       if (asked && !e.retry) asked.askedByHand = Math.max(e.at, asked.askedByHand ?? 0);
-      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}), ...(e.unconfirmed ? { unconfirmed: true } : {}) };
+      if (asked && e.at >= (asked.askedAgain?.at ?? 0)) asked.askedAgain = { at: e.at, resent: e.resent, ...(e.retry ? { retry: e.retry } : {}), ...("unconfirmed" in e ? { unconfirmed: true } : {}) };
       continue;
     }
     if (e.type === "delivery") {
