@@ -2327,6 +2327,28 @@ mod tests {
     }
 
     #[test]
+    fn a_pickup_after_a_usage_limit_moved_the_ticket_is_when_the_wait_began() {
+        for cook in ["eng1", "eng2"] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            let sent = w.record().unwrap().handoff.unwrap().sent_at.unwrap();
+            moves(&w, "t1", "t7", cook, sent + 1);
+            let mut r = w.record().unwrap();
+            let a = r.handoff.as_mut().unwrap();
+            (a.state, a.taken_at) = (State::Taken, Some(sent + 15 * MINUTE));
+            let l = w.threads.after_moves(&r, HandoffLine::of(&r).unwrap());
+            assert_eq!(
+                (l.to.as_deref(), l.at, l.since),
+                (Some(cook), a_taken(&r), a_taken(&r)),
+                "{cook}"
+            );
+        }
+        fn a_taken(r: &Record) -> Option<u64> {
+            r.handoff.as_ref().unwrap().taken_at
+        }
+    }
+
+    #[test]
     fn the_line_follows_what_the_lead_gave_on_and_its_own_answer_through_a_usage_limit() {
         let w = given_on_by_the_lead();
         moves(&w, "t9", "t10", "researcher-2", 50);

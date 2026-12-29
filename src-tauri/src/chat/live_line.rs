@@ -185,7 +185,7 @@ impl HandoffLine {
 impl Threads {
     /// `line`, of the message `r` is about, with who has it now and since when, wherever usage
     /// limits have moved its tickets.
-    fn after_moves(&self, r: &Record, mut line: HandoffLine) -> HandoffLine {
+    pub(super) fn after_moves(&self, r: &Record, mut line: HandoffLine) -> HandoffLine {
         let store = crate::store::Store::new(self.app_dir().into());
         let route = |ticket: &str| ticket_route(&store, &r.scope.project, ticket);
         if line.waits_on_lead() {
@@ -218,9 +218,11 @@ impl Threads {
                 let ticket = r.handoff.as_ref().and_then(|a| a.ticket.as_deref());
                 if let Some(now) = ticket.and_then(route) {
                     if line.to.as_ref() != Some(&now.cook) {
-                        (line.to, line.at) = (Some(now.cook), None);
+                        // A pickup seen since the move is the new agent's own.
+                        line.at = line.at.filter(|at| *at > now.at);
+                        line.to = Some(now.cook);
                     }
-                    line.since = line.since.map(|_| now.at);
+                    line.since = line.since.map(|since| since.max(now.at));
                 }
             }
             _ => {}
