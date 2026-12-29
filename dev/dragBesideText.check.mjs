@@ -84,6 +84,22 @@ async function check(name, engine) {
       return [750, p.getBoundingClientRect().top + 8];
     }));
     await drag([from[0] - 60, from[1] + 40], () => boxed('a drag beside text that cannot be selected'));
+    // A first run, with no project open: a drag says why it draws no box.
+    await page.goto(`${process.env.YOKE_MOCK_URL}?mode=fresh&update=none`);
+    await page.locator('main.welcome').waitFor();
+    from.splice(0, 2, 40, 800);
+    await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
+    await page.locator('.toast', { hasText: 'Open a project first.' }).waitFor();
+    await page.screenshot({ path: `${out}/drag-first-run-${name}-${tag}.png` });
+    // A shared project on a Mac with projects of its own: the sidebar and Settings are outside its panes.
+    await page.goto(`${process.env.YOKE_MOCK_URL}?joined&signedin=1&silent=1&update=none`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    for (const kind of ['view', 'settings']) {
+      await page.evaluate(async (kind) => { const { setMode, state } = await import('/src/app.ts'); state.selected = state.joined[0].room; setMode({ kind }); }, kind);
+      await page.locator(kind === 'view' ? 'main[data-ask-project]' : 'main .settings-layout').waitFor();
+      from.splice(0, 2, 60, 700);
+      await drag([160, 640], () => boxed(`a drag on the sidebar beside a shared project's ${kind}`));
+    }
     console.log(`${name}: a drag beside a line's end selects it, and one on empty chrome draws the box`);
   } finally {
     await browser.close();

@@ -446,6 +446,63 @@ it("a right-click during a drag ends it, whether or not the release still comes"
   await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
 });
 
+/** Press on `el`, move to (`x`, `y`) and let go: whether a box was drawn on the way. */
+function dragOn(el: HTMLElement, x = 280, y = 250): boolean {
+  const send = (type: string, clientX: number, clientY: number) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }));
+  send("pointerdown", 205, 205);
+  send("pointermove", x, y);
+  const drew = !!document.querySelector(".yk-box");
+  send("pointerup", x, y);
+  return drew;
+}
+
+it("with no project open, says to open one, once it is known that none is", async () => {
+  await installed();
+  const blank = document.createElement("div");
+  document.body.append(blank);
+  const said = (role: string, x?: number) => {
+    Object.assign(app.state, { selected: "", role });
+    expect(dragOn(blank, x, x)).toBe(false);
+    const toast = document.querySelector(".toast");
+    toast?.remove();
+    return toast?.textContent;
+  };
+  try {
+    expect(said("host"), "the list is still loading").toBeUndefined();
+    expect(said("fresh", 207), "a click").toBeUndefined();
+    expect(said("fresh")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
+  } finally {
+    Object.assign(app.state, { selected: "p", role: "host" });
+  }
+});
+
+it("in someone else's project, a drag on the rest of the window draws the box, and tells that project nothing of what it covers", async () => {
+  await installed();
+  const own = withContext(document.createElement("nav"), { kind: "region", text: "my own project" });
+  document.body.append(own);
+  vi.spyOn(own, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(dragOn(own)).toBe(true);
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    const actions = view.mock.calls[0]?.[2] as { requiresAnnotationToChat: boolean; chat: (shown: string) => void };
+    expect(actions.requiresAnnotationToChat).toBe(true);
+    actions.chat("data:image/png;base64,ZHJhd24=");
+    expect(ask.mock.calls[0]?.[2]).not.toContain("my own project");
+  } finally {
+    app.state.joined = [];
+  }
+});
+
+it("a drag along a straight line says why it takes no picture", async () => {
+  await installed();
+  const blank = document.createElement("div");
+  document.body.append(blank);
+  expect(dragOn(blank, 280, 205)).toBe(true);
+  await vi.waitFor(() => expect(document.querySelector(".yk-box-note")?.textContent).toBe("Drag across an area, not along a line"));
+  expect(app.call).not.toHaveBeenCalled();
+});
+
 it("discards a pending screenshot when Escape ends the selection", async () => {
   await installed();
   let reply!: (data: string) => void;

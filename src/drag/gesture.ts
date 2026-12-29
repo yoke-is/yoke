@@ -28,6 +28,9 @@ import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rect
 /** Why neither a box nor selected words over something only the host sees can be asked about. */
 const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
+/** Why a drag draws no box with no project open: its picture's Chat, Help and support are a project's. */
+const NO_PROJECT = "Open a project first. Then drag over any part of Yoke to take a picture of it.";
+
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
   return state.role !== "host" || !isGuestIn(project) || (state.mode.kind === "view" &&
@@ -147,6 +150,8 @@ export function installDragToChat(): void {
   let cancelled = false;
   /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
   let drawing: HTMLElement | null = null;
+  /** A press that would start a box if a project were open. */
+  let unopened: Point | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
@@ -254,7 +259,7 @@ export function installDragToChat(): void {
       right: Math.min(window.innerWidth, Math.ceil(sel.right)),
       bottom: Math.min(window.innerHeight, Math.ceil(sel.bottom)),
     };
-    if (rect.right <= rect.left || rect.bottom <= rect.top) return;
+    if (rect.right <= rect.left || rect.bottom <= rect.top) return captureFailed(outline, "Drag across an area, not along a line");
     capture = rect;
     try {
       const picture = await call<string>("selection_capture", { rect });
@@ -306,13 +311,19 @@ export function installDragToChat(): void {
       const target = e.target instanceof Element ? e.target : null;
       // A new press: a cancelled drag's release, if it never came here, is gone.
       cancelled = false;
+      unopened = null;
       capture = null;
       drawing?.remove();
       drawing = null;
       if (target?.closest(".image-scrim")) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
       const project = selectedProject();
-      if (!mayStartDrag(e) || !target || !project || !inAskScope(target, project.id)) return;
+      if (!mayStartDrag(e) || !target) return;
+      if (!project) {
+        const known = state.role === "fresh" || state.loaded;
+        if (known && startsAsk(target, e.altKey, pressOnText(target, e.clientX, e.clientY, e.altKey))) unopened = { x: e.clientX, y: e.clientY };
+        return;
+      }
       // xterm selects on its own surface, including cells with no DOM text node.
       if (target.closest(".term-host, .yk-copy") || pressOnText(target, e.clientX, e.clientY, e.altKey)) return;
       if (!startsAsk(target, e.altKey)) return;
@@ -346,6 +357,8 @@ export function installDragToChat(): void {
         swallowClick();
         return;
       }
+      if (unopened && isDrag(unopened, { x: e.clientX, y: e.clientY })) toast(NO_PROJECT);
+      unopened = null;
       if (!start) return;
       if (!box) {
         start = null;
