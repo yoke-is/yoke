@@ -77,9 +77,14 @@ export function placeDots(tops: number[], total: number, height: number, gap = 6
   return dots;
 }
 
-/** The prompt being read: the last one above the inset where a rail jump lands. */
-export function currentPrompt(tops: number[], scrollTop: number): number {
-  const line = scrollTop + PAD;
+/** The document position represented by a scrollbar's progress, from its first to last view. */
+function readingAt(scrollTop: number, view: number, total: number): number {
+  return total <= view ? total : Math.max(0, Math.min(1, scrollTop / (total - view))) * total;
+}
+
+/** The prompt at the thumb's reading place; a pixel allows for rounded browser scroll offsets. */
+export function currentPrompt(tops: number[], scrollTop: number, view: number, total: number): number {
+  const line = readingAt(scrollTop, view, total) + 1;
   let cur = -1;
   tops.forEach((t, i) => t <= line && (cur = i));
   return cur;
@@ -156,8 +161,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   let tops: number[] = [];
   // A press on an answer tick opens it unless it moves: then it scrubs like the rail.
   let drag: { y0: number; top: number; thumb: boolean; moved: boolean; tick: HTMLButtonElement | null } | null = null;
-  // Marks and the thumb share scroll coordinates, so a message's tick is exactly where a jump
-  // to that message puts the thumb. Clamping keeps the first and last partial views on the rail.
+  // Marks share document coordinates; the thumb travels the whole rail as the view scrolls.
   const position = (top: number, view: number, total: number) => Math.max(0, Math.min(view, top / Math.max(1, total) * view));
 
   const layout = () => {
@@ -184,13 +188,15 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     });
     // Give each answer its own target, even where ordinary prompt marks would cluster.
     const gap = Math.min(16, view / Math.max(1, answers.length));
+    let y = -gap / 2;
     // The line fades out by the top of its lowest mark when that is near the end of the chat, so the
     // mark stands below it on its own. In a short chat the lowest mark can be far up: the line passes it.
     // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
     // mark fades away by itself, so the line doesn't stop short for it.
     let end = dots.length ? dots[dots.length - 1].y - 4 : -Infinity;
     for (let i = 0; i < answers.length; i++) {
-      const y = position(answerTops[i], view, total);
+      const pos = position(answerTops[i], view, total);
+      y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
       end = Math.max(end, y - 1.5);
@@ -205,9 +211,9 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
   // Scrolling moves the thumb and reading tick without measuring the prompts or rebuilding them.
   const mark = (scrolled = thread.scrollTop, view = thread.clientHeight, total = thread.scrollHeight) => {
-    const cur = currentPrompt(tops, scrolled);
+    const cur = currentPrompt(tops, scrolled, view, total);
     thumb.hidden = total <= view;
-    thumb.style.top = `${position(scrolled + PAD, view, total)}px`;
+    thumb.style.top = `${position(readingAt(scrolled, view, total), view, total)}px`;
     reading.hidden = cur < 0;
     if (cur >= 0) {
       reading.style.top = `${position(tops[cur], view, total)}px`;
@@ -232,9 +238,9 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     card.replaceChildren(h("div", { class: "rail-text" }, previewWords(p.text)), h("div", { class: "rail-meta" }, `${p.who} · ${ago(Date.now() - p.at)}${more}`));
     card.style.top = `${Math.max(0, Math.min(d.y - 20, thread.clientHeight - 110))}px`;
   };
-  const jump = (i: number) => {
+  const jump = (i: number, atTop = false) => {
     if (i < 0) return;
-    thread.scrollTop = tops[i] - PAD;
+    thread.scrollTop = atTop ? tops[i] - PAD : tops[i] / Math.max(1, thread.scrollHeight) * Math.max(0, thread.scrollHeight - thread.clientHeight);
     mark();
   };
 
@@ -244,7 +250,10 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // A right- or Control-click is for the context menu, never a scroll or a jump.
     if (e.button !== 0 || e.ctrlKey) return;
     const tick = target.closest<HTMLButtonElement>(".rail-answer");
-    drag = { y0: e.clientY, top: thread.scrollTop, thumb: target === thumb, moved: false, tick };
+    const box = thumb.getBoundingClientRect();
+    // A colored mark can cover the thumb, but a drag there still keeps its grab offset.
+    const onThumb = target === thumb || (!thumb.hidden && box.width > 0 && e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom);
+    drag = { y0: e.clientY, top: thread.scrollTop, thumb: onThumb, moved: false, tick };
     // A tick takes the pointer only once it drags. Until then a release off the rail never reaches
     // the rail, so the window ends the press; the rail's own handler runs first for one on it.
     if (tick) {
@@ -275,8 +284,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       }
     }
     if (!drag.moved) return;
-    const range = thread.scrollHeight;
-    thread.scrollTop = drag.thumb ? drag.top + (e.clientY - drag.y0) / thread.clientHeight * range : y / thread.clientHeight * range - PAD;
+    const range = Math.max(0, thread.scrollHeight - thread.clientHeight);
+    thread.scrollTop = drag.thumb ? drag.top + (e.clientY - drag.y0) / thread.clientHeight * range : y / thread.clientHeight * range;
     mark();
   });
   el.addEventListener("pointerup", (e) => {
@@ -322,7 +331,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     onChange.set(thread, { scroll: () => { if (!drag) showCard(null); mark(); }, resize: layout });
     active = { thread, step: (dir) => {
       layout();
-      jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));
+      // Keyboard steps keep placing the next prompt just below the top of the view.
+      jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir), true);
     } };
   };
   claim();

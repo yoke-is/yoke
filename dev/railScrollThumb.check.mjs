@@ -65,7 +65,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const t = document.querySelector('.thread');
       const p = [...t.querySelectorAll('.msg.me')].find((e) => e.offsetTop > 16 && e.offsetTop < t.scrollHeight - t.clientHeight);
       if (!p) throw new Error('no interior message to align');
-      t.scrollTop = p.offsetTop - 16;
+      t.scrollTop = p.offsetTop / t.scrollHeight * (t.scrollHeight - t.clientHeight);
       t.dispatchEvent(new Event('scroll'));
       const thumb = document.querySelector('.rail-line i.cur');
       const reading = document.querySelector('.rail-line i.reading');
@@ -81,7 +81,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(Math.abs(samples.end - samples.start - 1000) <= 2, `${name}: smooth scroll finishes across redraw`);
       assert.ok(moving.length >= 3, `${name}: sampled real smooth movement`);
       assert.ok(changes >= moving.length - 2, `${name}: thumb moves on each scrolling frame (${changes}/${moving.length})`);
-      for (const r of samples.rows) assert.ok(Math.abs(r.y - (r.scroll + 16) / samples.total * samples.view) < .1, `${name}: thumb follows continuous scroll position`);
+      for (const r of samples.rows) assert.ok(Math.abs(r.y - r.scroll / (samples.total - samples.view) * samples.view) < .1, `${name}: thumb follows continuous scroll position`);
       assert.ok(afterDrag > beforeDrag + 100, `${name}: dragging scrolls the chat`);
       assert.ok(Math.abs(aligned.thumb - aligned.tick) < .1, `${name}: reading tick and thumb align`);
       assert.equal(aligned.opacity, '1', `${name}: current tick visible without hover`);
