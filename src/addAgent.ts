@@ -136,6 +136,14 @@ export function modelLabel(id: string): string {
   return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
 }
 
+/** A model as a runtime's session log names it, short: "claude-opus-5-5" → "Opus 5.5", any of
+ *  OpenAI's → "Codex"; one it doesn't know stays as it is. */
+export function writtenBy(id: string): string {
+  const claude = /^(?:.*[./])?claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?![\d])/.exec(id);
+  if (claude) return `${modelLabel(claude[1])} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
+  return /^(?:gpt|codex|o\d)\b/.test(id) ? "Codex" : id;
+}
+
 export function effortLabel(id: string): string {
   return EFFORT_WORDS[id] ?? id;
 }
@@ -198,6 +206,8 @@ export type Signin =
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
   | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
+  /** Signed in on another of the person's Macs, which now has `logins` Claude logins. */
+  | { state: "saved_there"; host: string; logins: number }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */
@@ -315,18 +325,20 @@ export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<Agent
   return busy;
 }
 
-/** The choice to start on: this Mac's login, unless its usage is known and a usable saved
- * account has more headroom, counting usage plus `BUSY_AGENT_POINTS` for each agent with work
- * on it (`busy`). A person still confirms it with Add. */
+/** The choice to start on: this Mac's login, unless a usable saved account has more headroom,
+ * counting usage (none read yet counts as empty) plus `BUSY_AGENT_POINTS` for each agent with
+ * work on it (`busy`). A tie keeps this Mac's login. A person still confirms it with Add. */
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    // An account whose sign-in couldn't be checked is the person's to pick.
-    const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
+    // An account whose sign-in couldn't be checked is the person's to pick. One with no reading
+    // yet counts as empty, as the limit mover counts it: only an agent's reply reads a login.
+    if (!a || a.sign_in === "unchecked") return null;
+    const u = usedPercent(a, nowSec) ?? 0;
     // This Mac's login offered as its saved account carries that account's agents too.
-    const twin = a ? savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider)) : undefined;
+    const twin = savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider));
     const agents = (busy[id] ?? 0) + (twin ? (busy[twin.id] ?? 0) : 0);
-    return u === null ? null : u + agents * BUSY_AGENT_POINTS;
+    return u + agents * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;
   let least = used(best);
@@ -356,6 +368,8 @@ export function signinText(s: Signin, codexUsable = false): string {
       return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
+    case "saved_there":
+      return `Signed in on ${s.host}. It now has ${s.logins} Claude logins its agents can start on.`;
     case "failed":
       return s.message;
   }
