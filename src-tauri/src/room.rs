@@ -3029,8 +3029,6 @@ impl HostRoom {
                 )];
             }
         }
-        let (in_private, spell, private_list) =
-            self.private_then(msg.to.as_ref(), msg.channel.as_deref());
         let mut held = Held {
             member: member.into(),
             id: id.clone(),
@@ -3039,9 +3037,9 @@ impl HostRoom {
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
-            in_private,
-            spell,
-            private_list,
+            in_private: false,
+            spell: None,
+            private_list: None,
             logged: false,
             hire: None,
             offer: None,
@@ -3050,6 +3048,19 @@ impl HostRoom {
             approved: None,
             spent: None,
         };
+        match self.written_in(msg.to.as_ref(), held.channel.as_deref()) {
+            Some(nth) => {
+                held.in_private = true;
+                held.spell = Some(nth);
+            }
+            None => {
+                held.in_private = self.in_private(&held);
+                held.spell = self.spell(&held);
+            }
+        }
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        held.private_list = (held.channel.as_deref().zip(held.spell))
+            .and_then(|(c, nth)| crate::channels::list_now(dir, project, c, nth));
         let m = match self.gate(&held, sous, members) {
             Ok(m) => m,
             Err(Shut::Unchecked) => {
@@ -3310,25 +3321,14 @@ impl HostRoom {
         )
     }
 
-    /// What of when it was written is kept with a message that comes now (`Held::in_private`,
-    /// `spell`, `private_list`). It counts as private when the channels can't be read.
-    fn private_then(
-        &self,
-        to: Option<&serde_json::Value>,
-        channel: Option<&str>,
-    ) -> (bool, Option<usize>, Option<usize>) {
-        let Some(id) = channel.filter(|id| *id != crate::channels::GENERAL) else {
-            return (false, None, None);
+    /// Whether the channel `h` names is private now; so when the channels can't be read.
+    fn in_private(&self, h: &Held) -> bool {
+        let Some(id) = h.channel.as_deref() else {
+            return false;
         };
-        if let Some(nth) = self.written_in(to, channel) {
-            let list = crate::channels::list_now(&self.store_dir, &self.room.project, id, nth);
-            return (true, Some(nth), list);
-        }
-        match crate::channels::private_list(&self.store_dir, &self.room.project, id) {
-            Ok(Some((nth, list))) => (true, Some(nth), Some(list)),
-            Ok(None) => (false, None, None),
-            Err(_) => (true, None, None),
-        }
+        crate::channels::view(&self.store_dir, &self.room.project).map_or(true, |v| {
+            v.channels.iter().any(|c| c.id == id && c.people.is_some())
+        })
     }
 
     /// Which time `channel` was private when a message in it was written, whose `to` says it was
@@ -3353,6 +3353,15 @@ impl HostRoom {
             })
         };
         Some(nth.unwrap_or(crate::channels::UNKNOWN))
+    }
+
+    /// Which time the channel `h` names is private now, if it is and that can be read.
+    fn spell(&self, h: &Held) -> Option<usize> {
+        let (dir, project) = (&self.store_dir, &self.room.project);
+        let view = crate::channels::view(dir, project).ok()?;
+        let written = crate::channels::written(dir, project).ok()?;
+        let c = (view.channels.iter()).find(|c| Some(&c.id) == h.channel.as_ref())?;
+        written.now(c).map(|s| s.nth)
     }
 
     /// An Owner's ask: done here with the host's own sign-in, for an admitted Owner only, and
