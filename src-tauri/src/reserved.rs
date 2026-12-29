@@ -1,0 +1,37 @@
+//! Agents kept for one person, who take no shared work: not from the work order, the idle check,
+//! the backlog drain or automatic staffing, and nothing retires one for being idle.
+//!
+//! Each is a file on the Mac the agent runs on, `~/.yoke/reserved/SWARM.AGENT`, named for the
+//! swarm's id (a swarm can be renamed) and the agent, and holding the person's member id. The file
+//! being there is the reservation, whatever it holds, so one cut short still counts. All are in one
+//! folder, so one listing says who is reserved or fails: then nobody is given shared work or retired.
+
+use std::collections::BTreeSet;
+
+use crate::bridge::{BridgeError, KitchenBridge, Result};
+
+/// Prints the `SWARM.AGENT` of each reserved agent on this Mac, nothing when there is no such
+/// folder, and fails when they can't be listed. The slash makes a file in the folder's place fail.
+pub const LIST: &str =
+    r#"{ held=~/.yoke/reserved; { [ ! -e "$held" ] && [ ! -L "$held" ]; } || ls -A "$held/"; }"#;
+
+/// Who is reserved on one Mac, as listed just now.
+pub(crate) struct Reserved(BTreeSet<String>);
+
+impl Reserved {
+    pub(crate) fn read(b: &KitchenBridge, host: &str) -> Result<Self> {
+        let out = b.run_script(host, LIST)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "Which agents are reserved for one person can't be read: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(Self(out.stdout.lines().map(str::to_string).collect()))
+    }
+
+    /// Whether `agent` of the swarm with the id `swarm` is kept for one person.
+    pub(crate) fn has(&self, swarm: &str, agent: &str) -> bool {
+        self.0.contains(&format!("{swarm}.{agent}"))
+    }
+}

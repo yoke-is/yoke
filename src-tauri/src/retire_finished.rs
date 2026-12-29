@@ -360,6 +360,15 @@ pub fn look(
     if threads.holds_message(b, project, cook) {
         return Ok(Look::Waiting);
     }
+    // One kept for one person waits for them, however long that is.
+    match crate::reserved::Reserved::read(b, &project.kitchen.host) {
+        Ok(kept) if !kept.has(&status.kitchen_id, cook) => {}
+        Ok(_) => return Ok(Look::Waiting),
+        Err(e) => {
+            crate::applog::write(&format!("Looking at who is finished: {e}"));
+            return Ok(Look::Waiting);
+        }
+    }
     // That may have asked another swarm, long enough for work to arrive.
     crate::agents::check_idle(b, project, cook)?;
     // Stop or Keep can have been pressed during those reads.
@@ -841,6 +850,22 @@ mod tests {
             .poll_every_activity(&s.rig.bridge, &s.project.id, &|| false);
         assert!(s.threads.activity_unread(&s.project.id));
         s.kept();
+    }
+
+    #[test]
+    fn an_agent_reserved_for_one_person_is_kept_and_so_is_any_while_that_cant_be_read() {
+        let s = Swarm::new(EMPTY);
+        let dir = s.rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.ph-74"), "m1").unwrap();
+        s.kept();
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::write(&dir, "").unwrap();
+        s.kept();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("i1.qa-ph-74"), "m1").unwrap();
+        assert_eq!(s.look(WAITS[0]), Look::Retired);
     }
 
     #[test]

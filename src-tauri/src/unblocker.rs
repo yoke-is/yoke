@@ -861,12 +861,13 @@ impl Port for LivePort<'_> {
     }
     fn can_assign_work(&self, p: &Project) -> Result<bool> {
         let bridge = &self.live.bridge;
-        if !bridge
-            .status(p)?
-            .agents
-            .iter()
-            .any(|a| a.name != "improver" && crate::autoscale::free(a))
-        {
+        let kept = crate::reserved::Reserved::read(bridge, &p.kitchen.host)?;
+        let swarm = bridge.status(p)?;
+        if !swarm.agents.iter().any(|a| {
+            a.name != "improver"
+                && crate::autoscale::free(a)
+                && !kept.has(&swarm.kitchen_id, &a.name)
+        }) {
             return Ok(false);
         }
         let ready = beads::ready_work(bridge, p)?;
@@ -1418,6 +1419,37 @@ Ship it?","by_concierge":true}),
         answer(&new);
         assert!(port.finished(&p, &new, true).unwrap());
         assert_eq!(open(), ["sign-in"]);
+    }
+    #[test]
+    fn a_sweep_has_no_one_to_give_work_when_the_idle_agent_is_reserved_for_one_person() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"birch","role":"eng","state":"idle","queued":0}]}"#,
+        );
+        let task = r#"[{"id":"a","status":"open","issue_type":"task"}]"#;
+        rig.kitchen_cases(&format!("  ready|list) echo '{task}' ;;"));
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let reserved = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&reserved).unwrap();
+        let crate::bridge::tests::Rig { dir: _dir, bridge } = rig;
+        let bridge = Arc::new(bridge);
+        let dir = bridge.store().dir().to_path_buf();
+        let reviews = Controller::new(
+            Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(&dir)),
+            Arc::new(guest::Guest::new(dir.join("guest"))),
+            Arc::new(stop::Stop::load(&dir.join("stop"))),
+        )
+        .unwrap();
+        let port = LivePort {
+            live: &reviews.live,
+            generation: 0,
+        };
+        assert!(port.can_assign_work(&p).unwrap());
+        std::fs::write(reserved.join("i1.birch"), "m1").unwrap();
+        assert!(!port.can_assign_work(&p).unwrap());
+        std::fs::remove_dir_all(&reserved).unwrap();
+        std::fs::write(&reserved, "").unwrap();
+        assert!(port.can_assign_work(&p).is_err());
     }
     #[test]
     fn reviews_run_from_launch_and_wait_for_resume_when_launched_stopped() {
