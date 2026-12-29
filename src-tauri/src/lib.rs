@@ -12804,6 +12804,80 @@ mod tests {
     }
 
     #[test]
+    fn a_project_back_in_a_swarm_it_left_sends_none_of_its_sessions_again() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let api = RecordingSparkle::default();
+        let look = |swarm: &str, screen: Option<&[&str]>, now| {
+            if let Some(lines) = screen {
+                let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+                let read = vec![("eng1".to_string(), lines)];
+                crate::transcripts::capture(d.path(), "p1", swarm, read, now).unwrap();
+            }
+            let (events, _) = super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|change| change(),
+                &|| config.clone(),
+                swarm,
+                || Err("just read".into()),
+            );
+            super::memory_read_in(
+                &api,
+                &Vec::new,
+                None,
+                d.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|| true,
+                &|change| change(),
+            );
+            std::mem::take(&mut *api.0.lock().unwrap())
+        };
+        assert_eq!(
+            look("i1", Some(&["one"]), 1_000),
+            ["(terminal session)\none"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two"]), 61_000),
+            ["(terminal session)\ntwo"]
+        );
+        assert_eq!(
+            look("i1", Some(&["one", "three"]), 121_000),
+            ["(terminal session)\nthree"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two", "four"]), 181_000),
+            ["(terminal session)\nfour"]
+        );
+        // A read while the log can't be read forgets nothing either.
+        let log = d.path().join("memory/transcripts-p1.json");
+        let aside = d.path().join("aside.json");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert_eq!(look("i1", None, 182_000), [] as [&str; 0]);
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        assert_eq!(look("i1", None, 183_000), [] as [&str; 0]);
+        assert_eq!(look("i2", None, 184_000), [] as [&str; 0]);
+        // A piece the log no longer holds is forgotten here too.
+        std::fs::write(&log, "{}").unwrap();
+        look("i1", None, 300_000);
+        let kept = std::fs::read_to_string(d.path().join("memory/p1.json")).unwrap();
+        assert!(
+            kept.contains(r#""turn_ids":[]"#) || kept.contains(r#""turn_ids": []"#),
+            "{kept}"
+        );
+    }
+
+    #[test]
     fn a_session_log_kept_before_an_imessage_mark_landed_mid_read_isnt_sent() {
         let d = tempfile::tempdir().unwrap();
         let mut config = crate::store::Config::default();

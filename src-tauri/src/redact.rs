@@ -251,6 +251,11 @@ fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> 
             if gaps.len() > GAPS_READ {
                 gaps.retain(|(_, control)| *control);
             }
+            // Only where all of them fit, so that none of those above goes for a rarer one.
+            let every = every_gap(line);
+            if every.len() <= GAPS_READ {
+                gaps = every;
+            }
             if !gaps.is_empty() {
                 // Or both, so each stretch between two of them is also read as if alone.
                 let starts = std::iter::once(0).chain(gaps.iter().map(|(g, _)| g.end));
@@ -306,6 +311,31 @@ fn gaps(line: &str) -> Vec<(Range<usize>, bool)> {
                     && line[at + 1..].starts_with(|d: char| d.is_ascii_digit()));
             if before && joins {
                 out.push((start..at, control));
+            }
+        }
+        before = !c.is_whitespace();
+    }
+    out
+}
+
+/// What `gaps` finds in `line`, and the rarer places where unseen characters can stand between a
+/// phone number, a name, an address or a setting and what is beside it: before a letter of any
+/// script, before a number's `+` or `(` whatever follows that, and, after a space, where one of
+/// them may show, as an icon does, beside a control character.
+fn every_gap(line: &str) -> Vec<(Range<usize>, bool)> {
+    let mut out = Vec::new();
+    let mut run: Option<usize> = None;
+    let mut before = false;
+    for (at, c) in line.char_indices() {
+        if is_invisible(c) {
+            run.get_or_insert(at);
+            continue;
+        }
+        if let Some(start) = run.take() {
+            let unseen = &line[start..at];
+            let shows = before || (unseen.contains(is_other) && unseen.contains(is_control));
+            if shows && (c.is_alphanumeric() || matches!(c, '_' | '+' | '(')) {
+                out.push((start..at, unseen.contains(is_control)));
             }
         }
         before = !c.is_whitespace();
@@ -1878,6 +1908,181 @@ mod tests {
         // A terminal's code that names a character set isn't the start of a number.
         let codes = "ok\u{1b}(B ".repeat(12);
         assert_eq!(redact(&codes, Level::Full, &People::default()), codes);
+    }
+
+    #[test]
+    fn a_value_after_an_icon_and_a_control_character_is_hidden() {
+        for level in [Level::Floor, Level::Full] {
+            for icon in ['\u{F8FF}', '\u{E0B0}', '\u{F0001}'] {
+                let out = redact(
+                    &format!("server {icon}\u{1}DB_PASS = hunter2"),
+                    level,
+                    &People::default(),
+                );
+                assert_eq!(
+                    out,
+                    format!("server {icon}\u{1}DB_PASS = \u{E000}v8\u{E001}"),
+                    "{level:?}"
+                );
+            }
+        }
+        // Neither alone starts a line.
+        for said in ["server \u{1}DB_PASS = x", "server \u{F8FF}DB_PASS = x"] {
+            assert_eq!(redact(said, Level::Full, &People::default()), said);
+        }
+    }
+
+    #[test]
+    fn a_number_name_or_address_split_beside_a_letter_of_any_script_is_hidden() {
+        for unseen in ["\u{200B}", "\u{F8FF}", "\u{600}", "\u{2800}"] {
+            for letter in ["é", "ж", "語", "م"] {
+                for (a, b) in [
+                    ("+1 415", "555 0123"),
+                    ("Dana Ex", "ample"),
+                    ("Zo", "ë Smith"),
+                    ("dana@exam", "ple.com"),
+                    ("10.1", "2.3.4"),
+                    ("4 Priv", "et Drive"),
+                ] {
+                    for text in [
+                        format!("so {a}{unseen}{b}{unseen}{letter} now"),
+                        format!("so {letter}{unseen}{a}{unseen}{b} now"),
+                        format!("so {letter}{unseen}{a}{unseen}{b}{unseen}{letter} now"),
+                    ] {
+                        let out = redact(&text, Level::Full, &people());
+                        assert!(!out.contains(a) && !out.contains(b), "{text:?}: {out:?}");
+                    }
+                }
+            }
+        }
+        // Names that start and end outside ASCII, between letters that do too.
+        let people = People {
+            names: vec!["Élodie Pérézé".into(), "Жанна".into()],
+            ..People::default()
+        };
+        for (a, b) in [("Élodie Pé", "rézé"), ("Жан", "на")] {
+            let out = redact(
+                &format!("vu\u{200B}é\u{200B}{a}\u{200B}{b}\u{200B}ж"),
+                Level::Full,
+                &people,
+            );
+            assert!(!out.contains(a) && !out.contains(b), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_many_letters_joined_in_another_script_still_hides_a_split_key() {
+        let line = "می\u{200C}روم ".repeat(12);
+        for level in [Level::Floor, Level::Full] {
+            let out = redact(
+                &format!("{line}so\u{200B}ghp_ABCD\u{200B}EFGHIJKL\u{200B}more"),
+                level,
+                &People::default(),
+            );
+            assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
+            assert!(out.starts_with(&line), "{out:?}");
+        }
+    }
+
+    #[test]
+    fn a_setting_glued_to_a_word_by_any_unseen_character_is_hidden() {
+        // Also by one that says a word goes on, though a word may just hold capitals there.
+        for glue in [
+            "\u{AD}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{200B}", "\u{1}",
+        ] {
+            let out = redact(
+                &format!("so{glue}DB_PASS = hunter2"),
+                Level::Floor,
+                &People::default(),
+            );
+            assert!(!out.contains("hunter2"), "{glue:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_number_with_an_unseen_character_after_its_first_sign_is_hidden() {
+        for number in [
+            "(\u{200B}415) 555 0123",
+            "+\u{200B}1 415 555 0123",
+            "(\u{1}0415) 555 012",
+        ] {
+            for before in ["\u{200B}", "\u{1}", "\u{1b}", "\u{F8FF}"] {
+                for inside in ["", "\u{200B}"] {
+                    let number = number.replacen(" 555", &format!(" 5{inside}55"), 1);
+                    let text = format!("Call me{before}{number}{before}now");
+                    let out = redact(&text, Level::Full, &People::default());
+                    let shown = out.contains("415") || out.contains("012");
+                    assert!(!shown, "{text:?}: {out:?}");
+                }
+            }
+        }
+    }
+
+    /// What was hidden stays hidden because of this: every stretch between two of `gaps` is still read.
+    #[test]
+    fn every_gap_has_each_gap_a_line_is_read_between() {
+        let unseen = [
+            "\u{200B}",
+            "\u{1}",
+            "\u{1b}",
+            "\u{F8FF}",
+            "\u{F8FF}\u{1}",
+            "\u{1}\u{200B}",
+        ];
+        let shown = [
+            "a", "7", "_", "+4", "(4", "+", "(", "é", "语", ".", " ", "\t", "[31m",
+        ];
+        for run in unseen {
+            for before in shown {
+                for after in shown {
+                    let line = format!("{run}{before}{run}{after}{run}{before}{run}");
+                    let every = every_gap(&line);
+                    for gap in gaps(&line) {
+                        assert!(every.contains(&gap), "{line:?}: {gap:?} not in {every:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_of_many_box_drawing_codes_is_hidden_whole() {
+        let key = "\u{1b}(0ghp_ABCDEFGHIJKL";
+        let boxes = "ok\u{1b}(0lqqk ".repeat(12);
+        for level in [Level::Floor, Level::Full] {
+            let out = redact(&format!("{boxes}{key}\nnext"), level, &People::default());
+            // Whichever kind it is hidden as, when something in it is found as well.
+            let (line, next) = out.split_once('\n').unwrap();
+            assert!(
+                line.starts_with(OPEN) && line.ends_with("48\u{E001}"),
+                "{level:?}: {out:?}"
+            );
+            assert_eq!(line.matches(OPEN).count(), 1, "{level:?}: {out:?}");
+            assert_eq!(next, "next");
+        }
+    }
+
+    #[test]
+    fn a_crowded_line_loses_no_reading_to_a_rarer_gap() {
+        // Eight gaps without each rarer one at the end, all of which the key's reading needs.
+        for (rare, others) in [
+            ("x\u{200B}(\u{200B}4", 4),
+            ("x\u{200B}+\u{200B}4", 4),
+            ("\u{F8FF}\u{1}ok", 5),
+            ("x\u{200B}é", 5),
+        ] {
+            for before in 0..=others {
+                let line = "a\u{200B}b ".repeat(before);
+                let rest = "a\u{200B}b ".repeat(others - before);
+                let text =
+                    format!("{line}so\u{200B}ghp_ABCD\u{200B}EFGHIJKL\u{200B}more {rest}{rare}");
+                for level in [Level::Floor, Level::Full] {
+                    let out = redact(&text, level, &People::default());
+                    let shown = out.contains("ABCD") || out.contains("EFGH");
+                    assert!(!shown, "{text:?}: {out:?}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -943,19 +943,19 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
-  const rows: { who: string; at: number; words: () => string; progress: boolean }[] = [];
-  const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
+  const rows: { key: string; who: string; at: number; words: () => string; progress: boolean }[] = [];
+  const add = (key: string, who: string, at: number, words: () => string, progress = false) => rows.push({ key, who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top && !first.posted) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    if (group !== top && !first.posted) add(first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
       const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
 }
 
 export function lastReplyAt(at: number): string {

@@ -121,7 +121,7 @@ export type ChatEvent =
   /** How far sending message `id` has got, which was saved before anything was sent; the latest one
    *  holds. `lead`: the agent it was for had left, so the project's lead, so labelled, has it. */
   | { type: "delivery"; id: string; at: number; attempt: number; state: "saved" | "sending" | "queued" | "unconfirmed" | "refused"; ticket?: string; lead?: string }
-  /** As above, by an invited person, when the swarm didn't say it took it, so it may not have. */
+  /** An `asked_again` by an invited person that the swarm didn't say it took, so it may not have. */
   | { type: "asked_again"; id: string; at: number; resent: boolean; unconfirmed: true; ticket?: string; retry?: number; author?: Author }
   /** The Concierge's reply `file` to message `id` was written by `model`, as its session log names it. */
   | { type: "model"; id: string; at: number; file: string; model: string };
