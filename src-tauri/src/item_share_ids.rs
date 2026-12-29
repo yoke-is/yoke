@@ -4,6 +4,7 @@
 //! words name without a pill, and each PR or issue number, is masked in place.
 
 use regex::Regex;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -163,6 +164,14 @@ impl Ids {
     pub fn spans(&self, text: &str, masked: bool) -> Vec<(Range<usize>, String)> {
         let mut spans = self.ids(text, masked);
         spans.extend(number_spans(text).map(|digits| (digits, MASK.to_string())));
+        // And each number that goes straight on from one, as in `chained`.
+        let mut ends: HashSet<usize> = spans.iter().map(|(span, _)| span.end).collect();
+        for next in NEXT.captures_iter(text) {
+            let digits = next.get(2).unwrap().range();
+            if ends.contains(&next.get(0).unwrap().start()) && ends.insert(digits.end) {
+                spans.push((digits, MASK.to_string()));
+            }
+        }
         spans
     }
 
@@ -254,12 +263,13 @@ fn numbers(text: &str) -> String {
     })
 }
 
+/// A number that may go straight on from another, after what links them.
+static NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
+
 /// `text`, its ids and numbers hidden, with each number that goes straight on from one masked too,
 /// though it has a single digit: the `#2` of `a/b#1/c#2`, the `#9` of `PR #8/#9`, or the `#4` of
 /// `yoke-7k2.5#4`.
 fn chained(text: &str) -> String {
-    static NEXT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"((?:/[\w.-]*)?#)([0-9]+)\b").unwrap());
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for found in NEXT.captures_iter(text) {
