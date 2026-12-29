@@ -19,6 +19,7 @@ it.each([
   ["the chat under an open task", '<main class="chat"><div class="notice"></div></main><div class="task-panel" data-left="0"><aside class="drawer" data-left="500"></aside></div>', plain, news],
   ["the chat beside a narrow task", '<main class="chat"><div class="notice"></div></main><div class="task-panel" data-left="0"><aside class="drawer" data-left="700"></aside></div>', [], []],
   ["the chat under a wide panel", '<main class="chat"><div class="notice"></div></main><aside class="side-panel" data-left="500"></aside>', plain, news],
+  ["the chat under a live view", '<main class="chat"><div class="notice"></div></main><section class="live-view" data-left="500"></section>', plain, news],
   ["the chat beside a panel", '<main class="chat"><div class="notice"></div></main><aside class="side-panel" data-left="700"></aside>', [], []],
   // Nothing but task news is said on a page with no line for it.
   ["a page with no line", '<main class="empty web-later"></main>', [], news],
