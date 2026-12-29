@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { canWrite, checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, inSite, missingRelayRoutes, neededWith, parseWaivers, readDeployed, readHandled, readPulls, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes, releaseNeeds } from "./release-gate.mjs";
+import { canWrite, checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, inSite, missingRelayRoutes, neededWith, parseWaivers, readDeployed, readHandled, readPulls, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes, releaseNeeds, run } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -414,6 +414,32 @@ describe("pull requests a release needs", () => {
     for (const text of ["```\nx\n```", "- ```sh\n  x\n  ```", "```a``` b", "Hides `<!--` marks", "a <!-- b\n", "<!-- a -->"]) expect(neededWith(`${text}\n${line}`), text).toEqual([3096]);
     // Anyone can write a text that is slow to read or, as a pattern, too long.
     expect(neededWith(`${"~".repeat(32000)}\n${"~".repeat(32000)}\n${"`".repeat(65000)}x\`\n${line}`)).toEqual([3096]);
+  });
+
+  it("reads the line however it is spaced or marked up, and blocks on it only for an author who can write", async () => {
+    const forms = ["Release  needs this with yoke-is/yoke#3096", "Release needs\u00a0this\twith yoke-is/yoke#3096", `**${line}**`, `_${line}_`, "**Release needs this with** yoke-is/yoke#3096",
+      `1. ${line}`, `2) ${line}`, `- [ ] ${line}`, `* [x] **${line}**`, `## ${line}`];
+    for (const text of forms) {
+      expect(neededWith(text), text).toEqual([3096]);
+      expect((await gate([usage, { ...off, text }])).blocked, text).toBe(true);
+      expect((await gate([usage, { ...off, text, author: "someone" }])).blocked, text).toBe(false);
+    }
+    for (const text of [`- > ${line}`, `    **${line}**`, `-     ${line}`, `\`\`\`\n- [ ] ${line}\n\`\`\``, `~~${line}~~`, "Release needs this without yoke-is/yoke#3096"]) expect(neededWith(text), text).toEqual([]);
+    // Each as long as GitHub takes, and read at once.
+    const began = performance.now();
+    for (const [text, found] of [["- ".repeat(32000), []], ["1. [ ] ".repeat(9000), []], ["*_".repeat(32000), []], [`Release${" ".repeat(65000)}x`, []],
+      [`Release needs this with${" *".repeat(32000)}x`, [null]], [`${line}${" _".repeat(32000)}x`, [null]]]) expect(neededWith(text)).toEqual(found);
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+
+  it("gives a long list of pull requests time, and says what to do when that runs out", () => {
+    let limit;
+    expect(() => readPulls((args, ms) => { limit = ms; throw Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }); }, app))
+      .toThrow(/^reading the pull requests of yoke-is\/yoke took over 5 minutes\. No --waive skips this: .*raise PULLS_MS/);
+    // Three times as many as on 2026-12-29 take about 51 s.
+    expect(limit).toBeGreaterThanOrEqual(3 * 51_000);
+    // What came before the limit isn't used.
+    expect(() => run(process.execPath, ["-e", "console.log('{}'); setTimeout(() => {}, 20000)"], 500)).toThrow("ETIMEDOUT");
   });
 
   it("reads every page of each repository, and refuses a list it can't read or an empty one", () => {
