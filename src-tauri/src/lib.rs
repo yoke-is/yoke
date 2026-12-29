@@ -118,6 +118,7 @@ pub mod progress_pictures;
 pub mod project_channels;
 pub mod project_chat;
 mod project_forget;
+pub mod project_links;
 pub mod project_tasks;
 mod prompt_route;
 pub mod pull_requests;
@@ -427,6 +428,8 @@ const HOST_ONLY: &[&str] = &[
     "phone_unpair",
     "point_claude_md",
     "progress_pictures",
+    "project_link_remove",
+    "project_links_set",
     "reading_answer",
     "reading_retry",
     "reading_undo",
@@ -729,6 +732,9 @@ const GUEST_SAFE: &[&str] = &[
     "support_ticket_read",
     "support_ticket_send",
     "support_tickets_mine",
+    // Each checks that this Mac hosts the project: a joined one shows no links, and can't be linked.
+    "project_link_add",
+    "project_links",
     // Silencing speech is always allowed; a guest can't start it.
     "tts_stop",
 ];
@@ -9807,6 +9813,75 @@ async fn request_cap_undo(
     .await
 }
 
+/// Make `change` to the links of this Mac's projects, given the Owner's name, and answer with what
+/// `project` shows after it.
+async fn change_links(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    change: impl FnOnce(&project_links::ProjectLinks, &str, &str) -> Result<(), project_links::Refused>
+        + Send
+        + 'static,
+) -> R<serde_json::Value> {
+    let joined = !g.projects().is_empty();
+    blocking(&b, move |b| {
+        let links = project_links::ProjectLinks::new(b);
+        change(&links, &project, &b.host_author().name)
+            .and_then(|_| links.view(&project, joined))
+            .map_err(|r| BridgeError::from(r).into())
+    })
+    .await
+}
+
+/// `project`'s links to this Mac's other projects, and who may share its data that way.
+#[tauri::command]
+async fn project_links(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+) -> R<serde_json::Value> {
+    if !g.hosts(&project) {
+        return Ok(serde_json::json!({ "on": false }));
+    }
+    change_links(b, g, project, |_, _, _| Ok(())).await
+}
+
+/// Set who may share `project`'s data with other projects.
+#[tauri::command(rename_all = "snake_case")]
+async fn project_links_set(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    share_data: String,
+) -> R<serde_json::Value> {
+    change_links(b, g, project, move |l, p, by| l.set(p, &share_data, by)).await
+}
+
+/// Let `project`'s agents read `source`.
+#[tauri::command]
+async fn project_link_add(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    source: String,
+) -> R<serde_json::Value> {
+    if !g.hosts(&project) || !g.hosts(&source) {
+        return Err(BridgeError::from(project_links::Refused::No).into());
+    }
+    change_links(b, g, project, move |l, p, by| l.add(p, &source, "", by)).await
+}
+
+/// Remove the link `id` of `project`, whichever way it goes.
+#[tauri::command]
+async fn project_link_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    project: String,
+    id: String,
+) -> R<serde_json::Value> {
+    change_links(b, g, project, move |l, p, by| l.remove(p, &id, by)).await
+}
+
 #[tauri::command]
 async fn agent_instructions_set(
     b: State<'_, Bridge>,
@@ -11577,6 +11652,10 @@ pub fn run() {
             agent_autonomy,
             agent_autonomy_set,
             agent_autonomy_undo,
+            project_link_add,
+            project_link_remove,
+            project_links,
+            project_links_set,
             request_cap,
             request_cap_set,
             request_cap_undo,

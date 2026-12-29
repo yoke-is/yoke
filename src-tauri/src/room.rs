@@ -2188,6 +2188,9 @@ impl HostRoom {
         write_room(&self.path, &self.room)?;
         self.settle();
         self.publish_owners();
+        crate::project_links::admins_changed(&self.store_dir, &self.room.project, |id| {
+            self.let_in(id) && self.member(id).is_some_and(|m| m.role == RoomRole::Owner)
+        });
         Ok(())
     }
 
@@ -5244,10 +5247,16 @@ impl HostRoom {
     fn take_in(&mut self, list: Vec<Member>, fresh: bool, new_too: bool) {
         // A list that raced a removal doesn't mark anyone it has as waiting here, so they are
         // left out by this instead.
-        let unlisted = (self.room.members.iter())
+        let unlisted: Vec<String> = (self.room.members.iter())
             .filter(|m| !list.iter().any(|l| l.id == m.id && (l.admitted || fresh)))
             .map(|m| m.id.clone())
             .collect();
+        if fresh && !self.still_moving(crate::chat::now_ms()) {
+            let (dir, project) = (&self.store_dir, &self.room.project);
+            crate::project_links::admins_changed(dir, project, |id| {
+                !unlisted.iter().any(|u| u == id)
+            });
+        }
         self.unlisted = Some(unlisted);
         let known: Vec<String> = self.room.members.iter().map(|m| m.id.clone()).collect();
         if fresh {
@@ -5277,13 +5286,19 @@ impl HostRoom {
         self.persist();
     }
 
+    /// Whether the room this one was moved from still sends people on, so one missing here may only
+    /// not have come yet.
+    fn still_moving(&self, now: u64) -> bool {
+        let moved = self.room.moved_from.as_ref();
+        moved.is_some_and(|f| now.saturating_sub(f.at) < MOVED_FORWARD_MS)
+    }
+
     /// Someone waiting whom the relay's member `list` doesn't name has left, though the frame saying
     /// so may have aged out while the host was away. Only for a list no change raced: one read
     /// before someone joined can't name them. Anyone let in stays, listed or not. So does everyone
     /// while the room this one was moved from still sends people on: they may not have come yet.
     fn drop_waiting_not_in(&mut self, list: &[Member], now: u64) {
-        let moved = self.room.moved_from.as_ref();
-        if moved.is_some_and(|f| now.saturating_sub(f.at) < MOVED_FORWARD_MS) {
+        if self.still_moving(now) {
             return;
         }
         let out: Vec<Member> = (self.room.members.iter())

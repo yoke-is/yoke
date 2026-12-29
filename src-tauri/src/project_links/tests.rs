@@ -1,0 +1,484 @@
+use super::*;
+use crate::bridge::tests::Rig;
+use crate::room::tests::FakeMembers;
+use crate::room::{HostRoom, Member};
+use crate::store::KitchenRef;
+
+fn member(id: &str, role: RoomRole) -> Member {
+    Member {
+        id: id.into(),
+        name: id.into(),
+        admitted: true,
+        role,
+        ..Default::default()
+    }
+}
+
+/// The relay's member list with Ana, in `role`, and a Viewer.
+fn ana_as(role: RoomRole) -> FakeMembers {
+    FakeMembers(vec![member("ana", role), member("zed", RoomRole::Viewer)])
+}
+
+/// `project`'s room, connected, with Ana an Admin of it.
+fn open_room(rig: &Rig, project: &str) -> HostRoom {
+    let ana = ana_as(RoomRole::Owner);
+    let mut room = room::new_room(project, "https://relay.invalid", "r1", "org", 0);
+    room.members = ana.0.clone();
+    let mut open = HostRoom::new(rig.bridge.store().dir(), room).unwrap();
+    open.refresh(&ana).unwrap();
+    open
+}
+
+/// The Owner's projects Notes and Plans, which Ana is an Admin of, and Launch.
+struct Desk {
+    rig: Rig,
+    notes: String,
+    plans: String,
+    launch: String,
+    notes_room: HostRoom,
+    plans_room: HostRoom,
+}
+
+impl Desk {
+    fn new() -> Desk {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"rowan","role":"cook","state":"idle","active":null}]}"#,
+        );
+        let [notes, plans, launch] = ["Notes", "Plans", "Launch"].map(|name| {
+            let folder = rig.dir.path().join(name);
+            let kitchen = KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: "chef".into(),
+            };
+            let store = rig.bridge.store();
+            let added = store.add_project(name, folder.to_str().unwrap(), kitchen);
+            added.unwrap().id
+        });
+        Desk {
+            notes_room: open_room(&rig, &notes),
+            plans_room: open_room(&rig, &plans),
+            rig,
+            notes,
+            plans,
+            launch,
+        }
+    }
+
+    fn dir(&self) -> &Path {
+        self.rig.bridge.store().dir()
+    }
+
+    fn links(&self) -> ProjectLinks<'_> {
+        let bridge = &self.rig.bridge;
+        ProjectLinks { bridge, on: true }
+    }
+
+    /// Link Notes to Plans, so that Notes reads it, as the Owner or Ana (`by`).
+    fn link(&self, by: &str) -> Result<(), Refused> {
+        self.links().add(&self.notes, &self.plans, by, "Dana")
+    }
+
+    /// The Owner's link the other way.
+    fn link_back(&self) {
+        self.links()
+            .add(&self.plans, &self.notes, "", "Dana")
+            .unwrap();
+    }
+
+    fn may_read(&self) -> Result<Grant<'_>, Refused> {
+        self.links().may_read(&self.notes, &self.plans)
+    }
+
+    fn reads(&self) -> bool {
+        let got = self.may_read().err();
+        assert!(got.is_none_or(|why| why == Refused::No), "{got:?}");
+        got.is_none()
+    }
+
+    fn set(&self, share_data: &str) -> Result<(), Refused> {
+        self.links().set(&self.plans, share_data, "Dana")
+    }
+
+    fn write(&self, saved: Value) {
+        write_json(&self.dir().join(FILE), &saved).unwrap();
+    }
+
+    fn saved(&self) -> Value {
+        read_json(&self.dir().join(FILE)).unwrap().unwrap()
+    }
+
+    /// Who made each link there is.
+    fn makers(&self) -> Vec<Value> {
+        let saved = self.saved();
+        let links = saved["links"].as_array().unwrap().iter();
+        links.map(|l| l["by"].clone()).collect()
+    }
+
+    fn view(&self, project: &str) -> Value {
+        self.links().view(project, false).unwrap()
+    }
+
+    fn log(&self) -> Vec<Value> {
+        let text = std::fs::read_to_string(self.dir().join(LOG)).unwrap();
+        let lines = text.lines().map(serde_json::from_str);
+        lines.collect::<Result<_, _>>().unwrap()
+    }
+
+    /// The actions in `project`'s audit log.
+    fn audited(&self, project: &str) -> Vec<audit::Entry> {
+        audit::read(self.dir(), project).unwrap().entries
+    }
+}
+
+#[test]
+fn a_projects_setting_says_who_may_link_it_and_whose_links_hold() {
+    let (open, locked, owner_only) = (json!(null), json!("locked"), json!("owner_only"));
+    let desk = Desk::new();
+    // What pauses the Owner's link, and an Admin's.
+    for (setting, owner, admin) in [
+        (None, &open, &open),
+        (Some("admins"), &open, &open),
+        (Some("owner"), &open, &owner_only),
+        (Some("none"), &locked, &locked),
+        (Some("everyone"), &locked, &locked),
+    ] {
+        for (by, paused) in [("", owner), ("ana", admin)] {
+            let case = format!("{setting:?} by {by:?}");
+            let settings = match setting {
+                Some(s) => json!({ &desk.plans: s }),
+                None => json!({}),
+            };
+            let made = if paused.is_null() {
+                Ok(())
+            } else {
+                Err(Refused::No)
+            };
+            desk.write(json!({ "settings": settings }));
+            assert_eq!(desk.link(by), made, "{case}");
+            assert_eq!(desk.reads(), made.is_ok(), "{case}");
+            // One made before the setting was this.
+            let link = json!({ "id": "lnk_1", "reader": desk.notes, "source": desk.plans,
+                "by": by, "by_name": "x", "at": 1 });
+            desk.write(json!({ "settings": settings, "links": [link] }));
+            assert_eq!(desk.reads(), made.is_ok(), "{case}");
+            assert_eq!(
+                &desk.view(&desk.notes)["links"][0]["paused"],
+                paused,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn anyone_who_isnt_an_admin_of_both_gets_the_answer_a_missing_project_gets() {
+    let mut desk = Desk::new();
+    let (notes, plans) = (desk.notes.clone(), desk.plans.clone());
+    let refused = |desk: &Desk, reader: &str, source: &str, by: &str| {
+        let why = desk.links().add(reader, source, by, "x").unwrap_err();
+        assert_eq!(why.to_string(), "You can't link that project.");
+    };
+    refused(&desk, &notes, "NOSUCHPROJECT", "");
+    refused(&desk, "NOSUCHPROJECT", &plans, "");
+    refused(&desk, &notes, &notes, "");
+    refused(&desk, &notes, &plans, "zed");
+    // An Admin of one of the two only, whichever it is.
+    desk.plans_room.merge(ana_as(RoomRole::Lead).0);
+    refused(&desk, &notes, &plans, "ana");
+    refused(&desk, &plans, &notes, "ana");
+    // One of the Owner's other Macs is no project.
+    let store = desk.rig.bridge.store();
+    store.set_remote_agent(&plans, true).unwrap();
+    refused(&desk, &notes, &plans, "");
+    assert!(!desk.dir().join(FILE).exists(), "nothing was linked");
+}
+
+#[test]
+fn the_window_gets_one_record_seen_from_each_side() {
+    let desk = Desk::new();
+    let (notes, plans, launch) = (&desk.notes, &desk.plans, &desk.launch);
+    desk.link("ana").unwrap();
+    desk.link("").unwrap();
+    assert_eq!(desk.makers(), ["ana"], "linked once");
+    desk.set("owner").unwrap();
+    let link = desk.saved()["links"][0].clone();
+    let seen = |way: &str, project: &str, name: &str| {
+        json!({ "id": link["id"], "way": way, "project": project, "name": name,
+            "by_name": "Dana", "at": link["at"], "paused": "owner_only", "may_remove": true })
+    };
+    assert_eq!(
+        desk.view(notes),
+        json!({ "on": true, "share_data": "admins", "may_set": true,
+            "links": [seen("reads", plans, "Plans")],
+            "offers": [{ "project": launch, "name": "Launch" }], "left_out": null })
+    );
+    // It goes one way, so Plans can still be linked to Notes. Launch refuses, and nothing says so.
+    desk.links().set(launch, "none", "Dana").unwrap();
+    assert_eq!(
+        desk.links().view(plans, true).unwrap(),
+        json!({ "on": true, "share_data": "owner", "may_set": true,
+            "links": [seen("read_by", notes, "Notes")],
+            "offers": [{ "project": notes, "name": "Notes" }], "left_out": "elsewhere" })
+    );
+    assert_eq!(desk.view("NOSUCHPROJECT"), json!({ "on": false }));
+}
+
+#[test]
+fn a_link_goes_one_way_and_doesnt_chain() {
+    let desk = Desk::new();
+    let (notes, plans, launch) = (&desk.notes, &desk.plans, &desk.launch);
+    desk.link("").unwrap();
+    desk.links().add(plans, launch, "", "Dana").unwrap();
+    assert!(desk.reads() && desk.links().may_read(plans, launch).is_ok());
+    assert!(desk.links().may_read(plans, notes).is_err());
+    assert!(desk.links().may_read(notes, launch).is_err());
+}
+
+#[test]
+fn locking_pauses_a_link_and_unlocking_brings_it_back() {
+    let desk = Desk::new();
+    desk.link("ana").unwrap();
+    for (setting, reads) in [
+        ("none", false),
+        ("admins", true),
+        ("owner", false),
+        ("admins", true),
+    ] {
+        let given = desk.may_read();
+        desk.set(setting).unwrap();
+        assert_eq!(desk.reads(), reads, "{setting}");
+        assert_eq!(desk.makers(), ["ana"], "{setting}");
+        // Leave to read that was given before the change is no use after it.
+        let answer = given.and_then(|g| g.answer("rowan", Kind::Task, vec!["t-1".into()]));
+        assert_eq!(answer.err(), Some(Refused::No), "{setting}");
+    }
+    assert!(desk.audited(&desk.plans).is_empty());
+}
+
+#[test]
+fn a_maker_who_stops_being_an_admin_of_the_source_ends_the_link_for_good() {
+    type Out = fn(&mut HostRoom);
+    let ways: [(&str, Out); 3] = [
+        ("another role", |r| r.merge(ana_as(RoomRole::Lead).0)),
+        ("removed", |r| {
+            r.revoke("ana", &ana_as(RoomRole::Owner)).unwrap()
+        }),
+        ("off the relay's list", |r| {
+            r.merge(vec![member("zed", RoomRole::Viewer)])
+        }),
+    ];
+    for (way, out) in ways {
+        let mut desk = Desk::new();
+        desk.link("ana").unwrap();
+        desk.link_back();
+        assert!(desk.reads(), "{way}");
+        out(&mut desk.plans_room);
+        // Ended as it happened, before anything reads the links. The Owner's own stays.
+        assert_eq!(desk.makers(), [""], "{way}");
+        assert_eq!(desk.log().last().unwrap()["action"], "end", "{way}");
+        // An Admin again: that takes a new link.
+        desk.plans_room = open_room(&desk.rig, &desk.plans);
+        assert!(!desk.reads(), "{way}");
+        desk.link("ana").unwrap();
+        assert!(desk.reads(), "{way}");
+        // One who leaves only the project that reads keeps it.
+        out(&mut desk.notes_room);
+        assert!(desk.reads(), "{way}");
+    }
+}
+
+#[test]
+fn while_the_room_cant_say_who_is_in_it_an_admins_link_waits_and_the_owners_holds() {
+    let mut desk = Desk::new();
+    desk.link("ana").unwrap();
+    desk.link_back();
+    desk.plans_room.lost_track();
+    assert!(!desk.reads());
+    assert!(desk.links().may_read(&desk.plans, &desk.notes).is_ok());
+    desk.plans_room.refresh(&ana_as(RoomRole::Owner)).unwrap();
+    assert!(desk.reads(), "it wasn't ended");
+    // Plans stops being shared, so Ana is in it no more.
+    std::fs::remove_file(room::path(desk.dir(), &desk.plans)).unwrap();
+    assert!(!desk.reads());
+    assert_eq!(desk.makers(), [""]);
+}
+
+#[test]
+fn a_project_removed_or_moved_to_its_server_ends_its_links_on_either_side() {
+    for side in ["reader", "source"] {
+        let id = |desk: &Desk| match side {
+            "reader" => desk.notes.clone(),
+            _ => desk.plans.clone(),
+        };
+        let desk = Desk::new();
+        desk.link("").unwrap();
+        crate::project_forget::remove_unasked(&desk.rig.bridge, &id(&desk)).unwrap();
+        assert!(desk.makers().is_empty() && !desk.reads(), "{side} removed");
+
+        let desk = Desk::new();
+        desk.link("").unwrap();
+        let folder = desk
+            .rig
+            .bridge
+            .store()
+            .get_project(&id(&desk))
+            .unwrap()
+            .folder;
+        let beads = Path::new(&folder).join(".beads");
+        std::fs::create_dir_all(&beads).unwrap();
+        std::fs::write(beads.join("config.yaml"), crate::project_tasks::LOCK).unwrap();
+        assert!(!desk.reads(), "{side} being moved");
+        assert_eq!(desk.makers(), [""], "a move not done can fail: {side}");
+        let synced = desk.dir().join(format!("project-chat/{}.json", id(&desk)));
+        write_json(&synced, &json!({})).unwrap();
+        assert!(!desk.reads() && desk.makers().is_empty(), "{side} moved");
+        assert_eq!(desk.link(""), Err(Refused::No), "{side} moved");
+        assert_eq!(desk.view(&desk.launch)["left_out"], "elsewhere");
+    }
+}
+
+#[test]
+fn a_file_that_cant_be_read_refuses_everything_and_is_left_as_it_is() {
+    for broken in [FILE, "projects.json"] {
+        let mut desk = Desk::new();
+        desk.link("ana").unwrap();
+        let grant = desk.may_read().unwrap();
+        std::fs::write(desk.dir().join(broken), "{not json").unwrap();
+        for refused in [
+            grant.answer("rowan", Kind::Task, Vec::new()).err(),
+            desk.links().view(&desk.notes, false).err(),
+            desk.links().remove(&desk.notes, "lnk_1", "Dana").err(),
+            desk.set("admins").err(),
+            desk.link("").err(),
+            desk.may_read().err(),
+        ] {
+            assert_eq!(
+                refused.unwrap().to_string(),
+                "Yoke couldn't read this project's sharing settings, so nothing is shared.",
+                "{broken}"
+            );
+        }
+        desk.plans_room.merge(ana_as(RoomRole::Lead).0);
+        let now = std::fs::read_to_string(desk.dir().join(broken)).unwrap();
+        assert_eq!(now, "{not json");
+    }
+}
+
+#[test]
+fn an_answer_is_entered_in_the_sources_audit_log_and_names_its_items() {
+    let desk = Desk::new();
+    let (notes, plans) = (&desk.notes, &desk.plans);
+    desk.link("").unwrap();
+    for (kind, words) in [
+        (Kind::Task, "tasks"),
+        (Kind::Memory, "saved memories"),
+        (Kind::Library, "Library items"),
+    ] {
+        let ids = vec!["a-1".to_string(), "a-2".to_string()];
+        let answer = desk.may_read().unwrap().answer("rowan", kind, ids.clone());
+        assert_eq!(answer.unwrap().ids(), ids);
+        let entry = desk.audited(plans).pop().unwrap();
+        let said = format!("answered a request from the outbox of Notes ({notes}) that named rowan, with {words}: a-1, a-2");
+        assert_eq!(entry.action, said);
+        // Not an agent of Plans, nor known to be who asked.
+        assert_eq!((entry.actor.kind.as_str(), entry.agent), ("yoke", None));
+    }
+    for stranger in ["maple", "", "rowan\nmaple"] {
+        let answer = (desk.may_read().unwrap()).answer(stranger, Kind::Task, Vec::new());
+        assert_eq!(answer.err(), Some(Refused::No), "{stranger:?}");
+    }
+    assert_eq!(
+        (desk.audited(plans).len(), desk.audited(notes).len()),
+        (3, 0)
+    );
+}
+
+#[test]
+fn without_its_log_entry_there_is_no_answer() {
+    let desk = Desk::new();
+    desk.link("").unwrap();
+    let ask = || (desk.may_read()?).answer("rowan", Kind::Task, vec!["a-1".into()]);
+    // A folder where the log's file goes.
+    let log = audit::path(desk.dir(), &desk.plans).unwrap();
+    std::fs::create_dir_all(&log).unwrap();
+    assert_eq!(ask().err(), Some(Refused::Unsaved));
+    std::fs::remove_dir(&log).unwrap();
+    assert_eq!(ask().unwrap().ids(), ["a-1"]);
+}
+
+#[test]
+fn each_change_is_in_the_history_with_its_undo_and_none_is_made_without_it() {
+    let desk = Desk::new();
+    let ticks = json!([{ "project": "x", "kind": "library", "id": "lib-1" }]);
+    desk.write(json!({ "ticks": ticks }));
+    for setting in ["owner", "owner", "admins"] {
+        desk.set(setting).unwrap();
+    }
+    desk.link("").unwrap();
+    let link = desk.saved()["links"][0].clone();
+    let id = link["id"].as_str().unwrap();
+    // It isn't a link of Launch's, so it stays.
+    desk.links().remove(&desk.launch, id, "Dana").unwrap();
+    assert!(desk.reads());
+    desk.links().remove(&desk.plans, id, "Dana").unwrap();
+    assert!(!desk.reads());
+    let set = |value: &str| json!({ "project": desk.plans, "share_data": value });
+    let line = |action: &str, before: &Value, after: &Value, undo: &str| {
+        json!([action, before, after, undo, "Dana"])
+    };
+    let log = desk.log().into_iter();
+    let log = log.map(|l| json!([l["action"], l["before"], l["after"], l["undo"], l["by"]]));
+    assert_eq!(
+        log.collect::<Vec<_>>(),
+        [
+            line(
+                "set",
+                &set("admins"),
+                &set("owner"),
+                "set it to admins again"
+            ),
+            line(
+                "set",
+                &set("owner"),
+                &set("admins"),
+                "set it to owner again"
+            ),
+            line("link", &Value::Null, &link, "remove the link"),
+            line("unlink", &link, &Value::Null, "link the projects again"),
+        ]
+    );
+    assert_eq!(
+        desk.saved()["ticks"],
+        ticks,
+        "what this version doesn't read stays"
+    );
+
+    // A folder where the history goes.
+    std::fs::remove_file(desk.dir().join(LOG)).unwrap();
+    std::fs::create_dir(desk.dir().join(LOG)).unwrap();
+    let before = desk.saved();
+    assert_eq!(desk.link(""), Err(Refused::Unsaved));
+    assert_eq!(desk.set("none"), Err(Refused::Unsaved));
+    assert_eq!(desk.saved(), before);
+}
+
+#[test]
+fn switched_off_nothing_shows_and_everything_is_refused() {
+    let desk = Desk::new();
+    desk.link("").unwrap();
+    let file = desk.saved();
+    let id = file["links"][0]["id"].as_str().unwrap();
+    let mut off = desk.links();
+    off.on = false;
+    let view = off.view(&desk.notes, true).unwrap();
+    assert_eq!(view.to_string(), r#"{"on":false}"#);
+    for refused in [
+        off.set(&desk.plans, "none", "Dana").err(),
+        off.add(&desk.plans, &desk.notes, "", "Dana").err(),
+        off.remove(&desk.notes, id, "Dana").err(),
+        off.may_read(&desk.notes, &desk.plans).err(),
+    ] {
+        assert_eq!(refused, Some(Refused::Off));
+    }
+    assert_eq!(desk.saved(), file);
+}
