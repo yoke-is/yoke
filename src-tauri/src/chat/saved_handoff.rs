@@ -1320,6 +1320,8 @@ mod tests {
     use crate::instant::steps::{Line, MAX_ATTEMPTS, SEND_WITHIN};
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
+    mod race;
+
     const WORDS: &str = "Why is the sidebar slow?";
     const PROMISE: &str = "I'm passing this on now.";
     const FL: &str = "fl-01";
