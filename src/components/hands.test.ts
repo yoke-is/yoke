@@ -8,7 +8,7 @@ vi.mock("../attention", () => ({ tellAboutTask }));
 vi.mock("../agentPrompts", () => ({ prompts: live, realPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).filter((x) => !x.optional), listsPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).some((x) => !x.optional) || live.closed.has(id) }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
-vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
+vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadEpics: new Map(), beadMarks: marks } }));
 vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 const arrival = vi.hoisted(() => ({ leaveInboxFor: vi.fn() }));
 vi.mock("./inboxArrival", () => arrival);
