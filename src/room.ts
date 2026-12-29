@@ -58,7 +58,7 @@ export interface Held {
   context?: string;
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
-  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string }; no_room?: boolean };
+  hire?: { name: string; backend: string; start?: { state: "starting" } | { state: "failed"; error: string }; no_room?: boolean; unchecked?: boolean };
   /** An Owner's own agent, on their Mac, offered to the project again after the host removed it, which they approve first. */
   offer?: { name: string; runtime: string };
   /** When the host's app held it (ms); absent for one an older Yoke held. */

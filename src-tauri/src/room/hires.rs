@@ -7,7 +7,6 @@ use super::{APPROVAL_NOT_LOGGED, OWNERS_HIRE};
 use crate::seal::RoomKey;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -138,8 +137,8 @@ pub struct AddedHire {
 /// A look at whether the Mac has room for the agents that wait for it.
 pub(super) struct Look {
     at: Instant,
-    /// Set once there is room. The look holds the other end until it has finished.
-    room: Arc<AtomicBool>,
+    /// What it found. The look holds the other end until it has finished.
+    room: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 impl Held {
@@ -214,7 +213,7 @@ impl HostRoom {
         let held = self.room.held.iter_mut();
         for h in held.filter(|h| h.member == member && h.id == id) {
             if let Some(x) = &mut h.hire {
-                (x.start, x.no_room) = (None, true);
+                (x.start, x.no_room, x.unchecked) = (None, true, false);
                 self.hires_changed = true;
             }
         }
@@ -233,7 +232,8 @@ impl HostRoom {
             return;
         };
         if let Some(l) = &self.look {
-            if l.room.load(Ordering::SeqCst) {
+            let found = l.room.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if found == Some(Ok(())) {
                 self.look = None;
                 if let Some(x) = &mut self.room.held[first].hire {
                     x.no_room = false;
@@ -241,15 +241,24 @@ impl HostRoom {
                 }
                 return;
             }
+            if let Some(Err(why)) = found {
+                let unchecked = why != crate::autoscale::NO_ROOM;
+                let held = self.room.held.iter_mut().filter(|h| h.waits_for_room());
+                for x in held.filter_map(|h| h.hire.as_mut()) {
+                    self.hires_changed |= x.unchecked != unchecked;
+                    x.unchecked = unchecked;
+                }
+            }
             if l.at.elapsed() < self.look_every || Arc::strong_count(&l.room) > 1 {
                 return;
             }
         }
-        let room = Arc::new(AtomicBool::new(false));
+        let (at, room) = (Instant::now(), Arc::default());
         let found = Arc::clone(&room);
-        let at = Instant::now();
         self.look = Some(Look { at, room });
-        sous.room_then(Box::new(move |has| found.store(has, Ordering::SeqCst)));
+        sous.room_then(Box::new(move |has| {
+            *found.lock().unwrap_or_else(|e| e.into_inner()) = Some(has);
+        }));
     }
 
     /// The host approved `h`, `m`'s new agent (or it is its turn): started now, or kept as
@@ -459,7 +468,8 @@ mod tests {
     /// What the host's window is shown of each new agent still listed.
     fn shown(h: &HostRoom) -> Vec<(String, String)> {
         let state = |x: &Held| match x.hire.as_ref().unwrap().start.clone() {
-            None if x.waits_for_room() => "room".to_string(),
+            None if x.hire.as_ref().unwrap().unchecked => "unchecked".to_string(),
+            None if x.waits_for_room() => "room".into(),
             None if x.approved.is_some() => "queued".into(),
             None => "waiting".into(),
             Some(HireStart::Starting) => "starting".into(),
@@ -518,7 +528,7 @@ mod tests {
     fn full(dir: &Path, names: &[&str]) -> (HostRoom, FakeSous) {
         let (mut h, sous) = waiting(dir, names);
         h.look_every = Duration::ZERO;
-        sous.full.set(true);
+        sous.full.set(Some(crate::autoscale::NO_ROOM));
         for name in names {
             approve(&mut h, &sous, name).unwrap();
         }
@@ -541,11 +551,20 @@ mod tests {
             // Approve again changes nothing.
             approve(&mut h, &sous, "finch").unwrap();
         }
-        // Its start just looked, so the next look is a while off.
+        // The Mac can't be looked at for a while: it goes on waiting, and says so.
+        for (why, state) in [
+            (crate::autoscale::ROOM_UNKNOWN, "unchecked"),
+            (crate::autoscale::NO_ROOM, "room"),
+        ] {
+            sous.full.set(Some(why));
+            (0..2).for_each(|_| drop(round(&mut h, &sous)));
+            assert_eq!(shown(&h), [row("finch", state)]);
+        }
+        // It just looked, so the next look is a while off.
         h.look_every = LOOK_EVERY;
         let looks = sous.looks.get();
         round(&mut h, &sous);
-        assert_eq!((looks, sous.looks.get()), (3, 3));
+        assert_eq!((looks, sous.looks.get()), (7, 7));
         assert_eq!(shown(&h), [row("finch", "room")]);
         assert!(started(&sous).is_empty() && told(&h, "finch").is_none());
         // Yoke restarts while it waits, and room frees: no Retry.
@@ -553,7 +572,7 @@ mod tests {
         drop(h);
         let mut h = HostRoom::load(d.path(), &project).unwrap().unwrap();
         assert_eq!(shown(&h), [row("finch", "room")]);
-        sous.full.set(false);
+        sous.full.set(None);
         h.look_every = Duration::ZERO;
         for _ in 0..3 {
             round(&mut h, &sous);
@@ -576,12 +595,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (mut h, sous) = waiting(d.path(), &["finch", "wren", "robin"]);
         h.look_every = Duration::ZERO;
-        sous.full.set(true);
+        sous.full.set(Some(crate::autoscale::NO_ROOM));
         // Approved out of order: they still go in the order they were asked for.
         approve(&mut h, &sous, "wren").unwrap();
         approve(&mut h, &sous, "finch").unwrap();
         // Room for all by now, but robin doesn't pass those before it.
-        sous.full.set(false);
+        sous.full.set(None);
         approve(&mut h, &sous, "robin").unwrap();
         assert!(started(&sous).is_empty());
         let rounds = |h: &mut HostRoom| (0..3).for_each(|_| drop(round(h, &sous)));
@@ -607,7 +626,7 @@ mod tests {
         h.cancel_send("m1", "ask-wren", &sous).1.unwrap();
         let stopped = d.path().join(crate::stop::FILE);
         std::fs::write(&stopped, "{}").unwrap();
-        sous.full.set(false);
+        sous.full.set(None);
         round(&mut h, &sous);
         round(&mut h, &sous);
         assert_eq!(shown(&h), [row("robin", "room")]);

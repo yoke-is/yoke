@@ -168,7 +168,7 @@ export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { 
 /** What Add agents says about one of those. */
 export function heldHireText(x: HeldHire): string {
   if (x.state === "waiting") return `${x.name} waits for the owner's approval.`;
-  if (x.state === "room") return `The owner approved ${x.name}. Their Mac is full, so it waits for room and starts by itself.`;
+  if (x.state === "room") return `The owner approved ${x.name}. It waits for room on their Mac and starts by itself.`;
   if (x.state === "added") return `The owner approved ${x.name}. It shows under Agents when it's ready.`;
   return `${x.name} wasn't added: ${x.error}`;
 }

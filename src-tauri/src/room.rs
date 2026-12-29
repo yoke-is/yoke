@@ -375,6 +375,9 @@ pub struct HeldHire {
     /// The Mac had no room for it: approved, it starts by itself once there is some.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_room: bool,
+    /// The last look for room couldn't tell whether there is any.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
     /// The Approve it goes on is in the project's audit log.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     entered: bool,
@@ -1239,7 +1242,7 @@ pub trait Sous {
     /// Whether the Mac that runs the project's agents has room for one more, told to `done`: off
     /// the room's thread where this sous can.
     fn room_then(&self, done: RoomDone) {
-        done(true)
+        done(Ok(()))
     }
     /// The latest pictures of the `only` agents, but for those `have` names, then `done` with them: off the
     /// room's thread where this sous can, as their Mac can be slow to answer. Here there are none.
@@ -1524,8 +1527,8 @@ pub enum OwnerAsk {
 /// Told how an Owner's new agent's start went.
 pub type HireDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
-/// Told whether there is room for another agent.
-pub type RoomDone = Box<dyn FnOnce(bool) + Send>;
+/// Told whether there is room for another agent, or why not.
+pub type RoomDone = HireDone;
 
 /// Whether an Owner's new agent may still be added, asked again just before it is.
 pub struct HirePermit(std::sync::Weak<hires::Permit>);
@@ -3907,6 +3910,7 @@ impl HostRoom {
                 reply: reply.encode(),
                 start: None,
                 no_room: false,
+                unchecked: false,
                 entered: false,
             }),
             offer: None,
@@ -8219,10 +8223,13 @@ fn running_in(dir: &Path) -> bool {
     matches!(std::fs::metadata(dir.join(crate::stop::FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
-/// Whether the Mac that runs `project`'s agents has room for one more; no when it can't tell.
-fn has_room(bridge: &crate::bridge::KitchenBridge, project: &str) -> bool {
-    (bridge.store().get_project(project))
-        .is_ok_and(|p| crate::autoscale::room_for_another(bridge, &p.kitchen.host).is_ok())
+/// Whether the Mac that runs `project`'s agents has room for one more.
+fn has_room(bridge: &crate::bridge::KitchenBridge, project: &str) -> Result<(), String> {
+    let p = bridge
+        .store()
+        .get_project(project)
+        .map_err(|e| e.to_string())?;
+    crate::autoscale::room_for_another(bridge, &p.kitchen.host)
 }
 
 /// An Owner's new agent, started as `Sous::hire` says once the Mac that runs the project's swarm
@@ -8895,8 +8902,8 @@ pub(crate) mod tests {
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
         pub later: RefCell<Option<Vec<HireDone>>>,
-        /// The Mac has no room for another agent, and how often it was looked at.
-        pub full: std::cell::Cell<bool>,
+        /// Set: why the Mac takes no other agent; and how often it was looked at.
+        pub full: std::cell::Cell<Option<&'static str>>,
         pub looks: std::cell::Cell<usize>,
         /// Each read of the agents' pictures, unfinished, for the test to finish.
         pub pictures: RefCell<Vec<PicturesDone>>,
@@ -9078,11 +9085,11 @@ pub(crate) mod tests {
         }
         fn room_then(&self, done: RoomDone) {
             self.looks.set(self.looks.get() + 1);
-            done(!self.full.get());
+            done(self.full.get().map_or(Ok(()), |why| Err(why.into())));
         }
         fn hire_then(&self, name: &str, backend: &str, _permit: HirePermit, done: HireDone) {
-            if self.full.get() {
-                return done(Err(crate::autoscale::NO_ROOM.into()));
+            if let Some(why) = self.full.get() {
+                return done(Err(why.into()));
             }
             match self.later.borrow_mut().as_mut() {
                 Some(later) => {
@@ -9681,6 +9688,7 @@ pub(crate) mod tests {
                 reply: RoomKey::random().encode(),
                 start: None,
                 no_room: false,
+                unchecked: false,
                 entered: false,
             }),
             ..said.clone()

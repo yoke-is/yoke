@@ -10515,7 +10515,7 @@ pub(crate) mod tests {
         h.admit("m1", &sous, &relay).1.unwrap();
         g.hello(true, None, Some(Owner));
         h.room.auto_approve = false;
-        sous.full.set(true);
+        sous.full.set(Some(crate::autoscale::NO_ROOM));
         let mut seq = 0;
         let ask = OwnerAsk::Hire {
             name: "eng5".into(),

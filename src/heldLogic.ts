@@ -28,7 +28,7 @@ export function needsHost(x: Held): boolean {
 export function hireNote(x: Held): string | null {
   switch (hireStep(x)) {
     case "queued": return "Queued. New agents start one at a time, and this one starts by itself when it's its turn.";
-    case "room": return "Waiting for room. The Mac that runs this project's agents is full, and this one starts by itself when an agent stops or room frees.";
+    case "room": return x.hire!.unchecked ? "Waiting. Yoke can't check for room on the Mac that runs this project's agents right now. This one starts by itself once there is room." : "Waiting for room. The Mac that runs this project's agents is full, and this one starts by itself when an agent stops or room frees.";
     case "starting": return `Starting ${x.hire!.name}…`;
     case "failed": return `Failed: ${(x.hire!.start as { error: string }).error.replace(/\.$/, "")}.`;
     default: return null;

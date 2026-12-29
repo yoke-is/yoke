@@ -1751,7 +1751,7 @@ describe("toolbar", () => {
     await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
     // Approved on a full Mac, it waits for room, and whoever asked can cancel it.
     app.state.joined[0].hires = [{ id: "a0", name: "scout", state: "room" }];
-    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("so it waits for room and starts by itself."), { timeout: 3000 });
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("It waits for room on their Mac and starts by itself."), { timeout: 3000 });
     adding.querySelector<HTMLButtonElement>(".held-agent-cancel")!.click();
     expect(call).toHaveBeenCalledWith("chat_cancel", { id: p.id, message: "a0" });
     await vi.waitFor(() => expect(app.state.joined[0].hires).toEqual([]));
