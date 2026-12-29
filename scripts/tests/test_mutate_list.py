@@ -108,14 +108,29 @@ class MutateList(unittest.TestCase):
         self.assertTrue(target.startswith(str(self.scratch)), target)
         self.assert_clean()
 
-    def test_says_which_survived_failed_to_build_hung_or_died(self):
-        status, out, _ = self.run_list([("alpha", "alpha "), ("beta", "broken"), ("gamma", "forever"), ("beta", "abort beta")], "--timeout", "4")
+    def test_cargo_holds_a_cargo_slot_for_a_command_that_only_leads_to_one(self):
+        (self.root / "app/wrapper.sh").write_text('bash "../scripts/cargo""-slot.sh" test\n')
+        status, out, err = self.run_list([("alpha", "x")], "--cargo", command=("bash", "wrapper.sh"))
+        self.assertEqual(status, 0, out + err)
+        owners = self.read("owners")
+        self.assertEqual(owners, owners[:1] * 2)
+        self.assertRegex(owners[0], r"^\d+$")
+
+    def test_ends_a_run_that_never_does_and_goes_on(self):
+        # The limit also covers the runs that do end, so it leaves them room on a busy Mac.
+        status, out, _ = self.run_list([("gamma", "forever"), ("alpha", "x")], "--timeout", "10")
+        self.assertEqual(status, 1)
+        self.assertEqual([line.split("]: ")[1] for line in out.splitlines()],
+                         ["HUNG: ended after 10 s", "CAUGHT by rules::keeps_alpha  (src/a.rs:9:5)"])
+        self.assert_clean()
+
+    def test_says_which_survived_failed_to_build_or_died(self):
+        status, out, _ = self.run_list([("alpha", "alpha "), ("beta", "broken"), ("beta", "abort beta")])
         self.assertEqual(status, 1)
         said = [line.split("]: ")[1] for line in out.splitlines()]
         self.assertEqual(said, [
             "SURVIVED",
             "NOT PROVEN: the command failed (exit 101) but named no failing test, as a build error does",
-            "HUNG: ended after 4 s",
             "CAUGHT by rules::dies  (src/a.rs:3:1)"])
         self.assert_clean()
 

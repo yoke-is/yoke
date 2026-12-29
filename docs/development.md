@@ -66,15 +66,17 @@ waits for a build slot once and runs the unmutated tests once. It works in a thr
 starts from your files as they are, uncommitted ones included, so you can go on working. From `src-tauri`:
 
 ```bash
-cat > /tmp/mutations.json <<'EOF'
+list=$(mktemp)
+cat > "$list" <<'EOF'
 [{"file": "src-tauri/src/keywrap.rs", "old": "body.starts_with(ASK) || body.starts_with(WRAP)", "new": "body.starts_with(ASK)"},
  {"file": "src-tauri/src/keywrap.rs", "old": "const ASK: &str = \"keyask.k1.\";", "new": "const ASK: &str = \"keyask.k2.\";"}]
 EOF
-../scripts/mutate-list.py /tmp/mutations.json -- ../scripts/cargo-slot.sh test --lib --features dev-tools,update-e2e keywrap::
+../scripts/mutate-list.py "$list" -- ../scripts/cargo-slot.sh test --lib --features dev-tools,update-e2e keywrap::
 ```
 
 It ends with a line per mutation: `CAUGHT by` the tests it turned red, `SURVIVED`, `HUNG` (still going
-after `--timeout` seconds, 1200 by default) or `NOT PROVEN`. Its first Rust build starts from the
+after `--timeout` seconds, 1200 by default) or `NOT PROVEN`. Add `--cargo` when the command runs
+`cargo-slot.sh` without naming it, as `time-rust-tests.sh` does. Its first Rust build starts from the
 third-party crates `cargo-slot.sh` keeps and compiles the app itself, so for one or two mutations in a
 warm checkout `mutate.py` can be quicker.
 

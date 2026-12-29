@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run one test command against each of a list of mutations, one mutation per build, holding one build slot.
 
-usage: scripts/mutate-list.py [--timeout SECONDS] LIST.json -- COMMAND [ARGS...]
+usage: scripts/mutate-list.py [--timeout SECONDS] [--cargo] LIST.json -- COMMAND [ARGS...]
 
 LIST.json is a list of {"file": PATH, "old": TEXT, "new": TEXT}, with PATH from the checkout's root.
 As for scripts/mutate.py, "old" must occur exactly once in its file, or nothing runs.
@@ -14,7 +14,8 @@ with it. The command runs in the folder there that matches the current one, so g
 The command first runs with no mutation: a test that is red then says nothing about one. Then each
 mutation gets one run, ended after --timeout seconds (default 1200; the wait for the slot doesn't
 count). A command that names cargo-slot.sh holds one cargo slot for the whole list, and any other
-command one of slot.sh's.
+command one of slot.sh's. Give --cargo for a command that runs cargo-slot.sh without naming it
+(time-rust-tests.sh, say): without it each build waits for a cargo slot inside its time limit.
 
 Each run's whole output is kept in a folder printed first. The last lines give a verdict each: CAUGHT
 by the tests it turned red, SURVIVED, HUNG, or NOT PROVEN (a build error, say). Exits 0 when every
@@ -140,11 +141,12 @@ def verdict(status, output, plain_red, timeout):
 
 def main(argv):
     if "--" not in argv:
-        refuse("usage: scripts/mutate-list.py [--timeout SECONDS] LIST.json -- COMMAND [ARGS...]")
+        refuse("usage: scripts/mutate-list.py [--timeout SECONDS] [--cargo] LIST.json -- COMMAND [ARGS...]")
     at = argv.index("--")
-    parser = argparse.ArgumentParser(prog="scripts/mutate-list.py", usage="%(prog)s [--timeout SECONDS] LIST.json -- COMMAND [ARGS...]")
+    parser = argparse.ArgumentParser(prog="scripts/mutate-list.py", usage="%(prog)s [--timeout SECONDS] [--cargo] LIST.json -- COMMAND [ARGS...]")
     parser.add_argument("list")
     parser.add_argument("--timeout", type=float, default=1200)
+    parser.add_argument("--cargo", action="store_true")
     args, command = parser.parse_args(argv[:at]), argv[at + 1:]
     if not command or args.timeout <= 0:
         refuse("give a command after --, and a --timeout above 0")
@@ -198,7 +200,7 @@ def main(argv):
             if count != 1:
                 refuse(f"mutation {i}: old occurs {count} times in {m['file']}; it must occur exactly once. Nothing ran.")
 
-        cargo = any("cargo-slot.sh" in word for word in command)
+        cargo = args.cargo or any("cargo-slot.sh" in word for word in command)
         holder = hold_slot(cargo, f"{len(mutations)} mutations ({root})")
         if holder.stdout.readline() != b"held\n":
             refuse("couldn't ask for a slot. Nothing ran.")
