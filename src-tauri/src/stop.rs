@@ -3279,6 +3279,7 @@ mod tests {
             s.state().left_suspended.is_empty(),
             "a new stop starts over"
         );
+        until("every kitchen answered", || s.state().settled);
     }
 
     #[test]
