@@ -7,9 +7,9 @@
 //! the announcements, so a device that was offline catches up without the host. A device opens a
 //! row only when the pinned host key signed it, or a device its member's chain trusts did and the
 //! key in it matches the host's announced fingerprint; it uses no epoch the host hasn't announced.
-//! It seals only under the newest epoch it holds, opens an older epoch's frames only up to the
-//! cutoff the next announcement gives, and waits, sending nothing, while it knows of a newer
-//! epoch whose key it hasn't opened yet.
+//! It seals only under the newest epoch it holds, opens an older epoch's frames only up to where
+//! the host's frames under a newer one begin, and waits, sending nothing, while it knows of a
+//! newer epoch whose key it hasn't opened yet.
 
 use super::numbers::{Halt, RoomNumbers};
 use super::{
@@ -48,8 +48,8 @@ pub struct AnnouncementBody {
     pub room: String,
     pub epoch: u64,
     pub fingerprint: String,
-    /// The last seq the host accepted under the epoch before: a device opens that epoch's
-    /// frames up to here and no further.
+    /// The last seq the host accepted under the epoch before. What its own app sent after that
+    /// under the old key has a later place: a device reads on to where this epoch's frames begin.
     pub last_seq: u64,
     /// The host's Ed25519 key that signed it.
     pub host: String,
@@ -348,8 +348,8 @@ pub enum Unread {
     /// this changes nothing here: the caller reads the room's announcements from the relay, and a
     /// signed one for that epoch is what makes this device wait for its row.
     Newer(u64),
-    /// Under an older epoch, past the cutoff its successor's announcement gives (or with no
-    /// place in the room's order): a live frame under an old key.
+    /// Under an older epoch, after a newer one's frames began (or with no place in the room's
+    /// order): a live frame under an old key.
     Late,
     /// An epoch this device was never given (K6b).
     NoKey,
@@ -368,6 +368,9 @@ pub struct DeviceKeys {
     announced: BTreeMap<u64, Announcement>,
     /// The newest epoch a signed announcement has named.
     heard: u64,
+    /// Where the host's frames under each epoch begin: the lowest seq this device read one at.
+    #[serde(default)]
+    begun: BTreeMap<u64, u64>,
 }
 
 impl std::fmt::Debug for DeviceKeys {
@@ -391,6 +394,7 @@ impl DeviceKeys {
             keys: BTreeMap::new(),
             announced: BTreeMap::new(),
             heard: 0,
+            begun: BTreeMap::new(),
         }
     }
 
@@ -521,6 +525,17 @@ impl DeviceKeys {
             .map_err(Unread::Seal)
     }
 
+    /// A frame of the host's under `epoch`, whose key this device holds, came at `seq`. The host
+    /// never goes back to an older key, so after `seq` nothing under one is read. True when that
+    /// is new. The label alone is enough: a false one only makes a relay's own frames go unread.
+    pub fn begins(&mut self, epoch: u64, seq: u64) -> bool {
+        let first = self.begun.get(&epoch).is_none_or(|&b| seq < b);
+        if first {
+            self.begun.insert(epoch, seq);
+        }
+        first
+    }
+
     /// The key that opens a frame under `epoch` at `seq`, or why this device reads none there.
     pub fn reading(&self, epoch: u64, seq: Option<u64>) -> Result<RoomKey, Unread> {
         let current = self.current();
@@ -535,7 +550,9 @@ impl DeviceKeys {
         let key = self.key(epoch).ok_or(Unread::NoKey)?;
         if current.is_some_and(|c| epoch < c) {
             let cutoff = self.announced.get(&(epoch + 1)).map(|a| a.body.last_seq);
-            if !matches!((seq, cutoff), (Some(s), Some(cut)) if s <= cut) {
+            let accepted = |s: u64| cutoff.is_some_and(|cut| s <= cut);
+            let before_newer = |s: u64| self.begun.range(epoch + 1..).all(|(_, &b)| s < b);
+            if !seq.is_some_and(|s| accepted(s) || before_newer(s)) {
                 return Err(Unread::Late);
             }
         }

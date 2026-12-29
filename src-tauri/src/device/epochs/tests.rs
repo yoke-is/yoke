@@ -415,7 +415,7 @@ fn a_device_admitted_after_a_change_gets_the_current_epoch_only() {
 }
 
 #[test]
-fn an_older_epoch_opens_only_up_to_its_cutoff() {
+fn an_older_epoch_opens_only_up_to_where_a_newer_ones_frames_begin() {
     let w = world();
     let mut relay = Relay::default();
     let (one, two) = (RoomKey::random().at(1), RoomKey::random().at(2));
@@ -428,9 +428,18 @@ fn an_older_epoch_opens_only_up_to_its_cutoff() {
     // The backlog and saved threads, up to the last seq the host accepted under epoch 1.
     assert!(ann.open(Sender::Host, "event", &old, Some(40)).is_ok());
     assert!(ann.open(Sender::Host, "event", &old, Some(50)).is_ok());
+    // What the host's app sent after that, until it changed the key.
+    assert!(ann.open(Sender::Host, "event", &old, Some(51)).is_ok());
+    assert!(ann.begins(2, 60));
+    assert!(!ann.begins(2, 70), "a later frame moves nothing");
+    assert!(ann.begins(2, 55), "an earlier one, read again, does");
+    assert!(ann.open(Sender::Host, "event", &old, Some(54)).is_ok());
+    // An older epoch's own start ends nothing of it.
+    assert!(ann.begins(1, 11));
+    assert!(ann.open(Sender::Host, "event", &old, Some(54)).is_ok());
     // A live frame under the old key, or one with no place in the order, is dropped.
     assert_eq!(
-        ann.open(Sender::Host, "event", &old, Some(51)),
+        ann.open(Sender::Host, "event", &old, Some(56)),
         Err(Unread::Late)
     );
     assert_eq!(
