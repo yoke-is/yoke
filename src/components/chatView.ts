@@ -940,9 +940,12 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
  *  latest progress on an answer is among them until the answer comes. */
 function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
   const { groups, threads } = channelThreads(p);
-  const found = groups.find(([t]) => t.id === root);
-  if (!found) return { rows: [], count: 0 };
-  const top = rootInThread(found);
+  const top = groups.find(([t]) => t.id === root);
+  if (!top) return { rows: [], count: 0 };
+  return previewRows(p, root, rootInThread(top), threads);
+}
+
+function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads): { rows: PreviewRow[]; count: number } {
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
