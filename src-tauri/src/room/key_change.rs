@@ -555,6 +555,10 @@ impl HostRoom {
             self.room.key_change = Some(c.clone());
             self.save().map_err(|e| e.to_string())?;
         }
+        // The notices sent to a moved room's old room hold links that are over now.
+        if let Some(from) = &mut self.room.moved_from {
+            from.told.clear();
+        }
         self.retire_old_links(members);
         if c.why == Why::Migration {
             self.room.migrated = true;
