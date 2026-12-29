@@ -62,8 +62,8 @@ async function run(engine, narrow) {
     await page.waitForFunction(() => document.querySelector('.thread-follow')?.textContent === 'Following');
     assert.ok(await follow.evaluate((b) => b === document.activeElement), 'the keyboard stays on the button');
     await shot('following');
-    const fits = await panel.evaluate((el) => { const a = el.querySelector('.thread-follow').getBoundingClientRect(), b = el.querySelector('.side-panel-close').getBoundingClientRect(), e = el.getBoundingClientRect(); return a.right <= b.left && b.right <= e.right && a.left >= e.left; });
-    assert.ok(fits, 'the button fits beside the close button');
+    const whole = await panel.locator('.thread-name h3').evaluate((el) => { el.style.cssText = 'overflow-wrap: normal; min-width: 0'; const fits = el.scrollWidth <= el.clientWidth; el.style.cssText = ''; return fits; });
+    assert.ok(whole, "the button leaves the thread's name room for whole words");
     await close();
 
     await list();

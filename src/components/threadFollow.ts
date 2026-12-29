@@ -1,4 +1,4 @@
-// Follow, at the top of a thread's panel: a thread the person takes no part in joins their Threads.
+// Follow, under the name at the top of a thread's panel, so it never narrows the name: a thread the person takes no part in joins their Threads.
 import "./threadFollow.css";
 import { render } from "../app";
 import { button } from "../dom";
@@ -18,7 +18,7 @@ export const followedIn = (p: Project) => followedThreads(p.id, follower(p));
  *  part in is in their Threads already, so it only has Following, when they chose that before. */
 export function drawFollow(panel: HTMLElement, list: HTMLElement, p: Project, root: string) {
   let b = panel.querySelector<HTMLButtonElement>(".thread-follow");
-  if (!b) panel.querySelector(".side-panel-titles")!.after(b = button("", () => {}, "thread-follow"));
+  if (!b) panel.querySelector(".side-panel-titles")!.append(b = button("", () => {}, "thread-follow"));
   const on = followedIn(p).has(root);
   const theirs = takesPart(turnsUnder(p, root), viewerIn(p.id), ownHandles(p));
   b.textContent = on ? "Following" : "Follow";

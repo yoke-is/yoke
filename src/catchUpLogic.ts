@@ -38,7 +38,7 @@ export function newestFromOthers({ root, turns }: MyThread, viewer: Author): Sai
 export interface Update extends Said { decision?: string; thread?: MyThread }
 
 /** What was decided and said, newest first: each decision; the newest message from someone else in
- *  each thread the viewer is in; and what the Concierge posted on its own. A message is listed once,
+ *  each thread the viewer is in or follows; and what the Concierge posted on its own. A message is listed once,
  *  and one whose key is in `asked` waits on the viewer, so it isn't news. */
 export function updatesIn(turns: readonly Turn[], threads: readonly MyThread[], viewer: Author, asked: ReadonlySet<string>): Update[] {
   const out = new Map<string, Update>();
