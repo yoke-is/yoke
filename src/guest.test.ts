@@ -479,6 +479,23 @@ describe("the sidebar's Leave", () => {
     expect(document.querySelector("dialog")).toBeNull();
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
   });
+  it("takes the project's unsent words with it once left, and not when leaving fails", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+    keepSettingsDraft("library-paste:r", "Notes");
+    keepSettingsDraft("library-paste:other", "Theirs");
+    app.state.joined = [view({ removed: true })];
+    app.call.mockRejectedValue({ kind: "failed", message: "No answer." });
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(settingsDraft("library-paste:r")).toBe("Notes");
+    app.call.mockResolvedValue(null);
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(settingsDraft("library-paste:r")).toBeUndefined());
+    expect(settingsDraft("library-paste:other")).toBe("Theirs");
+    keepSettingsDraft("library-paste:other", null);
+  });
   it("isn't there for a project the guest didn't join", async () => {
     const { guestLeaveButton } = await import("./guest");
     app.state.joined = [view({ admitted: true })];
@@ -709,6 +726,11 @@ describe("joining with no name on the account", () => {
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     await new Promise((r) => setTimeout(r));
   }
+
+  it("sends the name as the account has it, not as it is spelled on screen", async () => {
+    await submitJoin({ ...nameless, name: "drodio" });
+    expect(joins()).toEqual([["guest_join", { link, name: "drodio" }]]);
+  });
 
   it("asks for a name and keeps it on the account before the invite is used", async () => {
     await submitJoin(nameless);
@@ -1095,7 +1117,12 @@ describe("a room forgotten in another browser tab", () => {
 
       await watchJoinLinks();
       expect(forgotten).toBeDefined();
+      const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+      keepSettingsDraft("library-paste:r", "Notes");
+      keepSettingsDraft("library-paste:next", "Theirs");
       forgotten({ payload: { room: "r" } });
+      expect([settingsDraft("library-paste:r"), settingsDraft("library-paste:next")]).toEqual([undefined, "Theirs"]);
+      keepSettingsDraft("library-paste:next", null);
 
       expect(app.state.projects).toEqual([keptProject]);
       expect(app.state.role).toBe(roleAfter);
@@ -1114,6 +1141,28 @@ describe("a room forgotten in another browser tab", () => {
       chat.threads.delete("r");
       chat.threads.delete("next");
     }
+  });
+
+  it("takes the unsent words on that room's cards, and leaves another room's", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchJoinLinks } = await import("./guest");
+    const { cardDraft, keepCardDraft } = await import("./cardDrafts");
+    let forgotten!: (e: { payload: { room: string } }) => void;
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-forgotten") forgotten = handler as typeof forgotten;
+      return () => {};
+    });
+    platform.browser = true;
+    Object.assign(app.state, { selected: "next", joined: [view({ room: "r" }), view({ room: "next" })], projects: [{ id: "r", folder: "" }, { id: "next", folder: "" }] });
+    app.call.mockResolvedValue(null);
+    keepCardDraft("r", "yoke-1", "Ship it on Friday");
+    keepCardDraft("next", "yoke-1", "Wait for the tests");
+
+    await watchJoinLinks();
+    forgotten({ payload: { room: "r" } });
+
+    expect(cardDraft("r", "yoke-1")).toBe("");
+    expect(cardDraft("next", "yoke-1")).toBe("Wait for the tests");
   });
 });
 
@@ -1234,6 +1283,29 @@ describe("pending turns", () => {
     const el = pendingTurns(project as never)[0];
     expect(el.textContent).toContain("Can we ship Friday?");
     expect(el.textContent).not.toContain("Selected:");
+  });
+
+  it.each([null, "waiting", "held", "refused"])("draws a message's picture and words as the thread will while it is %s, never as picture data", (status) => {
+    app.state.role = "guest";
+    const picture = "data:image/png;base64,iVBORw0KGgo=";
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const drawn = (text: string) => {
+      app.state.joined = [view({ room: "p", admitted: true, host_online: true, outbox: [{ id: "o1", at: 1, text, ack: status && { status } }] })];
+      return pendingTurns(project as never)[0].querySelector(".bubble")!;
+    };
+    const said = drawn(`Look at **this**\n\n![shot.png](${picture})`);
+    expect(said.querySelector("strong")?.textContent).toBe("this");
+    expect([...said.querySelectorAll("img")].map((i) => i.getAttribute("src"))).toEqual([picture]);
+    expect(said.textContent).toBe("Look at thisshot.png");
+    // With no words typed, the picture is the whole message.
+    const alone = drawn(`![shot.png](${picture})`);
+    expect(alone.querySelectorAll("img")).toHaveLength(1);
+    expect(alone.textContent).toBe("shot.png");
+    // A file it names shows by name, with no link to this Mac's Finder.
+    const filed = drawn(`Look\n\nAttached:\n- /tmp/yoke/shot.png\n\n![shot.png](${picture})`);
+    expect(filed.querySelector(".attach-strip.sent img")?.getAttribute("src")).toBe(picture);
+    expect(filed.textContent).toBe("Lookshot.png");
+    expect(filed.querySelector("button.attach-caption")).toBeNull();
   });
 
   it("draws a queued message's heading and bold, as it will show once sent", () => {
@@ -1364,15 +1436,117 @@ describe("an invited person's facts", () => {
   });
 });
 
+describe("overlapping refreshes of a joined project", () => {
+  type Read = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
+  let changed!: () => void;
+  let chat: typeof import("./chat")["chat"];
+  /** The reads still waiting for an answer, oldest first. */
+  let views: Read[], threads: Read[], statuses: Read[];
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const line = (id: string) => ({ type: "user", id, ts: 1, text: id });
+  const shown = () => (chat.threads.get("r") ?? []).map((e) => (e as { id: string }).id);
+
+  beforeEach(async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    vi.mocked(listen).mockImplementation(async (event, handler) => {
+      if (event === "guest-changed") changed = handler as never;
+      return () => {};
+    });
+    ({ chat } = await import("./chat"));
+    const { watchGuest } = await import("./guest");
+    [views, threads, statuses] = [[], [], []];
+    const joined = view({ admitted: true, host_online: true });
+    Object.assign(app.state, { role: "host", selected: "r", joined: [joined], projects: [HERE] });
+    app.call.mockImplementation((cmd: string) => {
+      const waiting = { chat_history: threads, kitchen_status: statuses }[cmd];
+      if (waiting) return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      return Promise.resolve(cmd === "guest_view" ? joined : null);
+    });
+    // Each refresh leaves a timer to tell of tasks 2 s later, which must not outlive its test.
+    vi.useFakeTimers();
+    watchGuest();
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it("keeps the newer chat and status when the older reads are answered last", async () => {
+    changed();
+    await settle();
+    changed();
+    await settle();
+    expect([threads.length, statuses.length]).toEqual([2, 2]);
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "newer" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "older" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "newer" });
+  });
+
+  it("shows an older answer while the newer one is still out, or once the newer one failed", async () => {
+    changed();
+    await settle();
+    changed();
+    await settle();
+    changed();
+    await settle();
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "first" });
+    await settle();
+    expect(shown()).toEqual(["first"]);
+    expect(app.state.status.get("r")).toEqual({ is: "first" });
+    threads[2].reject(new Error("no answer"));
+    statuses[2].reject(new Error("no answer"));
+    await settle();
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "second" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "second" });
+  });
+
+  it("goes by when the chat was read, not by which refresh began first", async () => {
+    const answer = app.call.getMockImplementation()!;
+    let held = true;
+    app.call.mockImplementation((cmd: string) => {
+      if (cmd !== "guest_view" || !held) return answer(cmd);
+      held = false;
+      return new Promise((resolve, reject) => views.push({ resolve, reject }));
+    });
+    changed();
+    await settle();
+    changed();
+    await settle();
+    // The first refresh is still at the project's view, so its chat read comes second.
+    expect([views.length, threads.length]).toEqual([1, 1]);
+    views[0].resolve(await answer("guest_view"));
+    await settle();
+    expect(threads.length).toBe(2);
+    threads[0].resolve([line("first")]);
+    statuses[0].resolve({ is: "older" });
+    await settle();
+    threads[1].resolve([line("first"), line("second")]);
+    statuses[1].resolve({ is: "newer" });
+    await settle();
+    expect(shown()).toEqual(["first", "second"]);
+    expect(app.state.status.get("r")).toEqual({ is: "newer" });
+  });
+});
+
 describe("a guest the host shut out leaves on their own", () => {
   type GuestMod = typeof import("./guest");
   let watchGuest: GuestMod["watchGuest"], tellShutOut: GuestMod["tellShutOut"];
   const hooli = { id: "r", name: "Hooli", path: "", remote: null };
   const toasts = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent);
   const reload = vi.fn();
+  /** The toast has had its time on screen, so its notes are no longer kept. */
+  const toastOver = () => vi.advanceTimersByTimeAsync(4000);
 
   let changed!: () => void;
   beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const { listen } = await import("@tauri-apps/api/event");
     vi.mocked(listen).mockImplementation(async (event, handler) => {
       if (event === "guest-changed") changed = handler as never;
@@ -1402,7 +1576,9 @@ describe("a guest the host shut out leaves on their own", () => {
     expect(app.state.selected).toBe("own");
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
     // Told once: the note isn't kept for the next start.
+    await toastOver();
     tellShutOut();
+    expect(toasts()).toEqual([]);
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });
 
@@ -1439,9 +1615,100 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(["DROdio removed you from Hooli."]);
-    document.querySelector(".toast")!.remove();
+    await toastOver();
     tellShutOut();
     expect(toasts()).toEqual([]);
+  });
+
+  const arcanist = { id: "s", name: "Arcanist", path: "", remote: null };
+  const outOfTwo = () => [
+    view({ removed: true, revoked: true, host: { name: "DROdio" } }),
+    view({ room: "s", removed: true, deleted: true, host: { name: "Ada" } }),
+  ];
+  const BOTH = ["DROdio removed you from Hooli.\nAda stopped sharing Arcanist."];
+
+  it("out of two projects at start, a guest's own window tells of both once it has started over", async () => {
+    app.state.projects = [hooli, arcanist];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    await flush();
+    expect(toasts(), "nothing shown in the window that reloads").toEqual([]);
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("out of two projects at start, a Mac that also hosts tells of both together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    watchGuest();
+    await vi.waitFor(() => expect(app.state.joined).toEqual([]));
+    await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of the project it left, and why the other one's leave failed, together", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string, a?: { id: string }) => {
+      if (cmd === "guest_leave" && a?.id === "s") throw { kind: "failed", message: "You joined this project again, so Yoke didn't leave it." };
+      return null;
+    });
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli.\nArcanist: You joined this project again, so Yoke didn't leave it."]));
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("names each project when both leaves fail", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    app.state.joined = outOfTwo();
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "guest_leave") throw { kind: "stopped", message: "Everything is stopped. Resume to leave the project." };
+      return null;
+    });
+    watchGuest();
+    const why = "Everything is stopped. Resume to leave the project.";
+    await vi.waitFor(() => expect(toasts()).toEqual([`Hooli: ${why}\nArcanist: ${why}`]));
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("tells of both when the second removal arrives, and reloads the window, while the first note is up", async () => {
+    app.state.projects = [hooli, arcanist];
+    const [first, second] = outOfTwo();
+    app.state.joined = [first, view({ room: "s", admitted: true })];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? second : null));
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    changed();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    document.querySelector(".toast")!.remove();
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("holds a kept note while another project is still to be left, since that may reload the window", async () => {
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
+    app.state.projects = [arcanist];
+    app.state.joined = outOfTwo().slice(1);
+    tellShutOut();
+    expect(toasts()).toEqual([]);
+    watchGuest();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+    app.state.joined = [];
+    tellShutOut();
+    expect(toasts()).toEqual(BOTH);
   });
 
   it("stays when the project no longer lets their account in: signing in to the right one fixes that", async () => {
@@ -1555,7 +1822,7 @@ describe("a guest the host shut out leaves on their own", () => {
   });
 
   it("at the next start, doesn't tell of a leave that never went through", () => {
-    stored.set("yoke.guest.shutOutNote", JSON.stringify({ room: "r", note: "DROdio removed you from Hooli." }));
+    stored.set("yoke.guest.shutOutNote", JSON.stringify([{ room: "r", note: "DROdio removed you from Hooli." }]));
     app.state.joined = [view({ removed: true, revoked: true })];
     tellShutOut();
     expect(toasts()).toEqual([]);

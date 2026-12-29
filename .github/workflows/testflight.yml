@@ -9,7 +9,7 @@ name: TestFlight
 #   APP_STORE_CONNECT_KEY_ID     the App Store Connect API key's id
 #   APP_STORE_CONNECT_ISSUER_ID  that key's issuer id
 #   APP_STORE_CONNECT_KEY        the key's .p8 file, whole (BEGIN/END lines included)
-#   APPLE_DEVELOPMENT_TEAM       the Apple team id that signs the app (ios.yml reads it too)
+#   APPLE_DEVELOPMENT_TEAM       the Apple team id that signs the app
 #   TESTFLIGHT_TESTER_EMAIL      the Apple ID of the internal tester to put in the group
 # The key needs a role that may make the signing certificate and profile Xcode asks for (Admin,
 # or App Manager with access to Certificates, Identifiers & Profiles) and manage TestFlight.
@@ -101,34 +101,17 @@ jobs:
       # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the archive
       # and export go through it. With the API key in APPLE_API_KEY*, it passes xcodebuild
       # -allowProvisioningUpdates and the key, and Xcode makes or fetches the certificate and profile.
+      # ios.yml runs the same script on every pull request, without a key and up to the export.
       - name: Build, sign and export for App Store Connect
         env:
           APPLE_API_KEY: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
         run: |
-          # Every run, and every re-run of one, gets a higher build number than the last. It is the
-          # whole CFBundleVersion: App Store Connect takes at most three numbers there, and
-          # --build-number would append a fourth to the version (0.1.0.N).
+          # Every run, and every re-run of one, gets a higher build number than the last.
           build=$((GITHUB_RUN_NUMBER * 10 + GITHUB_RUN_ATTEMPT))
           echo "BUILD_NUMBER=$build" >> "$GITHUB_ENV"
-          npx tauri ios build --target aarch64 --export-method app-store-connect --ci \
-            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$build\"}}}"
-          ipa=$(find src-tauri-ios/gen/apple/build -name '*.ipa' | head -1)
-          test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
-          echo "IPA=$ipa" >> "$GITHUB_ENV"
-          rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
-          app=$(ls -d "$RUNNER_TEMP"/ipa/Payload/*.app)
-          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$build" ] ||
-            { echo "CFBundleVersion isn't $build"; exit 1; }
-          scripts/ios-check-icon.sh "$app"
-          # It checks the signed app's aps-environment and prints its entitlements when that fails.
-          # The archived app, as the Tauri CLI signed it before the export, tells whether the
-          # entitlement was lost there or at the export.
-          scripts/ios-check-signing.sh "$app" production "$build" || {
-            echo "the entitlements in the archived app, before the export:"
-            codesign -d --entitlements - --xml src-tauri-ios/gen/apple/build/*.xcarchive/Products/Applications/*.app 2>/dev/null | plutil -p - || echo "  none"
-            exit 1
-          }
+          scripts/ios-testflight-build.sh "$build"
+          echo "IPA=$(find src-tauri-ios/gen/apple/build -name '*.ipa' | head -1)" >> "$GITHUB_ENV"
       # altool exits non-zero when App Store Connect refuses the upload. A build it takes can still
       # fail Apple's processing later; that shows in App Store Connect and in an email to the team.
       - name: Upload to App Store Connect
