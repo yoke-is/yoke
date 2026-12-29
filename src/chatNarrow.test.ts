@@ -32,6 +32,18 @@ describe("markNarrowChat", () => {
     expect(main.className).toBe("chat");
   });
 
+  it("keeps its mark while the chat is off the page, where it reads as 0 wide", () => {
+    const { main, resize } = chat();
+    markNarrowChat(main);
+    resize(900);
+    resize(0);
+    markNarrowChat(main);
+    expect(main.className).toBe("chat");
+    resize(500);
+    resize(0);
+    expect(main.className).toBe("chat narrow");
+  });
+
   it("observes each chat once and leaves other views alone", () => {
     const { main } = chat();
     markNarrowChat(main);

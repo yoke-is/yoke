@@ -1374,12 +1374,11 @@ function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   return cut;
 }
 
-/** The anchor kept from the last redraw while the reader hasn't moved since: the scroll position
- *  is whole pixels, so an anchor read afresh each time would carry that rounding along. */
+/** The anchor kept from the last redraw until the reader moves (`rememberScroll` drops it then) or
+ *  its message goes. One read afresh would carry along the scroll position's rounding to whole
+ *  pixels, and any change of layout that hasn't been put right yet (`grew`). */
 function steadyAnchor(s: Scroller): Anchor | null {
-  const now = topVisible(s.el);
-  const was = s.anchor;
-  return now && was && now.id === was.id && Math.abs(now.offset - was.offset) < 1 ? { ...now, offset: was.offset } : now;
+  return s.anchor && anchorIn(s.el, s.anchor) ? s.anchor : topVisible(s.el);
 }
 
 const anchorId = (m: HTMLElement) => m.dataset.anchor ?? m.dataset.msg!;

@@ -641,8 +641,12 @@ describe("following the end", () => {
       await new Promise((r) => setTimeout(r, 200));
       row = 50;
       expect(await back()).toBe(150);
-      // A redraw that hears of a scroll before its event drops the place kept from before it.
+      // A redraw that comes before the thread is told of its next size puts them back too.
       row = 100;
+      chatView(p as never);
+      await Promise.resolve();
+      expect(box.scrollTop).toBe(300);
+      // A redraw that hears of a scroll before its event drops the place kept from before it.
       box.scrollTop = 400;
       box.dispatchEvent(new Event("wheel"));
       chatView(p as never);
