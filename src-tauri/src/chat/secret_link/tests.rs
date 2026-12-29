@@ -735,6 +735,33 @@ fn a_message_in_a_private_channel_stays_the_owners_to_share() {
 }
 
 #[test]
+fn an_answer_after_its_private_channel_opened_stays_the_owners_to_share() {
+    let d = desk();
+    let dir = d.rig.bridge.store().dir();
+    let people = Some(vec!["g2".to_string()]);
+    let (channel, _) = crate::channels::add(dir, &d.p.id, "Pay", None, people, "Pat").unwrap();
+    let say = |id: &str, event: Event| {
+        crate::channels::place(dir, &d.p.id, id, &channel.id).unwrap();
+        d.t.append(&d.p.id, &[event]).unwrap();
+    };
+    say("secretly", sent("secretly", now_ms(), "Raises", pat()));
+    crate::channels::set_people(dir, &d.p.id, &channel.id, None, "Pat").unwrap();
+    say("secretly", reply("secretly", "secretly.md", "Ten percent."));
+    // One asked once the channel is open is everyone's, and so is its answer.
+    say("openly", sent("openly", now_ms(), "Lunch?", pat()));
+    say("openly", reply("openly", "openly.md", "At noon."));
+    for named in ["secretly.md", "openly.md"] {
+        let ask = format!(r#"{{"from":"AD","asked":"msg-ask","answer":"{named}"}}"#);
+        d.ask(named, &ask);
+    }
+    let why = d.beside("secretly.md.why").unwrap_or_default();
+    assert!(why.contains("that answer is in a private channel"), "{why}");
+    assert!(d.beside("secretly.md.link").is_none());
+    let linked: Vec<_> = d.asks().into_iter().map(|a| a.target.id).collect();
+    assert_eq!(linked, ["openly#0"]);
+}
+
+#[test]
 fn stop_holds_a_request_and_a_refused_link_leaves_only_a_reason() {
     let d = desk();
     let body = r#"{"from":"AD","asked":"msg-ask","message":"msg-news"}"#;
