@@ -83,6 +83,10 @@ fn runtime(yoke: &Path, notes: &Path) {
 
 /// A node with one signed-in account, `acc-2`, kept as a folder.
 fn stage() -> Stage {
+    staged(Timing::default())
+}
+
+fn staged(timing: Timing) -> Stage {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     let notes = y.join("notes");
@@ -100,7 +104,7 @@ fn stage() -> Stage {
         json!({"accounts": [account("acc-2", &folder), account("acc-3", &y.join("none"))]});
     fs::write(y.join("app/accounts.json"), accounts.to_string()).unwrap();
     Stage {
-        n: node(y, Arc::default(), Timing::default()),
+        n: node(y, Arc::default(), timing),
         notes,
         _d: d,
     }
@@ -579,7 +583,11 @@ fn the_pool_keeps_two_spares_on_the_node_and_each_conversation_apart() {
 
 #[test]
 fn the_pool_ends_sessions_still_warming_up_once_ai_is_off() {
-    let s = stage();
+    // No ping finds the connection closed within the test.
+    let s = staged(Timing {
+        ping: HANG * 10,
+        ..Timing::default()
+    });
     let hold = s.notes.join("hold");
     fs::write(&hold, "").unwrap();
     let ai = Arc::new(AtomicBool::new(true));

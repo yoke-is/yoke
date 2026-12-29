@@ -665,8 +665,13 @@ fn with_ai_off_every_session_ends_and_none_starts() {
     std::thread::scope(|threads| {
         let taken = pool.take(&general, HANG).unwrap();
         let slow = threads.spawn(move || taken.send("slow", |_| {}));
+        wait_for("the words", || !node.said.lock().unwrap().is_empty());
         set.switches.lock().unwrap().ai = false;
-        assert_eq!(slow.join().unwrap().unwrap_err().reason, Reason::Gone);
+        let e = slow.join().unwrap().unwrap_err();
+        assert_eq!(
+            (e.reason, e.why.as_str()),
+            (Reason::Gone, "Instant replies are off.")
+        );
     });
     wait_for("the end of all", || {
         node.runs.lock().unwrap().is_empty() && pool.0.lock().book.total() == 0

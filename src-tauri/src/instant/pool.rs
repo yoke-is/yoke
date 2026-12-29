@@ -645,7 +645,14 @@ impl Taken {
                 scope: self.scope.clone(),
                 text: text.into(),
             };
-            let said = node.send(&say, &mut on)?;
+            let said = node.send(&say, &mut on).map_err(|e| {
+                // Off ends the session, which the node can't tell from its being lost.
+                if self.inner.still_on() {
+                    e
+                } else {
+                    gone(&NoSession::Off.to_string())
+                }
+            })?;
             // It may have changed while the session wrote, before anyone ended it.
             current().map(|()| said)
         });
