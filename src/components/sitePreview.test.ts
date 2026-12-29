@@ -2,6 +2,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+import { keepingFocus } from "../dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { checksNotice, noteDeployed, onPreviewChange, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
@@ -39,6 +40,22 @@ it("goes back to Permissioned without asking", () => {
   const view = previewSection({ loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "public" } }, vi.fn(), vi.fn(), null, vi.fn(), changed)!;
   pick(view, "permissioned");
   expect(changed).toHaveBeenCalledExactlyOnceWith("permissioned");
+});
+
+it("offers Admins only without asking, says who that is, and still asks before Public", () => {
+  const changed = vi.fn();
+  const s: Preview = { loading: false, busy: null, value: { local: true, site: "dist", live: "https://example.workers.dev", access: "permissioned" } };
+  const draw = () => previewSection(s, vi.fn(), vi.fn(), null, vi.fn(), changed)!;
+  expect([...draw().querySelectorAll("option")].map((o) => o.textContent)).toEqual(["Permissioned", "Admins only", "Public"]);
+  pick(draw(), "admins");
+  expect(changed).toHaveBeenCalledExactlyOnceWith("admins");
+  s.value = { ...s.value!, access: "admins" };
+  const view = draw();
+  expect(view.querySelector<HTMLSelectElement>("select")!.selectedOptions[0].textContent).toBe("Admins only");
+  expect(view.textContent).toContain("Admins only: only the project's owner and Admins, signed in, and anyone who used a link from Use, can open it.");
+  pick(view, "public");
+  expect(changed).toHaveBeenCalledOnce();
+  expect(draw().querySelector(".ask-public")!.textContent).toContain("Once public, anyone with the link can open it.");
 });
 
 it("calls a preview from before the sign-in gate public, and says how to change that", () => {
@@ -126,6 +143,27 @@ it("says why a project with a wrangler config can't deploy, in place of no site 
   expect(view.textContent).not.toContain("No site found");
   expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
 });
+it("a redraw leaves focus on each missing product's own Take down, and on its address while it is taken down", () => {
+  const product = (id: string) => ({ id, url: `https://${id}.example.workers.dev`, state: "up" }) as unknown as Parameters<typeof unlistedSection>[1];
+  const body = document.body.appendChild(document.createElement("div"));
+  let busy = "";
+  const draw = () => keepingFocus(() => body.replaceChildren(...["one", "two", "three"].map(id => unlistedSection("p", product(id), { busy: busy === id }, vi.fn()))));
+  const downs = () => [...body.querySelectorAll<HTMLButtonElement>(".deploy-take-down")];
+  draw();
+  for (const i of [0, 1, 2]) {
+    const before = downs()[i];
+    before.focus();
+    draw();
+    expect(before.isConnected).toBe(false);
+    expect(downs().indexOf(document.activeElement as HTMLButtonElement)).toBe(i);
+  }
+  downs()[1].focus();
+  busy = "two";
+  draw();
+  expect(document.activeElement?.textContent).toBe("two.example.workers.dev");
+  body.remove();
+});
+
 it("offers Take down only while a preview is live", () => {
   const deploy = vi.fn(), down = vi.fn();
   const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" } }, deploy, down)!;
@@ -156,6 +194,18 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
   expect(changed, "told after each deploy: published, refused and failed").toEqual(["site-one", "site-one", "site-one"]);
+});
+it("says a project was removed when its preview can't be rolled back, not to try again", async () => {
+  const p = { id: "site-gone" } as Project;
+  const removed = "This project was removed from Yoke, so nothing was rolled back.";
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_roll_back") throw { kind: "invalid", message: removed };
+    return { local: true, site: "dist", live: "https://ydp-3.yoke-is.workers.dev", can_roll_back: true, history: [] };
+  });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-roll-back")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe(removed));
 });
 it("after a deploy, says what the next one sends from the fresh read, not the first", async () => {
   const p = { id: "site-plan" } as Project;

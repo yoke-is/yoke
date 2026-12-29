@@ -3,6 +3,7 @@ import { call, render, setView } from "../app";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { initials } from "../memberAvatarsLogic";
+import { spelled } from "../spelledName";
 import { askPublic } from "./askPublic";
 import { icon } from "./icons";
 import { productPeople, readLinks, type People } from "./productPeople";
@@ -99,7 +100,8 @@ function goTo(pr: Product, s: Shelf) {
   void call("site_preview_open", { id: pr.id }).then(() => { if (s.error === failed) say(); }, () => say(failed));
 }
 
-function builder(name: string | null): HTMLElement | null {
+function builder(recorded: string | null): HTMLElement | null {
+  const name = spelled(recorded ?? "");
   return name ? h("span", { class: "shipped-by" }, h("span", { class: "member-avatar", role: "img", "aria-label": name, title: name }, initials(name)), name) : null;
 }
 

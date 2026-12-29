@@ -416,7 +416,8 @@ fn phone_event(e: &Event) -> Event {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => {}
+        | Event::Delivery { .. }
+        | Event::Model { .. } => {}
     }
     e
 }
@@ -4892,6 +4893,14 @@ mod tests {
 
     const RUNNING: &str =
         r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    #[test]
+    fn the_phone_never_gets_an_agents_limits() {
+        let limits = r#""rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}},"state""#;
+        let p = roster_when("box", Ok(&RUNNING.replace(r#""state""#, limits)), None);
+        assert_eq!(named(&p), ["sous idle"]);
+        assert!(!p.to_string().contains("limits") && !p.to_string().contains("61.7319"));
+    }
 
     /// Each agent in a roster entry as "name state".
     fn named(p: &serde_json::Value) -> Vec<String> {
