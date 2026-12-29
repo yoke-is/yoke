@@ -5037,6 +5037,20 @@ pub(crate) mod tests {
             format!("Yoke did not show this: msg-{private} already had its final answer or was cancelled. To say more in its channel, write a new file to {outbox} with these two lines:\n<!-- yoke:agent-chat -->\n{{\"from\":\"YOUR_ROSTER_NAME\",\"channel\":\"{channel}\",\"text\":\"YOUR WORDS\"}}\n")
         );
         assert!(!d.join("late").join(format!("{gone}.why")).exists());
+
+        // One in the thread is named, so what is said there lands wherever it has been moved.
+        crate::chat::Threads::new(dir)
+            .add_from_server(&project.id, &[crate::guest::tests::said(ID, "Hello")])
+            .unwrap();
+        fs::write(d.join(&gone), "More.").unwrap();
+        (rig.bridge)
+            .set_aside_late_replies(&project.id, &project, &late[1..2])
+            .unwrap();
+        let why = read(format!("{gone}.why"));
+        assert!(
+            why.contains(&format!("\"answers\":\"msg-{ID}\",\"text\":")),
+            "{why}"
+        );
     }
 
     #[test]

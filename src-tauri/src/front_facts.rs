@@ -1510,6 +1510,25 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_threads_words_leave_the_facts_of_the_channel_it_was_in() {
+        let d = tempfile::tempdir().unwrap();
+        let facts = facts_in(d.path());
+        kept(&facts, json!([]), json!([]), &[]);
+        let (launch, _) = channels::add(d.path(), "P", "Launch", None, None, "Dan").unwrap();
+        record(d.path(), "P", &[recent("s1", "Is it ready?")]);
+        let has = |channel: &str| {
+            facts.look_at_chat(&project(&facts)).unwrap();
+            let host = host();
+            let s = facts.snapshot(&asked(channel, &host, "hi")).unwrap();
+            whole(&s).contains("Is it ready?")
+        };
+        assert_eq!([has(GENERAL), has(&launch.id)], [true, false]);
+        let threads = crate::chat::Threads::new(d.path());
+        (threads.move_thread("P", "s1", &launch.id, "Dan", &[])).unwrap();
+        assert_eq!([has(GENERAL), has(&launch.id)], [false, true]);
+    }
+
+    #[test]
     fn someone_let_in_since_the_room_last_sent_anything_brings_nothing_older_with_them() {
         let d = tempfile::tempdir().unwrap();
         let (facts, mut h, _g, _) = shared(d.path());

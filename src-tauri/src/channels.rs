@@ -56,6 +56,9 @@ const MAX_AGENTS: usize = 50;
 const MAX_PEOPLE: usize = 200;
 /// A thread's name, in characters.
 const MAX_THREAD_NAME: usize = 60;
+/// Why nothing moves in a project on its server.
+pub(crate) const MOVES_NOT_ON_SERVER: &str =
+    "Yoke can't move messages yet in a project that is on its server.";
 /// How many messages a project can have moved: a room member is handed each one's place, in one frame.
 const MAX_MOVED: usize = 1000;
 /// How many threads' names a room member is handed, the newest threads first: they go in one frame.
@@ -1449,7 +1452,7 @@ pub(crate) fn move_messages(
     };
     if private(&before) || private(&after) {
         return refused(format!(
-            "Yoke can't move this to {} yet: a private channel is involved, or one that was private when this was written.",
+            "Yoke can't move this to {} yet. It can't move messages into or out of a private channel, or ones written while either channel was private.",
             channel.name
         ));
     }
@@ -1469,7 +1472,8 @@ pub(crate) fn move_messages(
 }
 
 /// Place each of `answers`, a message about to be written and the one it answers, where that one
-/// is, if it was moved: its writer may have had it in the channel it was in before.
+/// is, if it was moved: its writer may have had it in the channel it was in before. What is written
+/// in a private channel stays there, for its people alone.
 pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> Result<()> {
     if answers.is_empty() {
         return Ok(());
@@ -1478,18 +1482,16 @@ pub(crate) fn follow(dir: &Path, project: &str, answers: &[(&str, String)]) -> R
     let mut saved = load(dir, project)?;
     let was = saved.placed.clone();
     for (message, of) in answers {
-        let Some(nth) = saved.moves.get(of).copied() else {
-            continue;
-        };
-        let at = saved.placed.get(of).cloned();
-        if at.as_ref() == saved.placed.get(*message) {
+        let private = (saved.placed.get(*message))
+            .and_then(|c| saved.private.get(c))
+            .is_some_and(|p| p.since.is_some() || p.wrote(message).is_some());
+        if private || !saved.moves.contains_key(of) {
             continue;
         }
-        match at {
+        match saved.placed.get(of).cloned() {
             Some(at) => saved.placed.insert(message.to_string(), at),
             None => saved.placed.remove(*message),
         };
-        saved.moves.insert(message.to_string(), nth);
     }
     if saved.placed == was {
         return Ok(());

@@ -159,9 +159,73 @@ async function run(engine) {
     await panel.locator('[data-msg="f#0"].shown').waitFor();
     await shot('post-in-thread');
     assert.deepEqual(errors, []);
+    for (const [width, colorScheme] of [[1280, 'light'], [700, 'dark']]) await move(browser, `${name}-${colorScheme}`, { viewport: { width, height: 700 }, colorScheme });
     console.log(`${name}: ok`);
   } finally {
     await browser.close();
   }
+}
+/** Move to channel: a thread's first message takes its replies along, and Undo brings them back. */
+async function move(browser, name, window) {
+  const page = await browser.newPage(window);
+  page.setDefaultTimeout(15_000);
+  await page.addInitScript(([id, events]) => localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)), [ID, events]);
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent&signedin=1&update=none&demochannels&joinchannel`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const shows = (keys) => page.waitForFunction((keys) => [...document.querySelectorAll('.thread [data-msg]')].map((m) => m.dataset.msg).join() === keys, keys).catch(async (e) => { throw new Error(`${name}: ${await page.locator('.thread [data-msg]').evaluateAll((all) => all.map((m) => m.dataset.msg))} is not ${keys}`, { cause: e }); });
+  const row = (channel) => page.locator(`.channel-row[data-channel="${channel}"]`);
+  const more = (key, at = '.thread') => page.locator(`${at} [data-msg="${key}"] .msg-menu > summary`);
+  const item = page.locator('.msg-menu[open] .move-message'), list = page.getByRole('menu', { name: 'Move to channel' });
+  const said = page.locator('.thread-moved'), panel = page.locator('.thread-panel');
+  const shot = (n) => out ? page.screenshot({ path: `${out}/move-${n}-${name}.png` }) : null;
+  await shows('a,p#0,e,d');
+  await page.locator('.thread-bar[data-thread="a"]').click();
+  await more('b', '.thread-panel').click();
+  assert.equal(await item.isVisible(), false, 'a reply goes only with its thread');
+  await more('a', '.thread-panel').click();
+  await item.click();
+  assert.deepEqual(await list.getByRole('menuitem').allInnerTexts(), ['#launch', '#engineering'], 'no private channel, nor its own');
+  await shot('list');
+  await list.getByText('#launch').click();
+  await panel.waitFor({ state: 'detached' });
+  await shows('p#0,e,d');
+  assert.match(await said.innerText(), /^Moved to #launch\./);
+  await shot('moved');
+  await row('c-launch').click();
+  await shows('a,01MSGLAUNCH1,01MSGLAUNCH2');
+  assert.match(await page.locator('.thread-bar[data-thread="a"]').innerText(), /5 replies/);
+  await shot('there');
+  await row('c-design').click();
+  await more('01MSGDESIGN1').click();
+  assert.equal(await item.isVisible(), false, 'nothing leaves a private channel');
+  await row('general').click();
+  await shows('p#0,e,d');
+  await said.getByRole('button', { name: 'Undo' }).click();
+  await shows('a,p#0,e,d');
+
+  // From the keyboard, and refused.
+  await page.evaluate(() => {
+    const internals = window.__TAURI_INTERNALS__, invoke = internals.invoke.bind(internals);
+    internals.invoke = (cmd, ...rest) => cmd === 'thread_move' && !window.refused ? Promise.reject(window.refused = { message: 'Not yet.' }) : invoke(cmd, ...rest);
+  });
+  for (const then of [page.locator('.channel-error', { hasText: 'Not yet.' }), said]) {
+    await more('d').press('Enter');
+    await item.waitFor();
+    await item.press('Enter');
+    await page.keyboard.press('Escape');
+    assert.equal(await more('d').evaluate((el) => el === document.activeElement && !el.parentElement.open), true, 'Escape closes the list');
+    await more('d').press('Enter');
+    await item.waitFor();
+    await item.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await then.waitFor();
+    await page.waitForFunction((el) => { const r = el.getBoundingClientRect(); return r.bottom <= el.closest('.channels').getBoundingClientRect().bottom + 1; }, await then.elementHandle());
+  }
+  assert.match(await said.innerText(), /#engineering/);
+  await page.waitForFunction(() => document.activeElement?.matches('.thread-moved-undo'));
+  await page.keyboard.press('Enter');
+  await shows('a,p#0,e,d');
+  await page.close();
 }
 await Promise.all([chromium, webkit].map(run));

@@ -3924,9 +3924,7 @@ async fn thread_move(
     let (t, r) = (Arc::clone(t.inner()), Arc::clone(r.inner()));
     change_channel(app, &b, id, move |_, id, server, by| {
         if server.is_some() {
-            return Err(BridgeError::Invalid(
-                "Yoke can't move messages yet in a project that is on its server.".into(),
-            ));
+            return Err(BridgeError::Invalid(channels::MOVES_NOT_ON_SERVER.into()));
         }
         let go = |asked: &[String]| t.move_thread(id, &message, &channel, by, asked);
         // With the room held, so no message to an Owner's agent starts meanwhile.

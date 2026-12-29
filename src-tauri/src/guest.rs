@@ -15194,6 +15194,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_moved_thread_shows_in_one_channel_in_a_new_app_and_moves_there_in_an_older_one() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut new, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let (launch, _) =
+            crate::channels::add(&host_dir, "P", "Launch", None, None, "Dan").unwrap();
+        let threads = crate::chat::Threads::new(&host_dir);
+        let mut old =
+            GuestRoom::open(d.path(), d.path().join("old/guest.json"), new.j.clone()).unwrap();
+        old.hello(true, Some("host-me"), None);
+        old.set_dm_relay(true);
+        let mut seq = 0;
+        // Where each app has the thread, and how many of its lines went out.
+        let mut hear = |h: &mut HostRoom, said: &[Event]| {
+            threads.add_from_server("P", said).unwrap();
+            let out = h.broadcast(&threads.load("P").unwrap());
+            let sent = out.iter().filter(|f| f.kind == "event").count();
+            for f in delivered_to(out, "m1", &mut seq) {
+                old.on_frame(f.clone(), Instant::now());
+                new.on_frame(f, Instant::now());
+            }
+            // An older app reads no such field.
+            old.j.shared.as_mut().unwrap().moved.clear();
+            let at = |g: &GuestRoom| {
+                let placed = g.placed();
+                let of = |m| placed.get(m).cloned().unwrap_or_default();
+                assert_eq!(of("s1"), of("s2"));
+                (of("s1"), lines(g).len())
+            };
+            (at(&new), at(&old), sent)
+        };
+        let mut begun = [said("s0", "Hi"), said("s1", "Ready?"), said("s2", "Yes")];
+        if let Event::Sent { context, .. } = &mut begun[2] {
+            *context = Some("[Quoted Yoke message]\n{\"id\":\"s1\"}".into());
+        }
+        let general = (String::new(), 3);
+        assert_eq!(hear(&mut h, &begun), (general.clone(), general.clone(), 3));
+        let go = |to: &str| threads.move_thread("P", "s1", to, "Dan", &[]).unwrap();
+        go(&launch.id);
+        let there = (launch.id.clone(), 3);
+        assert_eq!(hear(&mut h, &[]), (there.clone(), there.clone(), 2));
+
+        // After a restart it isn't sent again.
+        let restarted = || {
+            let mut h = HostRoom::load(&host_dir, "P").unwrap().unwrap();
+            let mut hello = host_hello_as("host-me");
+            hello.channels = Some(true);
+            h.on_frame(hello, &FakeSous::default(), &sam());
+            h
+        };
+        h = restarted();
+        assert_eq!(hear(&mut h, &[]), (there.clone(), there.clone(), 0));
+
+        // Only the host's Undo hasn't reached an older app: nothing it reads says General.
+        go("general");
+        h = restarted();
+        assert_eq!(hear(&mut h, &[]), (general, there.clone(), 0));
+        go(&launch.id);
+        assert_eq!(hear(&mut h, &[]), (there.clone(), there, 2));
+
+        // Made private without them, it is gone, and not back in General.
+        let bo = Some(vec!["m2".to_string()]);
+        crate::channels::set_people(&host_dir, "P", &launch.id, bo, "Dan").unwrap();
+        let ((at, shown), (_, older), _) = hear(&mut h, &[]);
+        assert_eq!((at.as_str(), shown, older), ("-", 1, 1));
+    }
+
+    #[test]
     fn private_thread_names_stay_with_earlier_members_when_the_channel_opens() {
         for (people, reads) in [(["m2"], false), (["m1"], true)] {
             let d = tempfile::tempdir().unwrap();

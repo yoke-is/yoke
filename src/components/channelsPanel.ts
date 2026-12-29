@@ -9,6 +9,7 @@ import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn, joinedIn as joinedProject } from "../role";
 import type { ChatEvent } from "../thread";
+import { decodeReply } from "../replyLogic";
 import { Settings, Lock, Hash, SquarePen, Users } from "lucide";
 import { closeThreadList, dropThread, heldAt, listThreads, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
@@ -85,8 +86,11 @@ type People = readonly { id: string; label: string; old?: boolean }[];
 
 const chosenOf = (pick: Pick) => (pick.every ? null : pick.picked);
 const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: false, picked: [...list] } : { ...EVERY });
-/** Why the last Undo in a project was refused. */
+/** Why the last Undo or move in a project was refused. */
 const problems = new Map<string, string>();
+/** Each project's last thread moved to another channel, which Undo moves back to `before`, offered for a while. */
+const movedThread = new Map<string, { message: string; to: string; before: string; show: () => void; at: number }>();
+const UNDO_MS = 10 * 60_000;
 
 /** Each joined project's channels, worked out once per answer from the backend. */
 const guests = new Map<string, { of: GuestView; shared: ReturnType<typeof guestChannels> }>();
@@ -398,15 +402,17 @@ export function forChosenPeople(project: string, id: string): boolean {
 }
 
 /** Read a project's channels again when `events`, about to be shown, bring an invited person's
- *  message, or anyone's to an Owner's own agent, that no read has looked for: until then it would
- *  show in General. The answer says whether they were read. */
+ *  message, anyone's to an Owner's own agent, or an answer to a message in another channel (one
+ *  moved since), that no read has looked for: until then it would show in the wrong one. The answer says whether they were read. */
 export async function placeArrivals(project: string, events: readonly ChatEvent[]): Promise<boolean> {
   // Not read yet: the first read, still to start, has the message.
   if (isGuestIn(project) || !(views.has(project) || loading.has(project))) return false;
   const before = views.get(project);
   const seen = lookedFor.get(project) ?? new Set<string>();
   const placedByCore = (e: ChatEvent) => (e.type === "sent" ? e.author?.role === "guest" : e.type === "bot" && e.role === "me");
-  const fresh = events.flatMap((e) => (placedByCore(e) && !before?.placed[e.id] && !seen.has(e.id) ? [e.id] : []));
+  const answers = (e: ChatEvent) => (e.type === "sent" ? decodeReply(e.context)?.id : e.type === "posted" ? e.answers : undefined);
+  const apart = (e: ChatEvent) => { const of = answers(e); return !!of && before?.placed[of] !== before?.placed[e.id]; };
+  const fresh = events.flatMap((e) => (((placedByCore(e) && !before?.placed[e.id]) || apart(e)) && !seen.has(e.id) ? [e.id] : []));
   if (!fresh.length) return false;
   if (loading.has(project)) {
     // The read under way may have started before the message was placed.
@@ -528,6 +534,47 @@ export async function renameThread(project: string, root: string, name: string):
   const r = await call<{ view: unknown; before?: string | null }>("thread_rename", { id: project, message: root, name });
   take(project, readChannels(r.view));
   return r.before ?? "";
+}
+
+/** The channels message `id` can move to: open ones, from an open one, in a project this Mac keeps. */
+export function movableTo(project: string, id: string): Channel[] {
+  const view = views.get(project);
+  if (!view || view.moved) return [];
+  const open = view.channels.filter((c) => !c.people);
+  const at = channelOf({ id }, view);
+  return open.some((c) => c.id === at) ? open.filter((c) => c.id !== at) : [];
+}
+
+/** Move the thread under `message` to channel `to`; `undoes` when that puts it back. `show` brings it into view. */
+export async function moveThread(project: string, message: string, to: string, show: () => void, undoes = false) {
+  problems.delete(project);
+  try {
+    const r = await call<{ view: unknown; before: string }>("thread_move", { id: project, message, channel: to });
+    take(project, readChannels(r.view));
+    sendingIn(project, to);
+    if (undoes) {
+      movedThread.delete(project);
+      // It can be back above what the chat draws.
+      if (currentChannel(project) === to) show();
+    } else movedThread.set(project, { message, to, before: r.before, show, at: Date.now() });
+  } catch (e) {
+    problems.set(project, (e as UiError | null)?.message ?? "Couldn't move the message.");
+  }
+  render();
+  // What was pressed is gone from the page; the line is below the channels, out of view in a small window.
+  requestAnimationFrame(() => {
+    const said = document.querySelector<HTMLElement>(".channels > .channel-error, .channels > .thread-moved");
+    said?.scrollIntoView({ block: "nearest" });
+    if (document.activeElement === document.body) (said?.querySelector("button") ?? document.querySelector<HTMLElement>(".channel-row.current"))?.focus();
+  });
+}
+
+/** What the last move did, and its Undo. */
+function movedLine(project: string): HTMLElement | null {
+  const last = movedThread.get(project);
+  if (!last || Date.now() - last.at > UNDO_MS) return null;
+  return h("p", { class: "channel-note thread-moved" }, h("span", { role: "status" }, `Moved to #${channelName(project, last.to)}.`), " ",
+    focusKeyed(button("Undo", () => void moveThread(project, last.message, last.before, last.show, true), "link thread-moved-undo"), `thread-moved:${project}`));
 }
 
 /** The same choice: both every one, or the same ids in any order. */
@@ -698,6 +745,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
     dmSection(p.id),
     ...section(false),
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
+    movedLine(p.id),
   );
 }
 
