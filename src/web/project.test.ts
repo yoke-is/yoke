@@ -198,8 +198,14 @@ it("shows a change at once, and still takes someone else's from just before it",
   await f.p.change('t1', { kind: 'status', status: 'in_progress' });
   expect(f.p.beads()[0]).toMatchObject({ status: 'in_progress' });
   f.say({ type: 'event', seq: 7, at: 7, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Plant roses' } });
-  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress', labels: ['needs-you'] } });
   await vi.waitFor(() => expect(f.p.beads()[0]).toMatchObject({ title: 'Plant roses', status: 'in_progress' }));
+  // A move to Blocked, or one the server refuses, leaves needs-you on.
+  f.net.reply = { id: 't1', seq: 9 };
+  await f.p.change('t1', { kind: 'status', status: 'blocked' });
+  f.net.refuse = { status: 403, error: 'viewer' };
+  await expect(f.p.change('t1', { kind: 'status', status: 'open' })).rejects.toMatchObject({ code: 'viewer' });
+  expect([f.writes.length, f.p.beads()[0]]).toEqual([3, expect.objectContaining({ status: 'blocked', labels: ['needs-you'] })]);
 });
 
 it('adds a task once, whole when its event comes', async () => {
