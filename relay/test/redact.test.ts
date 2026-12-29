@@ -47,7 +47,7 @@ describe("the Mac's golden outputs", () => {
 
   it("has the samples the Rust test writes", () => {
     expect(golden.people).toEqual(people);
-    expect(cases.length).toBe(1002);
+    expect(cases.length).toBe(1009);
   });
 
   it("matches every output", () => {

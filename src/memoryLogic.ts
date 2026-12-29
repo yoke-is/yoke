@@ -2,6 +2,7 @@
 import type { Bead } from "./boardLogic";
 import type { Turn } from "./thread";
 import catalog from "./memory/momentCatalog.json";
+import { spelled } from "./spelledName";
 
 /** A moment as Sparkle returns it, with `at` turned into epoch milliseconds by the core. */
 export interface Moment {
@@ -268,7 +269,7 @@ export function chatKey(turns: Turn[], message: string | null, at?: number): str
 
 /** "Lena Ortiz", "Lena Ortiz via ranker", "ranker, unasked" or "Not recorded". */
 export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
-  if (it.human) return it.via ? `${it.human} via ${it.via}` : it.human;
+  if (it.human) return it.via ? `${spelled(it.human)} via ${it.via}` : spelled(it.human);
   if (it.source === "agent") return `${it.via ?? "An agent"}, unasked`;
   return "Not recorded";
 }

@@ -416,7 +416,8 @@ fn phone_event(e: &Event) -> Event {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => {}
+        | Event::Delivery { .. }
+        | Event::Model { .. } => {}
     }
     e
 }
@@ -3707,6 +3708,14 @@ mod tests {
 
     #[test]
     fn a_prompt_on_the_phone_stays_while_its_projects_lead_cant_be_read() {
+        // A lead then takes it as the phone looks, or between two looks, with the status unreadable
+        // again at the second.
+        for between in [false, true] {
+            stays_until_a_lead_has_it(between);
+        }
+    }
+
+    fn stays_until_a_lead_has_it(between: bool) {
         use crate::bridge::tests::Rig;
         let willow = r#"{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{"reason":"permission prompt"}}"#;
         let roster = |lead: &str| format!(r#"{{"kitchen_id":"i1","agents":[{lead}{willow}]}}"#);
@@ -3754,10 +3763,35 @@ mod tests {
             "that look read the agents"
         );
         assert_eq!(look("none"), [], "still none");
+        let closed = [("ask".to_string(), false.into())];
+        if !between {
+            assert_eq!(look("led"), closed, "a lead took it");
+            return;
+        }
+        std::fs::write(dir.join("look"), "led").unwrap();
+        let project = host.project(&host.projects().unwrap()[0].0).unwrap();
+        let read = crate::prompt_route::read(&host.bridge, &project, &["willow".into()], &|| false);
+        let route = read.unwrap().prompts[0].route.clone();
+        assert_eq!(route, Some(crate::prompt_route::Route::Lead));
+        // Due to be sent to the lead again, so the next look asks who the lead is.
+        let file = store.join("prompt-routes.json");
+        let kept = || -> serde_json::Map<String, serde_json::Value> {
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+        };
+        let mut due = kept();
+        assert_eq!(due.len(), 1);
+        for k in due.values_mut() {
+            assert!(k["again"].as_u64().unwrap() > 1, "it was sent");
+            k["again"] = 1.into();
+        }
+        std::fs::write(&file, serde_json::to_string(&due).unwrap()).unwrap();
+        std::fs::remove_file(dir.join("agents-read")).unwrap();
+        assert_eq!(look("unread"), closed, "a lead has it");
+        assert!(dir.join("agents-read").exists());
         assert_eq!(
-            look("led"),
-            [("ask".to_string(), false.into())],
-            "a lead took it"
+            kept(),
+            due,
+            "the lead couldn't be read, so nothing was sent"
         );
     }
 
@@ -4948,6 +4982,14 @@ mod tests {
 
     const RUNNING: &str =
         r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    #[test]
+    fn the_phone_never_gets_an_agents_limits() {
+        let limits = r#""rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}},"state""#;
+        let p = roster_when("box", Ok(&RUNNING.replace(r#""state""#, limits)), None);
+        assert_eq!(named(&p), ["sous idle"]);
+        assert!(!p.to_string().contains("limits") && !p.to_string().contains("61.7319"));
+    }
 
     /// Each agent in a roster entry as "name state".
     fn named(p: &serde_json::Value) -> Vec<String> {
