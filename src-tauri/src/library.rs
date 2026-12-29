@@ -9,7 +9,7 @@ use crate::capture::Drawn;
 use crate::store::{read_json, write_json, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -177,6 +177,31 @@ pub(crate) enum Artifact<'a> {
         title: &'a str,
         limit: u64,
     },
+    /// What an agent made out of a conversation, for the task or epic `card`.
+    Made {
+        /// Names the request it came in, so one read twice is kept once.
+        key: &'a str,
+        title: &'a str,
+        card: &'a str,
+        made: Made,
+    },
+}
+
+/// An agent's artifact that isn't software.
+pub(crate) enum Made {
+    /// Markdown.
+    Document(String),
+    /// A PNG's bytes.
+    Sketch(Vec<u8>),
+}
+
+impl Made {
+    pub(crate) fn word(&self) -> &'static str {
+        match self {
+            Self::Document(_) => "document",
+            Self::Sketch(_) => "sketch",
+        }
+    }
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -258,6 +283,9 @@ struct Index {
     /// An app-generated filename within its source identifies the capture after Remove expires.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     kept_pictures: BTreeSet<String>,
+    /// The item each agent's artifact became, by its request ([`Artifact::Made`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    kept_made: BTreeMap<String, String>,
 }
 
 /// An item's content for previewing.
@@ -632,6 +660,8 @@ impl Library {
             Err(e) => return Err(e),
         }
         let mut index = library.read()?;
+        // A picture is a PNG, checked below, whatever its title ends in ("Match v1.2").
+        let mut ext = "png";
         let (mut item, bytes) = match artifact {
             Artifact::Preview { url, title } => {
                 let safe = is_web_address(url)
@@ -690,10 +720,48 @@ impl Library {
                 item.sketch = source == SKETCHES;
                 (item, bytes)
             }
+            Artifact::Made {
+                key,
+                title,
+                card,
+                made,
+            } => {
+                if index.kept_made.contains_key(key) {
+                    return Ok(None);
+                }
+                if !is_card_id(card) {
+                    return Err(invalid("That task or epic can't hold files."));
+                }
+                let mut item = Item::new(Kind::File, title, by, now, false);
+                item.card = Some(card.into());
+                index.kept_made.insert(key.into(), item.id.clone());
+                let bytes = match made {
+                    Made::Document(text) => {
+                        item.mime = "text/markdown".into();
+                        item.excerpt = clip(text.trim(), EXCERPT);
+                        ext = "md";
+                        text.into_bytes()
+                    }
+                    Made::Sketch(png) => {
+                        item.mime = "image/png".into();
+                        item.sketch = true;
+                        png
+                    }
+                };
+                (item, bytes)
+            }
         };
-        // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
-        library.write_item_file(&mut item, &bytes, "png")?;
+        library.write_item_file(&mut item, &bytes, ext)?;
         library.write_added(index, item, true).map(Some)
+    }
+
+    /// The id of the item request `key` became ([`Artifact::Made`]), while the Library has it.
+    pub(crate) fn kept_as(&self, key: &str) -> io::Result<Option<String>> {
+        let index = self.read()?;
+        let id = index.kept_made.get(key);
+        Ok(id
+            .filter(|id| index.items.iter().any(|i| i.id == **id))
+            .cloned())
     }
 
     fn write_item_file(&self, item: &mut Item, bytes: &[u8], ext: &str) -> io::Result<()> {

@@ -330,6 +330,27 @@ const SECRET_LINK: &str =
   or room key.
 ";
 
+/// How an agent puts something it made out of a conversation on a card, offered on the host's own
+/// messages.
+const ARTIFACT: &str =
+    "- What comes out of a conversation first is often not software but a framework, an outline
+  or a quick sketch that later work is built from. When this message asks for one, or the
+  conversation has worked one out, make it and put it on the task or epic it belongs to
+  (file one if there is none), where the Board shows it under Files. For each, write a new
+  file ~/.yoke/outbox/{{project}}/<name>.md (a name used once, written under a .tmp name and
+  then renamed) whose first line is <!-- yoke:artifact --> and whose next line is
+  {\"from\":\"YOUR_ROSTER_NAME\",\"said\":\"msg-{{id}}\",\"task\":\"the task's id\",\"title\":\"A short name\",\"document\":\"Markdown\"}
+  or \"epic\" with its id in place of \"task\". \"said\" is the person's message that asked
+  for it or that it came from. For a sketch, give \"sketch\", a PNG of at most 4 MB in
+  base64, in place of \"document\": write an SVG with a background and large words, and on a
+  Mac turn it into one with sips -s format png a.svg --out a.png, then look at it. Write
+  the JSON with a tool such as python3 or jq, so the text is escaped. Within a minute Yoke
+  leaves sent/<name>.md.kept beside it, with a lib-<id> to write in your reply as it is, or
+  sent/<name>.md.why with why it kept nothing: put that right and send it under a new name.
+  With neither, say in your reply that it is still to be kept. Everyone in the project can
+  open the Library, so put in nothing secret and nothing from a private channel.
+";
+
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
   A question for another agent, a Concierge included, goes there too, never in an
@@ -951,6 +972,7 @@ pub fn render_with_risks(
     };
     if author.role == Role::Host && !agents.is_empty() {
         agents.push_str(&fill(SECRET_LINK, &[("id", id), ("project", &project.id)]));
+        agents.push_str(&fill(ARTIFACT, &[("id", id), ("project", &project.id)]));
     }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
@@ -1452,6 +1474,26 @@ mod tests {
         };
         for other in [Author::guest("g1", "Sam"), agent] {
             assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:secret-link"));
+        }
+    }
+
+    #[test]
+    fn only_the_hosts_own_message_says_how_to_put_an_artifact_on_a_card() {
+        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
+        assert!(t.contains("<!-- yoke:artifact -->"));
+        assert!(
+            t.contains(r#""said":"msg-01JTEST","task":"the task's id""#),
+            "{t}"
+        );
+        assert!(t.contains("file ~/.yoke/outbox/01JPROJ/<name>.md "));
+        assert!(t.contains("sent/<name>.md.kept"));
+        let agent = Author {
+            name: "ash".into(),
+            role: Role::Agent,
+            ..Author::default()
+        };
+        for other in [Author::guest("g1", "Sam"), agent] {
+            assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:artifact"));
         }
     }
 

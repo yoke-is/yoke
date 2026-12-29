@@ -24,7 +24,7 @@ import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
-import { leaveLibrary, libraryView } from "./components/libraryView";
+import { watchKept, leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
 import { watchChannels } from "./components/channelsPanel";
 import { threadsListed } from "./threadOpen";
@@ -525,6 +525,7 @@ async function boot() {
   void startUpdates(updateSafety);
   watchStop();
   watchChannels();
+  watchKept();
   watchThreads();
   const person = loadPerson();
   void watchSharedItemLinks(Promise.allSettled([projects, person]));

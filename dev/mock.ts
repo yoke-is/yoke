@@ -37,6 +37,8 @@
 //   busylead            the Concierge is mid-turn: busy, with each message sent to it waiting as a ticket
 //                       behind that turn (with silent, so no reply takes them)
 //   capacity-unavailable  no Mac's agent capacity could be read
+//   artifacts           three seconds after the first project's Library is read, an agent's framework and sketch
+//                       land on the first epic's card, while it is open
 //   bdcopy              the first project moved to its server, and its bd copy put a task back
 //   blogs               one blog is connected for Share's Draft on
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
@@ -292,7 +294,7 @@ import { slugAlias } from "../src/addAgent";
 import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, rowAutonomy, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
-import { libraryMock } from "./mockLibrary";
+import { handOver, libraryMock } from "./mockLibrary";
 import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
@@ -309,6 +311,7 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+let handedOver = false;
 if (params.has("streamelsewhere")) putStreamsElsewhere();
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
@@ -1909,6 +1912,14 @@ mockIPC(async (cmd, args) => {
     return agentMock(cmd, a);
   }
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
+  // `?artifacts`: finch hands over what the conversation came to, three seconds after its Library is first read.
+  if (cmd === "library_list" && a.id === "01SEEDLOCAL" && params.has("artifacts") && !handedOver) {
+    handedOver = true;
+    setTimeout(() => {
+      handOver(a.id, "yoke-7k2", mockSteps());
+      void emit("library-changed", a.id);
+    }, 3000);
+  }
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
     const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
@@ -4370,6 +4381,36 @@ function mockPdfPage(index: number, size: number): string {
 }
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
+/** A quick sketch of three steps, as an agent draws one. */
+function mockSteps(): string {
+  const c = document.createElement("canvas");
+  c.width = 960;
+  c.height = 420;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, 960, 420);
+  g.strokeStyle = g.fillStyle = "#15140F";
+  g.lineWidth = 4;
+  g.textAlign = "center";
+  ["Arrive", "Fix together", "Leave with it"].forEach((word, i) => {
+    const x = 40 + i * 310;
+    g.strokeRect(x, 130, 240, 150);
+    g.font = "600 32px sans-serif";
+    g.fillText(word, x + 120, 215);
+    if (i === 2) return;
+    g.beginPath();
+    g.moveTo(x + 250, 205);
+    g.lineTo(x + 300, 205);
+    g.lineTo(x + 286, 193);
+    g.moveTo(x + 300, 205);
+    g.lineTo(x + 286, 217);
+    g.stroke();
+  });
+  g.font = "24px sans-serif";
+  g.fillText("Every repair is written down for the next person", 480, 350);
+  return c.toDataURL("image/png").split(",")[1];
+}
+
 function mockThumb(size = 160): string {
   const c = document.createElement("canvas");
   c.width = c.height = size;

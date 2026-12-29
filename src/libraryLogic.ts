@@ -177,6 +177,15 @@ export function previewOf(i: LibraryItem): Preview {
   return "none";
 }
 
+/** Whether it is a document in Markdown, such as a framework an agent wrote, drawn as one. */
+export const isDocument = (i: LibraryItem) => i.kind === "file" && i.mime === "text/markdown";
+
+/** A document's first words as plain text, one line each, without its Markdown marks. */
+export function openingWords(excerpt: string): string {
+  const plain = (line: string) => line.replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+)/, "").replace(/\*+|__|`/g, "").trim();
+  return excerpt.split("\n").filter((line) => !/^\s*```/.test(line)).map(plain).filter(Boolean).join("\n");
+}
+
 /** Whether Expanded reads the item's saved content to show it. */
 export function loadsContent(i: LibraryItem): boolean {
   const p = previewOf(i);

@@ -1,5 +1,6 @@
 // The Library commands for the mock page, kept in memory for the page's life.
-// `?library=demo` starts each project with a few items of every kind.
+// `?library=demo` starts each project with a few items of every kind. `?artifacts`: `handOver` puts
+// a framework and a sketch on an epic's card, as an agent's do.
 import { localThumbnailKind, MAX_BYTES, type EditVersion, type LibraryItem, type UndoEdit } from "../src/libraryLogic";
 
 interface Stored {
@@ -39,6 +40,36 @@ function demo(picture: string): Stored[] {
     { item: { id: demoId(4), kind: "audio", title: "Standup voice note", mime: "audio/wav", size: 44, excerpt: "", file: `${demoId(4)}.wav`, added_by: "AD", added_at: at - 86_400_000 }, data: silentWav() },
     { item: { id: demoId(5), kind: "file", title: "Pricing model Q1.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 48_210, excerpt: "", file: `${demoId(5)}.xlsx`, added_by: "AD", added_at: at - 2 * 86_400_000 } },
   ];
+}
+
+/** What an agent made out of a conversation, as the core keeps it for the epic `card`: a framework and
+ *  a sketch of it, `picture`, a PNG in base64. */
+export function handOver(project: string, card: string, picture: string) {
+  const framework = `# Repair cafe: a framework
+
+An evening where neighbours fix things together, so the skill goes home with the thing.
+
+## The evening in three moments
+
+1. **Arrive** and say what's broken.
+2. **Sit with a fixer.** The owner's hands do the work.
+3. **Leave** with the thing *and* the skill.
+
+## What has to stay true
+
+| Rule | Why |
+| --- | --- |
+| It stays free | Anyone can come |
+| Owners do the repair | The skill goes home |
+| Every repair is written down | The next person finds it |
+`;
+  const now = Date.now();
+  const made = (n: number, title: string, mime: string, ext: string, data: string, more: Partial<LibraryItem>): Stored => ({
+    item: { id: demoId(n), kind: "file", title, mime, size: atob(data).length, excerpt: "", file: `${demoId(n)}.${ext}`, added_by: "finch", added_at: now + n, host_added: true, card, ...more }, data,
+  });
+  shelves.set(project, [...(shelves.get(project) ?? []),
+    made(40, "Repair cafe framework", "text/markdown", "md", b64(framework), { excerpt: framework.slice(0, 280) }),
+    made(41, "How the evening runs", "image/png", "png", picture, { sketch: true })]);
 }
 
 /** A valid, empty WAV, so the audio player has something to load. */

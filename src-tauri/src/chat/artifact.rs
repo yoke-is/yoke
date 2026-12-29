@@ -1,0 +1,263 @@
+//! Something an agent made out of a conversation that isn't software: a document, such as a
+//! framework or an outline, or a sketch. The agent asks through the outbox, naming the message it
+//! came from and the task or epic it belongs to; Yoke keeps it in the project's Library on that
+//! card, where the Board shows it, enters it in the audit log, and leaves the agent its reference.
+//! Remove in the Library is its undo.
+
+use super::*;
+use crate::item_shares::Kind;
+use crate::library::{Artifact, Library, Made};
+use base64::Engine;
+
+/// The first line of an outbox file that hands Yoke an artifact.
+pub(super) const MARKER: &str = "<!-- yoke:artifact -->";
+
+/// The kind of an artifact's entry in the audit log.
+const AUDITED: &str = "artifact";
+
+/// The longest document, in bytes.
+const MAX_DOCUMENT: usize = 256 * 1024;
+/// The largest sketch, as a PNG's bytes.
+const MAX_SKETCH: usize = 4 * 1024 * 1024;
+
+const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"said\" (the message it came from, as msg-<id>), one of \"task\" or \"epic\", a \"title\", and one of \"document\" (Markdown) or \"sketch\" (a PNG in base64)";
+
+/// Who hears that an artifact was kept, given its project's id.
+pub(super) type Told = Box<dyn Fn(&str) + Send + Sync>;
+
+/// A request, as its outbox file states it after the marker.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    from: String,
+    /// A person's message in the conversation it came from, as `msg-<id>`.
+    said: String,
+    #[serde(default)]
+    task: Option<String>,
+    #[serde(default)]
+    epic: Option<String>,
+    title: String,
+    #[serde(default)]
+    document: Option<String>,
+    #[serde(default)]
+    sketch: Option<String>,
+}
+
+type Answer<T> = std::result::Result<T, String>;
+
+impl Request {
+    fn card(&self) -> Option<(Kind, &str)> {
+        match (&self.task, &self.epic) {
+            (Some(t), None) => Some((Kind::Task, t.trim())),
+            (None, Some(e)) => Some((Kind::Epic, e.trim())),
+            _ => None,
+        }
+    }
+
+    fn made(&self) -> Answer<Made> {
+        match (&self.document, &self.sketch) {
+            (Some(d), None) => {
+                if d.trim().is_empty() {
+                    return Err("the document is empty".into());
+                }
+                if d.len() > MAX_DOCUMENT {
+                    return Err("the document is over 256 KB. Shorten it or split it".into());
+                }
+                if crate::secrets::redact(d) != *d {
+                    return Err("the document looks like it holds a password, key or invite link. Take it out and send it again under a new file name".into());
+                }
+                Ok(Made::Document(d.clone()))
+            }
+            (None, Some(s)) => {
+                let s = s.trim();
+                let s = s.strip_prefix("data:image/png;base64,").unwrap_or(s);
+                let png = base64::engine::general_purpose::STANDARD
+                    .decode(s)
+                    .ok()
+                    .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
+                    .ok_or("the sketch isn't a PNG in base64")?;
+                if png.len() > MAX_SKETCH {
+                    return Err("the sketch is over 4 MB. Make the picture smaller".into());
+                }
+                Ok(Made::Sketch(png))
+            }
+            _ => Err(UNREADABLE.into()),
+        }
+    }
+}
+
+/// Why nothing may be made from the message `said`: it must be a person's own, still there, and
+/// one that everyone who can open the Library could read.
+fn unusable(dir: &Path, project: &str, events: &[Event], said: &str) -> Result<Option<String>> {
+    let id = said.strip_prefix("msg-").unwrap_or_default();
+    let found = events.iter().enumerate().find(|(_, e)| {
+        matches!(e, Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. }
+            if i == id && matches!(author.role, Role::Host | Role::Guest))
+    });
+    let Some((at, event)) = found else {
+        return Ok(Some(
+            "\"said\" must be a message a person wrote in this project's chat, as msg-<id>".into(),
+        ));
+    };
+    if (events.iter())
+        .any(|e| matches!(e, Event::Cancelled { id: i, deleted: true, .. } if i == id))
+    {
+        return Ok(Some("that message was deleted".into()));
+    }
+    if stays_with_host(events, id) {
+        return Ok(Some(
+            "only the owner sees that message, and others can open the Library".into(),
+        ));
+    }
+    let view = crate::channels::view(dir, project)?;
+    let written = crate::channels::written(dir, project)?;
+    Ok(crate::channels::private_at(&view, &written, at, event)
+        .is_some()
+        .then(|| {
+            "that message is in a private channel, and people outside it can open the Library"
+                .into()
+        }))
+}
+
+/// A task or epic as people read it: `task-760w.1`.
+fn card_name(kind: Kind, id: &str) -> String {
+    let word = if kind == Kind::Epic { "epic" } else { "task" };
+    format!("{word}-{}", &id[id.rfind('-').map_or(0, |i| i + 1)..])
+}
+
+impl Threads {
+    /// Call `f` with a project's id each time an agent's artifact is kept in its Library. Set
+    /// once; a later call changes nothing.
+    pub fn on_kept(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.kept.set(Box::new(f));
+    }
+
+    /// Keeps what an outbox file hands over, or tells its sender why not. Whether the file is done
+    /// with: false when a Stop came first, so it waits for Resume.
+    pub(super) fn agent_artifact(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        post: &Outgoing,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        let body = post.text.strip_prefix(MARKER).unwrap_or_default().trim();
+        let request = serde_json::from_str::<Request>(body).ok();
+        let from = request.as_ref().map_or("", |r| r.from.trim()).to_string();
+        let checked = match &request {
+            Some(request) => self.checked(bridge, project, request, &from)?,
+            None => Err(UNREADABLE.into()),
+        };
+        let refuse = |why: &str| {
+            let why = format!("Nothing was kept: {}.", why.trim_end_matches('.'));
+            agent::tell_session(bridge, project, &from, (&post.file, None), &why, deliver);
+            Ok(true)
+        };
+        let (kind, card, title, made) = match checked {
+            Ok(found) => found,
+            Err(why) => return refuse(&why),
+        };
+        // Checking can take a read of the tracker or of another Mac.
+        if !deliver() {
+            return Ok(false);
+        }
+        let what = made.word();
+        let store = bridge.store();
+        let entry = crate::audit::hash(&format!("{}\n{}", post.file, post.text));
+        let artifact = Artifact::Made {
+            key: &entry,
+            title: &title,
+            card: &card,
+            made,
+        };
+        let item = match Library::keep_artifact(store, &project.id, artifact, &from, now_ms()) {
+            Ok(Some(item)) => {
+                if let Some(told) = self.kept.get() {
+                    told(&project.id);
+                }
+                Some(item.id)
+            }
+            // Read again after its note or its move failed.
+            Ok(None) => Library::of(store.dir(), &project.id)?.kept_as(&entry)?,
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return refuse(&e.to_string()),
+            Err(e) => return Err(e.into()),
+        };
+        let name = card_name(kind, &card);
+        let said = request.map(|r| r.said.trim().to_string());
+        let said = said.unwrap_or_default();
+        let entered = |e: &crate::audit::Entry| {
+            e.kind == AUDITED && e.input.as_deref() == Some(entry.as_str())
+        };
+        if !(crate::audit::read(store.dir(), &project.id)?.entries.iter()).any(entered) {
+            let mut fact = crate::audit::Fact::new(
+                now_ms(),
+                AUDITED,
+                format!("{from} made the {what} \"{title}\" from {said} and put it on {name}. Remove it in the Library to undo"),
+                crate::audit::Actor::agent(&from),
+            );
+            fact.agent = Some(from.clone());
+            fact.input = Some(entry.clone());
+            fact.link = Some(match kind {
+                Kind::Epic => format!("epic:{card}"),
+                _ => format!("task:{card}"),
+            });
+            crate::audit::record(store.dir(), &project.id, &[fact])?;
+        }
+        let note = match item {
+            Some(id) => format!("lib-{id}\nThe {what} is on {name} and in the Library. Write lib-{id} in your reply to link it."),
+            None => format!("Yoke kept this {what} on {name} earlier, and it has since been removed."),
+        };
+        bridge.note_outbox(project, &post.file, OutboxNote::Kept, &note)?;
+        Ok(true)
+    }
+
+    /// The card, title and content a request names, or why Yoke won't keep it.
+    fn checked(
+        &self,
+        bridge: &KitchenBridge,
+        project: &Project,
+        request: &Request,
+        from: &str,
+    ) -> Result<Answer<(Kind, String, String, Made)>> {
+        let Some((kind, named)) = request.card() else {
+            return Ok(Err(UNREADABLE.into()));
+        };
+        let made = match request.made() {
+            Ok(made) => made,
+            Err(why) => return Ok(Err(why)),
+        };
+        let title = request
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() {
+            return Ok(Err("it needs a title".into()));
+        }
+        if crate::secrets::redact(&title) != title {
+            return Ok(Err(
+                "the title looks like it holds a password, key or invite link".into(),
+            ));
+        }
+        if !matches!(
+            agent::member(bridge, project, from)?,
+            agent::Member::Agent | agent::Member::Session
+        ) {
+            return Ok(Err("\"from\" isn't an agent of this project".into()));
+        }
+        let events = self.load(&project.id)?;
+        let dir = bridge.store().dir();
+        if let Some(why) = unusable(dir, &project.id, &events, request.said.trim())? {
+            return Ok(Err(why));
+        }
+        let Some(links) = self.links.get() else {
+            return Ok(Err("Yoke can't look up tasks right now".into()));
+        };
+        Ok(links
+            .find(&project.id, kind, named)
+            .map(|found| (kind, found.id, title, made)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

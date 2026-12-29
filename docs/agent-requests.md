@@ -47,6 +47,20 @@ When you ask an agent for a secret link to a message, answer, task or epic, it a
 
 `"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it. For an answer, such as an agent's report, `"answer":"<message id>.md"` takes the place of `"message"`: the name of its reply file, or `<message id>.<n>.md` for a progress note. Yoke makes the same link the answer's own Secret link button shows. It makes none to an answer that was deleted, that only you see or that is in a private channel, nor to one under a message with an answer a reviewer edited. It also makes none when the answer's place in the chat has a link from when another answer stood there. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
 
+### Handing over a document or a sketch
+
+What comes out of a conversation first is often a framework, an outline or a quick sketch, not software. Ask an agent for one, and it hands it to Yoke with an outbox file that starts with the line `<!-- yoke:artifact -->`:
+
+```json
+{"from":"AD","said":"msg-<the message it came from>","epic":"epic-xxxx","title":"Repair cafe framework","document":"# Repair cafe\n\nWho it is for..."}
+```
+
+`"task":"task-xxxx"` takes the place of `"epic"`. For a sketch, `"sketch"`, a PNG in base64, takes the place of `"document"`, which is Markdown. A document can be up to 256 KB and a sketch up to 4 MB.
+
+Yoke keeps it in the project's Library and shows it on that task or epic, under **Files**. Choose it there to read it in the Library. Everyone in the project can open the Library, so Yoke keeps nothing that looks like it holds a password or key, or that came from a message in a private channel, one only you see, or a deleted one. It can't recognize private words an agent repeats, so agents are told to leave them out. The Audit log lists each one, and **Remove** in the Library takes it back.
+
+Yoke leaves the item's `lib-<id>` in `~/.yoke/outbox/PROJECT_ID/sent/<file>.kept`, or the reason it kept nothing in `<file>.why`. While everything is stopped, the request waits for Resume.
+
 ### Finding the project ID
 
 A message sent to an agent from the project's chat carries the ID: the instructions Yoke puts in front of it say `Yoke project ID` and give the outbox path with the ID filled in. A steer, Yoke's own one-line notices and a ticket sent straight to the swarm engine don't carry it.
