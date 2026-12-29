@@ -6,6 +6,7 @@
 // In WebKit a query container around the thread (main.chat's, for the narrow layout) reset the
 // thread's scroll position to 0 whenever a redraw replaced its messages, so the check also
 // replaces the thread's column itself and looks for a container among the thread's ancestors.
+// Making the window narrower, then wider, leaves the message they read in place too.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
 
@@ -117,6 +118,16 @@ async function run(engine) {
     assert.equal(lost, 0, `${engine.name()}: the message being read stayed drawn in every frame`);
     assert.ok(sameNode, `${engine.name()}: the arrivals redrew the thread without replacing the message being read`);
     assert.ok(Math.abs(end.top - (start.top + wheeled)) <= 1, `${engine.name()}: the message being read moved ${(end.top - start.top).toFixed(1)}px, the wheel ${wheeled}px`);
+    // The window crosses the width where the chat turns narrow, both ways, as they read further up.
+    await page.evaluate(() => { const t = document.querySelector('.thread'); t.scrollTop += t.querySelector('[data-msg="q130#0"]').getBoundingClientRect().top - t.getBoundingClientRect().top - 40; });
+    for (const width of [900, 1280]) {
+      await page.waitForTimeout(500);
+      await page.setViewportSize({ width, height: 860 });
+      await page.waitForFunction((narrow) => document.querySelector('main').classList.contains('narrow') === narrow, width === 900);
+      await page.waitForTimeout(300);
+      const { top } = await page.evaluate(placeOf, 'q130#0');
+      assert.ok(Math.abs(top - 40) <= 2, `${engine.name()}: at ${width}px wide the message being read is at ${top}px, not 40`);
+    }
     assert.deepEqual(errors, [], `${engine.name()}: no page errors`);
   } finally {
     await browser.close();
