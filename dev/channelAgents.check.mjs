@@ -11,7 +11,7 @@ try {
   const shot = async (name) => { if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/${name}.png` }); };
   const panel = page.getByRole("navigation", { name: "Channels" });
   await panel.locator(".channel-row").first().waitFor();
-  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await panel.getByRole("button", { name: "New channel" }).click();
   await panel.getByRole("textbox", { name: "Channel name" }).fill("room");
   await panel.locator(".channel-every").uncheck();
   await panel.locator('.channel-agent[value="app"]').check();

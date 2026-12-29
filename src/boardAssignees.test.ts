@@ -10,8 +10,8 @@ describe("whose agent has a card", () => {
   const idle = { ...beads[0], id: "demo-4", title: "Pick a colour", assignee: "Pat" };
   const workers = () =>
     new Map([["demo-3", [{ agent: "Builder", owner: { name: "DROdio", this_mac: false } }]]]);
-  const draw = async (w?: typeof workers) => {
-    const call = vi.fn(async () => [working, idle]);
+  const draw = async (w?: typeof workers, assignee = idle.assignee) => {
+    const call = vi.fn(async () => [working, { ...idle, assignee }]);
     const el = boardView(room, call as never, true, undefined, undefined, undefined, w);
     await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-3"]')).not.toBeNull());
     return el;
@@ -24,6 +24,11 @@ describe("whose agent has a card", () => {
     expect(el.querySelector('[data-bead-id="demo-3"] .assignee')).toBeNull();
     expect(el.querySelector('[data-bead-id="demo-4"] .worker')).toBeNull();
     expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("Pat");
+  });
+
+  it("spells a person's name as they do, however bd recorded it", async () => {
+    const el = await draw(() => new Map([["demo-4", [{ agent: "Builder", owner: { name: "Ana", this_mac: false } }]]]), "drodio");
+    expect(el.querySelector('[data-bead-id="demo-4"] .assignee')?.textContent).toBe("DROdio");
   });
 
   it("takes bd's assignee for the owner whatever its case", async () => {

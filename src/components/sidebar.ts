@@ -23,6 +23,7 @@ import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
 import { closeOnPressOutside } from "./pressOutside";
 import { openDialog } from "./dialogs";
+import { spelled } from "../spelledName";
 import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
@@ -141,8 +142,8 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     // Open, the current project's own pages sit indented under its name, and follow it when it changes.
     rail ? null : projectSections(sections),
     h("div", { class: "grow" }),
-    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     ...(rail ? sections : []),
+    withContext(focusKeyed(button([icon(LifeBuoy), label("Help")], () => navigate(openHelp), "add"), "side-help"), controlContext("Ask how to use Yoke, or report a problem")),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.
@@ -152,6 +153,21 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   }
   return nav;
 }
+
+/** Folded, puts the shortcut pill of the control pointed at, and of the one focused, level with it: fixed to the
+ *  window so the scrolling list can't cut them off, they don't move with it by themselves. One whose row is scrolled
+ *  out of the list goes off screen. Kept on the root, as a style on a row would read as a changed sidebar. */
+function levelPills(): void {
+  for (const how of ["hover", "focus-visible"]) {
+    const el = document.querySelector(`nav.side.collapsed [data-shortcut]:${how}`);
+    if (!el) continue;
+    const { top, height } = el.getBoundingClientRect();
+    const y = top + height / 2;
+    const list = el.closest(".side-lists")?.getBoundingClientRect();
+    document.documentElement.style.setProperty(`--pill-${how}-y`, list && (y < list.top || y > list.bottom) ? "-99px" : `${y}px`);
+  }
+}
+for (const on of ["pointerover", "focusin", "scroll", "resize"]) window.addEventListener(on, levelPills, true);
 
 /** Opens a project picked in the sidebar and closes the menu. */
 function openProject(id: string): void {
@@ -233,13 +249,14 @@ function projectSections(rows: HTMLElement[]): HTMLElement | null {
 
 /** Folds the sidebar to its icons, or opens it again; the choice is kept for this window. */
 function sideToggle(rail: boolean): HTMLElement {
-  return iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
+  return focusKeyed(iconButton(rail ? PanelLeftOpen : PanelLeftClose, rail ? "Open the sidebar" : "Collapse the sidebar", () => {
     // A rename in progress has no room in the rail: it ends unsaved, as Escape would.
     if (state.mode.kind === "rename") state.mode = { kind: "view" };
     setSideCollapsed(!rail);
     render();
+    // WebKit doesn't focus a clicked button, so the redraw had no focus to give back.
     document.querySelector<HTMLElement>("nav.side .side-toggle")?.focus();
-  }, "side-toggle");
+  }, "side-toggle"), "side-toggle");
 }
 
 /** A row's words, which a sidebar folded to icons keeps only for screen readers and tooltips. */
@@ -344,7 +361,7 @@ function subtitle(p: Project): string {
   // Someone else's project on their Mac says whose it is.
   if (isGuestIn(p.id) && !at) {
     const host = joinedIn(p.id)?.host?.name;
-    return own || (host ? `Shared by ${host}` : kitchenLabel(p));
+    return own || (host ? `Shared by ${spelled(host)}` : kitchenLabel(p));
   }
   const rest = own || (!at && !p.kitchen.name ? "finding swarm" : "");
   return rest ? `${hostedOn(p, at)} · ${rest}` : hostedOn(p, at);
