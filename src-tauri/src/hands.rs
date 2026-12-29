@@ -604,6 +604,19 @@ mod tests {
             ]),
             ["C", "H"]
         );
+
+        // Saved alike: the host's message to a person, and the setup message Yoke sends as theirs.
+        let unwatched = |text: &str| {
+            let mut e = sent("U", "");
+            e["text"] = text.into();
+            e["unwatched"] = true.into();
+            e
+        };
+        let to_lee = unwatched("@Lee can you check the demo?");
+        assert!(open(vec![post("A", ask), to_lee.clone()]).is_empty());
+        assert_eq!(open(vec![to_lee, post("A", ask)]), ["A"]);
+        let setup = unwatched("Set up a daily review");
+        assert_eq!(open(vec![post("A", ask), setup]), ["A"]);
     }
 
     #[test]
@@ -1037,7 +1050,7 @@ pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
                 ..
             } => {
                 to_concierge.insert(id.as_str());
-                if author.role == Role::Host && !unwatched {
+                if author.role == Role::Host && (!unwatched || crate::chat::to_people(event)) {
                     open.clear();
                 }
                 continue;

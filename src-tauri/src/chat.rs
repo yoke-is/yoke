@@ -41,6 +41,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
+pub(crate) use people::to_people;
 mod reaction;
 mod reply_model;
 mod secret_link;
