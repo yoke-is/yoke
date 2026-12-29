@@ -225,8 +225,11 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
 /// the same length in bytes. None without one. Read as it is written, its letter joins the word after it.
 fn written_breaks(text: &str) -> Option<String> {
     static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nrt]"));
-    // It ends in a no-break space, which is two bytes and, as a line break, joins no address.
-    let spaces = |c: &Captures| format!("{}\u{A0}", " ".repeat(c[0].len() - 2));
+    // A line break ends in a no-break space, which is two bytes and joins no address or setting.
+    let spaces = |c: &Captures| match c[0].len() {
+        len if c[0].ends_with('t') => " ".repeat(len),
+        len => format!("{}\u{A0}", " ".repeat(len - 2)),
+    };
     match BREAK.replace_all(text, spaces) {
         Cow::Owned(broken) => Some(broken),
         Cow::Borrowed(_) => None,
@@ -1738,6 +1741,18 @@ mod tests {
                 redact(r"so\nAPI_URL=abc\\n ok", level, &People::default()),
                 format!(r"so\nAPI_URL={}\\n ok", placeholder(Kind::Env, 3))
             );
+            for sep in r"\t= =\t \t=\t \\t\t= \t: :\t \t:\t".split(' ') {
+                let out = redact(
+                    &format!(r#"{{"log":"password{sep} demoValue"}}"#),
+                    level,
+                    &People::default(),
+                );
+                assert!(!out.contains("demoValue"), "{sep} {level:?}: {out:?}");
+            }
+            // As with a real line break, a name isn't joined to what is on the next line.
+            for said in [r"password\n= demoValue", r"password\r\n: demoValue"] {
+                assert_eq!(redact(said, level, &People::default()), said);
+            }
         }
     }
 
