@@ -2145,6 +2145,7 @@ impl KitchenBridge {
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
+        scope.names_thread = person;
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
         // An agent's words to another start with that one's name, which isn't a call for Help.
@@ -3487,6 +3488,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
         owner: false,
         next_task_script: false,

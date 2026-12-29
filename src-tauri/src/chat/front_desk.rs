@@ -202,7 +202,8 @@ fn sent_to(cook: Option<&str>, routed: &str) -> bool {
 /// false when the ask didn't go.
 fn ask_lead_to_answer(b: &KitchenBridge, project: &Project, id: &str) -> bool {
     let ask = format!(
-        "no researcher could take msg-{id}, which you handed off. Answer it yourself: write ~/.yoke/replies/{id}.md using a temporary file and atomic rename."
+        "no researcher could take msg-{id}, which you handed off. Answer it yourself: write ~/.yoke/replies/{id}.md using a temporary file and atomic rename.{}",
+        preamble::NAME_THREAD_ASK
     );
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         Ok(_) => true,
@@ -297,7 +298,8 @@ fn ask_lead_to_follow_up(
     let record = record_path(b, id, "follow-up")?;
     owed.ask_tried = now;
     write_json(&record, &owed)?;
-    let ask = ask_to_answer(id, &owed.label, &owed.findings, &owed.answer);
+    let ask =
+        ask_to_answer(id, &owed.label, &owed.findings, &owed.answer) + preamble::NAME_THREAD_ASK;
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         // One that may have gone isn't sent again: the message still shows as waiting for the lead.
         Ok(_) | Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => {
@@ -377,6 +379,8 @@ pub(super) fn handed_on(
         storage: crate::storage::brief(b.store(), project)?,
         owner: b.asked_by_owner(project, author),
         next_task_script: b.next_task_script(&project.kitchen.host),
+        // The lead's own answer names it, once it has the findings.
+        names_thread: handed != FIND_FOR_LEAD,
         ..Scope::default()
     };
     Ok(preamble::render_with_risks(
@@ -1449,6 +1453,8 @@ mod tests {
         owed
     }
 
+    const NAME_LINE: &str = "<!-- yoke:thread-name Checkout page crash -->";
+
     /// The one ticket in `lead` asks it to act on the findings in `file` and answer the person.
     fn asked_to_follow_up(lead: &[String], id: &str, file: &str, answer: &str) {
         let [ask] = lead else {
@@ -1458,6 +1464,7 @@ mod tests {
             "Yoke, not a person, asks: @researcher-1's findings on msg-",
             id,
             "The message is still open and yours to answer.",
+            NAME_LINE,
             "start or queue any work it asks for",
             &format!("~/.yoke/replies/shown/{file}"),
             &format!("~/.yoke/replies/{answer}.md"),
@@ -1700,6 +1707,8 @@ mod tests {
             handed[0]
         );
         assert!(handed[0].contains("Why did last night's release build fail?"));
+        // Its findings aren't the answer: the lead's names the thread.
+        assert!(!handed[0].contains("yoke:thread-name"), "{}", handed[0]);
         assert!(
             !handed[0].to_lowercase().contains("front desk"),
             "{}",
@@ -1827,6 +1836,7 @@ mod tests {
             "{}",
             lead[1]
         );
+        assert!(lead[1].contains(NAME_LINE), "{}", lead[1]);
         // The lead's own answer still ends the wait, and it isn't asked again.
         write_reply(&r, &format!("{id}.md"), "It ran out of disk.");
         t.poll(&r.bridge, &p.id).unwrap();
@@ -2034,6 +2044,10 @@ mod tests {
             body.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
             "the helper's Mac has the next-task script, so its ticket names it"
         );
+        // Whichever of the two answers names the thread.
+        for ticket in &tickets {
+            assert!(ticket[5].contains(NAME_LINE), "{}", ticket[5]);
+        }
     }
 
     #[test]

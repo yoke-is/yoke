@@ -2737,4 +2737,67 @@ export const SCENES = {
       return { selector: '.window', pad: 0 };
     },
   },
+  'catch-up': {
+    alt: 'Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided',
+    query: 'calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'What waits on you comes first.', at: 'main.catch-up section[aria-label="Your turn"] h2' },
+      { text: 'Click a row to open that exact message.', at: 'main.catch-up section[aria-label="Your turn"] .catch-up-item' },
+      { text: 'Below: what you wait for, and what was decided.', at: 'main.catch-up section[aria-label="Waiting on others"] h2' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now();
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('report', 95, 'How did the open day go?'),
+        answer('report', 90, '84 people came, about twice as many as last year.'),
+        said('beds', 60, 'Which beds do we plant first?'),
+        answer('beds', 55, 'Unblocked task-7k2.6: I decided to plant the south beds first.'),
+        said('letter', 40, 'Draft the thank-you letter to the volunteers'),
+        said('seeds', 30, 'Are we short of any seeds?'),
+        answer('seeds', 25, '<!-- yoke:needs-answer -->\nYes, beans and squash. Shall I order more today?'),
+      ], 'seeds');
+      await page.locator('nav.side').getByRole('button', { name: 'Catch up', exact: true }).click();
+      await page.locator('main.catch-up section[aria-label="Your turn"] .catch-up-item:has-text("Shall I order")').waitFor();
+      await page.locator('main.catch-up .catch-up-item:has-text("south beds")').waitFor();
+      await settled(page, 'main.catch-up section');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'mention-viewers': {
+    alt: 'An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer',
+    query: 'mode=guest&calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'In a project someone shared with you, type @ and part of a name.', at: '.vc-box .vc-text' },
+      { text: 'Viewers are in the @ list too.', at: '.mentions li.mention-row:has-text("Vera Cruz")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const text = page.locator('.vc-box .vc-text');
+      await text.waitFor();
+      await text.click();
+      await text.pressSequentially('@V');
+      await page.locator('.mentions li.mention-row:has-text("Vera Cruz")').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'other-mac-login': {
+    alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
+    query: 'accounts&othermacs&signedin=1&update=none',
+    steps: [
+      { text: 'Your other Macs, and how many Claude logins each has.', at: '.mac-logins .account-head' },
+      { text: 'Sign in in your browser, then paste the code here.', at: '.mac-logins input[name="signin-code"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await settings(page, 'Accounts on your other Macs');
+      const box = page.locator('.mac-logins');
+      await box.locator('.mac-sign-in').click();
+      await box.locator('input[name="signin-code"]').waitFor();
+      await settled(page, '.mac-logins input[name="signin-code"]');
+      await box.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      return { selector: '.window', pad: 0 };
+    },
+  },
 };
