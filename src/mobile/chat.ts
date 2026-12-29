@@ -42,7 +42,7 @@ export interface Chat {
   command(id: string, c: CommandState | null): void;
   /** The phone left its Mac: what was on its way there is gone. */
   forget(): void;
-  /** Someone else is signed in, or no one: every video and voice note that hasn't left the phone is gone. */
+  /** Someone else is signed in, or no one: every video, voice note and word that hasn't left the phone is gone. */
   forgetVideos(): void;
   /** Ask the core about every message on its way: events can be missed while the page sleeps. */
   refresh(): void;
@@ -203,9 +203,15 @@ export function createChat(deps: ChatDeps): Chat {
     return clip;
   }
 
-  /** Every video and voice note on the phone goes, one being recorded too, with the messages `gone` picks. */
+  /** Every video and voice note on the phone goes, one being recorded too, with the messages `gone`
+   *  picks and every unsent word: which of them came from a note isn't known. */
   function forgetClips(gone: (p: Pending) => boolean) {
     note.drop();
+    // First: it puts what it was hearing in the text box.
+    talk.off();
+    drafts.clear();
+    unsure.clear();
+    box.value = "";
     for (const p of pending) if (gone(p) && p.clip && p.id && p.state !== "failed") void deps.withdraw(p.id).catch(() => {});
     pending = pending.filter((p) => !gone(p));
     clips.clear();

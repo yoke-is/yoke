@@ -21,7 +21,7 @@ function mount() {
     withdraw: vi.fn(async () => true),
     read: vi.fn(async (): Promise<CommandState | null> => ({ state: "queued" })),
     back: vi.fn(),
-    voice: { start: vi.fn(async () => {}), stop: vi.fn(async () => ({ text: "", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async () => {}), hush: vi.fn(async () => {}) },
+    voice: { start: vi.fn(async (_on: (h: Heard) => void) => {}), stop: vi.fn(async () => ({ text: "", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async () => {}), hush: vi.fn(async () => {}) },
     clips: { pick: vi.fn(async () => null), drop: vi.fn(), forget: vi.fn() },
     recorder,
   };
@@ -219,6 +219,27 @@ describe("a voice note from the phone", () => {
     expect(deps.clips.drop).toHaveBeenCalledTimes(1);
     expect(deps.send).not.toHaveBeenCalled();
     expect(row()).toBe("");
+  });
+
+  it.each(["forget", "forgetVideos"] as const)("kept back, its words go with it on %s, in every project, and so does what was still being said", async (end) => {
+    const { chat, deps, box, find, tap, row } = mount();
+    const p2 = base({ project: { id: "p2", name: "site" } });
+    await tap("Record");
+    await tap("Stop, don't send yet");
+    expect(box.value).toBe("The north gate sticks.");
+    chat.update(p2);
+    deps.voice.start.mockImplementationOnce(async (on) => on({ kind: "words", text: "Half a thought" }));
+    find("Push to Talk").dispatchEvent(new PointerEvent("pointerdown", { button: 0 }));
+    await flush();
+    chat[end]();
+    chat.left();
+    expect(box.value).toBe("");
+    chat.update(base());
+    expect([box.value, row(), find("Send").disabled]).toEqual(["", "", true]);
+    // The next words stand alone.
+    await tap("Record");
+    await tap("Stop and send");
+    expect(deps.send).toHaveBeenCalledExactlyOnceWith("p1", "The north gate sticks.\n\nVoice note from iPhone · 3:07 · 1.1 MB", SOUND);
   });
 
   it("is offered only when nothing else has the microphone or its place", async () => {
