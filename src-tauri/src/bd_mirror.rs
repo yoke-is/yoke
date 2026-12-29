@@ -50,7 +50,8 @@ pub struct Copy {
     pub status_bd_lacks: Vec<(String, String)>,
     #[serde(default)]
     pub not_taken: Vec<String>,
-    /// Why Yoke can't tell whether bd here is a copy at all. Never kept in the file.
+    /// Said instead of the rest: why Yoke can't tell whether bd here is a copy at all, or that a move
+    /// shut it. Never kept in the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
 }
@@ -197,17 +198,20 @@ pub(crate) fn may_be_kept_here(dir: &Path, project: &Project) -> bool {
 }
 
 /// What the Board says of `project`'s bd: what `copy` finds when it is a copy, that Yoke can't tell
-/// when its record can't be read, that a move of it was cut off, and nothing for any other project.
+/// when its record can't be read, that a move of it was cut off, and for any other project what
+/// `shut` finds: that a move shut its bd, if one did.
 pub(crate) fn on_board(
     dir: &Path,
     project: &Project,
     copy: impl FnOnce() -> Result<Copy>,
+    shut: impl FnOnce() -> Option<String>,
 ) -> Result<Option<Copy>> {
     match kept_here(dir, project) {
         Ok(true) => copy().map(Some),
-        Ok(false) => {
-            Ok(crate::server_move::unsettled(dir, &project.id).map(|why| unread(why.into())))
-        }
+        Ok(false) => match crate::server_move::read(dir, &project.id) {
+            Ok(None) => Ok(shut().map(unread)),
+            _ => Ok(crate::server_move::unsettled(dir, &project.id).map(|why| unread(why.into()))),
+        },
         Err(why) => Ok(Some(unread(why))),
     }
 }
@@ -415,7 +419,8 @@ mod tests {
         let project: Project = serde_json::from_value(serde_json::json!({ "id": "P",
             "name": "Site", "folder": dir.path(), "kitchen": { "host": "local", "name": "k" } }))
         .unwrap();
-        let board = |copy: fn() -> Result<Copy>| on_board(dir.path(), &project, copy).unwrap();
+        let board =
+            |copy: fn() -> Result<Copy>| on_board(dir.path(), &project, copy, || None).unwrap();
         assert_eq!(board(|| unreachable!()), None);
         crate::server_move::keep_moved(dir.path(), "P");
         assert_eq!(board(|| Ok(Copy::default())), Some(Copy::default()));

@@ -900,6 +900,9 @@ mod tests {
 
     #[test]
     fn a_moved_projects_folder_isnt_changed_to_one_with_another_bd() {
+        let _alone = crate::server_move::tests::MOVES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let rig = rig_with(&[proj("yoke", LOCAL, "yoke", "/y")]);
         crate::server_move::keep_moved(rig.bridge.store().dir(), "yoke");
         let edit = |name: &str, folder: &str| {

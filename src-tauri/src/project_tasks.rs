@@ -341,7 +341,7 @@ impl Bd {
             timeout: BD_TIMEOUT,
         })
         .map_err(|e| {
-            crate::applog::write(&format!("bd in {}: {e}", self.folder.display()));
+            log_failure(&format!("bd in {}: {e}", self.folder.display()));
             match e {
                 exec::ExecError::Spawn(_) => format!(
                     "Yoke couldn't run bd in {}. Check that the folder is there.",
@@ -614,6 +614,15 @@ impl Bd {
         Ok(config
             .lines()
             .any(|l| l.trim_end() == lock_line(&self.room)))
+    }
+
+    /// The room bd is shut for, whichever project's it is. None when no move shut it.
+    pub(crate) fn shut_for(&self) -> Result<Option<String>, String> {
+        let (_, config) = self.settings()?;
+        Ok(config.lines().find_map(|l| {
+            let room = l.trim_end().strip_prefix(LOCK)?.strip_prefix(" (room ")?;
+            Some(room.strip_suffix(')')?.to_string())
+        }))
     }
 
     /// Makes bd refuse writes for this project, and checks that it does. A bd shut for another one is
@@ -1033,7 +1042,14 @@ fn take_back(bd: &Bd, server: &dyn Server, unsure: bool, why: String) -> Failed 
         }
         Err(r) => match r.gone() {
             Some(why) => return gone(bd, why),
-            None if unsure => return keep_shut(bd, Failed::Unknown(of_move(r.why, UNREAD))),
+            None if unsure => {
+                // Refused for a viewer's role before whose project it is: a viewer is never its owner.
+                let why = match r.code.as_deref() {
+                    Some("viewer") => NOT_THEIRS.into(),
+                    _ => of_move(r.why, UNREAD),
+                };
+                return keep_shut(bd, Failed::Unknown(why));
+            }
             None => true,
         },
     };

@@ -39,6 +39,7 @@
 //   capacity-unavailable  no Mac's agent capacity could be read
 //   bdcopy              the first project moved to its server, and its bd copy put a task back
 //   blogs               one blog is connected for Share's Draft on
+//   bdcopy=shared       the first project uses the bd of another project that moved
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com
@@ -568,7 +569,9 @@ let mockServerMove: Record<string, unknown> = serverMoveMode === null ? { state:
   : { state: "ready", people: 2 };
 const mockConcierges = new Map<string, string>();
 /** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
-const mockCopy = params.has("bdcopy")
+const mockCopy = params.get("bdcopy") === "shared"
+  ? { seq: 0, put_back: [] as string[], only_in_bd: [], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [], unread: "This project uses the same bd as Blue, which moved to its project server. bd here is a read-only copy of the tasks of Blue, so change them in Blue." }
+  : params.has("bdcopy")
   ? { seq: 12, matched: Date.now(), put_back: ["yoke-7k2.4"], only_in_bd: ["yoke-7k2", "crawl-rate-cap"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
   : null;
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);

@@ -98,6 +98,9 @@ pub const KEPT: &str = "This project is on its project server, which holds the o
 /// Said instead while a move isn't known to have ended.
 pub const MAYBE_KEPT: &str = "A move of this project to its project server isn't settled, so that server may hold the only live copy of its tasks. Finish the move in Project details first.";
 
+/// Said when something has to wait for a move under way on this Mac.
+const MOVING_NOW: &str = "A project is already moving. Wait until it's done.";
+
 /// Said when a project's folder would change to one whose bd isn't the one its move made read-only.
 pub const SAME_BD: &str = "This project is on its project server, and bd in its folder is a read-only copy of what is there. Its folder can only change to where that same folder is now, since Yoke would make bd read-only in any other.";
 
@@ -106,23 +109,36 @@ const FINISH_FIRST: &str = "bd in this project's folder may be read-only from a 
 
 /// Refuses to change `project`'s folder to `new` while its move is recorded, unless its old folder's
 /// bd is the one that is there now. Yoke would shut a bd of that folder's own, and lose track of the
-/// one the move shut. `shut` says whether bd in `new` is shut for a room.
+/// one the move shut. `shut` says whether bd in `new` is shut for a room. The record then names `new`,
+/// so bd is opened there once the server is known to hold nothing.
 pub fn keep_folder(
     dir: &Path,
     project: &str,
     new: &Path,
     shut: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
-    let Some(b) = record(dir, project)? else {
+    if record(dir, project)?.is_none() {
+        return Ok(());
+    }
+    // A move under way, or a bd being opened, writes the record or deletes it.
+    let _one = no_other(&ONE_MOVE).ok_or(MOVING_NOW)?;
+    let Some(mut b) = record(dir, project)? else {
         return Ok(());
     };
     let moved = b.moved.is_some();
     // Settling a move opens one bd. While the old folder is there, it is the one to open.
-    let elsewhere = moved || b.folder.as_ref().is_some_and(|old| !old.exists());
-    if new.is_dir() && elsewhere && shut(&b.room) {
+    let elsewhere = moved
+        || b.folder
+            .as_ref()
+            .is_some_and(|old| old == new || !old.exists());
+    if !(new.is_dir() && elsewhere && shut(&b.room)) {
+        return Err(if moved { SAME_BD } else { FINISH_FIRST }.into());
+    }
+    if b.folder.as_deref() == Some(new) {
         return Ok(());
     }
-    Err(if moved { SAME_BD } else { FINISH_FIRST }.into())
+    b.folder = Some(new.into());
+    write(dir, project, &b)
 }
 
 /// Refuses to go on with what would delete `project`'s room, or lose track of it, while its server is
@@ -213,16 +229,19 @@ pub enum State {
 /// Why `project` can't move for the bd it uses, if so. bd becomes read-only where it is, for good, so
 /// one that another of `others` uses too stays: that one has no server to write to. So does one whose
 /// settings file is another's too, since that is what makes it read-only. `home` says where a
-/// project's bd is, or none when it has none; one it can't say counts as shared. `others` may hold the
-/// project as it is now, which must still have the same folder.
+/// project's bd is, or none when it has none; one it can't say counts as shared. `others` are all the
+/// projects in Yoke now, this one included, which must still have the same folder.
 pub fn shared_bd(
     project: &Project,
     others: &[Project],
     home: &dyn Fn(&Project) -> Result<Option<project_tasks::Home>, String>,
 ) -> Option<String> {
-    let changed = |o: &Project| o.id == project.id && o.folder != project.folder;
-    if others.iter().any(changed) {
-        return Some("This project's folder was just changed. Try again.".into());
+    match others.iter().find(|o| o.id == project.id) {
+        None => return Some("This project was just removed from Yoke.".into()),
+        Some(now) if now.folder != project.folder => {
+            return Some("This project's folder was just changed. Try again.".into())
+        }
+        Some(_) => {}
     }
     let mine = match home(project) {
         Ok(Some(mine)) => mine,
@@ -432,6 +451,66 @@ pub fn unsettled(dir: &Path, project: &str) -> Option<&'static str> {
     (OFFERED && cut_off && !MOVING.load(Ordering::SeqCst)).then_some(UNSETTLED)
 }
 
+/// What the Board says of `project`, which has no record of a move, when its bd is shut for `room`.
+/// `own` is the project's own room. For any other, another project's move did it, which is named when
+/// it is one of `projects`; `home` says where a project's bd is, since the line that shuts bd can also
+/// be in a settings file two projects share or have copies of. Whose tasks are in such a bd isn't
+/// known: two folders can keep theirs in one database. Nothing while a move is under way.
+pub fn shut_by(
+    dir: &Path,
+    project: &Project,
+    room: &str,
+    own: Option<&str>,
+    projects: &[Project],
+    home: &dyn Fn(&Project) -> Result<Option<project_tasks::Home>, String>,
+) -> Option<String> {
+    if MOVING.load(Ordering::SeqCst) {
+        return None;
+    }
+    if OFFERED && own == Some(room) {
+        return Some(UNSETTLED.into());
+    }
+    let files = std::fs::read_dir(dir.join(DIR)).into_iter().flatten();
+    let by = files.flatten().find_map(|file| {
+        let name = file.file_name().to_string_lossy().to_string();
+        let id = name.strip_suffix(".json")?;
+        let b = read(dir, id).ok()?.filter(|b| b.room == room)?;
+        Some((id.to_string(), b.moved.is_some()))
+    });
+    let Some((id, moved)) = by else {
+        return Some("bd in this project's folder is read-only: a move to a project server made it so, and Yoke can't find a record of which project moved.".into());
+    };
+    let Some(by) = projects.iter().find(|p| p.id == id) else {
+        let settled = match moved {
+            true => "",
+            false => ", and that move isn't settled",
+        };
+        return Some(format!("bd in this project's folder is read-only: the move of another project to its project server made it so{settled}. That project isn't in Yoke on this Mac any more."));
+    };
+    let name = match by.name == project.name {
+        true => format!("{} ({})", by.name, by.folder),
+        false => by.name.clone(),
+    };
+    let same =
+        matches!((home(project), home(by)), (Ok(Some(a)), Ok(Some(b))) if a.folder == b.folder);
+    Some(match (same, moved) {
+        (true, true) => format!("This project uses the same bd as {name}, which moved to its project server. bd here is a read-only copy of the tasks of {name}, so change them in {name}."),
+        (true, false) => {
+            let finish = match OFFERED {
+                true => format!(" Press Finish the move in Project details of {name}."),
+                false => String::new(),
+            };
+            format!("This project uses the same bd as {name}, whose move to its project server isn't settled, so bd here is read-only.{finish}")
+        }
+        (false, _) => format!("bd in this project's folder is read-only: the move of {name} to its project server made it so."),
+    })
+}
+
+/// Whether any project here has a record of a move, or could get one in this build.
+pub fn any(dir: &Path) -> bool {
+    OFFERED || std::fs::read_dir(dir.join(DIR)).is_ok_and(|mut files| files.next().is_some())
+}
+
 /// Opens each bd that a move left shut though the server holds nothing, once it can be: its folder
 /// was away, or couldn't be written to. Its project may be gone from Yoke since.
 pub fn open_left(
@@ -505,8 +584,7 @@ impl Move<'_> {
     /// it was, unless only the server knows whether it finished: then bd stays read-only, and the
     /// record stays, so this can be run again to find out.
     pub fn run(&self) -> Result<Binding, String> {
-        let _one =
-            no_other(&ONE_MOVE).ok_or("A project is already moving. Wait until it's done.")?;
+        let _one = no_other(&ONE_MOVE).ok_or(MOVING_NOW)?;
         if !OFFERED {
             return Err("This version of Yoke can't move a project to a server yet.".into());
         }
@@ -674,12 +752,23 @@ impl Move<'_> {
 /// Keeps a record that `project` moved, for a test of what a moved project does.
 #[cfg(test)]
 pub(crate) fn keep_moved(dir: &Path, project: &str) {
+    keep(dir, project, Some(2));
+}
+
+/// Keeps a record of a move of `project` that was cut off.
+#[cfg(test)]
+pub(crate) fn keep_unsettled(dir: &Path, project: &str) {
+    keep(dir, project, None);
+}
+
+#[cfg(test)]
+fn keep(dir: &Path, project: &str, moved: Option<u64>) {
     let binding = Binding {
         relay: crate::relay::base(),
         room: "room".into(),
         by: "Ada".into(),
         asked: 1,
-        moved: Some(2),
+        moved,
         nothing_there: false,
         folder: None,
         chat_from: None,
@@ -688,4 +777,4 @@ pub(crate) fn keep_moved(dir: &Path, project: &str) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

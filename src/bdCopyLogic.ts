@@ -10,7 +10,7 @@ export interface BdCopy {
   comments_only_in_bd: string[];
   status_bd_lacks: [string, string][];
   not_taken: string[];
-  /** Why Yoke can't tell whether bd here is a copy. */
+  /** Said instead of the rest: why Yoke can't tell whether bd here is a copy, or that a move shut it. */
   unread?: string;
 }
 
