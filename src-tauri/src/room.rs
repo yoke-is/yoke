@@ -1805,8 +1805,9 @@ pub struct HostRoom {
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
     check_ins: check_ins::CheckIns,
-    /// The last ask was about check-ins and changed nothing the host's window shows.
-    quiet_answer: bool,
+    /// Answers about check-ins that changed nothing the host's window shows: `pictures_read` sends
+    /// them, as what `on_frame` returns has the window read the room again.
+    quiet: Vec<Frame>,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// The host's own member id, as the relay's hello named it: who its direct messages are from.
@@ -2023,7 +2024,7 @@ impl HostRoom {
             registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             check_ins: check_ins::CheckIns::default(),
-            quiet_answer: false,
+            quiet: Vec::new(),
             library_budget: std::collections::HashMap::new(),
             pictures: Vec::new(),
             me: None,
@@ -4091,20 +4092,21 @@ impl HostRoom {
         let Some(message) = self.library_in.take(member, p, std::time::Instant::now()) else {
             return Vec::new();
         };
+        let mut quiet = false;
         let answer = message.and_then(|(header, payload)| {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             // Neither needs the Library, so they don't wait on whether it can be read.
             match ask {
                 lr::Ask::CheckIn {} => {
-                    self.quiet_answer = true;
+                    quiet = true;
                     return self.check_in(member).map(Some);
                 }
                 lr::Ask::CheckIns {} => {
                     // Checking the asker's role reads the relay's list, which can change who is in.
                     let before = self.room.members.clone();
                     let answer = self.check_ins_for(member, members);
-                    self.quiet_answer = self.room.members == before;
+                    quiet = self.room.members == before;
                     return answer.map(Some);
                 }
                 _ => {}
@@ -4127,7 +4129,12 @@ impl HostRoom {
             Ok(Some(answer)) => answer,
             Err(error) => (Reply::Refused { error }, Vec::new()),
         };
-        self.seal_library(member, &req, addressed, answer)
+        let frames = self.seal_library(member, &req, addressed, answer);
+        if quiet {
+            self.quiet.extend(frames);
+            return Vec::new();
+        }
+        frames
     }
 
     /// The frames that carry `reply` and its bytes to `member` alone.
@@ -4201,11 +4208,11 @@ impl HostRoom {
     }
 
     /// The answers to Owners' asks for the agents' pictures that have been read by now. Whoever
-    /// stopped being an Owner meanwhile, or may have, gets none.
+    /// stopped being an Owner meanwhile, or may have, gets none. The `quiet` answers go with them.
     pub fn pictures_read(&mut self) -> Vec<Frame> {
         use crate::library_room::{Reply, OWNERS_PICTURES, PICTURES_UNREADY};
         use std::sync::mpsc::TryRecvError;
-        let mut frames = Vec::new();
+        let mut frames = std::mem::take(&mut self.quiet);
         for ask in std::mem::take(&mut self.pictures) {
             let read = match ask.read.try_recv() {
                 Ok(read) => read,
@@ -4239,12 +4246,6 @@ impl HostRoom {
             frames.extend(self.seal_library(member, &ask.req, ask.addressed, answer));
         }
         frames
-    }
-
-    /// Whether the frame just handled was about check-ins and left the people as they were: the
-    /// window then has nothing to read again, as People asks for the check-ins itself.
-    pub(crate) fn take_quiet_answer(&mut self) -> bool {
-        std::mem::take(&mut self.quiet_answer)
     }
 
     /// The host has the project in front of them now.
@@ -11921,6 +11922,7 @@ pub(crate) mod tests {
         use crate::library_room::{open, Assembler, REPLY_KIND};
         let ask = library_ask(h, from, &ask);
         let mut frames = h.on_frame(ask, &FakeSous::default(), relay);
+        frames.extend(h.pictures_read());
         assert!(frames.len() < 2);
         let f = frames.pop()?;
         assert_eq!((f.kind.as_str(), f.to.as_deref()), (REPLY_KIND, Some(from)));
