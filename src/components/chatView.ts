@@ -46,7 +46,7 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -315,12 +315,25 @@ channelsFrom({
 });
 showMessagesWith((project, key) => showInChat(project, key));
 
+/** `p`'s people by their whole names, whoever else has them: an agent of the same name may get the
+ *  message, but the chat shows the person. */
+const wholeNames = (p: Project) => peopleMentions(p, []).filter((m) => handleKey(m.handle) === handleKey(fullHandle(m.label)));
+
+/** `wholeNames(p)`, read once, when first needed: a long message asks for them at every run of its text. */
+function wholeNamesOnce(p: Project): () => PersonMention[] {
+  let names: PersonMention[] | undefined;
+  return () => (names ??= wholeNames(p));
+}
+
+/** The people an @name in `p` can show, `known` being all it can name. A first name an agent has is the agent's. */
+const shownPeople = (whole: readonly PersonMention[], known: readonly Mentionable[]) => [...whole, ...known.filter(isPersonMention)];
+
 /** A mention of one of the project's people: their face and the name they were mentioned by, set
  *  as an agent's pill is. The @ stays in the pill's text, so a copy of the message keeps it, but
  *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const face = memberAvatar(initials(m.label), m.label, m.person.self ? ownPhoto() : photoAt(m.person.photo), null);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
@@ -1262,6 +1275,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => [m.handle, m.label]),
+    wholeNames(p).map((m) => m.label),
     // Which of them name the reader, whose messages are set apart.
     ownHandles(p),
     // Every project's: a message can name another's agent, or have gone to its Concierge.
@@ -1339,7 +1353,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]): Node => {
     // An agent in this swarm is the pill that opens its live screen, as anywhere else in the chat.
-    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name]) : [];
+    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name], () => []) : [];
     if (live instanceof Node && !rest.length) return live;
     return h("span", { class: "chat-agent-pill", title: [agent.name, agentChatMac(agent, state.projects), state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
   };
@@ -1838,24 +1852,30 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
   // Mark whole source mentions before Markdown splits adjacent text into separate runs.
   let marker = "\uE000";
   for (let suffix = 0; body.includes(marker); suffix++) marker = `\uE000${suffix}\uE001`;
-  const handles: string[] = [];
-  const marked = splitMentions(body, roster).map((run) => {
-    if (!run.mention) return run.text;
-    return `${marker}${handles.push(run.text) - 1}${marker}`;
+  const handles: { text: string; person?: PersonMention }[] = [];
+  const mark = (text: string, person?: PersonMention) => `${marker}${handles.push({ text, person }) - 1}${marker}`;
+  const people = wholeNamesOnce(p);
+  // A person's whole name first, or its first word would name an agent. Markdown's _ can touch either end of it.
+  const source = body.includes("@") ? mentionSource(body).replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, " ") : "";
+  let at = 0;
+  const marked = (source ? spacedNameRuns(source, people()) : [body]).map((run) => {
+    const text = body.slice(at, (at += (typeof run === "string" ? run : run.text).length));
+    if (typeof run !== "string") return mark(text, run.mention);
+    return splitMentions(text, roster).map((r) => (r.mention ? mark(r.text) : r.text)).join("");
   }).join("");
   const markedMention = new RegExp(`${marker}(\\d+)${marker}`, "g");
-  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)]);
+  const literal = (run: string) => run.replace(markedMention, (_, index) => handles[Number(index)].text);
   const paint = withArci((run) => run.split(marker).flatMap((part, i) => {
     if (!part) return [];
     if (i % 2) {
-      const written = handles[Number(part)];
-      const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+      const { text: written, person: named } = handles[Number(part)];
+      const person = named ?? shownPeople(people(), roster).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
       const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
       if (person) return [personMentionPill(p, person, written)];
       // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
       return [group ? groupMentionPill(group, written) : agentMentionPill(p, written) ?? h("span", { class: "mention" }, written)];
     }
-    return agentRuns(p, unwrapPills(beadRuns(p, part)));
+    return agentRuns(p, unwrapPills(beadRuns(p, part)), people);
   }));
   return markdown(parseMarkdown(marked, owner), paint, undefined, scope, tools, p.id, literal);
 }
@@ -2449,8 +2469,9 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
 }
 
 /** Decorate only prose left over after task, memory and message references. An agent that has left
- *  is named by its own name or the one it was given, which are kept after it goes. */
-function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
+ *  is named by its own name or the one it was given, which are kept after it goes. The whole names
+ *  of `people` stay text. */
+function agentRuns(p: Project, runs: (Node | string)[], people = wholeNamesOnce(p)): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   // Only those named here, or an agent new to the project would have every message with an @ made again.
@@ -2458,18 +2479,20 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
     const written = run.toLowerCase();
     return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
   };
+  const isPerson = (name: string) => people().some((m) => [m.handle, m.label].some((n) => handleKey(n) === handleKey(name)));
+  const named = (run: string) => agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : [], isPerson);
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : []) : [run]);
+    .flatMap((run) => typeof run === "string" ? spacedNameRuns(run, people(), true).flatMap((r) => (typeof r === "string" ? named(r) : [r.text])) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
  *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
  *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
-function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
+function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[], whole = wholeNamesOnce(p)): (Node | string)[] {
   return runs.flatMap((run) => {
     if (typeof run !== "string" || !run.includes("@")) return [run];
-    const people = known().filter(isPersonMention);
-    return spacedNameRuns(run, people).flatMap((spaced) => {
+    const people = shownPeople(whole(), known());
+    return spacedNameRuns(run, whole()).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
       return splitMentions(spaced, known()).map(({ text, mention }) => {
         if (!mention) return text;
@@ -2491,6 +2514,7 @@ function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionab
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools, owner?: object): HTMLElement[] {
   let mentions: Mentionable[] | undefined;
   const known = () => (mentions ??= knownMentions(p));
+  const people = wholeNamesOnce(p);
   return markdown(
     parseMarkdown(text, owner),
     withArci((t) =>
@@ -2498,7 +2522,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
       // Plain confirmation phrases only; Markdown code remains literal.
       agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => memoryNamed(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      )), known))),
+      )), known, people), people)),
     runAction(p),
     scope,
     images,
