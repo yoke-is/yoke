@@ -16,6 +16,7 @@ import { codeBlock, codeChip, codeText } from "./codeSnippet";
 import { PASTED } from "../pasteLogic";
 import { sentPaste } from "./pastedPill";
 import { docLink } from "./docLink";
+import { shortAddress } from "../linkLabelLogic";
 
 /** A message's heading, two levels under the `#`s it was written with: the window's own h1 and h2 name the
  *  project and its panels. The shared item page draws them at the same levels. */
@@ -81,14 +82,22 @@ function inline(x: Inline, decorate: Decorate, project: string | null, literal: 
     case "strong":
     case "em":
       return [h(x.kind, {}, ...x.children.flatMap((c) => inline(c, decorate, project, literal, folder, inLink)))];
-    case "link":
-      return [link(x.href, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];
+    case "link": {
+      const [only] = x.children;
+      const words = x.children.length === 1 && only.kind === "text" ? literal(only.text) : null;
+      const short = words !== null && (words === x.href || `https://${words}` === x.href) ? shortAddress(words) : null;
+      return [link(x.href, short ? shortWords(short) : x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), project)];
+    }
     case "doc": {
       const id = project ?? state.selected ?? "";
       return [docLink(x.path.startsWith("/") ? x.path : folder + x.path, x.children.flatMap((c) => inline(c, (t) => [literal(t)], project, literal, folder, true)), { call, project: id, guest: roleIn(id) !== "host" })];
     }
   }
 }
+
+/** The whole address, so a copy of the message has it, with only the short form of it drawn. */
+const shortWords = ({ head, shown, tail }: { head: string; shown: string; tail: string }): Child[] =>
+  [h("span", { class: "link-unseen" }, head), shown, h("span", { class: "link-unseen" }, tail)];
 
 /** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
 export function link(href: string, children: Child[], project: string | null = null): HTMLElement {

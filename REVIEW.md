@@ -29,15 +29,26 @@ Yoke can't do it in-app.
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
+  the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
+  a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
   retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
+- Code that restarts, starts or messages an agent, before its first commit: list every way it can end
+  (answered, taken but slow, answer lost, down, at a prompt, stopped meanwhile) and what Yoke knows in each;
+  check Stop in the same step as the action (`Stop::unless_stopped_in_turn` in `src-tauri/src/stop.rs` does,
+  for a restart); write the Audit log entry; and add it to the exceptions above, and to `AGENTS.md` where that
+  says the same. Each message that says something worked or is under way names the observed field that proves
+  it (a running process, not a setting or an accepted command), and is tested with that field saying down and
+  with it unreadable.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
+
+- An Unblock correction is a proposal for its author to verify and post only if supported. Its proposed checklist does not replace the source task while that verification is outstanding.
 
 ## Spec and design PRs
 
@@ -114,6 +125,8 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    The host also asked (msg-01MADQTHXVTZV6469905F58PJ6) that folding a Mac in the Agents
    panel hides every agent on it, its Concierge too; the Mac's row, or its folded person's,
    keeps the red count.
+   And that Threads' **Unread** drops a thread once it is read, though it still needs the
+   person: a red line above the list says how many do, and opens **All**, which marks them.
    A rule that clears or hides such a row on its own is replayed over the host's saved
    history first, and the PR gives both counts: the rows it rightly clears and the rows it
    would close while they are still owed. Evidence tied to the item, such as a marker
@@ -258,3 +271,4 @@ A hand review posts its verdict on the PR as a comment whose first line is exact
 FULL-SHA is the 40-character head it reviewed. The line is plain text (the backticks here aren't part of it) with nothing else on it, except that an early PASS, given while the PR is still based on another PR's branch, ends with ` (stacked, don't queue)`.
 Scripts read that line before a PR is queued. A FAIL blocks its head until the same NAME posts a PASS in that form at that head; a new head needs its own PASS. A stacked PASS clears nothing, and a PASS worded any other way never clears a FAIL.
 Each finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over reads the finding itself, not a relay of it.
+When a finding from an earlier review still stands, say `Not addressed` and give its `file:line` as it is now; when it is fixed, say `Addressed` on the line that names it. `scripts/review_loop.py` reads both to tell when a PR is going round in circles and has to go to the lead.
