@@ -11,9 +11,10 @@
 //! that waits; the record of what was sent stays for the person to read.
 //!
 //! iOS stops the app's threads in the background, so nothing runs on a timer: what waits goes when
-//! the app is opened. `usage.json` holds the choice and what waits, `usage-sent.jsonl` every batch
-//! that left. A backup carries both to another phone, so they name the phone they were written on by
-//! a mark in its Keychain, which stays behind: on any other phone the id and the counts are dropped.
+//! the app is opened, or sharing is turned on. `usage.json` holds the choice and what waits,
+//! `usage-sent.jsonl` every batch that left. A backup carries both to another phone, so `usage.json`
+//! names the phone it was written on by a mark in its Keychain, which stays behind: on any other
+//! phone the id and the counts are dropped. The record comes along as it is, with the old id in it.
 
 use crate::store::Secret;
 use serde::{Deserialize, Serialize};
@@ -626,7 +627,7 @@ impl Usage {
     }
 
     /// Sends what waits, off the calling thread and one sender at a time. Called when the app is
-    /// opened: iOS runs nothing of it in the background.
+    /// opened or sharing is turned on: iOS runs nothing of it in the background.
     pub fn send(self: &Arc<Self>) {
         let Some(url) = self.url.clone() else { return };
         if self.sending.swap(true, SeqCst) {

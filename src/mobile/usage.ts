@@ -27,7 +27,7 @@ const TELL_SECONDS = 10;
 
 const SENT = "Yoke sends how often you use its tabs, chat, voice, pairing, signing in and out, and Stop. It also sends whether this phone is paired and signed in, when Yoke is installed and opened, your Yoke and iOS versions and your phone's chip. It goes with a random id for this install.";
 const NEVER = "It never sends what you write or say, names, files, tasks, project names, links or your account.";
-const WHERE = "It goes to yoke.is when you open Yoke, and yoke.is passes it to PostHog (posthog.com) without your network address. Turning this off deletes whatever hasn't been sent, and sharing again starts with a new id. What is already on its way can't be called back, PostHog keeps what it already has, and this phone keeps the record of what was sent, with the old id in it.";
+const WHERE = "It goes to yoke.is when you open Yoke or turn this on, and yoke.is passes it to PostHog (posthog.com) without your network address. Turning this off deletes whatever hasn't been sent, and sharing again starts with a new id. What is already on its way can't be called back, PostHog keeps what it already has, and this phone keeps the record of what was sent, with the old id in it.";
 
 export function createUsage(deps: UsageDeps) {
   let view: UsageView | null = null;
