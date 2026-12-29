@@ -194,29 +194,29 @@ describe("agents panel", () => {
     for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
     // The header's Add agents, then each person's row, which never has one.
     const heads = (el: HTMLElement) => [el.querySelector(".panel-head button.panel-add-agent")?.getAttribute("aria-label") ?? "-",
-      ...[...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")].map((li) => `${li.querySelector(".owner-name")!.textContent}${li.querySelector('button[aria-label^="Add agents"]') ? " +add" : ""}`)];
+      ...[...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")].map((li) => `${li.querySelector(".owner-name")!.textContent}${li.querySelector('button[aria-label^="Connect your Claude Code or Codex subscription"]') ? " +add" : ""}`)];
     const { role, joined } = app.state as { role: string; joined?: unknown };
     const st = app.state.status.get("p");
     const roster = st.agents;
     try {
       const host = await panel();
-      expect(heads(host)).toEqual(["Add agents to Yoke", "DROdio", "Mark"]);
+      expect(heads(host)).toEqual(["Connect your Claude Code or Codex subscription", "DROdio", "Mark"]);
       (host.querySelector(".panel-head button.panel-add-agent") as HTMLButtonElement).click();
       expect(open).toHaveBeenCalledWith("bots", "p");
       // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
       who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
       for (const a of app.state.status.get("p").agents) a.owner = dro;
       Object.assign(app.state, { role: "guest", joined: [{ room: "p", access: "owner", admitted: true }] });
-      expect(heads(await panel())).toEqual(["Add agents to Yoke", "Mark", "DROdio"]);
+      expect(heads(await panel())).toEqual(["Connect your Claude Code or Codex subscription", "Mark", "DROdio"]);
       // In a project with no agents at all, the Owner can still add from the header.
       st.agents = [];
-      expect(heads(await panel())).toEqual(["Add agents to Yoke", "Mark"]);
+      expect(heads(await panel())).toEqual(["Connect your Claude Code or Codex subscription", "Mark"]);
       st.agents = roster;
       // A channel's panel lists only the channel's agents, and adds no row of the Owner's own.
       const channels = await import("./channelsPanel");
       const channel = vi.spyOn(channels, "limitedChannel").mockReturnValue({ name: "design", agents: ["sous", "app"] } as never);
       try {
-        expect(heads(await panel())).toEqual(["Add agents to Yoke"]);
+        expect(heads(await panel())).toEqual(["Connect your Claude Code or Codex subscription"]);
       } finally {
         channel.mockRestore();
       }
@@ -1719,7 +1719,7 @@ describe("remote agents", () => {
     expect([panel.classList.contains("help-ask-host"), panel.querySelector(".panel-head h2 > button.help-ask")?.getAttribute("aria-label")], "the heading's ? asks about the whole panel").toEqual([true, "Ask about the agents list"]);
     // The header reads, in order: fold it away, its name, Latest pictures, Add agents, then the total.
     const head = panel.querySelector(".panel-head")!;
-    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Latest pictures from the agents", "Add agents to Yoke", "1 working, 1 idle"]);
+    expect([...head.children].flatMap((c) => (c.classList.contains("panel-title") ? [...c.children] : [c])).map((c) => c.getAttribute("aria-label") ?? c.tagName)).toEqual(["Collapse the agents panel", "H2", "Latest pictures from the agents", "Connect your Claude Code or Codex subscription", "1 working, 1 idle"]);
     expect(panel.querySelector(".remote-mac")).not.toBeNull();
     const { toolbar } = await import("./toolbar");
     for (const el of [panel, toolbar()]) expect(el.querySelector('[title^="Agent-to-agent"], [aria-label^="Agent-to-agent"]')).toBeNull();

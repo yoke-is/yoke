@@ -25,7 +25,7 @@ try {
 
   const openAdd = async () => {
     await page.locator('.panel-add-agent').click();
-    const dialog = page.getByRole('dialog', { name: 'Add agents' });
+    const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
     await dialog.locator('.where-here').click();
     return dialog;
   };

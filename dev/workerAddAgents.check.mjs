@@ -37,7 +37,7 @@ for (const engine of [chromium, webkit]) {
       const providers = setup.getByRole('button', { name: 'Connect AI providers' });
       await providers.click();
       await dialog.waitFor();
-      assert.match(await dialog.getAttribute('aria-label'), /^Add agents on /);
+      assert.match(await dialog.getAttribute('aria-label'), /^Connect your Claude Code or Codex subscription on /);
       assert.equal(await page.locator('nav.settings-nav').count(), 1, 'Settings stays under it');
       assert.deepEqual(await dialog.locator('.type-tile').allInnerTexts().then((t) => t.map((x) => x.trim().split('\n')[0])), ['Claude', 'Codex', 'Session']);
       await page.screenshot({ path: `${out}/worker-add-providers-${shot}.png` });

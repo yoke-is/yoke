@@ -142,7 +142,7 @@ try {
     });
     await flow('add agent', async () => {
       await page.locator('aside.panel .panel-add-agent').click({ timeout: 10_000 });
-      const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
+      const dialog = page.locator('.dialog[aria-label="Connect your Claude Code or Codex subscription"]');
       await dialog.getByRole('button', { name: /^On this Mac/ }).click();
       await dialog.locator('button.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.locator('input[name="cook"]').fill('solo');

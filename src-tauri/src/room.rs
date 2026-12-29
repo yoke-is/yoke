@@ -8200,7 +8200,7 @@ fn hire_on(
     permit: HirePermit,
 ) -> Result<(), String> {
     let couldnt = || {
-        format!("The owner's Mac couldn't start {name} right now. The owner can see why in Add agents there.")
+        format!("The owner's Mac couldn't start {name} right now. The owner can see why there, under Connect your Claude Code or Codex subscription.")
     };
     let p = bridge.store().get_project(project).map_err(|e| {
         eprintln!("yoke: an Owner's new agent {name}: reading the project: {e}");

@@ -17,7 +17,7 @@ import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
 import { withSettingsLinks } from "../settingsLink";
-import { AGENT_TYPES, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
+import { AGENT_TYPES, CONNECT_SUBSCRIPTION, guestHireText, heldHireText, ownAgentHelp, ownAgentStarted, signinText, type CodexAccounts, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
@@ -247,9 +247,9 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
     return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p, closeDialog)));
   }
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
-  if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
+  if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `${CONNECT_SUBSCRIPTION} on ${p.name}` : `${CONNECT_SUBSCRIPTION} for ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
+  return (botsEl ??= modal(CONNECT_SUBSCRIPTION, guest ? ownerAddAgentForm(p) : addAgentForm(p)));
 }
 
 /** Stop it, for the agent `agent` just started on this Mac's node for its project `id`. */

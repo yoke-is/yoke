@@ -6,6 +6,9 @@ import { hasWork } from "./agentLogic";
 import type { AgentState } from "./logic";
 import type { DesktopApp } from "./openInApp";
 
+/** The name of the button that opens the sheet for adding agents, and of that sheet. The File menu has it in src/shortcuts.json. */
+export const CONNECT_SUBSCRIPTION = "Connect your Claude Code or Codex subscription";
+
 /** One Plow chat this Mac's agent line is in, as `list_plow_chats` names it. */
 export interface PlowChat {
   uid: string;

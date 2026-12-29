@@ -527,9 +527,9 @@ describe("toolbar", () => {
 
   it("leaves adding agents to the Agents heading, not the bar", async () => {
     const bar = (await import("./toolbar")).toolbar();
-    expect(byLabel(bar, "Add agents")).toBeFalsy();
+    expect(byLabel(bar, "Connect your Claude Code or Codex subscription")).toBeFalsy();
     const add = (await addAgentsButton())!;
-    expect([add.getAttribute("aria-label"), await drawn(add, "BotPlus"), add.getAttribute("aria-keyshortcuts")]).toEqual(["Add agents to Yoke", true, "Meta+Shift+A"]);
+    expect([add.getAttribute("aria-label"), await drawn(add, "BotPlus"), add.getAttribute("aria-keyshortcuts")]).toEqual(["Connect your Claude Code or Codex subscription", true, "Meta+Shift+A"]);
   });
 
   it("puts Discuss, Build, Ship and Use in one row between the bar's two sides, and Chat | Sketch in Discuss's own bar", async () => {
@@ -822,7 +822,7 @@ describe("toolbar", () => {
 
   it("opens on two parts: AI providers' tiles, then existing agents with the chat picker", async () => {
     const { d } = await openAddAgent(false);
-    expect(d.querySelector(".dialog h2")!.textContent).toBe("Add agents to Yoke");
+    expect(d.querySelector(".dialog h2")!.textContent).toBe("Connect your Claude Code or Codex subscription");
     const parts = [...d.querySelectorAll<HTMLElement>(".add-agent > section")];
     expect(parts.map((s) => s.querySelector("h3")!.textContent)).toEqual(["Connect AI providers", "Connect existing agents"]);
     const labels = (s: HTMLElement) => [...s.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")].map((t) => [t.querySelector(".label")!.textContent, t.disabled]);

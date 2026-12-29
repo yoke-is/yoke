@@ -30,7 +30,7 @@ try {
 
   await open('Launch');
   await page.locator('aside.panel .panel-add-agent').click();
-  const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
+  const dialog = page.locator('.dialog[aria-label="Connect your Claude Code or Codex subscription"]');
   // Their own Mac comes first; the host's is in a fold under it.
   const onHost = dialog.locator('details', { hasText: 'Add one on the Mac that runs Launch instead' });
   await onHost.locator('summary').click();

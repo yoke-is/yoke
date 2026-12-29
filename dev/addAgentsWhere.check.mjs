@@ -12,7 +12,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
 
   await page.locator('.panel-add-agent').click();
-  const dialog = page.getByRole('dialog', { name: 'Add agents to Yoke' });
+  const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
   const where = dialog.getByRole('group', { name: 'Where agents run' });
   await where.waitFor();
   assert.equal(await dialog.locator('.add-agent').isVisible(), false, 'the list waits for On this Mac');
@@ -34,7 +34,7 @@ try {
   const parts = await dialog.locator('.add-agent > section > h3').allTextContents();
   console.log('parts:', JSON.stringify(parts));
   assert.deepEqual(parts, ['Connect AI providers', 'Connect existing agents']);
-  assert.equal(await dialog.locator('h2').textContent(), 'Add agents to Yoke');
+  assert.equal(await dialog.locator('h2').textContent(), 'Connect your Claude Code or Codex subscription');
   for (const gone of ['About', 'Advanced']) assert.equal(await dialog.getByText(gone, { exact: true }).count(), 0, `no ${gone}`);
 
   await dialog.locator('details.plow-chats > summary').click();

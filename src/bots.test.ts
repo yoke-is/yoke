@@ -41,8 +41,8 @@ describe("routeBot", () => {
 
 describe("botSuggestions", () => {
   it("offers Add agents when Grok isn't configured", () => {
-    expect(botSuggestions("gr", none)).toEqual([{ kind: "setup", label: "Add its Plow chat with Add agents" }]);
-    expect(botSuggestions("", none)).toEqual([{ kind: "setup", label: "Add its Plow chat with Add agents" }]);
+    expect(botSuggestions("gr", none)).toEqual([{ kind: "setup", label: "Set up under Connect subscription" }]);
+    expect(botSuggestions("", none)).toEqual([{ kind: "setup", label: "Set up under Connect subscription" }]);
     expect(botSuggestions("ap", none)).toEqual([]);
   });
 

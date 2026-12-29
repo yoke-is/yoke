@@ -42,7 +42,7 @@ beforeEach(() => {
 
 it("opens on a Mac setup has just saved, at the part asked for", async () => {
   expect(await openAddOnMac("m", "providers")).toBeNull();
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Pool House iMac");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Connect your Claude Code or Codex subscription on Pool House iMac");
   expect(dialog()!.querySelector(".session-box form")).toBeNull();
   expect(await openAddOnMac("m", "existing")).toBeNull();
   expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on Pool House iMac");
@@ -50,7 +50,7 @@ it("opens on a Mac setup has just saved, at the part asked for", async () => {
 
 it("opens for a project already kept on that Mac, naming both", async () => {
   expect(await openAddOnMac("r", "existing")).toBeNull();
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents to Shop on pool.local");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Connect your Claude Code or Codex subscription for Shop on pool.local");
   expect(dialog()!.querySelector(".session-box")!.textContent).toContain("A session you run yourself on pool.local");
   expect(await connected("Dragon")).toContain("Agents in Shop can address it as @Dragon.");
   await openAddOnMac("m", "existing");
@@ -75,5 +75,5 @@ it("shows over Settings, which pauses a project's own dialogs and keeps them", a
   expect(dialog()).toBe(own);
   settings = true;
   await openAddOnMac("m", "providers");
-  expect(dialog()!.getAttribute("aria-label")).toBe("Add agents on Pool House iMac");
+  expect(dialog()!.getAttribute("aria-label")).toBe("Connect your Claude Code or Codex subscription on Pool House iMac");
 });

@@ -7,7 +7,8 @@ and attached terminal tabs without an extra display-name translation.
 
 Suggestions skip occupied names ignoring case, including current roster names,
 saved labels and configured project/Concierge handles. After the pool is occupied,
-they try Atlas-2, Cedar-2 and so on, then -3. A name submitted in Add agents is
+they try Atlas-2, Cedar-2 and so on, then -3. A name submitted under
+Connect your Claude Code or Codex subscription is
 reserved for that dialog immediately, including while switching runtimes before
 status refresh. The native boundary rechecks the roster and saved labels.
 

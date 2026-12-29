@@ -32,7 +32,7 @@ const board = async (p) => {
 // [name, query, how it opens, the window, where focus goes back to (null: it opened by itself)]
 const windows = [
   ['invite', BASE, enter('.side button.people-invite'), '[role=dialog][aria-label^="Share the"]', '.side button.people-invite'],
-  ['add-agents', BASE, enter('.panel-add-agent'), '[role=dialog][aria-label^="Add agents"]', '.panel-add-agent'],
+  ['add-agents', BASE, enter('.panel-add-agent'), '[role=dialog][aria-label^="Connect your Claude Code or Codex subscription"]', '.panel-add-agent'],
   ['shortcuts', BASE, async (p) => { await p.locator(MESSAGE).first().focus(); await p.keyboard.press('Meta+Slash'); }, '.shortcut-sheet', MESSAGE],
   // The Update ready prompt, which has an X of its own, is up too.
   ['shortcuts-over-update', 'relay=up&signedin=1&silent=1&update=ready', async (p) => { await p.locator('.update-prompt').waitFor(); await p.locator(MESSAGE).first().focus(); await p.keyboard.press('Meta+Slash'); }, '.shortcut-sheet', MESSAGE],

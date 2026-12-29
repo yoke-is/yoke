@@ -14,7 +14,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?accounts&maclogin`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.locator('.panel-add-agent').click();
-  const dialog = page.getByRole('dialog', { name: 'Add agents' });
+  const dialog = page.getByRole('dialog', { name: 'Connect your Claude Code or Codex subscription' });
   await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
   const select = dialog.getByLabel('Account', { exact: true });

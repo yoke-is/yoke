@@ -85,7 +85,7 @@ it("notifies the caller before opening a result, and leaves it alone on Escape",
   expect(beforeActivate.mock.invocationCallOrder[0]).toBeLessThan(app.setView.mock.invocationCallOrder[0]);
 });
 it("leaves Settings before opening a dialog, since Settings hides the dialog layer", () => {
-  for (const [query, kind] of [["add agent", "bots"], ["invite", "invite"]]) {
+  for (const [query, kind] of [["add agents", "bots"], ["invite", "invite"]]) {
     vi.clearAllMocks();
     openCommandPalette(); search(query); key("Enter");
     expect(routes.openDialog).toHaveBeenCalledWith(kind, "local");
@@ -132,7 +132,7 @@ it("shows loading and failure honestly, preserves a query, and ignores a closed 
 it("limits guests to shared destinations and never stacks over another modal", async () => {
   app.state.role = "guest"; app.state.projects = [local];
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Local repair"));
-  expect(document.body.textContent).not.toContain("Autonomy"); expect(document.body.textContent).not.toContain("Add agents"); expect(document.body.textContent).not.toContain("Open Memory"); expect(document.body.textContent).not.toContain("AP");
+  expect(document.body.textContent).not.toContain("Autonomy"); expect(document.body.textContent).not.toContain("Connect your Claude Code or Codex subscription"); expect(document.body.textContent).not.toContain("Open Memory"); expect(document.body.textContent).not.toContain("AP");
   expect(app.call).toHaveBeenCalledTimes(1);
   closeCommandPalette(); const modal = document.createElement("div"); modal.setAttribute("aria-modal", "true"); document.body.append(modal); openCommandPalette(); expect(input()).toBeNull();
 });

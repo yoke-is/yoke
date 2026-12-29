@@ -652,7 +652,7 @@ fn hire_in(
                 }
                 if codex.sign_in_again.contains(&acc.id) {
                     return problem(
-                        format!("Agents can't use {} from the folder it was saved in. Sign in to it again from Add agents, then choose the new one.", acc.label),
+                        format!("Agents can't use {} from the folder it was saved in. Sign in to it again under Connect your Claude Code or Codex subscription, then choose the new one.", acc.label),
                     );
                 }
             }
@@ -668,7 +668,7 @@ fn hire_in(
             }
             if !signed_in {
                 return problem(
-                    format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
+                    format!("{} isn't signed in any more. Sign in to it again under Connect your Claude Code or Codex subscription, or choose another account.", acc.label),
                 );
             }
             Some(acc)

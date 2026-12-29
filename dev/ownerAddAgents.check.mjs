@@ -22,7 +22,7 @@ try {
   await add.waitFor();
   if (await add.isDisabled()) throw new Error("an Admin guest's Add agents is disabled");
   await add.click();
-  const dialog = owner.locator('.dialog[aria-label="Add agents to Yoke"]');
+  const dialog = owner.locator('.dialog[aria-label="Connect your Claude Code or Codex subscription"]');
   await dialog.waitFor();
   await owner.screenshot({ path: `${out}/${tag}-1-owner-add-agents.png` });
   // The host's Mac is the second choice, after the Owner's own.
