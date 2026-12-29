@@ -14,8 +14,6 @@ export function markNarrowChat(main: HTMLElement): void {
   if (!narrow.has(main)) {
     narrow.set(main, false);
     if (typeof ResizeObserver !== "undefined") new ResizeObserver(([{ contentRect }]) => {
-      // Off the page it reads as 0 wide, which says nothing of the width it comes back to.
-      if (!contentRect.width) return;
       // The width it is told, not measured: in WebKit measuring here can correct a size just
       // reported, which it raises as a "ResizeObserver loop" error.
       const now = contentRect.width < NARROW_CHAT;
@@ -25,4 +23,13 @@ export function markNarrowChat(main: HTMLElement): void {
     }).observe(main);
   }
   main.classList.toggle("narrow", narrow.get(main) === true);
+}
+
+/** Sets the mark of a chat just back on the page from its real width, before anything is placed by
+ *  its layout: the observer saw it 0 wide as it left, and says otherwise only with the next frame. */
+export function measureNarrowChat(main: HTMLElement): void {
+  const { width } = main.getBoundingClientRect();
+  if (!width) return;
+  narrow.set(main, width < NARROW_CHAT);
+  main.classList.toggle("narrow", width < NARROW_CHAT);
 }

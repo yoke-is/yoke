@@ -33,6 +33,7 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
+import { measureNarrowChat } from "../chatNarrow";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
@@ -1498,6 +1499,7 @@ function putBack(s: Scroller, room = 0) {
   s.anchor = null;
   s.below = null;
   if (!restore || !s.el.isConnected) return;
+  if (!restore.kept && s.main) measureNarrowChat(s.main);
   const destination = restore.target === null ? null : s.el.querySelector(`[data-msg="${CSS.escape(restore.target)}"]`);
   if (destination) {
     destination.scrollIntoView({ block: "center" });

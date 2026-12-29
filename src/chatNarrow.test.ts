@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { markNarrowChat } from "./chatNarrow";
+import { markNarrowChat, measureNarrowChat } from "./chatNarrow";
 
 describe("markNarrowChat", () => {
   type Told = (entries: { contentRect: { width: number } }[]) => void;
@@ -32,16 +32,17 @@ describe("markNarrowChat", () => {
     expect(main.className).toBe("chat");
   });
 
-  it("keeps its mark while the chat is off the page, where it reads as 0 wide", () => {
+  it("takes the mark of a chat back on the page from its real width, not the 0 it had off it", () => {
     const { main, resize } = chat();
     markNarrowChat(main);
-    resize(900);
-    resize(0);
-    markNarrowChat(main);
-    expect(main.className).toBe("chat");
-    resize(500);
-    resize(0);
-    expect(main.className).toBe("chat narrow");
+    for (const [width, mark] of [[900, "chat"], [500, "chat narrow"]] as const) {
+      resize(0);
+      main.getBoundingClientRect = () => new DOMRect(0, 0, width, 600);
+      measureNarrowChat(main);
+      expect(main.className).toBe(mark);
+      markNarrowChat(main);
+      expect(main.className).toBe(mark);
+    }
   });
 
   it("observes each chat once and leaves other views alone", () => {

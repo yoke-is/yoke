@@ -639,8 +639,14 @@ describe("following the end", () => {
       box.dispatchEvent(new Event("scroll"));
       // The place is read once the thread has been still.
       await new Promise((r) => setTimeout(r, 200));
+      // Back on the page it is in the layout of its real width before its place is put back.
+      const main = document.querySelector<HTMLElement>("main.chat")!;
+      main.getBoundingClientRect = () => new DOMRect(0, 0, 500, 600);
+      const marks: boolean[] = [];
+      box.getBoundingClientRect = () => { marks.push(main.classList.contains("narrow")); return new DOMRect(0, 0, 100, 100); };
       row = 50;
       expect(await back()).toBe(150);
+      expect(new Set(marks)).toEqual(new Set([true]));
       // A redraw that comes before the thread is told of its next size puts them back too.
       row = 100;
       chatView(p as never);
