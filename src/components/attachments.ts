@@ -12,7 +12,7 @@ import { keepAttachedSketch } from "./keepInLibrary";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
-import { button, h } from "../dom";
+import { h } from "../dom";
 import { dmPeople, sketchSender, sketchSent } from "../sketchDm";
 import { sendBox } from "../sketchSend";
 import { toast } from "./toast";
@@ -23,6 +23,7 @@ import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPane
 import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
+import { screenSettingsButton } from "../screenAccess";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
 
 const files = new Map<string, DraftAttachment[]>();
@@ -474,7 +475,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
       "div",
       { class: "attach-note permission", role: "status" },
       h("p", {}, note.text),
-      button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
+      screenSettingsButton(call),
       iconButton(X, "Not now", () => (notes.delete(p.id), render()), "attach-x"),
     );
   }

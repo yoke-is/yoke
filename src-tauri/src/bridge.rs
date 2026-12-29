@@ -61,6 +61,9 @@ pub enum BridgeError {
     /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
     /// not be sent again without checking, or saying it may be a second copy.
     Unconfirmed(String),
+    /// macOS hasn't let Yoke record the screen.
+    #[serde(rename = "screen-denied")]
+    ScreenDenied,
 }
 
 impl std::fmt::Display for BridgeError {
@@ -76,6 +79,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) => write!(f, "{d}"),
             BridgeError::Unconfirmed(d) => write!(f, "not confirmed: {d}"),
+            BridgeError::ScreenDenied => write!(f, "Yoke doesn't have Screen Recording."),
         }
     }
 }

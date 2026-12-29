@@ -3,6 +3,7 @@
 // the MP4. Sharing is the person's: Show in Finder, or each site's upload page in their browser.
 import { call, render } from "../app";
 import { button, h } from "../dom";
+import { screenSettingsButton } from "../screenAccess";
 import { closeX } from "./closeX";
 import { CLIP_LENGTHS, UPLOAD_PAGES, clipEnd, clipMessage, type ClipEnd, type ClipLength } from "../shortClipLogic";
 
@@ -28,6 +29,12 @@ async function record() {
   if (!s || s.recording) return;
   s.recording = true;
   s.end = null;
+  // Without the permission the dialog stays: stepping aside would look like a recording.
+  if ((await call<string>("screenshot_access").catch(() => "unavailable")) === "not_granted") {
+    s.recording = false;
+    s.end = { kind: "screen-denied" };
+    return render();
+  }
   render();
   // The dialog has to be off screen before the first frame: wait for the redraw to paint.
   // A hidden window runs no animation frames, so a plain timer ends the wait too; the Mac then
@@ -78,7 +85,7 @@ function result(end: ClipEnd): HTMLElement[] {
     ];
   }
   if (end.kind === "screen-denied") {
-    return [note, h("div", { class: "actions" }, button("Open Screen Recording settings", () => void call("screenshot_open_settings"), "btn"))];
+    return [note, h("div", { class: "actions" }, screenSettingsButton(call))];
   }
   return [note];
 }
