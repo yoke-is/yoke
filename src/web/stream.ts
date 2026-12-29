@@ -211,7 +211,7 @@ export class StreamProject extends ServerProject {
     this.env.changed();
   }
   /** Who is watching is told only while the stream is for members. */
-  private seenBy(visibility: string) { if (visibility === 'anyone') this.stream.signedIn = false; }
+  private seenBy(visibility: string) { this.stream.signedIn = visibility !== 'anyone'; }
   /** Everything held was redacted at one level. At another its ids and words are others, so it is read again. */
   private async at(level: string) {
     if (this.level && level !== this.level) { this.forget(); this.loaded = false; this.env.changed(); }

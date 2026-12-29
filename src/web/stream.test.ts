@@ -197,6 +197,14 @@ it('stops saying who is watching once the stream is for anyone again', async () 
   f.say({ type: 'state', state: 'live', visibility: 'anyone', level: 'full' });
   await vi.waitFor(() => expect(f.asked.length).toBeGreaterThan(n + 3));
   for (const a of f.asked.slice(n)) expect(a.headers).not.toHaveProperty('authorization');
+  // Back to members, the server knows this socket's person still, and the reads say so too.
+  const m = f.asked.length;
+  f.say({ type: 'state', state: 'live', visibility: 'members', level: 'none' });
+  await vi.waitFor(() => expect(f.asked.length).toBeGreaterThan(m + 3));
+  for (const a of f.asked.slice(m)) expect(a.headers).toHaveProperty('authorization');
+  const last = f.asked.length;
+  f.say({ type: 'state', state: 'live', visibility: 'anyone', level: 'full' });
+  await vi.waitFor(() => expect(f.asked.length).toBeGreaterThan(last + 3));
   f.sockets[1].onclose({ code: 1006 });
   await f.socket(3);
   expect(f.first(2)).not.toHaveProperty('auth');
