@@ -21,7 +21,7 @@ import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
-import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
+import { isUnconfirmed, kitchenLabel, peopleOnly, type Project, type UiError } from "../logic";
 import type { Child } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
@@ -292,7 +292,8 @@ export async function approve(source: CardSource): Promise<boolean> {
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;
       untold.set(key, actor);
-      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
+      // With no agents in the project there is nobody else to tell.
+      reached = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
       if (reached) untold.delete(key);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent.";
     }

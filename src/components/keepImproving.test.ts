@@ -6,7 +6,7 @@ const app = {
   call,
   showNotice: vi.fn(),
   loadProjects: vi.fn(async () => {}),
-  state: { role: "host", projects: [] as object[], selected: null as string | null },
+  state: { role: "host", status: new Map<string, unknown>(), projects: [] as object[], selected: null as string | null },
 };
 vi.mock("../app", () => app);
 const tellConcierge = vi.fn(async (..._a: unknown[]) => true);
@@ -51,6 +51,16 @@ describe("Keep improving switch", () => {
     expect(tellConcierge.mock.calls[0][1]).toContain("Keep improving is now on for Site");
     // Sent unwatched: a paused Concierge takes it later without a note in Needs your answer.
     expect(tellConcierge.mock.calls[0][2]).toBe(true);
+  });
+
+  it("tells no Concierge in a project without agents, and gives no warning", async () => {
+    app.state.status.set("yard", { kitchen_id: "", agents: [] });
+    const b = (await box({ id: "yard", name: "Yard", folder: "/y", kitchen: { host: "local", name: "" } }))!;
+    toggle(b);
+    await vi.waitFor(() => expect(b.disabled).toBe(false));
+    expect(call).toHaveBeenCalledWith("set_improving", { id: "yard", on: true });
+    expect(tellConcierge).not.toHaveBeenCalled();
+    expect(app.showNotice).not.toHaveBeenCalled();
   });
 
   it("after a save, its context names the next click, not the last", async () => {
