@@ -12,6 +12,8 @@ describe("choreReason", () => {
     expect(choreReason(c({ subject: "CI: cancel superseded runs" }))).toBe("chore");
     expect(choreReason(c({ subject: "docs(readme): typo" }))).toBe("chore");
     expect(choreReason(c({ subject: "Release 0.1.6 (#89)" }))).toBe("version bump");
+    expect(choreReason(c({ subject: "Release v0.1.46: version, notes and pictures (#3542)" }))).toBe("version bump");
+    expect(choreReason(c({ subject: "Release videos play in the changelog (#90)" }))).toBeNull();
   });
   it("skips commits that touch no product file", () => {
     expect(choreReason(c({ files: [".github/workflows/ci.yml", "README.md", "src/x.test.ts", "scripts/tests/a.sh"] }))).toBe("no product files");

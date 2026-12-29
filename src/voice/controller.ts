@@ -41,7 +41,7 @@ export interface LevelSample {
 }
 
 export interface ModelProgress {
-  stage: "download" | "unpack" | "verify" | "load";
+  stage: "download" | "load";
   fraction: number | null;
 }
 

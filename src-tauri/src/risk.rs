@@ -102,6 +102,10 @@ pub struct Definitions {
     pub instructions: Option<String>,
 }
 
+/// The very high default before it said "the owner". Copies of it are saved on people's Macs, so it
+/// never changes.
+const FIRST_VERY_HIGH: &str = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.";
+
 impl Default for Definitions {
     fn default() -> Self {
         Self {
@@ -115,7 +119,7 @@ impl Default for Definitions {
             low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
             medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
             high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.".into(),
-            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.".into(),
         }
     }
 }
@@ -255,9 +259,14 @@ pub(crate) fn check_instructions(text: &str) -> io::Result<()> {
 pub fn load(dir: &Path) -> io::Result<Definitions> {
     match fs::read(dir.join("risk-levels.json")) {
         Ok(bytes) => {
-            let definitions: Definitions =
+            let mut definitions: Definitions =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             definitions.validate()?;
+            // Any change in Settings saves all four definitions, so a file can hold this without
+            // anyone having written it.
+            if definitions.very_high == FIRST_VERY_HIGH {
+                definitions.very_high = Definitions::default().very_high;
+            }
             Ok(definitions)
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Definitions::default()),
@@ -610,7 +619,40 @@ mod tests {
         );
         assert_eq!(d.medium, "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.");
         assert_eq!(d.high, "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.");
-        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.");
+        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as the owner with third parties.");
+    }
+
+    #[test]
+    fn a_saved_copy_of_the_first_default_no_longer_names_a_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = Definitions {
+            autonomy: Some(Autonomy::Yolo),
+            low: "Edited".into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
+            ..Definitions::default()
+        };
+        save(dir.path(), &saved).unwrap();
+        let read = load(dir.path()).unwrap();
+        let very_high = Definitions::default().very_high;
+        assert_eq!(
+            read,
+            Definitions {
+                very_high,
+                ..saved.clone()
+            }
+        );
+        assert!(!for_ticket(dir.path())
+            .unwrap()
+            .preamble()
+            .contains("DROdio"));
+        assert_eq!(for_settings(dir.path()), (read, None));
+        // Words the person wrote themselves stay, whoever they name.
+        let own = Definitions {
+            very_high: format!("{} Ask DROdio.", saved.very_high),
+            ..saved
+        };
+        save(dir.path(), &own).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), own);
     }
 
     #[test]

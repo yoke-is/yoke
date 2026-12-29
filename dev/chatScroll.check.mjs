@@ -13,7 +13,7 @@ const WAITING = ['wait1', 'wait2', 'wait3', 'wait4'];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const failures = [];
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 800 } });
   page.setDefaultTimeout(60_000);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -96,7 +96,11 @@ try {
     const { render } = await import('/src/app.ts');
     const t = document.querySelector('.thread');
     t.scrollTop -= 30;
-    const before = t.scrollTop;
+    // By the message they read, since the progress can be drawn above it.
+    const top = () => t.getBoundingClientRect().top;
+    const read = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().top >= top() - 0.5).dataset.msg;
+    const offset = () => Math.round(t.querySelector(`[data-msg="${CSS.escape(read)}"]`).getBoundingClientRect().top - top());
+    const before = offset();
     for (let seq = 1; seq <= 3; seq++) {
       chat.threads.set(id, [...chat.threads.get(id), {
         type: 'reply', id: 'wait4', at: Date.now(), file: `wait4.progress-${seq}.md`,
@@ -108,7 +112,7 @@ try {
     // Drawn once the page has heard where the reader is.
     const drawn = () => !!t.querySelector('.thread-bar[data-thread="wait4"]');
     for (const from = performance.now(); !drawn() && performance.now() - from < 2000;) await new Promise(requestAnimationFrame);
-    return { before, after: t.scrollTop, text: drawn() };
+    return { read, before, after: offset(), text: drawn() };
   }, ID);
   console.log(`scrolled up during streaming: ${JSON.stringify(duringReply)}`);
   // By the message, not the scroll position: the rest of a page is drawn above them once they stop.

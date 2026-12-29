@@ -55,7 +55,7 @@ The gap: a project room today exists only once a host invites someone, and the r
 | Velocity | One codebase the swarm already works in daily, and the desktop and phone can't drift. | A second app to keep in step with every protocol change. |
 | Risk | Tauri's mobile tooling is younger; every native capability means writing a plugin. | Time to first TestFlight. |
 
-The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings; a stack per project: Chat and Board) built from the existing components, not the desktop layout squeezed down. If the WKWebView feel fails DROdio's bar after Chunk 4, the Rust core stays and only the view layer is redone in SwiftUI, calling it through UniFFI.
+The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings; a stack per project: Chat and Board) built from the existing components, not the desktop layout squeezed down. If the WKWebView feel fails the founder's bar after Chunk 4, the Rust core stays and only the view layer is redone in SwiftUI, calling it through UniFFI.
 
 **Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios://oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. A build made with `YOKE_IOS_HTTPS_CALLBACK=1` ends it on `https://yoke.is/signed-in/iphone` instead on iOS 17.4 and newer, an address iOS hands only to this app; it needs the Associated Domains capability on the App ID and that address beside the scheme in Clerk (`.github/workflows/testflight.yml`). Tokens go in the Keychain.
 
@@ -63,7 +63,7 @@ The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings
 
 ## 3. v1 scope
 
-1. **Projects**: every project on the paired Mac, each with its light and its agents' in the four states DROdio set for the desktop: red blocked, amber waiting on you, green working, gray idle (red, then amber, sorts first). The phone uses the desktop's shared status helper, not the older `agentTone` orange "problem". Agents nest beneath, with host presence and the empty states from §1.
+1. **Projects**: every project on the paired Mac, each with its light and its agents' in the four states the founder set for the desktop: red blocked, amber waiting on you, green working, gray idle (red, then amber, sorts first). The phone uses the desktop's shared status helper, not the older `agentTone` orange "problem". Agents nest beneath, with host presence and the empty states from §1.
 2. **Chat per project**: the thread with @agent and @person mentions, sending as the host; people's messages from project rooms appear with their names.
 3. **Board**: read the columns and move a card (a status picker, not drag), with the same comment, ticket and Undo as the desktop.
 4. **Voice input** (§2).
@@ -76,7 +76,7 @@ Not in v1: live terminal view, Take control, adding projects or agents, joining 
 
 The team is the one whose Developer ID signs the Mac app (`APPLE_TEAM_ID` in the `release` environment). CI builds on a `macos` runner (this Mac has no full Xcode) and uploads with an App Store Connect API key.
 
-What DROdio must do (about 30 minutes):
+What the founder must do (about 30 minutes):
 
 1. **developer.apple.com → Identifiers:** register the App ID `is.yoke.ios` with the **Push Notifications** capability.
 2. **Keys:** create an **APNs auth key** (.p8). Download it once, and put it and its Key ID in the 1Password "Yoke" vault.
@@ -92,13 +92,13 @@ What DROdio must do (about 30 minutes):
 ## Chunks
 
 ### Global constraints
-- **Operating point:** DROdio and a few teammates on TestFlight internal testing; one operator. Size review to that.
+- **Operating point:** The founder and a few teammates on TestFlight internal testing; one operator. Size review to that.
 - **Repos:** app and iOS target in `yoke-is/yoke` (public, MIT; `tauri ios init` in `src-tauri`); relay changes in the same repo's `relay/` Worker. One branch and draft PR per chunk from `origin/main`; CI green.
 - **No Sparkle code.** Ideas only (§1). Open-source libraries are fine.
 - The relay stays ciphertext-only (multiplayer D7). Push payloads carry no plaintext beyond ids.
 - The phone never gets the host-only powers in D4, not even by a crafted frame; the **host** enforces this, not just the phone UI.
 - No secrets (Clerk, APNs .p8, ASC key, room keys, tokens) in logs, commits or reports. Apple Team, Key and Issuer IDs stay out of the public repo: CI reads them from secrets.
-- Never open a Yoke window on DROdio's desktop: verify the mobile UI with `dev/mock.html` at a 390×844 viewport in headless Chrome, and the iOS build in a headless simulator (`simctl` screenshots) on CI or a machine with Xcode.
+- Never open a Yoke window on the founder's desktop: verify the mobile UI with `dev/mock.html` at a 390×844 viewport in headless Chrome, and the iOS build in a headless simulator (`simctl` screenshots) on CI or a machine with Xcode.
 - Single-player and the multiplayer path for invited people stay unchanged; existing tests stay green.
 
 ### Chunk 1: Control room and device role (relay)
@@ -114,13 +114,13 @@ Done when: tests with a fake Mac show that `send` lands as a host message withou
 ### Chunk 3: Push sender
 Implements: D6, D7
 Interfaces: consumes chunk 1's device registry and `notify` frames · produces APNs alerts with `{room, seq}` and generic text
-Done when (a real push reaching a TestFlight build is a known limit here, checked under Chunk 4 once DROdio's Apple steps are done; HTTP/2 from the Worker is already proven, D7): vitest with the push endpoint mocked shows that the JWT is signed with the .p8 and cached under 60 minutes, a 410 response removes the device, and no frame type other than `notify` triggers a push. Budget about 200 net LOC including tests.
+Done when (a real push reaching a TestFlight build is a known limit here, checked under Chunk 4 once the founder's Apple steps are done; HTTP/2 from the Worker is already proven, D7): vitest with the push endpoint mocked shows that the JWT is signed with the .p8 and cached under 60 minutes, a 410 response removes the device, and no frame type other than `notify` triggers a push. Budget about 200 net LOC including tests.
 
 ### Chunk 4: iOS shell, sign-in and pairing
 Implements: A2, §2 sign-in, D2 (phone side), §4 steps that CI can do
-Depends on: §4 steps 1–5 and 9 by DROdio
+Depends on: §4 steps 1–5 and 9 by the founder
 Interfaces: produces the iOS target, the mobile shell (Projects, Waiting and Settings tabs), Swift plugins for ASWebAuthenticationSession and APNs registration, QR pairing, the Keychain store, the relay connection with backlog catch-up on foreground, and a CI workflow that builds, signs and uploads to TestFlight
-Done when: a TestFlight build installs on DROdio's phone; a host `notify` shows the push alert on it (Chunk 3's live check); it signs in with Clerk, scans the Mac's QR code and shows "Connected to <Mac>"; a phone signed in as another user sees the mismatch state; backgrounding and returning catches up by `seq`; tokens live only in the Keychain (a test or grep). Screenshots in the evidence folder (`evidence/ios/`). Budget about 700 net LOC including tests.
+Done when: a TestFlight build installs on the founder's phone; a host `notify` shows the push alert on it (Chunk 3's live check); it signs in with Clerk, scans the Mac's QR code and shows "Connected to <Mac>"; a phone signed in as another user sees the mismatch state; backgrounding and returning catches up by `seq`; tokens live only in the Keychain (a test or grep). Screenshots in the evidence folder (`evidence/ios/`). Budget about 700 net LOC including tests.
 
 ### Chunk 5: Projects, chat and board
 Implements: §3 items 1–3
@@ -132,4 +132,4 @@ Implements: §3 items 4–6, the §1 Ask card and stale-notification ideas
 Interfaces: consumes chunks 2–5 · produces the Waiting tab, the Ask card, push-tap routing (cold and warm start), and hold-to-talk via a Speech plugin
 Done when: tapping an option answers the agent on the Mac, end to end, with the ask disappearing on both; a push tap on a cold start opens the ask; a tap on an already-answered ask opens the agent with "already handled"; while offline, an answer stays on the card marked "not sent"; dictation fills the composer with on-device recognition and never auto-sends; a recording in the evidence folder. Budget about 450 net LOC including tests.
 
-Order: 1, then 2 and 3 in parallel; 4 once DROdio has finished §4 (it can start on the simulator before that); then 5, then 6. Total about 2,750 net LOC; expect about 3,500 after review.
+Order: 1, then 2 and 3 in parallel; 4 once the founder has finished §4 (it can start on the simulator before that); then 5, then 6. Total about 2,750 net LOC; expect about 3,500 after review.
