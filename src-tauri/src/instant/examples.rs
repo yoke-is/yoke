@@ -17,7 +17,7 @@ use super::scope::{
 };
 use super::session::{AccountId, Session};
 use super::steps::{
-    Hands, Line, Outcome, Seat, Sent, Turn, LEAD_ANSWER, MAX_ATTEMPTS, TAKEN_QUIET,
+    Hands, LeadTicket, Line, Outcome, Seat, Sent, Turn, LEAD_ANSWER, MAX_ATTEMPTS, TAKEN_QUIET,
 };
 use crate::audit::Approval;
 use State::*;
@@ -108,7 +108,7 @@ struct World {
     told_lead: Vec<u32>,
     updates: Vec<u32>,
     /// The lead's turn on the findings hasn't started.
-    lead_waits: bool,
+    lead_ticket: LeadTicket,
     moved_up: u32,
 }
 
@@ -182,7 +182,7 @@ impl World {
             note: None,
             told_lead: Vec::new(),
             updates: Vec::new(),
-            lead_waits: true,
+            lead_ticket: LeadTicket::Queued,
             moved_up: 0,
         }
     }
@@ -681,8 +681,8 @@ impl Hands for World {
         self.ahead
     }
 
-    fn lead_waits(&mut self, _: &Record) -> bool {
-        self.lead_waits
+    fn lead_ticket(&mut self, _: &Record) -> LeadTicket {
+        self.lead_ticket
     }
 
     fn move_up(&mut self, _: &Record) -> bool {
@@ -2545,7 +2545,7 @@ fn findings_a_lead_s_turn_ended_without_answering_say_so() {
     let (_d, mut w) = waiting_on("researcher-1");
     w.takes();
     w.posts(Outcome::Findings);
-    w.lead_waits = false;
+    w.lead_ticket = LeadTicket::Taken;
     w.lead_turn = Turn::Over;
     w.later(LEAD_ANSWER);
     assert!(w.record().needs_attention());
@@ -2670,7 +2670,7 @@ fn findings_the_lead_leaves_go_ahead_of_its_other_tickets_and_to_no_one_else() {
     w.later(10 * MINUTE);
     assert!(w.record().needs_attention());
     assert_eq!((w.moved_up, w.lead_asks, w.tickets()), (1, 1, 1));
-    w.lead_waits = false;
+    w.lead_ticket = LeadTicket::Running;
     w.later(1);
     assert_eq!(w.says().unwrap(), "Dragon is finishing the answer.");
     w.lead_answers();

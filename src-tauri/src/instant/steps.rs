@@ -57,6 +57,18 @@ pub enum Turn {
     Unknown,
 }
 
+/// How the ticket that asks the lead to answer from the findings stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeadTicket {
+    Queued,
+    /// The lead is on it now.
+    Running,
+    /// The lead got it. Nothing shows whether it is still on it.
+    Taken,
+    /// It can't be read, or never reached the lead.
+    Unknown,
+}
+
 /// Whether an attempt's agent is still the one to have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Seat {
@@ -129,10 +141,10 @@ pub trait Hands {
     /// The agent the message's agent passed it on to by itself, by name. Unlike `given_on`, one on
     /// its way out may be missed: the next look sees it.
     fn passed_to(&mut self) -> io::Result<Option<String>>;
-    /// Whether the lead's turn on the findings is still to start, as far as Yoke can tell.
-    fn lead_waits(&mut self, record: &Record) -> bool;
+    /// How the ticket that asked the lead to answer from the findings stands.
+    fn lead_ticket(&mut self, record: &Record) -> LeadTicket;
     /// Put the findings the lead was asked to answer from ahead of its other tickets. Fine to
-    /// repeat. False: it couldn't.
+    /// repeat. True once they are known to be there.
     fn move_up(&mut self, record: &Record) -> bool;
     /// Tell the lead that another agent hasn't taken it, and that it is still that agent's.
     fn tell_lead(&mut self, record: &Record) -> Told;

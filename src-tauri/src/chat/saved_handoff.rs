@@ -21,7 +21,7 @@ use crate::instant::record::{
 use crate::instant::scope::{
     self, Act, Ask, Counted, Desk, Epochs, Scope, Switches, Verdict, Writer, LEAD,
 };
-use crate::instant::steps::{Hands, Outcome, Seat, Sent, Turn};
+use crate::instant::steps::{Hands, LeadTicket, Outcome, Seat, Sent, Turn};
 use crate::store::LOCAL;
 
 /// How often a handoff that waits on an agent is looked at.
@@ -1357,14 +1357,22 @@ impl Hands for Reach<'_> {
         }
     }
 
-    fn lead_waits(&mut self, record: &Record) -> bool {
+    fn lead_ticket(&mut self, record: &Record) -> LeadTicket {
         let ticket = record.handoff.as_ref().and_then(|a| a.lead_ticket.clone());
         let status = ticket.and_then(|ticket| {
             let k = self.bridge.kitchen_of(self.project).ok()?;
             self.bridge.ticket_status(&k, &ticket).ok()?
         });
-        // Without word of its turn, it isn't said to have started.
-        status.is_none_or(|s| matches!(s.as_str(), "queued" | "delivering"))
+        let held = (self.roster())
+            .and_then(|r| r.agents.iter().find(|a| a.name == LEAD))
+            .is_none_or(|a| a.paused.is_some() || a.blocked.is_some());
+        match status.as_deref() {
+            Some("queued" | "delivering") => LeadTicket::Queued,
+            Some("delivered") if !held => LeadTicket::Running,
+            // The lead's ticket completes as its turn starts, and its turns name no ticket.
+            Some("delivered" | "completed") => LeadTicket::Taken,
+            _ => LeadTicket::Unknown,
+        }
     }
 
     fn move_up(&mut self, record: &Record) -> bool {
@@ -1373,8 +1381,13 @@ impl Hands for Reach<'_> {
             return false;
         };
         let (project, thread) = (self.project, self.thread);
+        // The chat's poll writes the copy the lead reads first, and tries again until it is there.
+        let kept = crate::waiting::kept(self.bridge.store().dir(), self.id);
+        if let Some(e) = kept.filter(|e| e.first && e.ticket == ticket) {
+            return e.copy == crate::waiting::Copied::Yes;
+        }
         (self.bridge).wait_first(project, LEAD, self.id, &body, thread, &ticket);
-        crate::waiting::kept(self.bridge.store().dir(), self.id).is_some()
+        false
     }
 
     fn tell_lead(&mut self, record: &Record) -> Told {
@@ -2902,7 +2915,10 @@ mod tests {
                 w.threads
                     .settle_waiting(b, t, &HashSet::new(), now_ms() + w.ahead);
             };
+            let waits = "Findings are in, waiting for P.";
+            assert_eq!(w.status_line().unwrap(), waits, "no copy is there yet");
             settle(&w);
+            w.later(LOOK_MS);
             let folder = crate::waiting::folder(&w.project.id, "sous");
             let folder = w.rig.dir.path().join(folder);
             let copies = || -> Vec<String> {
@@ -2920,12 +2936,21 @@ mod tests {
                 assert!(copies().is_empty(), "a cancelled one isn't left to read");
                 continue;
             }
-            w.says(&["sous", "researcher-1"], &[("t2", "sous", "completed")]);
-            w.later(MINUTE);
-            settle(&w);
-            assert!(copies().is_empty(), "its own ticket has started");
-            let line = w.status_line().unwrap();
-            assert_eq!(line, "P is finishing the answer.");
+            for (status, line) in [
+                ("delivered", "P is finishing the answer."),
+                (
+                    "completed",
+                    "Findings are in. P has them and hasn't answered yet.",
+                ),
+                ("failed", "Findings are in, waiting for P."),
+            ] {
+                w.says(&["sous", "researcher-1"], &[("t2", "sous", status)]);
+                w.later(MINUTE);
+                settle(&w);
+                assert!(copies().is_empty(), "its own ticket has started");
+                let says = w.status_line().unwrap();
+                assert!(says.starts_with(line), "{status}: {says}");
+            }
         }
     }
 

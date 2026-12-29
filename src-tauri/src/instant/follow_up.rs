@@ -10,7 +10,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use super::record::{Handoff, Record, State};
-use super::steps::{Hands, Seat};
+use super::steps::{Hands, LeadTicket, Seat};
 
 /// When a handoff that waits is moved up, or to an agent that is free.
 pub const MOVE_AFTER: u64 = 60_000;
@@ -51,7 +51,7 @@ pub struct FollowUp {
     /// The agent Yoke took it back from, to give it to one that was free. Done once a stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
-    /// The findings were put ahead of the lead's other tickets.
+    /// The findings are known to have gone ahead of the lead's other tickets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved_up: bool,
     /// Saved before the lead is told, so one that may have gone isn't sent twice.
@@ -252,7 +252,7 @@ impl Record {
             return Ok(());
         };
         if f.stage == Stage::Answering {
-            if !f.moved_up && h.lead_waits(self) && h.move_up(self) {
+            if !f.moved_up && h.lead_ticket(self) == LeadTicket::Queued && h.move_up(self) {
                 if let Some(f) = self.follow.as_mut() {
                     f.moved_up = true;
                 }
@@ -455,8 +455,12 @@ impl Record {
         if a.lead_asked.is_none() {
             return format!("Findings are in. Yoke hasn't been able to ask {name} for the answer.");
         }
-        if !h.lead_waits(self) {
-            return format!("{name} is finishing the answer.");
+        match h.lead_ticket(self) {
+            LeadTicket::Running => return format!("{name} is finishing the answer."),
+            LeadTicket::Taken => {
+                return format!("Findings are in. {name} has them and hasn't answered yet.")
+            }
+            LeadTicket::Queued | LeadTicket::Unknown => {}
         }
         let mut line = format!("Findings are in, waiting for {name}.");
         if waited >= EXPLAIN_AFTER {
