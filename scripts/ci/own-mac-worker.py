@@ -19,6 +19,8 @@ import ctypes
 import hashlib
 import json
 import os
+import re
+import select
 import signal
 import stat
 import subprocess
@@ -30,6 +32,9 @@ JOB = os.path.join(ROOT, "job")
 WORKER = os.path.join(JOB, "runner/bin/Runner.Worker")
 HOME = os.path.expanduser("~")
 SHARED_TMP = ["/private/tmp", os.path.realpath(os.confstr(65537))]  # 65537: _CS_DARWIN_USER_TEMP_DIR
+# macOS lets nothing that launchd started, as it did the runner, list or empty a folder of this name inside a folder of the
+# user's temporary one, whoever made it. Its services make them at any time. As they can't be cleared, no job reaches them.
+CLOSED = "TemporaryItems"
 BEFORE = os.path.join(ROOT, "shared-before.json")  # What was in them before the job. There until it is cleared away.
 # A made-up service name that only this folder's sandbox refuses, which tells its processes from all others.
 MARK = "is.yoke.own-mac-job." + hashlib.sha256(ROOT.encode()).hexdigest()[:16]
@@ -76,6 +81,9 @@ def sandboxed(program):
     }
     with open(BEFORE) as f:
         rules = "".join(f"(deny file-write* (subpath {json.dumps(path, ensure_ascii=False)}))\n" for path in json.load(f))
+    folder = re.sub(r"([^\w/-])", r"\\\1", SHARED_TMP[1])
+    name = "".join(f"[{c.upper()}{c.lower()}]" for c in CLOSED)
+    rules += f'(deny file-read* file-write* (regex #"^{folder}/[^/]+/{name}(/|$)"))\n'
     return ["/usr/bin/sandbox-exec", "-p", SANDBOX + rules, *(f"-D{k}={v}" for k, v in params.items()), *program]
 
 
@@ -115,39 +123,54 @@ def shared():
     return [entry.path for folder in SHARED_TMP for entry in os.scandir(folder)]
 
 
-def unlock(find):
-    """Clears the flags, access lists and modes of what `find` finds. One at a time, so that each folder is opened up
-    before find goes into it."""
-    undo = '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"'
-    subprocess.run([*find, "-exec", "/bin/sh", "-c", undo, "sh", "{}", ";"], stderr=subprocess.DEVNULL)
+def unlock(path):
+    """Clears the flags, access lists and modes of a file, or of a folder and all in it. One at a time, so that each folder
+    is opened up before find goes into it. The first comes before find, which opens it before it runs anything."""
+    undo = ["/bin/sh", "-c", '/usr/bin/chflags -h 0 "$1"; /bin/chmod -h -N "$1"; /bin/chmod -h u+rwx "$1"', "sh"]
+    subprocess.run([*undo, path], stderr=subprocess.DEVNULL)
+    subprocess.run(["/usr/bin/find", path, "-mindepth", "1", "-exec", *undo, "{}", ";"], stderr=subprocess.DEVNULL)
 
 
 def delete(path):
     """Deletes a file or folder, whatever flags, modes or access lists a job set on it."""
     subprocess.run(["/bin/rm", "-rf", path], stderr=subprocess.DEVNULL)
     if os.path.lexists(path):  # Only what is locked is left, so unlocking it is quick.
-        unlock(["/usr/bin/find", path])
+        unlock(path)
         subprocess.run(["/bin/rm", "-rf", path])
     if os.path.lexists(path):
         raise RuntimeError(f"couldn't delete {path}")
 
 
+def clearable(folder):
+    """What a folder in a shared one holds, but for the folder macOS keeps closed."""
+    closed = CLOSED.lower() if os.path.dirname(folder) == SHARED_TMP[1] else None
+    return [entry.path for entry in os.scandir(folder) if entry.name.lower() != closed]
+
+
 def delete_new(path):
     """Deletes what appeared in a shared folder during a job. macOS's services and other users make folders there too,
-    which only they can delete: in those, whatever this user has goes."""
+    which only they can delete: in those, whatever this user has goes. A folder macOS keeps closed stays, and what it is in."""
     try:
         is_ = os.lstat(path)
     except FileNotFoundError:
         return
     if is_.st_uid == os.getuid() and not is_.st_flags & stat.SF_NOUNLINK:  # Only root can set that flag.
-        return delete(path)
+        try:
+            return delete(path)
+        except RuntimeError:
+            if not stat.S_ISDIR(is_.st_mode) or clearable(path):
+                raise
+            return
     if stat.S_ISDIR(is_.st_mode):
-        mine = ["/usr/bin/find", path, "-mindepth", "1", "-user", str(os.getuid())]
         subprocess.run(["/bin/chmod", "u+rwx", path], stderr=subprocess.DEVNULL)
-        unlock(mine)
-        subprocess.run([*mine, "-delete"], stderr=subprocess.DEVNULL)
-        if subprocess.run(mine, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout:
-            raise RuntimeError(f"couldn't empty {path}")
+        try:
+            inside = clearable(path)
+        except PermissionError:
+            if is_.st_uid == os.getuid():
+                raise
+            return  # Another user's, closed to this one and so to its jobs.
+        for each in inside:
+            delete_new(each)
 
 
 def clear():
@@ -187,6 +210,14 @@ def environment():
     }
 
 
+def take_message(handle):
+    """Reads the job the runner is sending, and drops it. If its worker ends before that, the runner reports nothing, and
+    GitHub shows the job as running until its time limit."""
+    wait = 30
+    while select.select([handle], [], [], wait)[0] and os.read(handle, 65536):
+        wait = 1
+
+
 def main(args):
     # The runner gives up on a cancelled job by signalling this process. The job ends, and is still cleared away.
     def stop(*_):
@@ -196,9 +227,14 @@ def main(args):
             except ProcessLookupError:
                 pass
 
-    clear()
-    make()
-    handles = [int(h) for h in args[1:3] if h.isdigit()]  # The worker's ends of the runner's pipes.
+    handles = [int(h) for h in args[1:3] if h.isdigit()]  # The worker's ends of the runner's pipes: in, then out.
+    try:
+        clear()
+        make()
+    except BaseException:
+        if handles:
+            take_message(handles[0])
+        raise
     worker = subprocess.Popen(
         sandboxed([WORKER, *args]),
         env=environment(), cwd=os.path.join(JOB, "runner/bin"), pass_fds=handles,
