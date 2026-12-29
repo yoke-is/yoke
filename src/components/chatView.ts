@@ -123,6 +123,7 @@ import { ArrowDown, Check, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
+import { followedIn } from "./threadFollow";
 import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
@@ -726,7 +727,13 @@ function pinnedMessages(p: Project): PinnedMessage[] {
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
   mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
 
-/** The threads the viewer is in as last worked out, kept while no message, channel or name changed. */
+/** Everything sent in the thread under `root`, in the channel on screen. */
+export function turnsUnder(p: Project, root: string): Turn[] {
+  const { groups, threads } = channelThreads(p);
+  return [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])].flat();
+}
+
+/** The threads the viewer is in or follows as last worked out, kept while no message, channel, name or follow changed. */
 let inThreads: { events: unknown; view: unknown; key: string; threads: MyThread[] } | null = null;
 export function myThreads(p: Project): MyThread[] {
   const events = chat.threads.get(p.id);
@@ -734,8 +741,9 @@ export function myThreads(p: Project): MyThread[] {
   const me = ownHandles(p);
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
-  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly]]);
-  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id) };
+  const followed = followedIn(p);
+  const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly], [...followed]]);
+  if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, followed) };
   return inThreads.threads;
 }
 
@@ -789,7 +797,7 @@ function threadsChoice(label: string, sides: [string, Partial<ThreadsPick>][]): 
   }));
 }
 
-/** The threads the viewer is in, in every channel, in place of the channel: each opens beside them. */
+/** The threads the viewer is in or follows, in every channel, in place of the channel: each opens beside them. */
 export function threadsView(p: Project): HTMLElement {
   if (list?.project !== p.id) {
     const el = h("section", { class: "threads-list", "aria-label": "Threads" });
@@ -817,7 +825,7 @@ export function threadsView(p: Project): HTMLElement {
       // The line is gone from All, and the keyboard's place with it.
       if (document.activeElement === document.body) document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]')?.focus({ preventScroll: true });
     }, "link threads-owed")] : []),
-    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in or are mentioned in show here.")]),
+    ...(all.length ? [] : [h("p", { class: "note" }, myThreads(p).length ? "No unread threads. Pick All to see the rest." : "No threads yet. Ones you start, reply in, follow or are mentioned in show here.")]),
     ...shown.map((t) => threadRow(p, t, due, asks)),
     ...(all.length > shown.length ? [button(`Show ${Math.min(THREADS_PAGE, all.length - shown.length)} more`, () => {
       // Read at the press: a redraw keeps a button that looks the same, with this handler.
