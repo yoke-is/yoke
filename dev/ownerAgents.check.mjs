@@ -13,6 +13,12 @@ assert.ok(output && process.env.YOKE_MOCK_URL, 'Start this check with check-ui.p
 await mkdir(output, { recursive: true });
 const tag = process.env.SHOT_TAG ?? 'after';
 
+/** A redraw can replace the element while its shot is taken: find it and try again. */
+async function shot(part, name, tries = 5) {
+  try { await part.screenshot({ path: join(output, `${name}-${tag}.png`), animations: 'disabled' }); }
+  catch (e) { if (tries < 2 || !/not attached/.test(e.message)) throw e; await shot(part, name, tries - 1); }
+}
+
 const mockUrl = new URL(process.env.YOKE_MOCK_URL);
 mockUrl.search = new URLSearchParams({ members: '3', owneragent: '1', heldoffer: '1', relay: 'up', silent: '1', update: 'none' });
 const browser = await chromium.launch({ headless: true });
@@ -38,8 +44,8 @@ try {
   assert.equal(finch, "finch Stop Remove On Sam Ortiz's Mac. Yoke can't see what it's doing yet.");
   assert.equal(scout, 'scout Waiting for your Approve in Share');
   assert.equal(await group.locator('.owner-agent.waiting .owner-agent-remove').count(), 0, 'a waiting agent has no Remove');
-  await group.screenshot({ path: join(output, `owner-agents-${tag}.png`), animations: 'disabled' });
-  await page.locator('aside.panel').first().screenshot({ path: join(output, `owner-agents-panel-${tag}.png`), animations: 'disabled' });
+  await shot(group, 'owner-agents');
+  await shot(page.locator('aside.panel').first(), 'owner-agents-panel');
 
   // Stop ends what the project's messages have it doing, and leaves it in the project.
   await group.locator('.owner-agent-stop').click();
@@ -53,7 +59,7 @@ try {
   const asked = (await dialog.innerText()).replace(/\s+/g, ' ').trim();
   console.log(`Asked: ${JSON.stringify(asked)}`);
   assert.match(asked, /^Remove finch from .+\? finch runs on Sam Ortiz's Mac\. Only Sam Ortiz can bring it back to this project\. You can't add it again yourself\. Cancel Remove$/);
-  await dialog.screenshot({ path: join(output, `owner-agent-remove-${tag}.png`), animations: 'disabled' });
+  await shot(dialog, 'owner-agent-remove');
   await dialog.locator('.confirm-dialog-cancel').click();
   await dialog.waitFor({ state: 'detached' });
   assert.equal(await group.locator('.owner-agent', { hasText: 'finch' }).count(), 1, 'Cancel keeps the agent');
@@ -80,8 +86,7 @@ try {
     console.log(`At ${width}px: ${JSON.stringify(heads)}`);
     assert.deepEqual(heads.map((x) => [x.text, x.cut]), [["Maximiliana Featherstonehaugh-Villanueva's agents", true], ["Sam Ortiz's agents (…q7Kd)", false], ["Sam Ortiz's agents (…q9Xw)", false], ['Agents of someone who joined', false]]);
     assert.ok(heads.every((x) => x.fits && x.height <= 28), 'each heading keeps to one line in the panel');
-    // Of the page: a redraw can replace the group while a shot of it is taken.
-    await page.screenshot({ path: join(output, `owner-agents-several-${width}-${tag}.png`) });
+    await shot(group, `owner-agents-several-${width}`);
   }
   assert.deepEqual(errors, []);
   console.log('ok');
