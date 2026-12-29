@@ -134,7 +134,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { requestLine } from "../serverProjectLogic";
-import { admittedOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
+import { admittedOwner, callOwner, isGuestIn, joinedIn, onServer, ownProjects, roleIn, viewerIn } from "../role";
 import { mayCancel } from "../steerLogic";
 import { withSettingsLinks } from "../settingsLink";
 import { readableTurns } from "./channelsPanel";
@@ -565,7 +565,7 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
+  const messages = [start ? null : historyStart(p), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads)];
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !replyInThread(t, r)).map((r) => r.key)])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
@@ -2597,6 +2597,14 @@ export function memoryChip(key: string, project: string): HTMLElement {
     setView("memory");
   }, { project, text: m?.text, trail: m ? `From ${savedTrail(m) ?? "someone not on record"}.` : null });
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
+}
+
+/** Where an invited person's chat begins. The relay hands a new device the last day at most, and what
+ *  was said before the project was shared never leaves the host's Mac (`Rooms::create`), so without
+ *  this an old project's chat reads as empty or broken. */
+function historyStart(p: Project): HTMLElement | null {
+  if (!isGuestIn(p.id) || onServer(p.id) || !joinedIn(p.id)?.admitted) return null;
+  return h("p", { class: "muted history-start" }, callOwner("Chat here starts at most a day before this device first connected. Anything earlier stays with the owner.", p.id));
 }
 
 /** A new project's empty chat: what to ask, with examples until they are hidden, and the host's way to invite people. In someone else's
