@@ -1572,22 +1572,11 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
-    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
-    /// working there; pairing again moves them, since the phone holds the relay from the code.
-    pub test_server: bool,
 }
 
 /// Why the phones of a pairing on a relay this app doesn't trust aren't listed.
 const OTHER_SERVER: &str =
     "this pairing is on a server Yoke doesn't use. Unpair, then pair your iPhone again";
-
-/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
-/// live one (`base`), so pairing again moves it there.
-fn on_test_server(relay: &str, base: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
-    norm(relay) == norm(crate::relay::STAGING_RELAY)
-        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
-}
 
 /// This Mac's control room, kept connected on its own thread once it exists.
 pub struct Controls {
@@ -1773,7 +1762,6 @@ impl Controls {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
-                    test_server: false,
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
@@ -1784,7 +1772,6 @@ impl Controls {
                     paired: true,
                     devices: Vec::new(),
                     error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
-                    test_server: false,
                 });
             }
         };
@@ -1800,7 +1787,6 @@ impl Controls {
         };
         Ok(Phones {
             paired: true,
-            test_server: on_test_server(&relay, base),
             devices,
             error,
         })
@@ -2060,19 +2046,6 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_pairing_on_the_test_server_is_named_so_only_while_the_app_uses_another_relay() {
-        let (staging, live) = (crate::relay::STAGING_RELAY, crate::relay::PRODUCTION_RELAY);
-        assert!(on_test_server(staging, live));
-        assert!(on_test_server("https://Relay-Staging.yoke.is/", live));
-        // An app pointed at the test server pairs there on purpose.
-        assert!(!on_test_server(staging, staging));
-        assert!(!on_test_server(live, live));
-        assert!(!on_test_server("http://127.0.0.1:8787", live));
-        // Pairing again would go to a relay of the person's own, not the live server.
-        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
-    }
 
     #[test]
     fn reflected_host_ciphertext_cannot_become_a_phone_command() {
@@ -3358,6 +3331,7 @@ mod tests {
                 result: crate::stop::Outcome::Running,
                 problem: None,
                 failed_at: None,
+                called: None,
             }],
             ..Default::default()
         };
@@ -4893,6 +4867,14 @@ mod tests {
 
     const RUNNING: &str =
         r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    #[test]
+    fn the_phone_never_gets_an_agents_limits() {
+        let limits = r#""rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}},"state""#;
+        let p = roster_when("box", Ok(&RUNNING.replace(r#""state""#, limits)), None);
+        assert_eq!(named(&p), ["sous idle"]);
+        assert!(!p.to_string().contains("limits") && !p.to_string().contains("61.7319"));
+    }
 
     /// Each agent in a roster entry as "name state".
     fn named(p: &serde_json::Value) -> Vec<String> {

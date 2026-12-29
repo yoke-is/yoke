@@ -4,7 +4,7 @@
 
 import { call, render, showNotice } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
+import { button, h } from "../dom";
 import { isRemoteAgent, macName, plainSentence, plainWords, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { SquareTerminal } from "lucide";
@@ -207,8 +207,8 @@ function row(p: Project, s: Session, openSetup: (name: string) => void): HTMLEle
   const who = h("span", { class: "who", title: `${s.name}, a connected session. Yoke can't see its status.` }, h("span", { class: "kind" }, icon(SquareTerminal)), h("span", { class: "name" }, s.name));
   const key = `session:${p.id}:${s.name}`;
   const more = rowMenu(key, s.name, [
-    focusKeyed(menuItem("Setup command", () => openSetup(s.name)), `${key}:setup`, key),
+    menuItem("Setup command", () => openSetup(s.name)),
     withContext(menuItem("Disconnect", () => void disconnect(p, s.name)), controlContext(`Disconnect ${s.name} from ${p.name}`, p)),
   ], p);
-  return h("li", { class: "agent" }, who, h("span", { class: "acts" }, focusKeyed(more.button, key)), more.menu);
+  return h("li", { class: "agent" }, who, h("span", { class: "acts" }, more.button), more.menu);
 }
