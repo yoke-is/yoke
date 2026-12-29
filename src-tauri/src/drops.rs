@@ -13,7 +13,11 @@ type Last = Mutex<Option<(Instant, Vec<String>)>>;
 static LAST: Last = Mutex::new(None);
 
 /// The paths of the files called `names`, in that order, if they are what was just dropped on Yoke.
-pub fn take(names: &[String]) -> Vec<Option<String>> {
+/// None in a project joined from another Mac (not `hosted` here), which takes no paths.
+pub fn take(hosted: bool, names: &[String]) -> Vec<Option<String>> {
+    if !hosted {
+        return Vec::new();
+    }
     take_from(&LAST, names, Instant::now())
 }
 
@@ -161,7 +165,7 @@ mod tests {
         };
         let none = vec![None, None, None];
         // Dragged, but not dropped on Yoke.
-        assert_eq!(take(&names), none);
+        assert_eq!(take(true, &names), none);
 
         let drag: Retained<Drag> =
             unsafe { msg_send![super(Drag::alloc().set_ivars(board.clone())), init] };
@@ -169,8 +173,13 @@ mod tests {
         let taken: Bool = unsafe { msg_send![&*drag, performDragOperation: &*drag] };
         assert!(taken.as_bool(), "the web view still gets the drop");
         let told = vec![Some("b.pdf".into()), None, Some("Caf\u{e9}.md".into())];
-        assert_eq!(found(take(&names)), told);
-        assert_eq!(take(&["other.txt".into()]), [None], "told a second time");
+        assert!(take(false, &names).is_empty(), "a joined project");
+        assert_eq!(found(take(true, &names)), told);
+        assert_eq!(
+            take(true, &["other.txt".into()]),
+            [None],
+            "told a second time"
+        );
 
         let at = Instant::now();
         let last = Mutex::new(Some((at, mac::file_paths(&board))));

@@ -9862,11 +9862,7 @@ async fn chat_attach(
 /// Where the files called `names`, just dropped on project `id`'s message box, are on this Mac.
 #[tauri::command]
 fn dropped_paths(g: GuestState<'_>, id: String, names: Vec<String>) -> Vec<Option<String>> {
-    if g.hosts(&id) {
-        drops::take(&names)
-    } else {
-        vec![]
-    }
+    drops::take(g.hosts(&id), &names)
 }
 
 /// Pages `from`..`from + count` of the PDF at `path` on this Mac, drawn for the attachment viewer.
