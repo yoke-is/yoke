@@ -2242,7 +2242,7 @@ impl Threads {
         }
         let route = ticket_of(&events, message)
             .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
-        let helper = front_desk::queued_helper(bridge, message)?;
+        let helper = front_desk::helper_now(bridge, to, message)?;
         let cook = helper
             .as_deref()
             .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
