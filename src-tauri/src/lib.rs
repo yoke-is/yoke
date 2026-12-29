@@ -132,6 +132,7 @@ mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
 pub mod remote_signin;
+pub mod repair_context;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
