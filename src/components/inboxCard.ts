@@ -8,6 +8,7 @@
 import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
+import { used } from "../called";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
@@ -326,6 +327,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
   t.sending = false;
   if (ok) {
+    used("message_sent");
     if (t.box.value.trim() === text.trim()) t.box.value = "";
   } else if (channel === null) {
     t.problem = "Couldn't tell which channel this question is in, so nothing was sent. Try again.";
@@ -525,7 +527,9 @@ function cardOf(source: CardSource): { title: string; where: string; card: Inbox
 
 /** The open card over the Inbox, or null. */
 export function inboxCardOverlay(): HTMLElement | null {
-  if (open && !inboxShown()) forget();
+  // A question's card opens over its project's Catch up too.
+  const onCatchUp = open?.kind === "ask" && state.mode.kind === "view" && state.view === "catchup" && state.selected === open.item.project;
+  if (open && !inboxShown() && !onCatchUp) forget();
   if (!open) return null;
   const source = open;
   if (!shown) {

@@ -140,6 +140,26 @@ it("shows a reaction to a picture, and the option chosen, on that message alone"
   expect(c.msg("b#0") === kept).toBe(true);
 });
 
+it("holds a picture's buttons in the chat and in its open thread until a reaction pressed in one is sent", async () => {
+  const c = chatOf("b", posted("b", 1, `![Option A](${pixel})`), posted("c", 2, "Another message"));
+  const thumbs = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('[aria-label="Thumbs up"]')];
+  const held = (el: HTMLElement) => thumbs(el).map((b) => b.getAttribute("aria-disabled"));
+  let sent!: () => void;
+  answers.chat_send = () => new Promise((_, no) => { sent = () => no({ kind: "kitchen", message: "It didn't go." }); });
+  const before = c.draw().el;
+  expect(held(before)).toEqual([null, null]);
+  const [pressed] = thumbs(before);
+  pressed.click();
+  await vi.waitFor(() => expect(sent).toBeTypeOf("function"));
+  const during = c.draw().el;
+  expect(held(during)).toEqual(["true", "true"]);
+  // The one pressed stays on the page, and with it the keyboard's place.
+  expect(thumbs(during)[0]).toBe(pressed);
+  sent();
+  await vi.waitFor(() => expect(held(c.draw().el)).toEqual([null, null]));
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
+});
+
 it("says a question is settled once a later message settles it", () => {
   const c = chatOf("a", asked("a", 1, "Ship it?"), answer("a", 2, "<!-- yoke:needs-answer -->\nWhich day?"), asked("b", 3, "Friday"));
   expect(c.draw().el.textContent).not.toContain("Settled in");
