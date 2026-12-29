@@ -148,10 +148,11 @@ def activity(cwd):
     return [path for pid, items in paths.items() if pid != os.getpid() for path in items]
 
 
-def merged_pr(snapshot, tree):
-    """The merged PR whose head is exactly this checkout's commit, on its branch if it has one."""
-    return next((pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
-                 (tree["branch"] is None or pr.get("headRefName") == tree["branch"])), None)
+def merged_prs(snapshot, tree):
+    """The merged PRs whose head is exactly this checkout's commit, on its branch if it has one. There can
+    be several: one into main and one into another branch, say."""
+    return [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
+            (tree["branch"] is None or pr.get("headRefName") == tree["branch"])]
 
 
 @functools.lru_cache(maxsize=None)
@@ -427,9 +428,14 @@ class ProjectReader(Reader):
         return {**seen, "agents": [*folders, *map(one_name, folders)], "waiting": waiting, "trees": trees, "sharing": list(dict.fromkeys([*trees, *places]))}
 
     def cited(self, snapshot, tree):
-        pr = merged_pr(snapshot, tree)
-        if pr is None:
+        prs = merged_prs(snapshot, tree)
+        if not prs:
             raise Kept("checkout does not match a merged PR")
+        # What a commit adds differs by base branch, so each of its PRs has to allow this.
+        return sorted(set().union(*(self.cited_in(pr, snapshot, tree) for pr in prs)))
+
+    def cited_in(self, pr, snapshot, tree):
+        """The tasks cited by the commits this checkout adds to one merged PR's base branch."""
         base = pr.get("baseRefName")
         if not isinstance(base, str) or not base:
             raise Kept("the merged PR's base branch is unknown")
@@ -601,7 +607,7 @@ def reason(reader, snapshot, tree, now, idle_seconds):
             return "bound retirement task metadata unavailable"
         if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
             return "work is not a closed task"
-    if merged_pr(snapshot, tree) is None:
+    if not merged_prs(snapshot, tree):
         return "checkout does not match a merged PR"
     if not reader.holds(tree):
         return "another checkout is in its place"
