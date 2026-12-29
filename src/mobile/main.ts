@@ -22,7 +22,7 @@ import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import { createNameAsk } from "./nameAsk";
 import { emptyState, type Link, type Tab } from "./shellLogic";
-import { phoneVoice } from "./voice";
+import { phoneRecorder, phoneVoice } from "./voice";
 import "../theme.css";
 import "./mobile.css";
 
@@ -111,12 +111,13 @@ let openProject: string | null = null;
 const chat = createChat({
   send: (project, text, clip) =>
     clip
-      ? invoke<string>("send_clip", { project, text, file: clip.file, name: clipName(new Date()) })
+      ? invoke<string>("send_clip", { project, text, file: clip.file, name: clipName(new Date(), clip) })
       : invoke<string>("send_message", { project, text }),
   clips: phoneClips,
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
   voice: phoneVoice,
+  recorder: phoneRecorder,
   back: () => {
     openProject = null;
     render();

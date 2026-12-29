@@ -35,13 +35,13 @@ pub fn outgoing(dir: &Path, name: &str) -> Result<Outgoing, String> {
     let plain = !name.starts_with('.')
         && (name.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
     if name.is_empty() || !plain {
-        return Err("That video can't be sent.".into());
+        return Err("That recording can't be sent.".into());
     }
     let path = dir.join(name);
     let mut bytes = Vec::new();
     File::open(&path)
         .and_then(|f| f.take(MAX + 1).read_to_end(&mut bytes))
-        .map_err(|_| "That video is no longer on this phone. Add it again.")?;
+        .map_err(|_| "That recording is no longer on this phone. Add it again.")?;
     if bytes.is_empty() || bytes.len() as u64 > MAX {
         return Err(format!("That's too big to send: at most {} MB.", MAX >> 20));
     }
@@ -143,7 +143,10 @@ mod tests {
             "ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc"
         );
         for bad in ["", ".", "..", "../clip.mp4", "a/b.mp4", ".hidden"] {
-            assert_eq!(outgoing(&d, bad), Err("That video can't be sent.".into()));
+            assert_eq!(
+                outgoing(&d, bad),
+                Err("That recording can't be sent.".into())
+            );
         }
         assert!(outgoing(&d, "gone.mp4")
             .unwrap_err()

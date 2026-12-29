@@ -3,7 +3,8 @@
 
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
-import { clipFacts, type Clip, type Clips } from "./clip";
+import { clipFacts, clipNoun, type Clip, type Clips } from "./clip";
+import { createNote, noteClock, type Kept, type Recorder } from "./note";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { prepareSpeech } from "../speech/prepare";
 import { createTalk, type TalkView, type Voice } from "./talk";
@@ -19,6 +20,7 @@ export interface ChatDeps {
   read(id: string): Promise<CommandState | null>;
   back(): void;
   voice: Voice;
+  recorder: Recorder;
 }
 
 export interface ChatState {
@@ -58,8 +60,10 @@ export function createChat(deps: ChatDeps): Chat {
   const drafts = new Map<string, string>();
   /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
   const unsure = new Set<string>();
-  /** Each project's video, added and not sent yet. */
+  /** Each project's video or voice note, added and not sent yet. */
   const clips = new Map<string, Clip>();
+  /** What stopped a voice note that waits there, when the person didn't. */
+  const stopped = new WeakMap<Clip, string>();
   /** The projects whose video is being recorded, picked or made smaller, and which try it is. */
   const picking = new Map<string, number>();
   const clipProblems = new Map<string, string>();
@@ -78,9 +82,17 @@ export function createChat(deps: ChatDeps): Chat {
   const clipButton = button("Video", () => void addClip(), "chat-clip-add");
   const clipView = h("div", { class: "chat-clip" });
   const heard = h("div", { class: "chat-heard", role: "status" });
-  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, clipView, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton, clipButton)));
+  const recordButton = button("Record", () => { clipProblems.delete(s?.project.id ?? ""); drawClip(); note.start(); }, "chat-record");
+  const noteTime = h("p", { class: "chat-note-time", role: "timer" });
+  const noteWords = h("p", { class: "chat-note-words" });
+  const noteStop = button("Stop and send", () => note.stop(), "chat-note-stop");
+  const noteHold = button("Stop, don't send yet", () => note.hold(), "chat-note-hold");
+  const noteView = h("div", { class: "chat-note", role: "group", "aria-label": "Voice note" }, noteTime, noteWords, noteStop, noteHold);
+  const composer = h("div", { class: "chat-composer" }, heard, clipView, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton, clipButton), recordButton, noteView);
+  const el = h("div", { class: "phone chat" }, head, page, composer);
 
   const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
+  const note = createNote({ recorder: deps.recorder, place: () => s?.project.id ?? "", send: sendNote, keep: keepNote, remove: deps.clips.drop, problem: clipProblem, changed: drawNote });
   /** Agents' messages already here, or already read, while this chat is open. */
   let known = new Set<string>();
 
@@ -119,6 +131,48 @@ export function createChat(deps: ChatDeps): Chat {
     unsure.add(project);
   }
 
+  /** Its words go after what was typed, as spoken ones do. */
+  function sendNote(project: string, { text, interrupted: _, ...clip }: Kept) {
+    const said = text.trim() || "(This iPhone made no words of it: the recording has them.)";
+    const words = unsure.has(project) ? said : withDraft(project, said);
+    if (!unsure.has(project)) setDraft(project, "");
+    dispatch(project, words, clip);
+    if (s?.project.id === project) toEnd();
+  }
+
+  function keepNote(project: string, { text, interrupted: _, ...clip }: Kept, why?: string) {
+    clips.set(project, clip);
+    if (why) stopped.set(clip, why);
+    if (text.trim()) keepSpoken(project, text.trim());
+    drawClip();
+  }
+
+  function clipProblem(project: string, text: string) {
+    clipProblems.set(project, text);
+    drawClip();
+  }
+
+  function drawNote() {
+    const v = note.view();
+    const was = composer.classList.contains("noting");
+    composer.classList.toggle("noting", v.phase !== "idle");
+    if (v.phase === "idle") {
+      if (was) recordButton.focus({ preventScroll: true });
+      return fit();
+    }
+    const time = noteClock(v.ms);
+    if (v.phase === "recording" && noteTime.textContent !== time) noteTime.textContent = time;
+    if (v.phase === "starting") noteTime.textContent = "0:00";
+    const words = v.phase === "starting" ? "Starting the microphone…" : v.phase === "finishing" ? "Getting it ready…" : v.words || "Recording. Say what you see or think.";
+    if (noteWords.textContent !== words) {
+      noteWords.textContent = words;
+      noteWords.scrollTop = noteWords.scrollHeight;
+    }
+    noteStop.disabled = v.phase !== "recording";
+    noteHold.disabled = v.phase === "finishing";
+    if (v.phase === "recording" && document.activeElement !== noteHold) noteStop.focus({ preventScroll: true });
+  }
+
   async function addClip() {
     if (!s || clipButton.disabled) return;
     const project = s.project.id;
@@ -146,8 +200,9 @@ export function createChat(deps: ChatDeps): Chat {
     return clip;
   }
 
-  /** Every video on the phone goes, with the messages `gone` picks. */
+  /** Every video and voice note on the phone goes, one being recorded too, with the messages `gone` picks. */
   function forgetClips(gone: (p: Pending) => boolean) {
+    note.drop();
     for (const p of pending) if (gone(p) && p.clip && p.id && p.state !== "failed") void deps.withdraw(p.id).catch(() => {});
     pending = pending.filter((p) => !gone(p));
     clips.clear();
@@ -167,7 +222,7 @@ export function createChat(deps: ChatDeps): Chat {
       ...(clip
         ? [
             ...(clip.poster ? [h("img", { src: clip.poster, alt: "" })] : []),
-            h("p", {}, h("strong", {}, `Video · ${clipFacts(clip)}`), h("span", {}, "Say what to do with it, then send. It's saved to the project's Library.")),
+            h("p", {}, h("strong", {}, `${clipNoun(clip)} · ${clipFacts(clip)}`), h("span", {}, clipHint(clip))),
             button("Remove", () => { const gone = takeClip(project); if (gone) deps.clips.drop(gone); }),
           ]
         : picking.has(project) ? [h("p", { role: "status" }, "Getting the video ready…")]
@@ -176,6 +231,10 @@ export function createChat(deps: ChatDeps): Chat {
     );
     fit();
   }
+
+  const clipHint = (clip: Clip) =>
+    !clip.sound ? "Say what to do with it, then send. It's saved to the project's Library."
+    : `${stopped.get(clip) ?? "Not sent yet."} Send it, or remove it.`;
 
   function drawTalk() {
     const v = talk.view();
@@ -217,7 +276,7 @@ export function createChat(deps: ChatDeps): Chat {
     sendButton.disabled = !can || waits || box.readOnly || (!box.value.trim() && !clips.has(project));
     holdButton.disabled = speakButton.disabled = !can || waits;
     // The camera and Push to Talk both need the microphone.
-    clipButton.disabled = !can || waits || clips.has(project) || talk.view().speak || talk.view().phase !== "idle";
+    clipButton.disabled = recordButton.disabled = !can || waits || clips.has(project) || talk.view().speak || talk.view().phase !== "idle";
   }
 
   function send() {
@@ -354,14 +413,20 @@ export function createChat(deps: ChatDeps): Chat {
       fit();
       toEnd();
     },
-    left: () => talk.off(),
+    left() {
+      talk.off();
+      note.off();
+    },
     command,
     forget: () => forgetClips(() => true),
     forgetVideos: () => forgetClips((p) => !!p.clip && ["sending", "queued", "uploading", "failed"].includes(p.state)),
     refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
     update(next) {
       const opened = s?.project.id !== next.project.id;
-      if (opened) talk.off();
+      if (opened) {
+        talk.off();
+        note.off();
+      }
       s = next;
       head.replaceChildren(
         h("div", { class: "head-row" }, button("Projects", deps.back, "chat-back"), h("h1", {}, next.project.name), ...next.stop.button),

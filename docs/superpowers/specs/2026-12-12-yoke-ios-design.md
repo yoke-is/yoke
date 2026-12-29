@@ -59,7 +59,7 @@ The UI is phone-shaped: a new mobile shell (tab bar: Projects, Waiting, Settings
 
 **Sign-in on iOS.** Clerk OAuth with PKCE as on the desktop (multiplayer D16), but the redirect is the custom scheme `is.yoke.ios://oauth/callback`, run through ASWebAuthenticationSession, because iOS has no loopback listener. A build made with `YOKE_IOS_HTTPS_CALLBACK=1` ends it on `https://yoke.is/signed-in/iphone` instead on iOS 17.4 and newer, an address iOS hands only to this app; it needs the Associated Domains capability on the App ID and that address beside the scheme in Clerk (`.github/workflows/testflight.yml`). Tokens go in the Keychain.
 
-**Voice.** A hold-to-talk button using on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition`, so audio never leaves the phone), filling the composer; keyboard dictation works for free. Auto-send is off on the phone (as for invited people, D10). The desktop's whisper model is too big to ship in the app.
+**Voice.** A hold-to-talk button using on-device `SFSpeechRecognizer` (`requiresOnDeviceRecognition`, so audio never leaves the phone), filling the composer; keyboard dictation works for free. Auto-send is off on the phone (as for invited people, D10). A voice note is a button of its own, big enough to find while walking: one tap records, the next stops and sends its words as the message and its sound as the file (`send_file`); one cut short waits for the person to send or remove it. The desktop's whisper model is too big to ship in the app.
 
 ## 3. v1 scope
 

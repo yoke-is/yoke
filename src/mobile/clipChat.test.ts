@@ -21,6 +21,7 @@ function mount() {
     back: vi.fn(),
     voice: { start: vi.fn(async () => {}), stop: vi.fn(async () => ({ text: "Use this scene", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async () => {}), hush: vi.fn(async () => {}) },
     clips: { pick: vi.fn(() => new Promise<Clip | null>((take, fail) => picks.push({ take, fail }))), drop: vi.fn(), forget: vi.fn() },
+    recorder: { note: vi.fn(async () => {}), keep: vi.fn(async () => ({ file: "n.m4a", size: 1, seconds: 1, sound: true, text: "", interrupted: false })), discard: vi.fn(async () => {}) },
   };
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -236,6 +237,6 @@ describe("a video from the phone", () => {
   it("names it by length, size and when", () => {
     expect(clipFacts({ file: "a", size: 11_848_909, seconds: 119.7 })).toBe("2:00 · 11.3 MB");
     expect(withClip("", CLIP)).toBe("Video from iPhone · 0:42 · 5.1 MB");
-    expect(clipName(new Date(2026, 0, 5, 9, 3))).toBe("Video from iPhone 2026-01-05 at 09.03.mp4");
+    expect(clipName(new Date(2026, 0, 5, 9, 3), CLIP)).toBe("Video from iPhone 2026-01-05 at 09.03.mp4");
   });
 });

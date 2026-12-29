@@ -205,11 +205,12 @@ fn send_message(
     Ok(w.0.command(&t.room, op))
 }
 
-/// Where the video plugin leaves what the person picked (`ClipStore` in its Swift code).
+/// Where the plugins leave what the person picked or recorded (`ClipStore` and `NoteFile` in their
+/// Swift code).
 fn clips(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let cache = app.path().app_cache_dir();
     Ok(cache
-        .map_err(|_| "This phone has nowhere to keep the video.")?
+        .map_err(|_| "This phone has nowhere to keep the recording.")?
         .join("clips"))
 }
 
@@ -220,14 +221,18 @@ fn file_message(
     file: &files::Outgoing,
 ) -> Result<serde_json::Value, String> {
     let mut op = message(project, text)?;
+    let mime = match file.path.extension() {
+        Some(e) if e == "m4a" => "audio/mp4",
+        _ => "video/mp4",
+    };
     op["op"] = "send_file".into();
     op["file"] = serde_json::json!({
-        "name": name, "mime": "video/mp4", "size": file.size, "sha256": file.sha256,
+        "name": name, "mime": mime, "size": file.size, "sha256": file.sha256,
     });
     Ok(op)
 }
 
-/// `send_message`, with a video the person added: `file` in the plugin's folder, kept in the
+/// `send_message`, with a video or a voice note: `file` in the plugin's folder, kept in the
 /// Mac's Library as `name`.
 #[tauri::command]
 async fn send_clip(
@@ -810,6 +815,12 @@ mod tests {
                 "file": {"name": "Video from iPhone.mp4", "mime": "video/mp4", "size": 4, "sha256": "ab"}})
         );
         assert!(file_message("p1", " ", "a.mp4", &file).is_err());
+        let note = files::Outgoing {
+            path: "/tmp/x.m4a".into(),
+            ..file
+        };
+        let op = file_message("p1", "Oil the gate", "Voice note.m4a", &note).unwrap();
+        assert_eq!(op["file"]["mime"], "audio/mp4");
     }
 
     #[test]

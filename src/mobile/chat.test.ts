@@ -22,7 +22,7 @@ function fakeVoice() {
 }
 
 function mount(send = vi.fn(async (_p: string, _t: string) => "c1")) {
-  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice(), clips: { pick: vi.fn(async (): Promise<Clip | null> => null), drop: vi.fn(), forget: vi.fn() } };
+  const deps = { send, withdraw: vi.fn(async () => true), read: vi.fn(async (): Promise<CommandState | null> => null), back: vi.fn(), voice: fakeVoice(), clips: { pick: vi.fn(async (): Promise<Clip | null> => null), drop: vi.fn(), forget: vi.fn() }, recorder: { note: vi.fn(async () => {}), keep: vi.fn(async () => ({ file: "n.m4a", size: 1, seconds: 1, sound: true, text: "", interrupted: false })), discard: vi.fn(async () => {}) } };
   deps.read.mockResolvedValueOnce({ state: "queued" }).mockResolvedValueOnce(null);
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -113,6 +113,7 @@ describe("talking in the phone's chat", () => {
   it("offers Send, then Push to Talk, then Speak, then Video", () => {
     const { chat } = mount();
     expect([...chat.el.querySelectorAll(".chat-buttons button")].map((b) => b.textContent)).toEqual(["Send", "Push to Talk", "Speak", "Video"]);
+    expect(chat.el.querySelector(".chat-record")!.textContent).toBe("Record");
   });
 
   it("with Speak on, reads only what agents say from then on, and puts what was said after what was typed", async () => {

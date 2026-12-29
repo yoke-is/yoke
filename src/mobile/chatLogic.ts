@@ -2,7 +2,7 @@
 // until the Mac's thread has them.
 
 import { authorName, eventKey, isRoomConversation, stripMarkers, turns, type ChatEvent, type Turn } from "../thread";
-import { withClip, type Clip } from "./clip";
+import { clipNoun, withClip, type Clip } from "./clip";
 import type { CommandState, Phase } from "./stopLogic";
 
 /** One bubble in the chat. */
@@ -67,9 +67,9 @@ export interface Pending {
   n: number;
   project: string;
   text: string;
-  /** The video that goes with it. */
+  /** The video or voice note that goes with it. */
   clip?: Clip;
-  /** How much of the video the Mac has, out of 100. */
+  /** How much of that the Mac has, out of 100. */
   percent?: number;
   /** The app core's id for it, once it has one. */
   id: string | null;
@@ -128,6 +128,8 @@ export function stillPending(pending: Pending[], project: string, events: unknow
   return pending.filter((p) => !gone.has(p)).map((p) => (taken.size && p.project === project ? { ...p, before: new Set([...p.before, ...taken]) } : p));
 }
 
+const what = (p: Pending) => (p.clip ? clipNoun(p.clip).toLowerCase() : "file");
+
 /** What is said under a message on its way; `there` while the phone reaches the Mac. */
 export function pendingLine(p: Pending, mac: string, there = true): string {
   switch (p.state) {
@@ -136,7 +138,7 @@ export function pendingLine(p: Pending, mac: string, there = true): string {
     case "queued":
       return `Waiting to reach ${mac}`;
     case "uploading":
-      return there ? `Sending the video, ${p.percent}%. Keep Yoke open` : `Waiting to reach ${mac}. It has ${p.percent}% of the video`;
+      return there ? `Sending the ${what(p)}, ${p.percent}%. Keep Yoke open` : `Waiting to reach ${mac}. It has ${p.percent}% of the ${what(p)}`;
     case "leaving":
       return "Sending…";
     case "sent":

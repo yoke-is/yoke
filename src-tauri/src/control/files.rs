@@ -488,6 +488,49 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_note_is_kept_as_sound_under_its_own_name() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::new();
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let root = rig.bridge.store().dir().to_path_buf();
+        let Rig { dir: _dir, bridge } = rig;
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&root)),
+            stop: Arc::new(crate::stop::Stop::load(&root)),
+        };
+        let words = "The north gate sticks.\n\nVoice note from iPhone · 3:07 · 1.1 MB";
+        let name = "Voice note from iPhone 2026-01-05 at 09.03.m4a";
+        let mut c = control(&root);
+        let sent = serde_json::from_value(part("n1", b"sound", 0, 5)).unwrap();
+        take(&super::dir(&root), &sent).unwrap();
+        let mut op = op(&project.id, b"sound");
+        op["text"] = words.into();
+        op["file"]["name"] = name.into();
+        op["file"]["mime"] = "audio/mp4".into();
+        assert!(c.on_frame(cmd(&c, 1, "n1", op), &host).is_empty());
+        let (c, out) = place(c, &host);
+        assert_eq!(acks(&c, &out), [json!({"status": "done"})]);
+        let library = Library::of(&root, &project.id).unwrap();
+        let item = library.list().unwrap().remove(0);
+        assert_eq!(item.title, name);
+        assert_eq!(
+            library.bytes(&item.id).unwrap(),
+            ("audio/mp4".into(), b"sound".to_vec())
+        );
+        let path = library.openable(&item.id).unwrap();
+        assert_eq!(path.extension().unwrap(), "m4a");
+        let events = host.threads.poll(&host.bridge, &project.id).unwrap().events;
+        let sent = (events.iter())
+            .find(|e| matches!(e, Event::Sent { .. }))
+            .unwrap();
+        let Event::Sent { text, .. } = phone_event(sent) else {
+            unreachable!()
+        };
+        assert_eq!(text, words);
+    }
+
+    #[test]
     fn a_copy_to_another_mac_holds_up_neither_the_phone_nor_a_stop() {
         use crate::bridge::tests::Rig;
         let rig = Rig::new();
