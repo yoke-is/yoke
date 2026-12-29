@@ -15,8 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -38,7 +40,9 @@ pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
+mod people;
 mod reaction;
+mod reply_model;
 mod secret_link;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
@@ -112,6 +116,7 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
             | Event::Reaction { .. }
             | Event::AskedAgain { .. }
             | Event::Delivery { .. }
+            | Event::Model { .. }
     ) || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
         || private_to_host(e)
 }
@@ -137,7 +142,8 @@ pub(crate) fn about_message(e: &Event) -> Option<&str> {
         | Event::Cancelled { id, .. }
         | Event::Interrupted { id, .. }
         | Event::AskedAgain { id, .. }
-        | Event::Delivery { id, .. } => Some(id),
+        | Event::Delivery { id, .. }
+        | Event::Model { id, .. } => Some(id),
         Event::AgentChat { reply_to, .. } => reply_to.as_deref(),
         Event::Posted { file, .. } => send_note_about(file),
         // `message|id`, `reply|id|file` or `posted|id`.
@@ -398,6 +404,8 @@ pub enum Event {
         /// Yoke's own setup message, sent for the host by a switch they turned: Yoke doesn't
         /// watch whether it is picked up, so an agent that is paused leaves no note asking the
         /// person to act. Its ticket waits in the agent's queue until the agent takes it.
+        /// Also set on a person's message that names only people ([`people::to_people`]), which
+        /// waits on no agent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unwatched: bool,
     },
@@ -516,6 +524,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lead: Option<String>,
     },
+    /// The Concierge's reply `file` to message `id`, recorded at `at`, was written by `model`, as
+    /// its session log names it.
+    Model {
+        id: String,
+        at: u64,
+        file: String,
+        model: String,
+    },
 }
 
 /// Where a message is on its way to its agent (`chat/deliver.rs`).
@@ -569,7 +585,8 @@ impl Event {
             | Event::Cancelled { at, .. }
             | Event::Reaction { at, .. }
             | Event::AskedAgain { at, .. }
-            | Event::Delivery { at, .. } => *at,
+            | Event::Delivery { at, .. }
+            | Event::Model { at, .. } => *at,
         }
     }
 }
@@ -668,11 +685,16 @@ pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops
     ok.then_some((2..alt_end, data..data + url.len()))
 }
 
+/// The marks that open a code fence on `line`, if it opens one.
+pub(crate) fn fence_opening(line: &str) -> Option<&str> {
+    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    fence.captures(line).map(|c| c.get(1).unwrap().as_str())
+}
+
 /// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
 /// format it shows, outside a code fence (three or more marks, closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
-    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
     let mut found = Vec::new();
     if !text.contains("](data:image/") {
         return found;
@@ -695,8 +717,8 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
                 alt: lead + alt.start..lead + alt.end,
                 data: lead + data.start..lead + data.end,
             });
-        } else if let Some(c) = fence.captures(body) {
-            open = Some(c.get(1).unwrap().as_str());
+        } else {
+            open = fence_opening(body);
         }
     }
     found
@@ -715,7 +737,8 @@ fn texts(e: &Event) -> Vec<&String> {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     }
 }
 
@@ -735,6 +758,12 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
     bytes
         .get(start - group * 3..start - group * 3 + len)
         .map(<[u8]>::to_vec)
+}
+
+/// All the bytes of a `data:image/...;base64,` URL, read as leniently as the window does.
+pub(crate) fn image_bytes(data: &str) -> Option<Vec<u8>> {
+    let b64 = data.split_once(";base64,")?.1.trim_end_matches('=');
+    base64_bytes(b64, 0, b64.len() * 3 / 4)
 }
 
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
@@ -816,7 +845,8 @@ pub(crate) fn refer_images(e: &mut Event, thread: &str, at: u64) {
         | Event::Interrupted { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => Vec::new(),
+        | Event::Delivery { .. }
+        | Event::Model { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -979,7 +1009,7 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
 
 /// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
 /// three or more marks closes on a line starting with at least as many.
-fn page_references(text: &str) -> String {
+pub(crate) fn page_references(text: &str) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();
@@ -1052,6 +1082,8 @@ pub struct Threads {
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's Concierge as its activity was last read, until its replies' models are looked up.
+    leads: Mutex<HashMap<String, reply_model::Lead>>,
     /// When each project on this Mac may next have its agent activity read.
     local_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each project whose swarm wasn't open may have its agent activity read again.
@@ -1075,6 +1107,8 @@ pub struct Threads {
     retrying: std::sync::atomic::AtomicBool,
     /// Told a thread's name each time lines are saved to it (see `on_change`).
     changed: std::sync::OnceLock<Changed>,
+    /// The messages with a saved handoff that isn't settled (`saved_handoff`), once looked for.
+    handoffs: Mutex<Option<HashMap<String, saved_handoff::Open>>>,
     /// The people's messages being timed.
     timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
@@ -1100,6 +1134,7 @@ impl Threads {
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
+            leads: Mutex::new(HashMap::new()),
             local_activity: Mutex::new(HashMap::new()),
             closed_swarms: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
@@ -1110,6 +1145,7 @@ impl Threads {
             links: Default::default(),
             retrying: Default::default(),
             changed: Default::default(),
+            handoffs: Default::default(),
             timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
@@ -1222,6 +1258,15 @@ impl Threads {
             (self.dir.parent()).is_some_and(|app| crate::project_chat::synced(app, thread));
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
+        let records = self.handoff_records();
+        let OpenIndex {
+            asked, answered, ..
+        } = &mut *index;
+        // Each look is a file's, so none is taken for a message that is over.
+        let open = |m: &&mut Asked| m.session.is_none() && !m.recorded && !answered.contains(&m.id);
+        for m in asked.iter_mut().filter(open) {
+            m.recorded = records.has(&m.id);
+        }
         Ok(get(index))
     }
 
@@ -1233,6 +1278,25 @@ impl Threads {
 
     fn path(&self, thread: &str) -> PathBuf {
         self.dir.join(format!("{thread}.jsonl"))
+    }
+
+    /// The events in the last `bytes` of the thread, oldest first.
+    pub(crate) fn latest(&self, thread: &str, bytes: u64) -> io::Result<Vec<Event>> {
+        check_name(thread)?;
+        let mut file = match fs::File::open(self.path(thread)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let from = file.metadata()?.len().saturating_sub(bytes);
+        file.seek(SeekFrom::Start(from))?;
+        let mut end = Vec::new();
+        file.read_to_end(&mut end)?;
+        // A line cut in two at the start isn't an event, so it is skipped like a torn last one.
+        Ok(end
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect())
     }
 
     /// The thread's events, oldest first. A torn last line is skipped.
@@ -1805,10 +1869,15 @@ impl Threads {
         crate::agents::check_cook(cook)?;
         if author.role == Role::Host && quotes_private(&self.load(thread)?, text, None) {
             return Err(BridgeError::Refused(
-                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Enter to send it as a message.".into(),
+                "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Send to send it as a message.".into(),
             ));
         }
-        let here = bridge.status(to)?;
+        // Their room counts the steer unless it certainly wasn't typed.
+        let unsent = |e: BridgeError| match author.role {
+            Role::Guest => BridgeError::NotDelivered(e.to_string()),
+            _ => e,
+        };
+        let here = bridge.status(to).map_err(unsent)?;
         let Some(agent) = here
             .agents
             .iter()
@@ -1819,7 +1888,7 @@ impl Threads {
                 to.name
             )));
         };
-        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let label = crate::agents::cook_label(bridge, to, cook).map_err(unsent)?;
         // A guest's line is marked once, at its start, so it stays one line.
         if author.role == Role::Guest && text.contains(line_break) {
             return Err(BridgeError::Invalid(format!(
@@ -1838,21 +1907,21 @@ impl Threads {
                 "With its Library items spelled out"
             };
             return Err(BridgeError::Invalid(format!(
-                "{added}, this steer is longer than one line of {} characters. Shorten it, or press Enter to queue the message.",
+                "{added}, this steer is longer than one line of {} characters. Shorten it, or press Send to queue the message.",
                 crate::agents::MAX_LINE
             )));
         }
         // A blocked agent isn't working to steer. type_line refuses a question on its screen.
         if blocked(agent) {
             return Err(BridgeError::Refused(format!(
-                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
+                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Send to queue the message."
             )));
         }
         let typed =
             crate::agents::type_line(bridge, to, cook, &line, crate::agents::Typing::Unseen)
                 .map_err(|e| match e {
                     BridgeError::Refused(d) => BridgeError::Refused(format!(
-                        "{d} You can also press Enter to queue the message."
+                        "{d} You can also press Send to queue the message."
                     )),
                     other => other,
                 })?;
@@ -2047,7 +2116,8 @@ impl Threads {
     ) -> Result<()> {
         let _turn = (self.take_turn(thread, message)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
-        let _route = front_desk::lock_route(bridge, message)?;
+        let route_lock = front_desk::lock_route(bridge, message)?;
+        let recorded = self.handoff_records().has(message);
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
@@ -2093,12 +2163,27 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            let why = if aged {
-                "that message is more than a day old"
-            } else {
-                "that message is already answered or cancelled"
+            // One with a saved handoff can still be on its way.
+            if !(aged && recorded) {
+                let why = if aged {
+                    "that message is more than a day old"
+                } else {
+                    "that message is already answered or cancelled"
+                };
+                return Err(BridgeError::Invalid(why.into()));
+            }
+        }
+        if recorded {
+            let e = Event::Cancelled {
+                id: message.to_string(),
+                at: now_ms(),
+                deleted: deleting.is_some(),
             };
-            return Err(BridgeError::Invalid(why.into()));
+            self.note(thread, &[e])?;
+            // Taken after the record's lock everywhere else.
+            drop(route_lock);
+            self.cancel_handoff(bridge, thread, message);
+            return Ok(());
         }
         let route = ticket_of(&events, message)
             .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
@@ -2282,6 +2367,7 @@ impl Threads {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.settle_waiting(bridge, thread, &unanswered, now_ms());
+        self.follow_handoffs(bridge, thread, &unanswered, now_ms());
         self.resume_deliveries(bridge, thread, &unanswered, now_ms());
         self.retry_unanswered(bridge, thread, &unanswered, now_ms());
         if self.desk_sweep_due(thread) {
@@ -2783,7 +2869,9 @@ impl Threads {
                 .iter()
                 .map(|post| Outgoing {
                     file: post.file.clone(),
-                    text: crate::reply_review::without_attention_markers(&post.text),
+                    text: crate::reply_pictures::with_notes(
+                        &crate::reply_review::without_attention_markers(&post.text),
+                    ),
                 })
                 .collect();
             let shown: Vec<(String, String)> = published
@@ -2897,6 +2985,10 @@ impl Threads {
             let route = front_desk::lock_route(bridge, id)?;
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            // It may have been cancelled since its replies were read.
+            if front_desk::cancelled(&events, id) {
+                return Ok(());
+            }
             if route.is_some() {
                 if front_desk::ended(&events, id) {
                     return Ok(());
@@ -2905,8 +2997,13 @@ impl Threads {
                     replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
                 }
             }
-            let mut fresh = agent::replies(&events, id, &replies)
-                .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            // An agent that asked gets the answer as it was written, damaged pictures included.
+            let mut fresh = agent::replies(&events, id, &replies).unwrap_or_else(|| {
+                for reply in &mut replies {
+                    reply.text = crate::reply_pictures::with_notes(&reply.text);
+                }
+                new_replies(&events, id, replies, now_ms())
+            });
             // What a researcher found for a message an earlier Yoke gave it leaves the message open
             // for the lead, whom the next poll asks to answer it.
             if let Some(researcher) = front_desk::researcher_of(bridge, id) {
@@ -2985,6 +3082,39 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
     })
 }
 
+/// The ids of messages their sender deleted, which no one sees any more. One that went to several
+/// agents is gone only once every send of it is deleted, as in the window.
+pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
+    let mut gone: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let grouped = || {
+        events.iter().filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } => Some((id, g)),
+            _ => None,
+        })
+    };
+    let kept_groups: HashSet<&String> = (grouped())
+        .filter(|(id, _)| !gone.contains(*id))
+        .map(|(_, g)| g)
+        .collect();
+    for (id, g) in grouped() {
+        if kept_groups.contains(g) {
+            gone.remove(id);
+        }
+    }
+    gone
+}
+
 /// (message id, target project id) of messages with no final reply, sent
 /// within the polling window.
 pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
@@ -3061,7 +3191,8 @@ fn own_words(text: &str) -> &str {
 /// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
 ///
 /// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
-/// question ("Yes") goes through while an earlier one still waits.
+/// question ("Yes") goes through while an earlier one still waits. So does a reaction to a picture
+/// pressed again once the host has taken it back, or changed it, in between.
 fn same_just_sent<'a>(
     events: &'a [Event],
     open: &HashSet<String>,
@@ -3078,7 +3209,25 @@ fn same_just_sent<'a>(
             _ => None,
         })
         .collect();
-    events.iter().rev().find_map(|e| match e {
+    let changed = events.iter().rposition(|e| match e {
+        Event::Sent {
+            id,
+            text: said,
+            context: about,
+            author,
+            ..
+        } => {
+            author.role == Role::Host
+                && image_reaction(text, Some(context))
+                && image_reaction(said, about.as_deref())
+                && about.as_deref().map(str::trim) == Some(context)
+                && said.trim() != text.trim()
+                && !cancelled.contains(id.as_str())
+        }
+        _ => false,
+    });
+    let since = changed.map_or(0, |i| i + 1);
+    events[since..].iter().rev().find_map(|e| match e {
         Event::Sent {
             id,
             text: said,
@@ -3138,6 +3287,8 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
+    /// Written to people: its agent may answer, but nobody waits on it.
+    to_people: bool,
     /// The host's own message that wants an answer, the only kind Yoke asks again for on its own.
     host: bool,
     /// The agent it was sent to by name, if any.
@@ -3152,12 +3303,17 @@ struct Asked {
     interrupted_at: u64,
     /// How far sending it has got; none for one sent before that was recorded.
     state: Option<Delivered>,
+    /// It goes by a saved handoff (`saved_handoff`), which sends it and asks again for it.
+    recorded: bool,
 }
 
-/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
-/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+/// Whether a message is a thumbs up or down quoting an image, or takes one back: feedback nobody
+/// waits on an answer to (`isReaction` in src/imageFeedbackLogic.ts).
 fn image_reaction(text: &str, context: Option<&str>) -> bool {
-    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+    matches!(
+        text.trim(),
+        "👍" | "👎" | "Took back my 👍" | "Took back my 👎"
+    ) && context.is_some_and(|c| c.contains("\"image\":"))
 }
 
 impl Asked {
@@ -3218,6 +3374,7 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
+                    to_people: people::to_people(event),
                     host: author.role == Role::Host && !image_reaction(text, context.as_deref()),
                     cook: cook.clone(),
                     asked: *at,
@@ -3225,6 +3382,7 @@ impl OpenIndex {
                     interrupted: false,
                     interrupted_at: 0,
                     state: None,
+                    recorded: false,
                 })
             }
             Event::AgentChat {
@@ -3241,6 +3399,7 @@ impl OpenIndex {
                 ticket: None,
                 session: to.session.then(|| to.name.clone()),
                 unwatched: false,
+                to_people: false,
                 host: false,
                 cook: None,
                 asked: *at,
@@ -3248,6 +3407,7 @@ impl OpenIndex {
                 interrupted: false,
                 interrupted_at: 0,
                 state: None,
+                recorded: false,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -3347,6 +3507,7 @@ impl OpenIndex {
     fn undelivered(&self) -> Vec<(String, String)> {
         self.asked
             .iter()
+            .filter(|m| !m.recorded)
             .filter(|m| matches!(m.state, Some(Delivered::Saved | Delivered::Sending)))
             .filter(|m| !self.answered.contains(&m.id))
             .map(|m| (m.id.clone(), m.to.clone()))
@@ -3359,6 +3520,7 @@ impl OpenIndex {
     fn retries_left(&self, now: u64) -> impl Iterator<Item = &Asked> {
         self.asked.iter().filter(move |m| {
             m.host
+                && !m.recorded
                 && !m.unwatched
                 && m.session.is_none()
                 && !matches!(m.state, Some(Delivered::Saved | Delivered::Sending))
@@ -3866,6 +4028,40 @@ mod tests {
         assert_eq!(send(Some(&design), "SECOND"), "SECOND");
         assert_eq!(send(Some(&design), "THIRD"), "SECOND");
         assert_eq!(send(None, "FOURTH"), "FIRST");
+    }
+
+    #[test]
+    fn a_reaction_pressed_again_after_it_was_taken_back_goes_but_a_double_press_goes_once() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let n = std::cell::Cell::new(0);
+        let press = |words: &str, image: u8| {
+            let about = format!(r#"{{"id":"m0","image":{image}}}"#);
+            let id = format!("R{}", n.get() + 1);
+            sent_id(
+                t.send_host_once("P", "P", None, words, Some(&about), None, None, || {
+                    n.set(n.get() + 1);
+                    let mut e = sent(&id, now_ms());
+                    if let Event::Sent { text, context, .. } = &mut e {
+                        *text = words.into();
+                        *context = Some(about.clone());
+                    }
+                    t.append("P", std::slice::from_ref(&e))?;
+                    Ok(e)
+                }),
+            )
+        };
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("👍", 1), "R1", "a double press");
+        // A reaction to another picture changes nothing about this one.
+        assert_eq!(press("👎", 2), "R2");
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("👍", 1), "R4");
+        assert_eq!(press("👎", 1), "R5");
+        assert_eq!(press("👍", 1), "R6");
+        assert_eq!(press("Took back my 👍", 1), "R7");
     }
 
     #[test]
@@ -4789,7 +4985,7 @@ mod tests {
             let e = t
                 .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
                 .unwrap_err();
-            assert!(e.to_string().contains("press Enter to queue"), "{e}");
+            assert!(e.to_string().contains("press Send to queue"), "{e}");
             assert_eq!(
                 rig.calls().iter().filter(|c| c[0] == "type").count(),
                 before
@@ -4857,7 +5053,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 e.to_string(),
-                "With the words that say it's from an invited person, this steer is longer than one line of 500 characters. Shorten it, or press Enter to queue the message."
+                "With the words that say it's from an invited person, this steer is longer than one line of 500 characters. Shorten it, or press Send to queue the message."
             );
             assert_eq!(
                 rig.calls().iter().filter(|c| c[0] == "type").count(),
