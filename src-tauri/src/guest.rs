@@ -15568,6 +15568,69 @@ pub(crate) mod tests {
         assert!(sous.reacted.borrow().is_empty());
     }
 
+    /// What Sam's window has once the host reacts to and names two of Yoke's notes that a message
+    /// couldn't be sent, `n1` about their iMessage and `n2` about another, as the notes come, later,
+    /// and after the host's Yoke restarts: the reactions' targets, and the names each time.
+    fn unsent_notes() -> (Vec<String>, [BTreeMap<String, String>; 3]) {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let dir = d.path().join("host");
+        let note = |id: &str, about: &str| {
+            let file = format!("send-refused-{about}.md");
+            let e = serde_json::json!({"type": "posted", "id": id, "at": 1, "file": file, "text": "Not sent."});
+            serde_json::from_value::<Event>(e).unwrap()
+        };
+        let said = [
+            imessage("i1"),
+            note("n1", "i1"),
+            said("g1", "hello all"),
+            note("n2", "g1"),
+        ];
+        let threads = crate::chat::Threads::new(&dir);
+        threads.add_from_server("P", &said).unwrap();
+        let mut seq = 0;
+        let names = ["👍", "👎", "🎉"].map(|mark| {
+            for note in ["n1", "n2"] {
+                let on = format!("posted|{note}");
+                threads
+                    .react("P", &on, mark, true, Default::default())
+                    .unwrap();
+                crate::channels::name_thread(&dir, "P", note, mark, "Dan").unwrap();
+            }
+            if mark == "🎉" {
+                h = HostRoom::load(&dir, "P").unwrap().unwrap();
+                let hello = Frame {
+                    channels: Some(true),
+                    ..host_hello_as("host-me")
+                };
+                h.on_frame(hello, &FakeSous::default(), &sam());
+            }
+            round(&dir, &mut h, &mut g, &mut seq, &[]);
+            g.j.shared.clone().unwrap().threads
+        });
+        let on = |e: Event| match e {
+            Event::Reaction { target, .. } => Some(target),
+            _ => None,
+        };
+        // The host keeps their own of both.
+        let kept = threads.load("P").unwrap().into_iter().filter_map(on);
+        assert_eq!(kept.filter(|t| t == "posted|n1").count(), 3);
+        let view = crate::channels::view(&dir, "P").unwrap();
+        assert_eq!(view.threads["n1"], "🎉");
+        (g.thread().into_iter().filter_map(on).collect(), names)
+    }
+
+    #[test]
+    fn a_reaction_to_the_note_that_an_imessage_wasnt_sent_stays_with_the_host() {
+        assert_eq!(unsent_notes().0, ["posted|n2"; 3]);
+    }
+
+    #[test]
+    fn a_name_for_the_note_that_an_imessage_wasnt_sent_stays_with_the_host() {
+        let n2 = |name: &str| BTreeMap::from([("n2".to_string(), name.to_string())]);
+        assert_eq!(unsent_notes().1, ["👍", "👎", "🎉"].map(n2));
+    }
+
     #[test]
     fn someone_cant_react_in_a_private_channel_they_arent_in_or_to_the_hosts_imessage() {
         let d = tempfile::tempdir().unwrap();

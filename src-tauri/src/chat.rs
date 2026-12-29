@@ -121,16 +121,24 @@ pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
         || private_to_host(e)
 }
 
-/// The ids of the host's iMessages in `events`, whose answers stay with the host too.
+/// The ids of the host's iMessages in `events` and of Yoke's notes about them. What is about any of
+/// these, such as an answer, a reaction or a thread's name, stays with the host too.
 pub(crate) fn private_ids(events: &[Event]) -> std::collections::HashSet<&str> {
-    events
+    let mut ids: std::collections::HashSet<&str> = events
         .iter()
         .filter(|e| private_to_host(e))
         .filter_map(|e| match e {
             Event::Sent { id, .. } => Some(id.as_str()),
             _ => None,
         })
-        .collect()
+        .collect();
+    let notes = events.iter().filter_map(|e| match e {
+        Event::Posted { id, .. } if host_only(e, &ids) => Some(id.as_str()),
+        _ => None,
+    });
+    let notes: Vec<&str> = notes.collect();
+    ids.extend(notes);
+    ids
 }
 
 /// The id of the message `e` is about, when it is an answer, cancel, interruption, asking again or
@@ -176,9 +184,7 @@ pub(crate) fn stays_with_host(events: &[Event], key: &str) -> bool {
 fn quotes_private(events: &[Event], text: &str, context: Option<&str>) -> bool {
     let ids = private_ids(events);
     let notes = events.iter().filter_map(|e| match e {
-        Event::AgentChat { id, .. } | Event::Posted { id, .. } if host_only(e, &ids) => {
-            Some(id.as_str())
-        }
+        Event::AgentChat { id, .. } if host_only(e, &ids) => Some(id.as_str()),
         _ => None,
     });
     ids.iter()
