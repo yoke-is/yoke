@@ -16281,6 +16281,8 @@ pub(crate) mod tests {
         let (again, made) = h.link(RoomRole::Viewer, &relay).unwrap();
         assert!(!made);
         assert_eq!(again.url, first.url);
+        // The window tells one handed out again from a new one by this.
+        assert_eq!(again.joined, None);
         let (owner, _) = h.link(RoomRole::Owner, &relay).unwrap();
         assert_ne!(owner.url, first.url);
         assert_eq!(*relay.made.borrow(), 2);

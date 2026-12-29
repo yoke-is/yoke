@@ -2,6 +2,7 @@
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
 import { Check, ThumbsDown, ThumbsUp } from "lucide";
 import { render } from "../app";
+import { used } from "../called";
 import { chat, sendMessage } from "../chat";
 import { imageData, imageRef } from "../chatImages";
 import { h } from "../dom";
@@ -53,6 +54,7 @@ export function imageTools(p: Project, key: string): ImageTools {
       let sent = false;
       try {
         sent = (await sendMessage(p, text, encodeReply(ref), false, text, [], true)) === true;
+        if (sent) used("message_sent");
       } catch (e) {
         console.error(`${what} failed`, e);
       } finally {

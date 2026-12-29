@@ -60,6 +60,21 @@ describe("an image's feedback toolbar", () => {
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
   });
 
+  it("counts a choice that was sent, and none that wasn't", async () => {
+    const count = vi.fn();
+    const el = await toolbar();
+    const { onUsed } = await import("../called");
+    onUsed(count);
+    const up = el.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]')!;
+    sendMessage.mockResolvedValueOnce(false);
+    up.click();
+    await flush();
+    expect(count).not.toHaveBeenCalled();
+    up.click();
+    await flush();
+    expect(count.mock.calls).toEqual([["message_sent"]]);
+  });
+
   it("shows the reactions already recorded on the image, with the viewer's own pressed", async () => {
     const context = encodeReply({ id: "m1", source, from: "AD", text: "[Image 2: After]", image: 2 });
     chat.threads.set("p", thread(

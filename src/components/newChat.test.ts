@@ -17,6 +17,7 @@ vi.mock("./channelsPanel", () => ({
   showChannel: m.showChannel,
   channelsOf: () => ({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "Engineering", at: 1, people: ["a"] }], placed: {} }),
 }));
+const { onUsed } = await import("../called");
 const { openNewChat, recipients } = await import("./newChat");
 const { setCmdReturnSends } = await import("../sendKey");
 
@@ -75,6 +76,19 @@ it("goes to one channel or group, or to several people", () => {
   expect($(".new-chat-goes").textContent).toContain("Each person gets their own direct message.");
   tick("#General");
   expect(ticked()).toEqual(["#General"]);
+});
+
+it("counts a message that went, and none that didn't", async () => {
+  const count = vi.fn();
+  onUsed(count);
+  tick("#General");
+  write("Ship it");
+  m.sendMessage.mockResolvedValueOnce(false);
+  await send();
+  expect(count).not.toHaveBeenCalled();
+  await send();
+  expect(count.mock.calls).toEqual([["message_sent"]]);
+  onUsed(null);
 });
 
 it("sends to a group in its own channel and opens it", async () => {
