@@ -165,6 +165,14 @@ fn claude_window(v: &Value, name: &str) -> Option<Window> {
     })
 }
 
+/// The windows a Claude Code `rate_limits` holds.
+pub(crate) fn claude_windows(limits: &Value) -> Vec<Window> {
+    CLAUDE_WINDOWS
+        .iter()
+        .filter_map(|(key, name)| claude_window(&limits[key], name))
+        .collect()
+}
+
 /// The meter of a Claude account from its kitchen cooks' `(account, rate_limits)` readings, with
 /// the opt-in tap's `rate_limits` (`tap`) as one more reading once a cook has reported. A cook with
 /// no account runs on this Mac's own login. Every reading of one account holds the same
@@ -394,10 +402,7 @@ fn mtime(p: &Path) -> i64 {
 /// The status-line JSON's `rate_limits` (`five_hour`, `seven_day`).
 pub fn claude_meter(path: &Path) -> Option<Meter> {
     let v: Value = read_json(path).ok()??;
-    let windows: Vec<Window> = CLAUDE_WINDOWS
-        .iter()
-        .filter_map(|(k, name)| claude_window(&v["rate_limits"][k], name))
-        .collect();
+    let windows = claude_windows(&v["rate_limits"]);
     (!windows.is_empty()).then(|| Meter {
         windows,
         plan: None,
@@ -439,38 +444,40 @@ fn codex_meter_in(file: &Path) -> Option<Meter> {
     tail.lines()
         .rev()
         .filter(|l| l.contains("\"rate_limits\""))
-        .find_map(|l| {
-            let v: Value = serde_json::from_str(l).ok()?;
-            let rl = v["payload"]["rate_limits"].as_object()?;
-            let windows: Vec<Window> = ["primary", "secondary"]
-                .iter()
-                .filter_map(|k| {
-                    let w = rl.get(*k)?;
-                    let mins = w["window_minutes"].as_i64()?;
-                    let name = if mins % 1440 == 0 {
-                        format!("{}d", mins / 1440)
-                    } else if mins % 60 == 0 {
-                        format!("{}h", mins / 60)
-                    } else {
-                        format!("{mins}m")
-                    };
-                    Some(Window {
-                        name,
-                        used_percent: w["used_percent"].as_f64()?,
-                        resets_at: w["resets_at"].as_i64()?,
-                    })
-                })
-                .collect();
-            (!windows.is_empty()).then(|| Meter {
-                windows,
-                plan: rl
-                    .get("plan_type")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                as_of: mtime(file),
-                source: "codex log",
+        .find_map(|l| codex_line_meter(&serde_json::from_str(l).ok()?, mtime(file)))
+}
+
+/// The meter one line of a Codex log holds, reported at `as_of`; none for a line without limits.
+pub(crate) fn codex_line_meter(line: &Value, as_of: i64) -> Option<Meter> {
+    let rl = line["payload"]["rate_limits"].as_object()?;
+    let windows: Vec<Window> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| {
+            let w = rl.get(*k)?;
+            let mins = w["window_minutes"].as_i64()?;
+            let name = if mins % 1440 == 0 {
+                format!("{}d", mins / 1440)
+            } else if mins % 60 == 0 {
+                format!("{}h", mins / 60)
+            } else {
+                format!("{mins}m")
+            };
+            Some(Window {
+                name,
+                used_percent: w["used_percent"].as_f64()?,
+                resets_at: w["resets_at"].as_i64()?,
             })
         })
+        .collect();
+    (!windows.is_empty()).then(|| Meter {
+        windows,
+        plan: rl
+            .get("plan_type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        as_of,
+        source: "codex log",
+    })
 }
 
 /// The status-line command that copies Claude Code's status JSON to `yoke-usage.json`, only when it

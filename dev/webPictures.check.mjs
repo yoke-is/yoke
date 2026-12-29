@@ -76,7 +76,7 @@ async function run(engine, name) {
       if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites: [] } });
       if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
       if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem`) {
-        projects = [{ project: room, name: 'Arcanist', role: 'collaborator', admitted: true, host: 'Dana', onServer: false }];
+        projects = [{ project: room, name: 'Lantern', role: 'collaborator', admitted: true, host: 'Dana', onServer: false }];
         return route.fulfill({ headers: cors, json: { member, name: person.name, role: 'collaborator', admitted: true } });
       }
       return route.abort();
@@ -101,7 +101,7 @@ async function run(engine, name) {
     await page.getByText(`Look at shot ${COUNT - 1}`).first().waitFor({ timeout: 30_000 });
     // Opened again, as on any other day: while the chat was still coming in, each picture passed the view.
     await page.reload();
-    await page.getByRole('button', { name: /Shared project|Arcanist/ }).first().click();
+    await page.getByRole('button', { name: /Shared project|Lantern/ }).first().click();
     const last = page.locator('.thread').getByRole('button', { name: `Enlarge shot ${COUNT - 1}`, exact: true });
     await last.waitFor();
     await page.waitForFunction((n) => document.querySelector(`.thread [aria-label="Enlarge shot ${n}"] img`)?.src.startsWith('data:image/jpeg'), COUNT - 1);

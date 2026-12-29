@@ -1,5 +1,6 @@
 // python3 scripts/check-ui.py -- node dev/threadPreview.check.mjs [OUT_DIR]
-// Resting on a message's reply count shows the newest of its thread, in Chromium and WebKit: it fits
+// Resting on a message's reply count shows the newest of its thread, in Chromium and WebKit: it scrolls to
+// the rest of them and of a long one, draws ids as the chat's pills, fits
 // the window beside the line, stays while the pointer moves onto it, never moves the chat, leaves the
 // thread unread, and a press on it opens the thread.
 import assert from 'node:assert/strict';
@@ -10,6 +11,7 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const out = process.argv[2];
 if (out) mkdirSync(out, { recursive: true });
 const ID = '01SEEDLOCAL';
+const ASK = '01MADQTHXVTZV6469905F58PJ6';
 const now = Date.now() - 3_600_000;
 const quote = (id) => `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id, source: `message|${id}`, from: 'Owner', text: 'x' })}\n[End quoted Yoke message]`;
 const sam = { role: 'guest', id: 'm1', name: 'Sam Lee' };
@@ -22,7 +24,7 @@ const events = [
   ask('few', 2, 'Can we ship the new pricing page this week?'),
   answer('few', 3, 'Yes. Two things are left:\n\n- the FAQ\n- the **yearly** discount'),
   ask('few2', 4, 'I can write the FAQ today.', { author: sam, context: quote('few') }),
-  answer('few2', soon, 'Thanks. The yearly plan now shows 20% off.'),
+  answer('few2', soon, `Thanks. The yearly plan now shows 20% off, for yoke-7k2 (an epic) and yoke-7k2.1, as asked in msg-${ASK}.`),
   ask('many', 5, 'Post each step here as you finish it.'),
   ...Array.from({ length: 40 }, (_, i) => answer('many', 6 + i / 10, `Step ${i + 1} is done, and its result is in the plan.`)),
   ask('long', 12, 'Write up what happened.'),
@@ -70,7 +72,7 @@ async function run(engine) {
       if (Math.min(Math.abs(r.top - l.bottom), Math.abs(l.top - r.bottom)) > 6) off.push('away from its line');
       if (c.scrollWidth > c.clientWidth || list.scrollWidth > list.clientWidth) off.push('wider than it shows');
       if (box.bottom > r.bottom + 0.5) off.push('its replies run out of it');
-      if (!list.classList.contains('cut') && list.lastElementChild.getBoundingClientRect().bottom > box.bottom + 1) off.push('its newest reply is cut without a sign');
+      if (!list.classList.contains('more-below') && list.lastElementChild.getBoundingClientRect().bottom > box.bottom + 1) off.push('its newest reply is cut without a sign');
       return off;
     }, root);
 
@@ -82,7 +84,7 @@ async function run(engine) {
       assert.deepEqual(await lies(root), [], `${root} at ${at}`);
       await shot(`${root}-${at}`);
       if (root === 'many') assert.match(await card.innerText(), /^Latest \d+ of 40 replies[\s\S]*Step 40 is done/, 'the newest, and how many there are');
-      if (root === 'long') assert.ok(await card.locator('.cut').count(), 'one too long to fit is cut short');
+      if (root === 'long') assert.ok(await card.locator('.more-below').count(), 'one too long to fit is cut short');
       // Onto the preview, by way of the gap, and a turn of the wheel there.
       const box = await card.boundingBox();
       await page.mouse.move(box.x + 60, box.y + box.height / 2, { steps: 12 });
@@ -90,6 +92,26 @@ async function run(engine) {
       await page.waitForTimeout(700);
       assert.ok(await card.isVisible(), 'open while the pointer is on it');
       assert.equal(await top(), before, 'the chat stays where it was');
+      // A turn of the wheel reads the rest: down to the end of a long reply, and up to the older ones.
+      if (root !== 'few') {
+        const shows = (text) => card.getByText(text).evaluate((p, last) => {
+          const list = p.closest('.thread-preview-list').getBoundingClientRect();
+          const words = document.createRange();
+          words.selectNodeContents(p);
+          const lines = [...words.getClientRects()];
+          const line = lines[last ? lines.length - 1 : 0];
+          return line.top >= list.top - 1 && line.bottom <= list.bottom + 1;
+        }, root === 'long');
+        const wanted = root === 'long' ? /^Line 1 of/ : /^Step 21 is done/;
+        assert.equal(await shows(wanted), false, 'out of sight at first');
+        await page.mouse.wheel(0, root === 'long' ? 20_000 : -20_000);
+        await page.waitForTimeout(500);
+        assert.equal(await shows(wanted), true, `${root}: scrolled to`);
+        assert.equal(await card.locator('.more-below').count(), root === 'long' ? 0 : 1, 'faded only where there is more');
+        assert.equal(await top(), before, 'the chat stays where it was while they scroll');
+        await shot(`${root}-${at}-scrolled`);
+      } else assert.deepEqual(await card.locator('p .chip').evaluateAll((all) => all.map((c) => c.dataset.beadId ?? c.textContent)), ['yoke-7k2', 'yoke-7k2.1', 'msg-5F58PJ6'], 'ids are pills');
+      assert.ok(await card.locator('p .chip').evaluateAll((all) => all.every((c) => c.getBoundingClientRect().height < 30)), 'each on one line among the words');
       await away();
       assert.equal(await top(), before, 'and after it closes');
     }

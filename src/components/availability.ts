@@ -1,10 +1,29 @@
 import { ChevronDown, CircleAlert, House, Smartphone } from "lucide";
 import { render, state } from "../app";
 import { availability, availabilitySettings, configureAvailability, setAvailability, retryAvailability } from "../availability";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { icon } from "./icons";
+import { closeOnPressOutside } from "./pressOutside";
 import { browserGuest } from "../platform";
 import "../availability.css";
+
+/** The key of the button that opens the settings, which gets focus back when they close. */
+const OPENS = "availability-settings";
+
+// The settings open and close by the one call.
+const close = () => void availabilitySettings();
+closeOnPressOutside((t) => !availability.open || (t instanceof Element && !!t.closest(".availability")), () => availability.open && close());
+// Capture, so Escape closes the settings before anything under them sees it. A window open over them has its own.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !availability.open || e.defaultPrevented || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  close();
+}, true);
+// Once the button's own press has drawn the settings, focus goes in with them.
+document.addEventListener("click", (e) => {
+  if (availability.open && e.target instanceof Element && e.target.closest(".availability > button")) document.querySelector<HTMLElement>(".availability-popover")?.focus({ preventScroll: true });
+});
 
 export function availabilityControl(owner = false): HTMLElement | null {
   const local = state.role === "host" && !browserGuest;
@@ -27,6 +46,8 @@ export function availabilityControl(owner = false): HTMLElement | null {
   if (!local) return h("span", { class: "availability" }, modes);
   const settings = button(icon(ChevronDown, 12), () => void availabilitySettings(), "availability-settings");
   settings.setAttribute("aria-label", "Here/Away settings");
+  settings.setAttribute("aria-haspopup", "dialog");
+  focusKeyed(settings, OPENS);
   settings.setAttribute("aria-expanded", String(availability.open));
   const problem = availability.error ?? value?.problem;
   const note = value?.stopped && value.mode === "away" ? "iMessage paused" : problem ? "iMessage needs attention" : value?.automatic ? "Automatically Away" : "";
@@ -65,6 +86,11 @@ export function availabilityControl(owner = false): HTMLElement | null {
     value?.stopped ? h("p", { class: "note" }, "Global Stop pauses iMessage copies.") : null,
     h("p", { class: "note" }, "Here stops future copies. Sent iMessages cannot be recalled."),
   );
+  popover.setAttribute("role", "dialog");
+  popover.tabIndex = -1;
+  // A redraw hands focus to the same control, or back to the button once the settings close.
+  focusKeyed(popover, "availability-popover", OPENS);
+  for (const el of popover.querySelectorAll<HTMLElement>("button, select")) focusKeyed(el, `availability:${el.getAttribute("aria-label") ?? el.textContent}`, "availability-popover", OPENS);
   wrap.append(popover);
   return wrap;
 }

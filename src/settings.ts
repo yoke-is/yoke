@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
+import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
@@ -12,12 +13,15 @@ import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, slideTo, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { plainSentence, plainWords } from "./logic";
-import { autoRetire } from "./agents";
+import { agents, autoRetire } from "./agents";
 import { DEFAULT_DELAY_MS, STANDBY_MS, optIn, saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
+import { agentLimits, agentLimitsList, codexElsewhere } from "./agentLimits";
+import { state } from "./app";
 import { macsSection } from "./components/macsSection";
 import { yourMacsSection } from "./components/yourMacsSection";
+import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -36,6 +40,7 @@ import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
+import { conciergeModelSection } from "./components/conciergeModel";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -127,6 +132,8 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 let stopMacs: (() => void) | null = null;
+/** Draws Paired Macs again, for whoever is signed in now. */
+let redrawYourMacs: (() => void) | null = null;
 let stopRoomList: (() => void) | null = null;
 
 /** Saves not yet read back, one begun in a Settings left since included. */
@@ -316,8 +323,10 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const tryKept = keptEntry("try-bot", tryText);
   const ai = aiSettings(call);
+  const conciergeModel = conciergeModelSection(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
+  const codex = codexElsewhere(call, ownProjects, () => state.status);
   const accounts = accountsSection(call, undefined, (list, sequence) => {
     if (view !== el) return;
     onAccountsRead?.(list, sequence);
@@ -329,10 +338,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       const box = content.querySelector<HTMLInputElement>('input[name="move_paused"]');
       if (box) box.checked = now.move_paused;
     }, () => {});
-  });
+  }, { read: codex.read, list: (list, nowSec) => agentLimitsList(agentLimits(ownProjects(), state.status, agents.aliases, list, nowSec, codex.limits)) });
   stopMacs?.();
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) }, async (id, part) => (await import("./components/dialogs")).openAddOnMac(id, part));
-  const yourMacs = yourMacsSection(call);
+  const yourMacs = yourMacsSection(call, Date.now, () => signedInPerson()?.user_id ?? null);
+  redrawYourMacs = yourMacs.redraw;
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
@@ -786,9 +796,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       status ? h("p", { class: "notice" }, status) : null,
       keepImprovingSection(),
       autonomySection,
+      conciergeModel,
       ai.element,
       h("section", {}, h("h2", {}, "Appearance"), themeChoices(), settingsHelp("System follows this Mac's light or dark setting, and changes when it does.")),
       readAloud.element,
+      sendKeySection(),
       h(
         "section",
         {},
@@ -846,7 +858,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the owner chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Passwords, API keys and invite links are hidden before any of it is kept or sent, though Yoke can miss one. It sends Library text only when the owner chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, ownProjects()),
@@ -985,11 +997,17 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 }
 
 /** Drop the cached screen (e.g. when navigating away). */
+/** Settings is on screen again after the app drew: a sign-out or another account shows at once. */
+export function settingsDrawn() {
+  redrawYourMacs?.();
+}
+
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
   stopMacs?.();
   stopMacs = null;
+  redrawYourMacs = null;
   stopRoomList?.();
   stopRoomList = null;
   requestedSection = null;
