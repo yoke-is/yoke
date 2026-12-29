@@ -1,31 +1,21 @@
 {
-  "version": "0.1.43",
-  "source": "6c3d67072d2ed87f1b5d4fad843f43174e42096c",
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
   "images": [
     {
-      "id": "chat-voices",
-      "file": "chat-voices.png",
-      "alt": "The main chat with other people’s words larger, a line where the next conversation starts, and a thread with a gray routine answer above one that needs you, in the normal colour",
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
       "steps": [
         {
-          "text": "What other people write is a size larger.",
-          "x": 72.2,
-          "y": 25.1
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
         },
         {
-          "text": "A line marks where another person starts the next conversation.",
-          "x": 46.8,
-          "y": 64.5
-        },
-        {
-          "text": "An agent’s routine answer is gray.",
-          "x": 76.1,
-          "y": 42.1
-        },
-        {
-          "text": "One marked as needing you keeps its normal colour.",
-          "x": 64.3,
-          "y": 54.2
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
         }
       ]
     }

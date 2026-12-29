@@ -2,8 +2,8 @@
 //! the host adds.
 //!
 //! A project keeps one thread (`chat.rs`). A channel is a view of it: `channels/<project>.json`
-//! lists the channels the host added and the channel each message was sent in. A message the
-//! file doesn't place, and everything Yoke or an agent posts unasked, is in General; a reply is
+//! lists the channels the host added and the channel each message was sent in, or posted in
+//! unasked by an agent that named one. A message the file doesn't place is in General; a reply is
 //! in the channel of the message it answers. The file is the host's, on the host's Mac: each
 //! person let in to the project's room is sent only the channels they can read (`shared_with`),
 //! sealed and routed to them alone.
@@ -529,6 +529,18 @@ pub fn written(dir: &Path, project: &str) -> Result<Written> {
     let mut saved = load(dir, project)?;
     let placed = saved.placed.clone();
     note_opened(dir, project, &mut saved, &placed);
+    Ok(Written(saved.private))
+}
+
+/// `written`, for code that must save nothing: where a channel was opened, when that isn't noted
+/// yet, is taken to be where the thread is now, and is left for the app to note.
+pub fn written_unsaved(dir: &Path, project: &str) -> Result<Written> {
+    let mut saved = load(dir, project)?;
+    let opened = saved.opened();
+    if !opened.is_empty() {
+        let placed = saved.placed.clone();
+        end(dir, project, &mut saved, &opened, &placed)?;
+    }
     Ok(Written(saved.private))
 }
 
@@ -1422,7 +1434,8 @@ fn says(e: &crate::chat::Event) -> Option<&str> {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => None,
+        | Event::Delivery { .. }
+        | Event::Model { .. } => None,
         _ => message_of(e),
     }
 }
@@ -1446,6 +1459,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Reaction { id, .. }
         | Event::AskedAgain { id, .. }
         | Event::Delivery { id, .. }
+        | Event::Model { id, .. }
         | Event::AgentChat { id, .. }
         | Event::Posted { id, .. } => Some(id),
     }
@@ -1643,7 +1657,16 @@ mod tests {
         crate::chat::Threads::new(d.path())
             .add_from_server("p1", &[answer("m1")])
             .unwrap();
+        // One that saves nothing says the same, and leaves it to be noted.
+        let kept = || std::fs::read(file(d.path(), "p1").unwrap()).unwrap();
+        let before = kept();
+        let v = view(d.path(), "p1").unwrap();
+        let w = written_unsaved(d.path(), "p1").unwrap();
+        let people = private_at(&v, &w, 0, &answer("m1")).map(|s| s.people.to_vec());
+        assert_eq!(people, Some(vec!["m1".to_string()]));
+        assert!(kept() == before);
         assert!(private(0, &answer("m1")).is_some());
+        assert!(kept() != before);
         place(d.path(), "p1", "m2", &c.id).unwrap();
         assert!(private(1, &answer("m1")).is_some());
         assert_eq!(private(2, &answer("m2")), None);
