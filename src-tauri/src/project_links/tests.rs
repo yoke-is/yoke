@@ -124,7 +124,7 @@ impl Desk {
         lines.collect::<Result<_, _>>().unwrap()
     }
 
-    /// The actions in `project`'s audit log.
+    /// What is in `project`'s audit log.
     fn audited(&self, project: &str) -> Vec<audit::Entry> {
         audit::read(self.dir(), project).unwrap().entries
     }
@@ -190,6 +190,7 @@ fn anyone_who_isnt_an_admin_of_both_gets_the_answer_a_missing_project_gets() {
     let store = desk.rig.bridge.store();
     store.set_remote_agent(&plans, true).unwrap();
     refused(&desk, &notes, &plans, "");
+    assert!(desk.view(&notes)["offers"].as_array().unwrap().len() == 1);
     assert!(!desk.dir().join(FILE).exists(), "nothing was linked");
 }
 
@@ -297,8 +298,28 @@ fn while_the_room_cant_say_who_is_in_it_an_admins_link_waits_and_the_owners_hold
     assert!(desk.links().may_read(&desk.plans, &desk.notes).is_ok());
     desk.plans_room.refresh(&ana_as(RoomRole::Owner)).unwrap();
     assert!(desk.reads(), "it wasn't ended");
+    // While the room moves to another relay, one missing there may not have come yet.
+    let moved_from = room::MovedFrom {
+        relay: "https://old.invalid".into(),
+        room: "r0".into(),
+        host: "host".into(),
+        at: crate::chat::now_ms(),
+        epoch: 0,
+        told: Default::default(),
+    };
+    desk.plans_room.room.moved_from = Some(moved_from);
+    desk.plans_room.merge(vec![member("zed", RoomRole::Viewer)]);
+    assert!(!desk.reads());
+    desk.plans_room.refresh(&ana_as(RoomRole::Owner)).unwrap();
+    assert!(desk.reads(), "nor then");
+    // The open room says who is in it, not a file that can't be read.
+    let file = room::path(desk.dir(), &desk.plans);
+    std::fs::write(&file, "{not json").unwrap();
+    assert!(desk.reads(), "nor for its file");
+    desk.plans_room.lost_track();
+    assert!(!desk.reads());
     // Plans stops being shared, so Ana is in it no more.
-    std::fs::remove_file(room::path(desk.dir(), &desk.plans)).unwrap();
+    std::fs::remove_file(file).unwrap();
     assert!(!desk.reads());
     assert_eq!(desk.makers(), [""]);
 }
@@ -324,12 +345,15 @@ fn a_project_removed_or_moved_to_its_server_ends_its_links_on_either_side() {
             .get_project(&id(&desk))
             .unwrap()
             .folder;
-        let beads = Path::new(&folder).join(".beads");
-        std::fs::create_dir_all(&beads).unwrap();
-        std::fs::write(beads.join("config.yaml"), crate::project_tasks::LOCK).unwrap();
-        assert!(!desk.reads(), "{side} being moved");
-        assert_eq!(desk.makers(), [""], "a move not done can fail: {side}");
+        let bd = Path::new(&folder).join(".beads/config.yaml");
+        std::fs::create_dir_all(bd.parent().unwrap()).unwrap();
         let synced = desk.dir().join(format!("project-chat/{}.json", id(&desk)));
+        // Either mark alone is a move that isn't done, which can still fail.
+        write_json(&synced, &json!({})).unwrap();
+        assert!(!desk.reads() && desk.makers() == [""], "{side} synced");
+        std::fs::remove_file(&synced).unwrap();
+        std::fs::write(bd, crate::project_tasks::LOCK).unwrap();
+        assert!(!desk.reads() && desk.makers() == [""], "{side} read-only");
         write_json(&synced, &json!({})).unwrap();
         assert!(!desk.reads() && desk.makers().is_empty(), "{side} moved");
         assert_eq!(desk.link(""), Err(Refused::No), "{side} moved");
@@ -339,11 +363,19 @@ fn a_project_removed_or_moved_to_its_server_ends_its_links_on_either_side() {
 
 #[test]
 fn a_file_that_cant_be_read_refuses_everything_and_is_left_as_it_is() {
-    for broken in [FILE, "projects.json"] {
+    for (broken, text) in [
+        (FILE, Some("{not json")),
+        ("projects.json", Some("{not json")),
+        ("projects.json", None),
+    ] {
         let mut desk = Desk::new();
         desk.link("ana").unwrap();
         let grant = desk.may_read().unwrap();
-        std::fs::write(desk.dir().join(broken), "{not json").unwrap();
+        let (links, file) = (desk.saved(), desk.dir().join(broken));
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
         for refused in [
             grant.answer("rowan", Kind::Task, Vec::new()).err(),
             desk.links().view(&desk.notes, false).err(),
@@ -358,9 +390,13 @@ fn a_file_that_cant_be_read_refuses_everything_and_is_left_as_it_is() {
                 "{broken}"
             );
         }
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), text);
+        if broken != FILE {
+            assert_eq!(desk.saved(), links);
+        }
+        // A room that changes meanwhile writes nothing over it either.
         desk.plans_room.merge(ana_as(RoomRole::Lead).0);
-        let now = std::fs::read_to_string(desk.dir().join(broken)).unwrap();
-        assert_eq!(now, "{not json");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), text);
     }
 }
 
@@ -391,6 +427,21 @@ fn an_answer_is_entered_in_the_sources_audit_log_and_names_its_items() {
         (desk.audited(plans).len(), desk.audited(notes).len()),
         (3, 0)
     );
+}
+
+#[test]
+fn an_agent_list_that_cant_be_read_or_a_link_removed_while_it_is_gives_no_answer() {
+    let desk = Desk::new();
+    desk.link("").unwrap();
+    let ask = || (desk.may_read()?).answer("rowan", Kind::Task, Vec::new());
+    desk.rig.kitchen_cases("  status) exit 1 ;;");
+    assert_eq!(ask().err(), Some(Refused::Unread));
+    let file = desk.dir().join(FILE);
+    let unlink = format!("  status) rm -f '{}'; exit 99 ;;", file.display());
+    desk.rig.kitchen_cases(&unlink);
+    assert_eq!(ask().err(), Some(Refused::No));
+    assert!(!file.exists(), "it was removed on the way");
+    assert!(desk.audited(&desk.plans).is_empty());
 }
 
 #[test]

@@ -69,6 +69,7 @@ impl Saved {
     }
 
     /// Why `link` is paused, if its source's setting doesn't let its maker share.
+    /// Not said here: an Admin's is refused too while its source's room isn't connected (`stands`).
     fn paused(&self, link: &Link) -> Option<&'static str> {
         match self.share(&link.source) {
             "none" => Some("locked"),
@@ -136,7 +137,7 @@ fn load(dir: &Path) -> io::Result<(Saved, Vec<Project>)> {
     let all = (Store::new(dir.into()).load_projects()?)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no project list"))?;
     let here = |id: &str| all.iter().any(|p| p.id == id && !moved(dir, p));
-    // One whose room can't be read isn't ended, only refused (`stands`).
+    // A room file that can't be read ends nothing: the open room says whether they are (`stands`).
     let is_admin = |l: &Link| {
         let members = room::saved_members(dir, &l.source);
         let is = |m: &room::Member| m.id == l.by && m.admitted && m.role == RoomRole::Owner;
@@ -352,10 +353,9 @@ impl<'a> ProjectLinks<'a> {
     /// while a link between them holds.
     pub fn may_read(&self, reader: &str, source: &str) -> Result<Grant<'a>, Refused> {
         let _writing = writing();
-        self.check(reader, source)?;
         Ok(Grant {
             links: *self,
-            reader: reader.into(),
+            reader: self.check(reader, source)?,
             source: source.into(),
         })
     }
@@ -382,7 +382,7 @@ pub enum Kind {
 /// nothing out: that takes the [`Answer`] it is turned into.
 pub struct Grant<'a> {
     links: ProjectLinks<'a>,
-    reader: String,
+    reader: Project,
     source: String,
 }
 
@@ -405,19 +405,14 @@ impl Grant<'_> {
     /// given the `ids`, of one `kind`. Without that entry there is no answer.
     pub fn answer(self, agent: &str, kind: Kind, ids: Vec<String>) -> Result<Answer, Refused> {
         let links = &self.links;
-        let check = || links.check(&self.reader, &self.source);
-        let reader = {
-            let _writing = writing();
-            check()?
-        };
         // It can ask another Mac for its roster, so not while the lock is held.
-        match agent::member(links.bridge, &reader, agent) {
+        match agent::member(links.bridge, &self.reader, agent) {
             Ok(agent::Member::Agent | agent::Member::Session) => {}
             Ok(agent::Member::BadName | agent::Member::Stranger) => return Err(Refused::No),
             Err(e) => return Err(or(Refused::Unread)(io::Error::other(e.to_string()))),
         }
         let _writing = writing();
-        check()?;
+        let reader = links.check(&self.reader.id, &self.source)?;
         let kind = match kind {
             Kind::Task => "tasks",
             Kind::Memory => "saved memories",
