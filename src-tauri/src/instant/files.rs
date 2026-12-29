@@ -41,6 +41,35 @@ fi
 echo "This message is already in hand, or isn't yours. There is nothing to do for it: carry on with what you were doing, or end your turn."
 "#;
 
+/// [`Files`] for another Mac, as a shell script: `$1` is what to do, `$2` the agent and `$3` the
+/// attempt's file. It prints where the file is afterwards. Each move is one rename, as here.
+pub const REMOTE: &str = r#"umask 077; r="$HOME/.yoke/handoffs"; op=$1; f=$3
+w="$r/waiting/$2/$f"; t="$r/taken/$2/$f"; x="$r/withdrawn/$f"
+case "$op" in
+  look) ;;
+  withdraw|withdraw-taken) mkdir -p "$r/withdrawn" || exit 1
+    if [ -e "$w" ]; then mv "$w" "$x" 2>/dev/null; fi
+    if [ "$op" = withdraw-taken ] && [ -e "$t" ]; then mv "$t" "$x" || exit 1; fi ;;
+  delete) rm -f -- "$w" "$t" "$x" || exit 1 ;;
+  *) exit 64 ;;
+esac
+if [ -e "$w" ]; then echo waiting
+elif [ -e "$t" ]; then echo taken
+elif [ -e "$x" ]; then echo withdrawn
+else echo nowhere; fi
+"#;
+
+/// Where [`REMOTE`] says a file is.
+pub fn place(said: &str) -> Place {
+    match said.trim() {
+        "waiting" => Place::Waiting,
+        "taken" => Place::Taken,
+        "withdrawn" => Place::Withdrawn,
+        "nowhere" => Place::Nowhere,
+        _ => Place::Unknown,
+    }
+}
+
 /// The handoff folders on one Mac: `~/.yoke/handoffs`.
 #[derive(Debug, Clone)]
 pub struct Files {
@@ -48,14 +77,14 @@ pub struct Files {
 }
 
 /// One attempt's file name, refusing anything that could name another folder.
-fn name(id: &str, n: u32) -> io::Result<String> {
+pub(crate) fn name(id: &str, n: u32) -> io::Result<String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(io::Error::new(ErrorKind::InvalidInput, "bad message id"));
     }
     Ok(format!("{id}.{n}.md"))
 }
 
-fn check_agent(agent: &str) -> io::Result<()> {
+pub(crate) fn check_agent(agent: &str) -> io::Result<()> {
     let ok = !agent.is_empty()
         && !agent.starts_with(['.', '-'])
         && (agent.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));

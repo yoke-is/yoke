@@ -20,7 +20,9 @@
 # Settings:
 #   YOKE_CARGO_SLOTS     cargo builds at once machine-wide (default 2)
 #   YOKE_CARGO_SLOT_DIR  where the cargo slots live (default ~/.cache/yoke/cargo-slots)
-#   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 900)
+#   YOKE_SLOT_TIMEOUT    seconds to wait before building anyway (slot.sh's, default 3600)
+#   YOKE_SLOT_MAX_LOAD   the load past which only one build may start at a time (slot.sh's, default
+#                        3 x cores; 0 turns it off)
 #   YOKE_CARGO_WARM_DIR  where those compiled crates are kept (default ~/.cache/yoke/cargo-warm;
 #                        empty turns it off)
 #   CI                   when set, and YOKE_CARGO_SLOT_DIR isn't, cargo runs unchanged: a CI
@@ -172,6 +174,10 @@ load() {
   printf '%.0f\n' "${l:-0}" 2>/dev/null || echo 0
 }
 cores=$(sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+
+# Work that holds a general slot has already been let past the load limit. Held back here again, it
+# would keep that slot, the only one given out while the load is high, from everyone else.
+if [ -n "${YOKE_SLOT_HELD:-}" ] && kill -0 "$YOKE_SLOT_HELD" 2>/dev/null; then export YOKE_SLOT_MAX_LOAD=0; fi
 
 before=$(load)
 # The cargo pool is separate from slot.sh's general one, so a build run under `slot.sh --` still

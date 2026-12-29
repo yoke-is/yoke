@@ -13,18 +13,43 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub(crate) fn shared_text(text: &str) -> String {
-    static MARKERS: OnceLock<Regex> = OnceLock::new();
     static ATTACHMENTS: OnceLock<Regex> = OnceLock::new();
     static MEDIA: OnceLock<Regex> = OnceLock::new();
 
-    let markers = MARKERS.get_or_init(|| Regex::new(r"(?s)<!--\s*yoke:.*?(?:-->|\z)").unwrap());
     let attachments = ATTACHMENTS.get_or_init(|| {
         Regex::new(r"(?m)(?:\A|\r?\n\r?\n)Attached:\r?\n(?:- /[^\r\n]+\s*)+(?:!\[[^\r\n]*\]\((?:data:image/|yoke-image:)[^\r\n]*\)\s*)*\z").unwrap()
     });
     let media = MEDIA.get_or_init(|| {
-        Regex::new(r"(?i)!\[[^\]\r\n]*\]\((?:yoke-image:|data:)[^()\s]+\)|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+")
-            .unwrap()
+        // The address up to its closing bracket, past spaces, escaped characters, a quoted title
+        // and bracket pairs in it; one that never closes goes to the end of its line.
+        let rest = r#"[^()"\\\r\n]*(?:(?:\\[^\r\n]|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*"|\([^()\\\r\n]*(?:\\[^\r\n][^()\\\r\n]*)*\))[^()"\\\r\n]*)*\)"#;
+        let is = "(?:yoke-image:|data:)";
+        let address = format!(r"\(\s*(?:<\s*{is}[^<>\\\r\n]*(?:\\[^\r\n][^<>\\\r\n]*)*>{rest}|{is}{rest}|<?\s*{is}[^\r\n]*)");
+        Regex::new(&format!(
+            r"(?i)(?P<alt>!\[[^\]\r\n]*)?\]{address}|\b(?:yoke-image:|data:[^,\s]*;base64,)[^\s)]+"
+        ))
+        .unwrap()
     });
+    let text = without_markers(text);
+    let text = attachments.replace(&text, "\n\n[Attachment omitted]");
+    let text = crate::chat::page_references(&text);
+    media
+        .replace_all(&text, |c: &regex::Captures| {
+            // Alt text with a line break or a bracket in it stays; only the address goes.
+            if c.name("alt").is_none() && c[0].starts_with(']') {
+                "] [Image omitted]"
+            } else {
+                "[Image omitted]"
+            }
+        })
+        .trim()
+        .into()
+}
+
+/// `text` as it was written, but for Yoke's own markers.
+pub(crate) fn without_markers(text: &str) -> String {
+    static MARKERS: OnceLock<Regex> = OnceLock::new();
+    let markers = MARKERS.get_or_init(|| Regex::new(r"(?s)<!--\s*yoke:.*?(?:-->|\z)").unwrap());
     // Taking a marker out can join the text around it into another (`<!-- <!-- yoke:a -->yoke:b -->`),
     // so look again a few times, then cut the text at one still there, which keeps it linear.
     let mut text = markers.replace_all(text, "").into_owned();
@@ -38,9 +63,7 @@ pub(crate) fn shared_text(text: &str) -> String {
     if let Some(m) = markers.find(&text) {
         text.truncate(m.start());
     }
-    let text = attachments.replace(&text, "\n\n[Attachment omitted]");
-    let text = crate::chat::text_with_image_notice(&text, "[Image omitted]");
-    media.replace_all(&text, "[Image omitted]").trim().into()
+    text
 }
 
 /// The clicked row already resolved which turn or reply was displayed. Freeze just that text.
@@ -130,6 +153,35 @@ pub fn task_snapshot(
     };
     snapshot.more.project = shown_name(&name);
     Ok(snapshot)
+}
+
+/// The task or epic of `project` an agent names by its tracker id or as `task-…` or `epic-…`: from
+/// the list Yoke holds, or read again when that lacks it.
+pub fn find_item(
+    bridge: &KitchenBridge,
+    project: &str,
+    kind: Kind,
+    named: &str,
+) -> Result<Target, String> {
+    let (word, epic) = match kind {
+        Kind::Epic => ("epic", true),
+        _ => ("task", false),
+    };
+    let find = |beads: &[Bead]| {
+        let mut found = (beads.iter())
+            .filter(|b| is_epic(b) == epic && spellings(b).iter().any(|s| s == named));
+        match (found.next(), found.next()) {
+            (Some(b), None) => Some(b.id.clone()),
+            _ => None,
+        }
+    };
+    let held = held_beads(bridge, project).ok();
+    let id = match held.and_then(|(_, beads, _)| find(&beads)) {
+        Some(id) => id,
+        None => find(&project_beads(bridge, project)?.1)
+            .ok_or_else(|| format!("there is no {word} {named:?} in this project"))?,
+    };
+    Ok(Target { kind, id })
 }
 
 /// As the Board reads them (`BLOCK_LABELS` in src/boardLogic.ts).
@@ -970,6 +1022,70 @@ mod tests {
         // Someone else's write, which may have added a task of a new prefix.
         std::fs::write(&manifest, "root-2").unwrap();
         assert_eq!(preview(), (true, "See task-•••.".into()));
+    }
+
+    #[test]
+    fn an_inline_pictures_address_goes_however_it_is_written() {
+        for (text, want) in [
+            (
+                "a ![two\nlines](data:text/plain,SECRET) b",
+                "a ![two\nlines] [Image omitted] b",
+            ),
+            (
+                "a ![x [y]](yoke-image:SECRET) b",
+                "a ![x [y]] [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,one SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,y \"SECRET (1) :)\") b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](<data:text/plain,one SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](< DATA:text/plain,SECRET> 'SECRET') b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:image/svg+xml,<svg a=\"b\" c=\"rotate(4)\">SECRET</svg>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,f(1) SECRET) b (c)",
+                "a [Image omitted] b (c)",
+            ),
+            (
+                r"a ![x](data:text/plain,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](data:image/png,Case\)SECRET) b",
+                "a [Image omitted] b",
+            ),
+            (
+                r#"a ![x](data:text/plain,y "S\")SECRET" (\)SECRET)) b"#,
+                "a [Image omitted] b",
+            ),
+            (
+                r"a ![x](<data:text/plain,y\>\)SECRET>) b",
+                "a [Image omitted] b",
+            ),
+            (
+                "a ![x](data:text/plain,((1)) SECRET\nb",
+                "a [Image omitted]\nb",
+            ),
+            (
+                "a [x](https://example.com/data:1) b",
+                "a [x](https://example.com/data:1) b",
+            ),
+        ] {
+            assert_eq!(shared_text(text), want, "{text}");
+        }
     }
 
     #[test]

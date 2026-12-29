@@ -1,5 +1,6 @@
 // What the host's screens say about a shared project's key: changing, stopped, or out of step with
 // this Mac. Rust says where it stands (`KeyState` in src-tauri/src/room/key_change.rs).
+import { spelled } from "./spelledName";
 
 export interface RoomKey {
   changing: boolean;
@@ -36,7 +37,7 @@ export function keyLines(k: RoomKey | null | undefined): KeyLine[] {
 
 /** Who else a Remove's key change leaves without the project, for its confirmation; null for no one. */
 export function removeWarning(k: RoomKey | null | undefined, removing: string, members: readonly { id: string; name: string }[]): string | null {
-  const names = members.filter((m) => m.id !== removing && k?.without_device.includes(m.id)).map((m) => m.name);
+  const names = members.filter((m) => m.id !== removing && k?.without_device.includes(m.id)).map((m) => spelled(m.name));
   if (!names.length) return null;
   if (names.length === 1) return `${names[0]} hasn't confirmed a device yet and loses this project until they do.`;
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)} haven't confirmed a device yet and lose this project until they do.`;

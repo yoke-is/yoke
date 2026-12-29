@@ -79,6 +79,14 @@ describe("a project's key in Share", () => {
     expect(text()).toContain("Lee hasn't confirmed a device yet and loses this project until they do.");
   });
 
+  it("spells names their owner's way in the question and on its button", async () => {
+    const members = [person("s", "Sam"), person("d", "drodio"), person("e", "drodio")];
+    await show({ ...well, without_device: ["d", "e"] }, "share", { members });
+    find("Remove")[1].click();
+    expect(text()).toContain("DROdio hasn't confirmed a device yet");
+    expect(find("Remove DROdio")).toHaveLength(1);
+  });
+
   it("removes at once when the key leaves no one else out, or never changes", async () => {
     for (const key of [{ ...well, without_device: ["s"] }, undefined]) {
       app.call.mockClear();

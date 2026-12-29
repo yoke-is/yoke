@@ -1,11 +1,15 @@
 // Reply context travels with the existing persisted message context, not as agent instructions.
 import { parseMarkdown, type Block, type Inline } from "./markdown";
+import { pageSummary } from "./pageMediaLogic";
 import { stripMarkers } from "./thread";
 
 export interface ReplyReference {
   id: string;
   /** Stable event identity, independent of the reply's current position in the thread. */
   source: string;
+  /** The quote a thread gives every message written in it, not a message the person chose to answer:
+   *  `free_of_agents` in src-tauri/src/chat/people.rs reads it. */
+  unchosen?: true;
   from: string;
   text: string;
   /** Which image of the message (from 1) the reply is about, when it is about one. */
@@ -35,6 +39,7 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
       || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))
       || (meta.option !== undefined && (meta.image === undefined || typeof meta.option !== "string" || !/^[A-H]$/.test(meta.option)))) return null;
     const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
+    if (meta.unchosen === true) ref.unchosen = true;
     if (meta.image !== undefined) ref.image = meta.image;
     if (meta.option !== undefined) ref.option = meta.option;
     return ref;
@@ -54,8 +59,8 @@ export function quoteText(text: string): string {
   const blockText = (block: Block): string => {
     if (block.kind === "image") return `[Image: ${block.alt || "image"}]`;
     if (block.kind === "quote") return block.blocks.map(blockText).join("\n\n").split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
-    if (block.kind === "code") return block.text;
-    if (block.kind === "p") return inline(block.inline);
+    if (block.kind === "code") return pageSummary(block) ?? block.text;
+    if (block.kind === "p" || block.kind === "heading") return inline(block.inline);
     if (block.kind === "table") return [block.header, ...block.rows].map((row) => row.map(inline).join(" | ")).join("\n");
     return block.items.map((item, i) => `${block.kind === "ol" ? `${block.start + i}.` : "-"} ${inline(item)}`).join("\n");
   };
