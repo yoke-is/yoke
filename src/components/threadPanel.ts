@@ -198,7 +198,12 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
 
 /** The person pressed Send in `project`'s open thread: it goes to its end, and follows it from there. */
 export function threadToEnd(project: string) {
-  if (drawn?.key.startsWith(`${project}|`)) goTo(drawn);
+  const d = drawn;
+  if (!d?.key.startsWith(`${project}|`)) return;
+  goTo(d);
+  const top = d.list.scrollTop;
+  // Words a refused send hands back are in the box again before `followBox` has seen it without them.
+  requestAnimationFrame(() => { if (d.list.scrollTop === top) goTo(d); });
 }
 
 /** Scroll to the message `show`, or to the end. */
