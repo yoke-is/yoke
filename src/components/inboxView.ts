@@ -274,7 +274,7 @@ const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
  *  among them, since a merge approval is listed under Merge approvals alone. One marked handled there
  *  has been dealt with, so it isn't. */
-function waitingTasks(): Waiting[] {
+export function waitingTasks(): Waiting[] {
   const news = taskNews().map((n) => ({ project: n.project, id: n.id, news: n }));
   const all: Waiting[] = [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
   const handled = new Map([...new Set(all.map((w) => w.project))].map((p) => [p, handledTaskIds(p)]));
@@ -403,6 +403,8 @@ function requests(): HeldRequest[] {
 
 /** Those that wait for the host to press something: not a new agent already queued or starting. */
 const requestsForHost = () => requests().filter((x) => needsHost(x.held));
+/** How many of them are `project`'s. */
+export const requestsWaiting = (project: string): number => requestsForHost().filter((x) => x.project.id === project).length;
 /** Messages from projects this person joined to their own agents, waiting for their Approve. */
 const ownAgentAsks = () => state.projects.filter((p) => isGuestIn(p.id)).flatMap((project) => waitingAgentAsks(project).map((ask) => ({ project, ask })));
 
@@ -667,8 +669,16 @@ function open(item: InboxItem, answer: boolean) {
   else showInChat(item.project, item.key);
 }
 
+/** Open a question asked inside an Inbox card there, over its project's Inbox. */
+export function openAskCard(item: InboxItem) {
+  const card = cardOf(item);
+  if (!card) return;
+  openInboxFor(item.project);
+  openInboxCard({ kind: "ask", item, card, discuss: () => {} });
+}
+
 /** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
-function cardOf(item: InboxItem): CardChat | null {
+export function cardOf(item: InboxItem): CardChat | null {
   const e = savedThread(item.project)?.find((x) => x.type === "sent" && x.id === item.key);
   const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
   return c && !c.moved ? c : null;

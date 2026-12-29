@@ -33,6 +33,7 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
+import { catchUpShown, catchUpView, leaveCatchUp } from "./components/catchUpView";
 import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
@@ -271,9 +272,11 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
+  else if (state.view === "catchup" && catchUpShown(p)) main = catchUpView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
   else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
+  leaveCatchUp();
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
     const notice = guestBanner(p);

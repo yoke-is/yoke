@@ -1,3 +1,4 @@
+import { catchUpShown, openCatchUp } from "./components/catchUpView";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
@@ -80,6 +81,7 @@ function destinations(): PaletteEntry[] {
     }
     action("chat", "Open Chat", p.name, "discuss"); action("board", "Open Board", p.name, "tasks build");
     action("library", "Open Library", p.name, "files links recordings");
+    if (catchUpShown(p)) action("catchup", "Open Catch up", p.name, "waiting on you decisions updates");
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
@@ -245,6 +247,7 @@ function activate(entry: PaletteEntry) {
   else {
     const p = selectedProject();
     if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
+    else if (t.action === "catchup") openCatchUp();
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
