@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
+import { mkdtempSync } from "./temp-folder";
 
 const script = fileURLToPath(new URL("./pr-screenshots.sh", import.meta.url));
 const identity = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -88,15 +89,11 @@ it("refuses a PR number that isn't a number", () => {
 function emptyRemote(dir = mkdtempSync(join(tmpdir(), "pr-shots-")), env: NodeJS.ProcessEnv = {}) {
   const remote = join(dir, "remote.git");
   const work = join(dir, "work");
-  const hooks = join(dir, "hooks");
-  mkdirSync(hooks);
-  // Configure hooks during init too, before the repository-local config exists.
-  const init = ["-c", `core.hooksPath=${hooks}`, "init", "-q"];
   const options = { env: gitFixtureEnv(env) };
-  execFileSync("git", [...init, "--bare", remote], options);
-  execFileSync("git", [...init, work], options);
-  git(work, "config", "--local", "core.hooksPath", hooks);
-  git(remote, "config", "--local", "core.hooksPath", hooks);
+  execFileSync("git", ["init", "-q", "--bare", remote], options);
+  execFileSync("git", ["init", "-q", work], options);
+  // The receiving side of a push reads only config files, so the fixture's environment can't turn its hooks off.
+  git(remote, "config", "--local", "core.hooksPath", "/dev/null");
   git(work, "commit", "-q", "--allow-empty", "-m", "main");
   return { dir, remote, work };
 }
@@ -143,7 +140,6 @@ it("keeps fixture Git commands out of the inherited checkout", () => {
     expect(readdirSync(foreign)).toEqual([]);
   } finally {
     vi.unstubAllEnvs();
-    rmSync(root, { recursive: true, force: true });
   }
 });
 

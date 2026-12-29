@@ -165,6 +165,14 @@ fn claude_window(v: &Value, name: &str) -> Option<Window> {
     })
 }
 
+/// The windows a Claude Code `rate_limits` holds.
+pub(crate) fn claude_windows(limits: &Value) -> Vec<Window> {
+    CLAUDE_WINDOWS
+        .iter()
+        .filter_map(|(key, name)| claude_window(&limits[key], name))
+        .collect()
+}
+
 /// The meter of a Claude account from its kitchen cooks' `(account, rate_limits)` readings, with
 /// the opt-in tap's `rate_limits` (`tap`) as one more reading once a cook has reported. A cook with
 /// no account runs on this Mac's own login. Every reading of one account holds the same
@@ -394,10 +402,7 @@ fn mtime(p: &Path) -> i64 {
 /// The status-line JSON's `rate_limits` (`five_hour`, `seven_day`).
 pub fn claude_meter(path: &Path) -> Option<Meter> {
     let v: Value = read_json(path).ok()??;
-    let windows: Vec<Window> = CLAUDE_WINDOWS
-        .iter()
-        .filter_map(|(k, name)| claude_window(&v["rate_limits"][k], name))
-        .collect();
+    let windows = claude_windows(&v["rate_limits"]);
     (!windows.is_empty()).then(|| Meter {
         windows,
         plan: None,
@@ -439,38 +444,40 @@ fn codex_meter_in(file: &Path) -> Option<Meter> {
     tail.lines()
         .rev()
         .filter(|l| l.contains("\"rate_limits\""))
-        .find_map(|l| {
-            let v: Value = serde_json::from_str(l).ok()?;
-            let rl = v["payload"]["rate_limits"].as_object()?;
-            let windows: Vec<Window> = ["primary", "secondary"]
-                .iter()
-                .filter_map(|k| {
-                    let w = rl.get(*k)?;
-                    let mins = w["window_minutes"].as_i64()?;
-                    let name = if mins % 1440 == 0 {
-                        format!("{}d", mins / 1440)
-                    } else if mins % 60 == 0 {
-                        format!("{}h", mins / 60)
-                    } else {
-                        format!("{mins}m")
-                    };
-                    Some(Window {
-                        name,
-                        used_percent: w["used_percent"].as_f64()?,
-                        resets_at: w["resets_at"].as_i64()?,
-                    })
-                })
-                .collect();
-            (!windows.is_empty()).then(|| Meter {
-                windows,
-                plan: rl
-                    .get("plan_type")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                as_of: mtime(file),
-                source: "codex log",
+        .find_map(|l| codex_line_meter(&serde_json::from_str(l).ok()?, mtime(file)))
+}
+
+/// The meter one line of a Codex log holds, reported at `as_of`; none for a line without limits.
+pub(crate) fn codex_line_meter(line: &Value, as_of: i64) -> Option<Meter> {
+    let rl = line["payload"]["rate_limits"].as_object()?;
+    let windows: Vec<Window> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|k| {
+            let w = rl.get(*k)?;
+            let mins = w["window_minutes"].as_i64()?;
+            let name = if mins % 1440 == 0 {
+                format!("{}d", mins / 1440)
+            } else if mins % 60 == 0 {
+                format!("{}h", mins / 60)
+            } else {
+                format!("{mins}m")
+            };
+            Some(Window {
+                name,
+                used_percent: w["used_percent"].as_f64()?,
+                resets_at: w["resets_at"].as_i64()?,
             })
         })
+        .collect();
+    (!windows.is_empty()).then(|| Meter {
+        windows,
+        plan: rl
+            .get("plan_type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        as_of,
+        source: "codex log",
+    })
 }
 
 /// The status-line command that copies Claude Code's status JSON to `yoke-usage.json`, only when it
@@ -851,7 +858,11 @@ pub(crate) fn list_with(
                 false,
             )
         };
-        if acc.expected_email.is_none() {
+        // This Mac's own Claude login is whoever the person last signed in as there: a new sign-in
+        // is their choice, so it is expected from then on and nothing warns. Its earlier account's
+        // tap reading is dropped by `signed_in_since`.
+        let mac = acc.provider == "claude" && acc.dir.is_empty();
+        if acc.expected_email.is_none() || (mac && email.is_some()) {
             acc.expected_email = email.clone();
         }
         let warning = match (&acc.expected_email, &email) {
@@ -919,11 +930,6 @@ pub(crate) fn list_with(
     if let (Some(m), Some(j)) = (mac, same) {
         views[m].same_login_as = Some(views[j].account.label.clone());
         views[j].mac_login = true;
-        // The Mac signed in to one of the person's own saved accounts, not someone else's login:
-        // no warning while it is. The email it expects stays as stored, so signing back in to
-        // that one warns of nothing, and any other account still warns (the limit mover keeps
-        // agents off a login that warns).
-        views[m].warning = None;
         // One login has one usage: both get its windows from either reading, merged as
         // kitchen_meter merges one account's readings, so agents on this Mac's login show on the
         // card for it and neither name looks like room the other lacks.
@@ -2286,7 +2292,7 @@ mod tests {
     }
 
     #[test]
-    fn this_macs_login_doesnt_warn_on_a_saved_account_it_signs_in_to_but_does_on_any_other() {
+    fn this_macs_login_takes_each_new_sign_in_as_the_persons_choice() {
         let (d, s) = store();
         let home = d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -2296,27 +2302,29 @@ mod tests {
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).email.as_deref(), Some("first@x.com"));
 
-        // Someone else's account: the warning stays, which keeps the limit mover off it.
+        let expects = || {
+            find(&s, "claude-default")
+                .unwrap()
+                .expected_email
+                .unwrap_or_default()
+        };
+
+        // An account no saved card holds: the card shows it, with nothing to warn of or accept.
         mac_signs_in(&home, "stranger@x.com", "acct-9", "org9");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
-        assert_eq!(
-            mac_view(&views).warning.as_deref(),
-            Some("This folder now logs in as stranger@x.com, not first@x.com.")
-        );
+        let mac = mac_view(&views);
+        assert_eq!(mac.email.as_deref(), Some("stranger@x.com"));
+        assert_eq!(mac.warning, None);
+        assert_eq!(expects(), "stranger@x.com");
 
-        // One of the person's own saved accounts: no warning while it is, and nothing is rewritten.
+        // One of the person's own saved accounts: the same.
         mac_signs_in(&home, "second@x.com", "acct-2", "org2");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         let mac = mac_view(&views);
         assert_eq!(mac.email.as_deref(), Some("second@x.com"));
         assert_eq!(mac.warning, None);
-        assert_eq!(
-            find(&s, "claude-default")
-                .unwrap()
-                .expected_email
-                .as_deref(),
-            Some("first@x.com")
-        );
+        assert_eq!(mac.same_login_as.as_deref(), Some("personal"));
+        assert_eq!(expects(), "second@x.com");
 
         // Back on the Mac's usual login: nothing to warn of either.
         mac_signs_in(&home, "first@x.com", "acct-1", "org1");
@@ -2454,7 +2462,8 @@ mod tests {
             "email alone isn't the same login"
         );
 
-        // Drifted's folder now logs in as someone else, and so does the Mac: no fold, the warning stays.
+        // Drifted's folder now logs in as someone else, and so does the Mac: no fold, and only the
+        // saved folder warns.
         let path = s.dir().join("drifted").join(".claude.json");
         let mut v: Value = read_json(&path).unwrap().unwrap();
         v["oauthAccount"]["emailAddress"] = "stranger@x.com".into();
@@ -2463,7 +2472,12 @@ mod tests {
         mac_signs_in(&home, "stranger@x.com", "acct-s", "org1");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).same_login_as, None);
-        assert!(mac_view(&views).warning.is_some());
+        assert_eq!(mac_view(&views).warning, None);
+        let drifted = views.iter().find(|v| v.account.id == "drifted").unwrap();
+        assert_eq!(
+            drifted.warning.as_deref(),
+            Some("This folder now logs in as stranger@x.com, not x@x.com.")
+        );
     }
 
     #[test]

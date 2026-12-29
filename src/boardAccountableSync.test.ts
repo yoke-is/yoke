@@ -6,7 +6,7 @@ import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { choicesBehindX, pickBehindX, selectedPerson } from "./boardPeopleTestHelpers";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
-vi.mock("./app", () => ({ state: { relayUp: true, joined: { access: "collaborator" } } }));
+vi.mock("./app", () => ({ state: { relayUp: true, joined: [{ room: "room", access: "collaborator" }] } }));
 
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [], created_by: "fern" };
 const members = [{ id: "a", name: "Ana", admitted: true, role: "owner" }, { id: "s", name: "Sam", admitted: true, role: "collaborator" }];

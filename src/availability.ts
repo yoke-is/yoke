@@ -13,6 +13,8 @@ export interface Availability {
   last_delivery: string | null;
   stopped: boolean;
   can_retry?: boolean;
+  /** Yoke answers the host's iMessages by Here/Away (off until turned on). */
+  routing?: boolean;
 }
 export const availability = { value: null as Availability | null, busy: false, open: false, choices: null as Destination[] | null, error: null as string | null, choicesError: null as string | null, choosingAway: false };
 let generation = 0;

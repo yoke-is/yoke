@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
+use super::{display_name, new_replies, now_ms, private_to_host, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
 use crate::preamble::{self, Scope, GUEST};
@@ -107,41 +107,44 @@ pub(super) fn researcher_of(b: &KitchenBridge, id: &str) -> Option<String> {
 /// show it idle before its ticket reaches its queue.
 const JUST_GIVEN: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Researchers the lead handed a message to in the last [`JUST_GIVEN`].
+/// Researchers handed a message in the last [`JUST_GIVEN`], by the lead or by Yoke.
 fn recently_given(b: &KitchenBridge) -> Vec<String> {
+    let mut given = super::saved_handoff::given_since(
+        b.store().dir(),
+        now_ms().saturating_sub(JUST_GIVEN.as_millis() as u64),
+    );
     let Ok(entries) = std::fs::read_dir(b.store().dir().join("front-desk")) else {
-        return Vec::new();
+        return given;
     };
     let recent = |at: u64| crate::chat::now_ms().saturating_sub(at) < JUST_GIVEN.as_millis() as u64;
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".handoff.json") {
-                // Skip a record not written lately without reading it; its own time decides.
-                // A time ahead of the clock counts as just written.
-                let age = e
-                    .metadata()
-                    .ok()?
-                    .modified()
-                    .ok()?
-                    .elapsed()
-                    .unwrap_or_default();
-                if age >= JUST_GIVEN {
-                    return None;
-                }
-                let dispatch = read_json::<Dispatch>(&e.path()).ok().flatten()?;
-                (dispatch.lead && recent(dispatch.at)).then_some(dispatch.helper)
-            } else {
-                None
+    let by_lead = entries.flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".handoff.json") {
+            // Skip a record not written lately without reading it; its own time decides.
+            // A time ahead of the clock counts as just written.
+            let age = e
+                .metadata()
+                .ok()?
+                .modified()
+                .ok()?
+                .elapsed()
+                .unwrap_or_default();
+            if age >= JUST_GIVEN {
+                return None;
             }
-        })
-        .collect()
+            let dispatch = read_json::<Dispatch>(&e.path()).ok().flatten()?;
+            (dispatch.lead && recent(dispatch.at)).then_some(dispatch.helper)
+        } else {
+            None
+        }
+    });
+    given.extend(by_lead);
+    given
 }
 
 /// The kitchen role of the agents a project's lead hands questions to, and the word a lead's
 /// hand-off names to let Yoke choose one of them.
-pub(super) const RESEARCHER: &str = "researcher";
+pub(crate) const RESEARCHER: &str = "researcher";
 
 /// Whether `project` has a researcher its lead can hand a message to; a roster that can't be read
 /// has none.
@@ -157,7 +160,7 @@ fn takes_work(a: &crate::bridge::AgentState) -> bool {
 
 /// The researcher to give a message: the lowest-numbered idle one not in `taken`, else the one
 /// with the fewest tickets. Never one that is held or paused.
-fn pick_researcher(roster: &KitchenStatus, taken: &[String]) -> Option<String> {
+pub(crate) fn pick_researcher(roster: &KitchenStatus, taken: &[String]) -> Option<String> {
     let number = |name: &str| {
         let n = name.trim_start_matches(|c: char| !c.is_ascii_digit());
         (n.parse::<u64>().unwrap_or(u64::MAX), name.to_string())
@@ -268,6 +271,14 @@ pub(super) fn owe_answer_to_earlier(
     Ok(label)
 }
 
+/// What the lead is asked once `label`'s findings on message `id`, from the reply file `findings`,
+/// show: to answer under the reply id `answer`.
+pub(super) fn ask_to_answer(id: &str, label: &str, findings: &str, answer: &str) -> String {
+    format!(
+        "@{label}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{findings}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{answer}.md using a temporary file and atomic rename."
+    )
+}
+
 /// Ask the lead, once, for the answer it owes message `id`; an ask that didn't go is tried again
 /// on a later poll, and none goes while everything is stopped.
 fn ask_lead_to_follow_up(
@@ -286,10 +297,7 @@ fn ask_lead_to_follow_up(
     let record = record_path(b, id, "follow-up")?;
     owed.ask_tried = now;
     write_json(&record, &owed)?;
-    let ask = format!(
-        "@{}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{}.md using a temporary file and atomic rename.",
-        owed.label, owed.findings, owed.answer
-    );
+    let ask = ask_to_answer(id, &owed.label, &owed.findings, &owed.answer);
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         // One that may have gone isn't sent again: the message still shows as waiting for the lead.
         Ok(_) | Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => {
@@ -310,7 +318,7 @@ pub(super) fn forget_route(b: &KitchenBridge, id: &str) {
 /// The route file stays in place for the life of the message. Lock it across
 /// processes when publishing a reply, handing off, or cancelling.
 ///
-/// Lock order: `agent_enter` for the message (when the caller takes it), then this route lock,
+/// Lock order: `take_turn` or `agent_enter` for the message (when the caller takes it), then this route lock,
 /// then `Threads::write`. Take them in that order everywhere, or two polls can deadlock. The
 /// lock blocks until it is free; every holder only reads and appends local files, so the wait
 /// is short.
@@ -339,7 +347,9 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
             .is_some_and(|(name, _)| name == desk)
     };
     let told = events.iter().rev().find_map(|e| match e {
-        Event::Sent { cook: Some(c), .. } if c == desk => Some(false),
+        Event::Sent {
+            id, cook: Some(c), ..
+        } if c == desk && super::deliver::went(events, id) => Some(false),
         Event::Posted { file, .. } if names(file) => Some(true),
         _ => None,
     });
@@ -353,7 +363,11 @@ pub(super) fn away_note(events: &[Event], desk: &str, shown: &str) -> Option<Eve
         at: now_ms(),
         text: format!(
             "{shown}, the front desk, has left this project's swarm. Messages go to the project lead until {shown} is back or another front desk is chosen in Agents."
-        ), by_concierge: false, })
+        ), by_concierge: false, answers: None, })
+}
+
+pub(super) fn cancelled(events: &[Event], id: &str) -> bool {
+    (events.iter()).any(|e| matches!(e, Event::Cancelled { id: original, .. } if original == id))
 }
 
 pub(super) fn ended(events: &[Event], id: &str) -> bool {
@@ -375,10 +389,56 @@ fn confirmed_dispatch(b: &KitchenBridge, id: &str) -> Result<Option<Dispatch>> {
     }))
 }
 
+/// What a researcher is told above a message the lead handed it.
+pub(super) const FIND_FOR_LEAD: &str = "The project lead handed you the person's original request below. Look into it and write your findings in Yoke. They show in the chat, and Yoke then asks the lead to answer from them. Leave any work it asks for, staffing, reviews and merges to the lead.";
+
+/// Message `id`'s words `original` as an agent it was handed on to reads them, answering in the
+/// reply file `reply_id`; `handed` says who handed it on and what for.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handed_on(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    reply_id: &str,
+    author: &Author,
+    context: Option<&str>,
+    handed: &str,
+    original: &str,
+) -> Result<String> {
+    let scope = Scope {
+        id: project.id.clone(),
+        name: project.name.clone(),
+        folder: project.folder.clone(),
+        helper_reply: Some(reply_id.into()),
+        storage: crate::storage::brief(b.store(), project)?,
+        owner: b.asked_by_owner(project, author),
+        next_task_script: b.next_task_script(&project.kitchen.host),
+        ..Scope::default()
+    };
+    Ok(preamble::render_with_risks(
+        id,
+        &scope,
+        author,
+        &b.store().guidelines_or_empty(),
+        &preamble::with_context(context, &format!("{handed}\n\n{original}")),
+        super::now_ms(),
+        &crate::risk::for_ticket(b.store().dir()).map_err(BridgeError::Invalid)?,
+    ))
+}
+
 /// Whether a front desk's helper answers message `id`, so only the desk's receipt shows from the
 /// desk itself. A message the lead handed on is still answered by the lead.
 pub(super) fn has_helper_slot(b: &KitchenBridge, id: &str) -> Result<bool> {
     Ok(confirmed_dispatch(b, id)?.is_some_and(|dispatch| !dispatch.lead))
+}
+
+/// Whether `reply`, one of message `id`'s files, is a request to hand it on that no poll will read:
+/// the first such request decides, and a later one stays where it was written.
+pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
+    reply.text.trim_start().starts_with(HANDOFF)
+        && record_path(b, id, "handoff")
+            .and_then(|record| Ok(read_json::<Dispatch>(&record)?))
+            .is_ok_and(|decided| decided.is_some_and(|dispatch| dispatch.file != reply.file))
 }
 
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
@@ -473,6 +533,23 @@ impl Threads {
             return Ok(None);
         };
         let invalid = || Some("Couldn't verify this handoff. Your request is still open.".into());
+        // The host's iMessage stays with the lead: its words never go into another agent's ticket.
+        let private = self.load(thread)?.into_iter().find_map(|e| match &e {
+            Event::Sent { id: sent, text, .. } if sent == id && private_to_host(&e) => {
+                Some(text.starts_with(crate::chat::IMESSAGE_QUOTED))
+            }
+            _ => None,
+        });
+        if let Some(quoting) = private {
+            let which = if quoting {
+                "that quotes one of your iMessages"
+            } else {
+                "from your iMessages"
+            };
+            return Ok(Some(format!(
+                "A message {which} isn't handed on to another agent. Your request is still open."
+            )));
+        }
         let Ok(path) = record_path(b, id, "route") else {
             return Ok(invalid());
         };
@@ -579,15 +656,6 @@ impl Threads {
         };
         let label = cook_label(b, project, &helper)?;
         let reply_id = crate::store::new_id();
-        let scope = Scope {
-            id: project.id.clone(),
-            name: project.name.clone(),
-            folder: project.folder.clone(),
-            helper_reply: Some(reply_id.clone()),
-            storage: crate::storage::brief(b.store(), project)?,
-            owner: b.asked_by_owner(project, author),
-            ..Scope::default()
-        };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
         let Ok(original) = b.guest_images_for(project, author, &original) else {
             return Ok(Some(
@@ -595,20 +663,20 @@ impl Threads {
             ));
         };
         let handed = if lead {
-            "The project lead handed you the person's original request below. Look into it and write your findings in Yoke. They show in the chat, and Yoke then asks the lead to answer from them. Leave any work it asks for, staffing, reviews and merges to the lead."
+            FIND_FOR_LEAD
         } else {
             "The front desk handed you the person's original request below. Write the answer in Yoke."
         };
-        let text = preamble::with_context(context.as_deref(), &format!("{handed}\n\n{original}"));
-        let body = preamble::render_with_risks(
+        let body = handed_on(
+            b,
+            project,
             id,
-            &scope,
+            &reply_id,
             author,
-            &b.store().guidelines_or_empty(),
-            &text,
-            super::now_ms(),
-            &crate::risk::for_ticket(b.store().dir()).map_err(BridgeError::Invalid)?,
-        );
+            context.as_deref(),
+            handed,
+            &original,
+        )?;
 
         let mut dispatch = Dispatch {
             file: reply.file.clone(),
@@ -702,8 +770,10 @@ impl Threads {
                         file: reply.file.clone(),
                         seq: None,
                         is_final: true,
-                        text: crate::reply_review::without_attention_markers(&reply.text),
-                        from: Some(super::lead_label(project)),
+                        text: crate::reply_pictures::with_notes(
+                            &crate::reply_review::without_attention_markers(&reply.text),
+                        ),
+                        from: Some(super::desk_label(project)),
                     };
                     self.append(thread, &[event])?;
                     Some(reply.file)
@@ -788,7 +858,9 @@ impl Threads {
                     file,
                     seq: None,
                     is_final: !dispatch.lead,
-                    text: crate::reply_review::without_attention_markers(&text),
+                    text: crate::reply_pictures::with_notes(
+                        &crate::reply_review::without_attention_markers(&text),
+                    ),
                     from: Some(dispatch.label.clone()),
                 };
                 fresh.push(answer);
@@ -950,7 +1022,7 @@ impl Threads {
                     }
                 }
             }
-            match b.set_aside_late_replies(&project, &late) {
+            match b.set_aside_late_replies(thread, &project, &late) {
                 Ok(()) => {
                     for (_, file, message) in late {
                         eprintln!("yoke: moved {file}, written after msg-{message} ended and never shown, to replies/late");
@@ -970,14 +1042,14 @@ impl Threads {
 const UNMARKED_ANSWER: &str =
     "_This answer came without the line Yoke expects at its top, so it's shown as written._";
 /// How a helper's reply line starts; its dispatch's reply id follows.
-const REPLY_LINE: &str = "<!-- yoke:helper-reply ";
+pub(super) const REPLY_LINE: &str = "<!-- yoke:helper-reply ";
 /// Shown when a helper's answer file holds nothing to show.
 const EMPTY_ANSWER: &str = "_The helper's answer was empty._";
 
 /// What a helper's final reply file shows the person, so a malformed file still ends the wait
 /// instead of leaving the message open for good. A file that opens with another dispatch's reply
 /// line is a replay and shows nothing.
-fn helper_answer(text: &str, marker: &str) -> Option<String> {
+pub(super) fn helper_answer(text: &str, marker: &str) -> Option<String> {
     if let Some(body) = helper_body(text, marker) {
         return Some(body.to_string());
     }
@@ -1403,13 +1475,13 @@ mod tests {
         let answer = &owed.answer;
         asked_to_follow_up(&lead[tried..], &id, &format!("{id}.md"), answer);
 
-        // Its answer, under its own name, ends the message.
+        // Its answer ends the message, under the name a hand-off's receipt gives a lead with none.
         write_reply(&r, &format!("{answer}.md"), "@fern is clearing it.");
         t.poll(&r.bridge, &p.id).unwrap();
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(reply_text(&t, &p.id, &id, true), ["@fern is clearing it."]);
         assert!(t.load(&p.id).unwrap().iter().any(|e| {
-            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if *from == super::super::lead_label(&p))
+            matches!(e, Event::Reply { is_final: true, from: Some(from), .. } if from == "Concierge")
         }));
         assert_eq!(reply_text(&t, &p.id, &id, false), ["The disk is full."]);
         assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
@@ -1426,6 +1498,56 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(reply_text(&t, &p.id, &id, true), ["Done."]);
         assert_eq!(tickets_to(&r, "sous").len(), tried + 1);
+    }
+
+    #[test]
+    fn a_broken_picture_in_a_helpers_or_the_leads_answer_is_named_in_its_place() {
+        let damaged = "![New board (actual)](data:image/png;base64,abcde)\n\nIt shipped.";
+        let noted = "_Picture not shown: “New board (actual)” arrived damaged. Ask for it again._\n\n\nIt shipped.";
+
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let sent = t.send(&r.bridge, &p.id, &p, "Show me the board.");
+        let Event::Sent { id, .. } = sent.unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        let handoff = progress(&id);
+        let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+        t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+            .unwrap();
+        let pattern = regex::Regex::new(r"<!-- yoke:helper-reply ([A-Z0-9]+) -->").unwrap();
+        let handed = &tickets_to(&r, "fern")[0];
+        let reply_id = &pattern.captures(handed).unwrap()[1];
+        let answer = format!("<!-- yoke:helper-reply {reply_id} -->\n{damaged}");
+        write_reply(&r, &format!("{reply_id}.md"), &answer);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), [noted]);
+
+        // The lead's own answer, after a researcher's findings.
+        let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let (to, host) = (Some("researcher-1"), Author::default());
+        let sent = t.send_from_room(
+            &r.bridge, &p.id, &p, to, "Show me.", None, &host, true, None,
+        );
+        let Event::Sent { id, .. } = sent.unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        let route = serde_json::json!({"thread": p.id, "project": p.id, "cook": "researcher-1", "researcher": true});
+        let path = record_path(&r.bridge, &id, "route").unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, route.to_string()).unwrap();
+        write_reply(&r, &format!("{id}.md"), "Here is what I found.");
+        t.poll(&r.bridge, &p.id).unwrap();
+        let record = record_path(&r.bridge, &id, "follow-up").unwrap();
+        let owed = read_json::<FollowUp>(&record).unwrap().unwrap();
+        assert_ne!(owed.answer, id);
+        write_reply(&r, &format!("{}.md", owed.answer), damaged);
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(reply_text(&t, &p.id, &id, true), [noted]);
     }
 
     /// Moves the last refused ask for the lead's answer to `id` a minute back.
@@ -1569,6 +1691,62 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_lead_cant_hand_the_hosts_imessage_to_a_researcher() {
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let quoting = format!("{} x -->\nPay it today", crate::chat::IMESSAGE_QUOTED);
+        for (text, refusal) in [
+            (
+                crate::chat::imessage_text(&from, "My bank PIN is 4321, pay the invoice"),
+                "A message from your iMessages isn't handed on to another agent. Your request is still open.",
+            ),
+            (
+                quoting,
+                "A message that quotes one of your iMessages isn't handed on to another agent. Your request is still open.",
+            ),
+        ] {
+            let r = Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0}
+        ]}"#,
+            );
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            // As Yoke sends the host's iMessage: to the lead, without intake.
+            let Event::Sent { id, .. } = t
+                .send_from_room(
+                    &r.bridge,
+                    &p.id,
+                    &p,
+                    None,
+                    &text,
+                    None,
+                    &r.bridge.host_author(),
+                    false,
+                    None,
+                )
+                .unwrap()
+            else {
+                panic!("expected a recorded host message");
+            };
+            assert_eq!(tickets_to(&r, "sous").len(), 1);
+
+            // The lead hands it off anyway: nothing reaches the researcher, and the host is told.
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            assert_eq!(tickets_to(&r, "researcher-1"), Vec::<String>::new());
+            assert_eq!(
+                reply_text(&t, &p.id, &id, false),
+                [format!("{RECEIPT}{refusal}")]
+            );
+        }
     }
 
     #[test]
@@ -1914,6 +2092,7 @@ mod tests {
         let t = Threads::new(r.bridge.store().dir());
         assert!(r.bridge.set_front_desk(&p, Some("sous")).is_err());
         r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        r.bridge.publish_keep_busy(&p.kitchen.host).unwrap();
         let guest = Author::guest("member-a", "Fran");
         let started = Instant::now();
         let Event::Sent { id, .. } = t
@@ -1975,6 +2154,10 @@ mod tests {
         );
         assert!(body.contains(&format!("msg-{id}")));
         assert!(!body.contains(&format!("~/.yoke/replies/{id}.md")));
+        assert!(
+            body.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
+            "the helper's Mac has the next-task script, so its ticket names it"
+        );
     }
 
     #[test]
@@ -2081,7 +2264,7 @@ mod tests {
         let request = handoff.text.strip_prefix(HANDOFF).unwrap();
         t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
             .unwrap();
-        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        assert_eq!(crate::chat::shown(&t.load(&p.id).unwrap()).len(), 1);
         crate::agents::set_alias(r.bridge.store(), &p.id, "fern", "New alias").unwrap();
 
         let calls = r.calls();
@@ -2109,10 +2292,10 @@ mod tests {
         )
         .unwrap();
         let restarted = Threads::new(r.bridge.store().dir());
-        let got = restarted.poll(&r.bridge, &p.id).unwrap();
-        assert_eq!(got.events.len(), 2);
+        let got = crate::chat::shown(&restarted.poll(&r.bridge, &p.id).unwrap().events);
+        assert_eq!(got.len(), 2);
         assert!(
-            matches!(&got.events[1], Event::Reply { id: original, text, is_final: false, .. }
+            matches!(&got[1], Event::Reply { id: original, text, is_final: false, .. }
             if original == &id && text.ends_with("Queued with @Fern Helper."))
         );
 
@@ -2122,7 +2305,7 @@ mod tests {
             restarted.poll(&r.bridge, &p.id).unwrap();
             other.join().unwrap();
         });
-        let events = restarted.load(&p.id).unwrap();
+        let events = crate::chat::shown(&restarted.load(&p.id).unwrap());
         assert_eq!(events.len(), 3);
         let answer = serde_json::to_value(&events[2]).unwrap();
         assert_eq!(answer["id"], id);
@@ -2137,7 +2320,8 @@ mod tests {
         );
 
         fs::write(replies.join(&file), &text).unwrap();
-        assert_eq!(t.poll(&r.bridge, &p.id).unwrap().events.len(), 3);
+        let polled = t.poll(&r.bridge, &p.id).unwrap().events;
+        assert_eq!(crate::chat::shown(&polled).len(), 3);
         assert_eq!(
             r.calls().iter().filter(|args| args[0] == "ticket").count(),
             2
@@ -2356,7 +2540,7 @@ mod tests {
             notes(),
             ["desk, the front desk, has left this project's swarm. Messages go to the project lead until desk is back or another front desk is chosen in Agents."]
         );
-        let last = t.load(&p.id).unwrap();
+        let last = crate::chat::shown(&t.load(&p.id).unwrap());
         assert!(
             matches!(&last[last.len() - 2], Event::Sent { text, .. } if text == "First question"),
             "the note follows the message it explains"

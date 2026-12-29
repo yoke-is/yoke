@@ -20,7 +20,11 @@ export interface UsageLimitBanner extends LimitBanner {
   reset?: string;
   room?: string;
   plan?: string;
+  /** What the person can do. Without its countdown, which `resets` carries. */
   action?: string;
+  /** The nearly full limit that resets last (monthly spend counts as last), with its reset time if
+   *  that is known. */
+  resets?: string;
   /** The account whose agents the plan would move, when it names somewhere to move them. */
   moveFrom?: string;
 }
@@ -82,6 +86,23 @@ export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitB
   return { level: out.length ? "danger" : "warn", text: lines.join(" "), key };
 }
 
+/** Two readings of one window's reset time are less than this many seconds apart: Codex has given the
+ * same window a time a second later. The shortest window it could report lasts a minute. */
+const SAME_RESET_SEC = 5;
+
+/** Whether a usage warning closed at key `closed` stays closed at `now`: the same level and accounts,
+ * in the same window. */
+export function usageStillClosed(closed: string, now: string): boolean {
+  if (closed === now) return true;
+  try {
+    const [was, is] = [JSON.parse(closed), JSON.parse(now)] as [LimitLevel, string[], number | string, string][];
+    return was[0] === is[0] && String(was[1]) === String(is[1]) && was[3] === is[3]
+      && typeof was[2] === "number" && typeof is[2] === "number" && Math.abs(is[2] - was[2]) < SAME_RESET_SEC;
+  } catch {
+    return false;
+  }
+}
+
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.
  * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {
@@ -105,31 +126,49 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
   // The reset ends the episode: the same reading after it is a new warning, shown again. Monthly
   // spend has no known reset, so the calendar month stands in for it.
   const episode = Number.isFinite(top.w.resets_at) ? top.w.resets_at : new Date(nowSec * 1000).toISOString().slice(0, 7);
-  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode]);
+  const key = JSON.stringify([top.level, near.map(({ a }) => a.id).sort(), episode, top.w.name]);
   const banner = { level: top.level, text, count, reset, key };
   if (stopped) return { ...banner, plan: "Wait until Yoke resumes.", action: "Resume when you’re ready." };
-  if (a.provider === "codex") return { ...banner, plan: "Keep Codex agents on their current accounts." };
-  if (switchAt === null) return banner;
+  const account = mixed ? "Claude account" : "account";
+  const wait = `or wait for this ${account}’s limit to reset.`;
+  // Waiting frees the account only once every limit it is near has reset.
+  const spend = spendWindow(a);
+  const last = [...(a.meter?.windows ?? []), ...(spend ? [spend] : [])]
+    .filter((x) => x.resets_at > nowSec && levelOf(x.used_percent))
+    .reduce((x, y) => (y.resets_at > x.resets_at ? y : x), w);
+  // Monthly spend has no known reset.
+  const says = [last.name === w.name ? "" : "is nearly full too", Number.isFinite(last.resets_at) ? `resets in ${span(last.resets_at - nowSec)}` : ""].filter(Boolean);
+  const resets = says.length ? `This ${account}’s ${WINDOW_NAMES[last.name] ?? last.name} limit ${says.join(", and ")}.` : undefined;
+  if (a.provider === "codex") {
+    // A Claude account near its limit would be the subject, so one signed in here has room.
+    const add = signedIn.some((o) => o.provider === "claude") ? "Add a Claude agent" : "Add a Claude account in Settings → Accounts";
+    return { ...banner, plan: "Keep Codex agents on their current accounts.", action: `${add} to keep work going, ${wait}`, resets };
+  }
 
   // Use the same room cutoff as the watcher. When proactive moves are off, agents can still move
   // after they pause on a limit.
   const ceiling = switchAt ? Math.min(switchAt, 80) : 80;
   const { known, unread } = moveTargets(signedIn, a, nowSec, new Set(), ceiling);
+  // Moves are off, or not read yet: there is no plan to tell.
+  if (switchAt === null && (known.length || unread)) return { ...banner, action: `Choose when Yoke moves agents in Settings → Usage limits, ${wait}`, resets };
   const agent = mixed ? "Claude agents" : "agents";
-  const account = mixed ? "Claude account" : "account";
   const room = known.length === 1 ? `1 ${account} has room` : `${known.length} ${account}s have room`;
   const timing = switchAt && w.used_percent < switchAt ? `At ${switchAt}%, ` : "";
   const condition = switchAt ? "one at a time" : "if they pause on a limit";
+  // The banner starts at 80% use, so choosing 80% moves agents now.
+  const action = timing ? "To move agents sooner, choose 80% in Settings → Usage limits."
+    : switchAt ? "To give agents more room, add another Claude account in Settings → Accounts."
+    : "To move agents before they pause, choose 80% in Settings → Usage limits.";
   const target = known[0];
   if (target) {
     const move = timing ? `${timing}move` : "Move";
     const plan = `${move} eligible ${agent} to ${target.label} ${condition}.`;
-    return { ...banner, room, plan, moveFrom: a.id };
+    return { ...banner, room, plan, action, resets, moveFrom: a.id };
   }
   if (unread) {
     const attempt = timing ? `${timing}try` : "Try";
     const plan = `${attempt} moving eligible ${agent} to “${unread.label}” ${condition}. Yoke hasn’t read its plan usage yet.`;
-    return { ...banner, plan, moveFrom: a.id };
+    return { ...banner, plan, action, resets, moveFrom: a.id };
   }
   const claudeCount = signedIn.filter((account) => account.provider === "claude").length;
   const allNear = claudeCount > 1 && near.filter(({ a }) => a.provider === "claude").length === claudeCount;
@@ -137,8 +176,17 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
     ...banner,
     room: allNear ? `All ${claudeCount} Claude accounts are near their limits` : "No other Claude account has room",
     plan: `Keep ${agent} on their current accounts.`,
-    action: "Add another Claude account.",
+    action: `Add another Claude account in Settings → Accounts, ${wait}`,
+    resets,
   };
+}
+
+/** `b` with whether its moves need the person, which only the move plan says: an agent that waits
+ * for them moves only by Move paused agents. Nothing is said of it until the plan is read (null). */
+export function withPlanStep(b: UsageLimitBanner | null, plan: PlannedAgent[] | null): UsageLimitBanner | null {
+  if (!b?.moveFrom || !plan) return b;
+  const held = plan.some((p) => p.how === "held" && p.account === b.moveFrom);
+  return { ...b, action: `${held ? "If an agent waiting for you pauses on its limit, press Move paused agents." : "You don’t need to do anything."} ${b.action}` };
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
@@ -155,7 +203,7 @@ const STAYS: Partial<Record<PlanHow, string>> = {
   kept: "you keep it paused",
   concierge: "the Concierge",
   codex: "Codex",
-  not_yours: "someone else’s",
+  not_yours: "not confirmed as yours",
   unsaved: "an account Yoke hasn’t saved",
   not_running: "not running",
 };

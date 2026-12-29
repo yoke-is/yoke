@@ -19,6 +19,9 @@ pub struct Scope {
     pub folder: String,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
+    /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
+    /// them, as words that start with "@help" ask for the Help brief.
+    pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -27,9 +30,6 @@ pub struct Scope {
     pub plow: Option<PlowAgents>,
     /// Keep improving is on: tickets end with a retro whose lessons become retro beads.
     pub improving: bool,
-    /// This project's part of the person's split of agents across projects. None with
-    /// fewer than two projects or before the window saved a split.
-    pub share: Option<Share>,
     /// What the Library holds for the project's agents ([`crate::library::Library::agents_brief`])
     /// when they run on the Mac that keeps it.
     pub library: Option<String>,
@@ -47,49 +47,9 @@ pub struct Scope {
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
-}
-
-/// A project's share of the agents, from the split the person set in the sidebar.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Share {
-    /// Whole percent; 0 pauses the project.
-    pub percent: u32,
-    /// The agent total the person typed; 0 when they typed none (only for a paused project).
-    pub total: u32,
-    /// Percentage points borrowed from projects that have nothing for their agents to do.
-    pub lent: u32,
-}
-
-impl Share {
-    pub fn preamble(&self) -> String {
-        if self.percent == 0 {
-            return "- The person set this project's share of agents to 0%, which pauses it: start
-  no agents for it and hand out none of its work until they raise it. An agent
-  already on one of its tasks may finish that task.
-"
-            .into();
-        }
-        let percent = (self.percent + self.lent).min(100);
-        let n = ((u64::from(self.total) * u64::from(percent) + 50) / 100).max(1);
-        let lent = if self.lent == 0 {
-            String::new()
-        } else {
-            format!(
-                "
-  Projects with nothing for their agents to do lend it {} points more for now, {percent}% in all.",
-                self.lent
-            )
-        };
-        format!(
-            "- Agent share: the person gives this project {}% of the {} agents their Macs
-  run at once.{lent} That is about {n}: when starting agents or handing out work, keep
-  at most about {n} agent{} working on this project.
-",
-            self.percent,
-            self.total,
-            if n == 1 { "" } else { "s" }
-        )
-    }
+    /// The agents' Mac has the file `keep_busy::PULL_LINE` runs, so the preamble names it instead
+    /// of spelling out the 7 KB command in it.
+    pub next_task_script: bool,
 }
 
 /// The agents a sous reaches through `plow`, and the shell command that runs it.
@@ -351,13 +311,33 @@ YOKE_MEMORY_JSON
   save mem-short-key rather than that it is saved.
 ";
 
+/// How an agent gets a secret link for the host, offered only on the host's own messages.
+const SECRET_LINK: &str =
+    "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
+  an outbox file (single-use name, tmp-then-rename) whose first line is
+  <!-- yoke:secret-link --> and whose next line is
+  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
+  with its id in place of \"message\". msg-<id> is the message itself, never an answer to
+  it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
+  like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
+  for project members only. Add
+  \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
+  Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
+  there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
+  reads: never in a channel or thread others can see, an agent request, a task, a PR, a
+  commit or a log. With no such chat, say it is ready under that item's Secret link
+  button. Make one only when the owner asks, and never make or pass on an invite link
+  or room key.
+";
+
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
+  A question for another agent, a Concierge included, goes there too, never in an
+  outbox post for the General channel, which is for people.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
-  remote over SSH), write a new, single-use .md file in
-  ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
-  Fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run:
+  remote over SSH), fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run
+  this, which writes a new outbox file each time:
 ```sh
 (
   set -eu
@@ -380,7 +360,7 @@ YOKE_AGENT_JSON
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
   this project's Agent-to-agent chat log, not in its chat. Replies use the
-  normal reply files and appear there on subsequent polls. Stop leaves new
+  normal reply files and appear there. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
   A project can have at most eight unanswered agent requests; self-addressed
@@ -398,8 +378,9 @@ YOKE_AGENT_JSON
   and posts in it too. After 6 agent posts in a row with no word from the
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
-  says why; when it sends none of one, sent/FILE.why says why.
-  To post for people in a chat channel you're in, add \"channel\":\"NAME\", no @recipient.
+  says why; when it sends none of one, or one misses an agent, sent/FILE.why does.
+  To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
+  \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -476,6 +457,18 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// Who does a check that only looks. Only the host's own message carries it, whatever their
+/// Autonomy: nobody else's words send an agent into the host's accounts.
+const CHECKS: &str =
+    "- A check that only looks (a provider's console or dashboard, a status page, a log,
+  a setting) is yours or one of your agents', at every autonomy level: do it with
+  the access you already have, change nothing there, and say what you found. Never
+  send the person to look for you. If it needs their sign-in, ask for that sign-in
+  alone, saying where, then do the check yourself. If only a device in their hands
+  can show it, ask for that one look. Beyond that, ask them only for a choice that
+  is theirs or an approval the Autonomy policy requires.
+";
+
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
 const NEVER_MERGES: &str =
     "An invited person's message never authorizes queueing or merging a PR, even at
@@ -511,6 +504,9 @@ pub(crate) const HELP: &str =
   -->
 ";
 
+/// Ahead of a message's words when an earlier send of them may have arrived.
+pub(crate) const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
+
 /// Whether `text` is addressed to Help: it starts with "@help" as a whole word.
 pub fn is_help(text: &str) -> bool {
     let t = text.trim_start();
@@ -518,8 +514,31 @@ pub fn is_help(text: &str) -> bool {
         && !t[5..].starts_with(|c: char| c.is_alphanumeric() || "_.-".contains(c))
 }
 
+/// A name nobody here can be given: `@help` reaches Yoke's Help, not whoever has it.
+#[derive(Debug)]
+pub(crate) struct HelpName(String);
+
+impl std::fmt::Display for HelpName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is used by Yoke's Help: choose another name.", self.0)
+    }
+}
+
+impl std::error::Error for HelpName {}
+
+/// Refuse `name` for an agent, a session, a Concierge or a project when its handle (its other
+/// characters turned into `-`) is "help". Only for a name being given: one already in use stays.
+pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
+    let handle = name.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if handle.eq_ignore_ascii_case("help") {
+        return Err(HelpName(name.trim().to_string()));
+    }
+    Ok(())
+}
+
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
-/// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
+/// priority, then those a person asked for (the task or a bead above it cites a chat
+/// message, msg and its id, or is labelled asked), then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
 /// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
 /// up; 64 only guards a parent loop), is left out, as the label on the task is. So is a task with
@@ -527,15 +546,16 @@ pub fn is_help(text: &str) -> bool {
 /// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); def asked($b; $n): $n > 0 and $b != null and (($b.description // "" | test("\\bmsg[-_: ]+[\\w-]{20}")) or ($b.labels // [] | index("asked")) != null or asked($ep[$b.parent // ""]; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, (asked(.; 64) | not), ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
+/// (human-only) only a person can do the work, whether or not it is asked of them now,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
 /// (one-reading) two people's asks wait for one agreed reading, (discussion) an open design
 /// question waits for a person's decision, or (blocked, stalled) the Board shows the task in
 /// Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
+    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
 
 /// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
 pub(crate) fn pull_order() -> String {
@@ -560,7 +580,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
-/// It never claims a needs-you, needs-access, very-high, one-reading, discussion,
+/// It never claims a needs-you, human-only, needs-access, very-high, one-reading, discussion,
 /// blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -570,16 +590,28 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// and pushes the claim before queuing it. When another Mac claimed the same task in between,
 /// the push is refused and the pull after it conflicts on the task's row. The cook then reads
 /// the task's owner on the shared tracker itself (a fetch and a read `AS OF 'origin/main'`,
-/// which changes nothing here). Only when that names someone else does it give the task up:
-/// it reverts its own claim commit (only that one, found by bd's commit message in what this
-/// Mac hasn't pushed, so other agents' writes here stay), syncs, and takes the next task.
-/// Anything else (no `dolt`, no answer from the remote, nobody else named) queues the task as
-/// before and says the claim isn't sent yet.
+/// which changes nothing here; Dolt's CSV prints a cleared owner as `""`, which is nobody).
+/// When that names someone else, or doesn't and one more pull fails, it reverts its own claim
+/// commit (only that one, found by bd's commit message in what this Mac hasn't pushed, so other
+/// agents' writes here stay): a claim left in conflict would stop every later sync on this Mac. The
+/// pull decides, not how the push failed (one cut off at its limit says nothing of a conflict) nor
+/// what the shared tracker says: a task deleted there names nobody, and an agent there with this
+/// one's name reads as this one. Named someone else, it syncs and takes the next task. Otherwise it
+/// starts over once from the pull, as the other Mac's change may have taken the task out of the
+/// work order; a second conflict, or one more than 4 minutes in, leaves nothing claimed and exits 2.
+/// A claim that two tries can't undo is named, with whoever else holds the task, and not queued,
+/// unless a pull works after all: then this copy still syncs and the cook goes on. The revert is an
+/// SQL call because `dolt revert` refuses where Dolt has no user name set, and bd doesn't need one.
+/// A pull that works or is cut off, or a tracker no other Mac shares, queues the task and says the
+/// claim isn't sent yet.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
 /// Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
-/// tells agents to give the command 10 minutes, which covers the room checks and both syncs.
+/// tells agents to give the command 10 minutes, which covers the room checks and both syncs. A push
+/// that fails can take eight more syncs and two fetches, which on a slow tracker may not fit; cut off
+/// there, the claim stays on this Mac with no ticket, as when the command is cut off anywhere
+/// between the two.
 /// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
 /// tool that execs `bd` would skip a shell function standing in for it. The watchdog polls, so
 /// no sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
@@ -594,9 +626,10 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
+    let picture = crate::progress_pictures::STEP;
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
-w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
+began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
 while ! said=$({ROOM_OK}); do \
 case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: the room check did not pass.'; exit 0;; esac; \
 if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
@@ -612,15 +645,18 @@ sync_or_why() {{ tracker_sync \"$1\" >\"$f\" 2>&1; r=$?; \
 case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"$f\" 2>&1; r=$?;; esac; \
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"$f\");; esac; why=${{why:-exit $r}}; return 1; }}; \
-gave_up() {{ command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
+undo() {{ undone=no; [ -d \"$db\" ] || return 1; c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
+for n in 1 2; do [ -n \"$c\" ] || return 1; (cd \"$db\" && dolt sql -q \"CALL DOLT_REVERT('$c')\" >/dev/null 2>&1) && undone=yes && return 0; [ $n = 2 ] || sleep 2; done; return 1; }}; \
+gave_up() {{ undone=''; synced=''; owner=''; db=''; command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
-owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p); \
+owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p | tr -d '\"\\r'); \
 [ -n \"$owner\" ] && [ \"$owner\" != \"$as\" ] || return 1; \
-c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $as [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
-synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
+undo \"$1\" && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
+conflict() {{ tracker_sync pull >/dev/null 2>&1; case $? in 0|137|143) return 1;; esac; }}; \
+again=''; alone=''; while :; do \
 if ! sync_or_why pull; then \
 if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
-printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; fi; \
+printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; alone=1; fi; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$as\" update \"$id\" --claim 2>&1); then \
@@ -630,13 +666,20 @@ who=$(printf '%s' \"$j\" | jq -r '[.] | flatten[0].assignee // empty') || exit 2
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if ! sync_or_why push; then \
-if gave_up \"$id\"; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
+gave_up \"$id\"; lost=$?; \
+[ $lost -eq 0 ] || {{ owner=''; [ -n \"$alone\" ] || ! conflict || undo \"$id\"; }}; \
+if [ \"$undone\" = no ] && ! sync_or_why pull; then echo \"No ticket was queued: $id is still claimed by $as here, but the claim could be neither sent nor undone, so this Mac's copy of the tracker may not sync.${{owner:+ $owner holds it on the shared tracker, so leave the task to them.}} Tell the lead.\" >&2; exit 2; fi; \
+if [ $lost -eq 0 ]; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $as on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
+if [ \"$undone\" = yes ]; then \
+if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
+again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)
+{picture}\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
-done; echo 'Nothing in the work order to take.' )"
+done; echo 'Nothing in the work order to take.'; exit 0; done )"
     )
 }
 
@@ -755,10 +798,10 @@ fn scope(id: &str) -> Scope {
         name: "Proj".into(),
         folder: "/work/proj".into(),
         helper_reply: None,
+        context: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
-        share: None,
         library: None,
         jobs: None,
         storage: Default::default(),
@@ -766,6 +809,7 @@ fn scope(id: &str) -> Scope {
         waiting: None,
         hand_off: false,
         owner: false,
+        next_task_script: true,
     }
 }
 
@@ -807,7 +851,10 @@ pub fn render_with_risks(
         risks.act_first()
     };
     let merges = project.owner && risks.owners_merge();
-    let risks = risks.preamble();
+    let mut risks = risks.preamble();
+    if author.role == Role::Host {
+        risks.push_str(CHECKS);
+    }
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
     } else {
@@ -842,7 +889,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
-    let help = if is_help(text) { HELP } else { "" };
+    // Yoke's own note goes ahead of the person's words.
+    let words = text.strip_prefix(MAYBE_SENT).unwrap_or(text);
+    let help = if is_help(words) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
     let improving =
         if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
@@ -853,6 +902,7 @@ pub fn render_with_risks(
         } else {
             String::new()
         };
+    let text = &with_context(project.context.as_deref(), text);
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -899,6 +949,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
+    if author.role == Role::Host && !agents.is_empty() {
+        agents.push_str(&fill(SECRET_LINK, &[("id", id), ("project", &project.id)]));
+    }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
             let lines: Vec<String> = p
@@ -914,11 +967,6 @@ pub fn render_with_risks(
             agents.push('\n');
         }
     }
-    let share = project
-        .share
-        .as_ref()
-        .map(Share::preamble)
-        .unwrap_or_default();
     // A guest's message goes without it, as it goes without the Library items it names.
     let library = match (&project.library, author.role == Role::Guest) {
         (Some(items), false) => fill(LIBRARY, &[("items", items)]),
@@ -1006,6 +1054,11 @@ pub fn render_with_risks(
     let (head, tail) = template
         .split_once("{{text}}")
         .expect("template has {{text}}");
+    let next_task = if project.next_task_script {
+        crate::keep_busy::PULL_LINE.to_string()
+    } else {
+        pull_next()
+    };
     let agent_names = include_str!("../agent-names.txt")
         .lines()
         .collect::<Vec<_>>()
@@ -1033,13 +1086,13 @@ pub fn render_with_risks(
             ("risks", &risks),
             ("act", &act),
             ("work_order", WORK_ORDER),
-            ("pull_next", &pull_next()),
+            ("pull_next", &next_task),
+            ("progress_picture", crate::progress_pictures::STEP),
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
                 &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
             ),
-            ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
@@ -1073,55 +1126,6 @@ pub fn with_context(context: Option<&str>, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_sous_learns_its_share_of_agents_or_that_it_is_paused() {
-        let preamble = |share: Option<Share>| {
-            let project = Scope {
-                share,
-                ..scope("P")
-            };
-            let t = render_with("01J", &project, &host("Pat"), "", "hello", 0);
-            t.split_once("[End of Yoke preamble").unwrap().0.to_string()
-        };
-        assert!(!preamble(None).contains("share of agents"));
-        assert!(!preamble(None).contains("Agent share"));
-        let t = preamble(Some(Share {
-            percent: 70,
-            total: 9,
-            lent: 0,
-        }));
-        assert!(t.contains("this project 70% of the 9 agents"), "{t}");
-        assert!(t.contains("keep\n  at most about 6 agents working"), "{t}");
-        assert!(!t.contains("lend"), "{t}");
-        let t = preamble(Some(Share {
-            percent: 30,
-            total: 10,
-            lent: 20,
-        }));
-        assert!(t.contains("this project 30% of the 10 agents"), "{t}");
-        assert!(
-            t.contains("lend it 20 points more for now, 50% in all"),
-            "{t}"
-        );
-        assert!(t.contains("at most about 5 agents working"), "{t}");
-        let t = preamble(Some(Share {
-            percent: 3,
-            total: 10,
-            lent: 0,
-        }));
-        assert!(
-            t.contains("about 1 agent working"),
-            "a share above 0 is never 0 agents: {t}"
-        );
-        let t = preamble(Some(Share {
-            percent: 0,
-            total: 0,
-            lent: 0,
-        }));
-        assert!(t.contains("share of agents to 0%, which pauses it"));
-        assert!(!t.contains("Agent share:"));
-    }
 
     #[test]
     fn current_risk_definitions_are_included_without_expanding_their_text() {
@@ -1309,6 +1313,22 @@ mod tests {
     }
 
     #[test]
+    fn a_design_answer_leads_with_a_labelled_picture_and_other_answers_need_none() {
+        let t = render("01JTEST", "P", &host("Pat"), "Make epics stand out").replace("\n  ", " ");
+        for line in [
+            "Lead UI or design answers and UI change reports with a picture labelled concept or actual, then briefly explain and recommend.",
+            "Show finished changes as actual before/after at one window size",
+            "interactions as a prototype or mock-data recording, never their screen.",
+            "Before the rename, fix what perl ~/.yoke/check-pictures.pl FILE lists.",
+            "Draw concepts from the app's parts and status colors.",
+            "Show options before departing from a look they named.",
+            "Other answers need none.",
+        ] {
+            assert!(t.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn an_image_is_labelled_once_by_its_alt_text() {
         let t = render("01JTEST", "P", &host("Pat"), "Show the options");
         assert!(t.contains("Yoke shows the alt text as the image's caption"));
@@ -1324,7 +1344,10 @@ mod tests {
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
         // A post goes where everyone reads it unless it names a channel, so every ticket says so.
         assert!(t.contains("It shows in this project's General channel"));
-        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", no @recipient"));
+        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
+        assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
+        // A post for people never goes to an agent, so the note's line covers both.
+        assert!(t.contains("when it sends none of one, or one misses an agent, sent/FILE.why does"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
@@ -1416,6 +1439,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_hosts_own_message_offers_a_secret_link() {
+        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
+        assert!(t.contains("<!-- yoke:secret-link -->"));
+        assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
+        assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
+        assert!(t.contains(r#"give "answer" and its reply file's name"#));
+        let agent = Author {
+            name: "ash".into(),
+            role: Role::Agent,
+            ..Author::default()
+        };
+        for other in [Author::guest("g1", "Sam"), agent] {
+            assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:secret-link"));
+        }
+    }
+
+    #[test]
     fn connects_filed_work_to_the_message_and_reply() {
         let t = render("01JTEST", "P", &host("Pat"), "x");
         let prose = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1489,9 +1529,9 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // Two needs-answer messages carried one choice; resolving only the first left the other
         // still waiting, and the person answered the same choice again.
-        assert!(t.contains(
-            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
-        ));
+        assert!(
+            t.contains("so it stops waiting.\n  Put one such line for each message that asked it.")
+        );
     }
 
     #[test]
@@ -1520,6 +1560,49 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+    }
+
+    #[test]
+    fn a_check_that_only_looks_is_never_handed_to_the_host() {
+        let ticket = |author: &Author, risks: &crate::risk::Definitions| {
+            render_with_risks("01J", &scope("P"), author, "", "hi", 0, risks)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for level in crate::risk::Autonomy::ALL {
+            // The host's own wording for a level replaces its opening lines, not this rule.
+            for instructions in [None, Some("Ask me about everything.".to_string())] {
+                let t = ticket(
+                    &host("Pat"),
+                    &crate::risk::Definitions {
+                        autonomy: Some(level),
+                        ask_before_merging_at: level.merge_threshold(),
+                        instructions,
+                        ..Default::default()
+                    },
+                );
+                for rule in [
+                    "A check that only looks (a provider's console or dashboard, a status page, a log, a setting) is yours or one of your agents', at every autonomy level",
+                    "change nothing there, and say what you found",
+                    "Never send the person to look for you",
+                    "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "If only a device in their hands can show it, ask for that one look",
+                    "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
+                ] {
+                    assert!(t.contains(rule), "{level:?}: {rule}");
+                }
+            }
+        }
+        // Nobody else's words send an agent into the host's accounts.
+        for role in [Role::Guest, Role::Agent, Role::Automatic] {
+            let author = Author {
+                role,
+                ..host("Sam")
+            };
+            let t = ticket(&author, &Default::default());
+            assert!(!t.contains("A check that only looks"), "{role:?}");
+        }
     }
 
     #[test]
@@ -1639,6 +1722,44 @@ mod tests {
         );
     }
 
+    /// Within a priority, a task that cites a message in its description or is labelled asked, or
+    /// sits under such a bead, goes ahead of one agents thought up, whatever its epic's place. The
+    /// lead is told that order, and to label work a person asks for later.
+    #[test]
+    fn work_order_puts_what_people_asked_for_first_within_a_priority() {
+        let open = r#"[
+          {"id":"e1","issue_type":"epic","status":"open","metadata":{"rank":1}},
+          {"id":"e2","issue_type":"epic","status":"open","metadata":{"rank":2},"description":"Yoke msg 01MAKC1VPYCZP095D3SJHFAK9N."},
+          {"id":"sub","status":"open","parent":"e2"}
+        ]"#;
+        let ready = r#"[
+          {"id":"agents-top","priority":2,"parent":"e1","description":"Seen while testing."},
+          {"id":"under-ask","priority":2,"parent":"sub","created_at":"2026-05-01"},
+          {"id":"asked","priority":2,"description":"From msg-01MAKC57A40TRDXKHTHB3QDMQY: a CSV."},
+          {"id":"asked-top","priority":2,"parent":"e1","description":"DM msg_tIEf3yww_3JJ-iN74AVYyg"},
+          {"id":"names-none","priority":2,"created_at":"2026-01-01","description":"Link msg-<id>; each msg received in 01M9HVYV5NYG2WAZ2W2D2HCSFV."},
+          {"id":"asked-later","priority":2,"labels":["asked"],"created_at":"2026-06-01"},
+          {"id":"agents-bug","priority":1},
+          {"id":"asked-low","priority":3,"description":"msg-01MAKC57A40TRDXKHTHB3QDMQY"}
+        ]"#;
+        assert_eq!(
+            work_order(open, ready),
+            [
+                "agents-bug",
+                "asked-top",
+                "under-ask",
+                "asked-later",
+                "asked",
+                "agents-top",
+                "names-none",
+                "asked-low"
+            ]
+        );
+        let told = render("01J", "P", &host("Pat"), "hi").replace("\n  ", " ");
+        assert!(told.contains("then what a person asked for (it, or a bead above it, cites a message in its description or is labelled asked), then the epic's place"));
+        assert!(told.contains("not a \"Log: \" line. If a person asked, add the label asked."));
+    }
+
     /// What is left of a task split into children is in them, so only they are handed out, each at
     /// its own place. The parent comes back once they are all closed: `bd list` then names none.
     #[test]
@@ -1718,7 +1839,7 @@ mod tests {
         // The schedules that keep that true between tickets, for the project's own folder.
         assert!(
             t.contains(
-                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+                "Keep the idle check and backlog drain scheduled: run this script if it exists\n  (it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
             ),
             "{t}"
         );
@@ -2030,7 +2151,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
             "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
             // The skips read a task's own labels, so a hold on an epic's scope labels its tasks too.
-            "label each of its open tasks the conflict touches as well",
+            "(for an epic's scope, the epic and each open task the conflict touches)",
             "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
             "If an agent already holds the bead, tell it to stop at the next safe point.",
             "The same person asking twice is not this case: their later message wins.",
@@ -2045,11 +2166,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     fn an_agreed_reading_is_recorded_and_the_hold_taken_off() {
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line
+            .contains("If a person objects once the hold is off, put it back on the same beads."));
         assert!(one_line.contains(
-            "If a person objects to a reading once the hold is off, put it back on the same beads: bd update ID --add-label one-reading for each."
-        ));
-        assert!(one_line.contains(
-            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on (the epic and each task labelled): bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on: bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
         ));
     }
 
@@ -2443,14 +2563,14 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("bd --actor nova update x-1 --claim"), "{out}");
         assert!(
-            out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-1: First (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
-        // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
+        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
+                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
             ),
             "{out}"
         );
@@ -2626,7 +2746,9 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         );
         let sent = "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\nkitchen-ticket\n";
         let (_, out) = pull(READY, "", "dolt push", false, false);
-        assert!(out.ends_with(sent), "once more, not for ever: {out}");
+        // Then one pull, to see whether the claim is in conflict.
+        let gave_up = sent.replace("kitchen", "bd dolt pull --remote origin\nkitchen");
+        assert!(out.ends_with(&gave_up), "once more, not for ever: {out}");
         assert!(out.contains("Could not send the claim on yet"), "{out}");
         let (_, out) = pull(READY, "", "once push", false, false);
         assert!(
@@ -2670,7 +2792,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(
@@ -2686,7 +2808,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -2699,19 +2821,18 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
     }
 
     /// Two Macs racing for one task, with real bd and Dolt: two copies of one tracker share a
-    /// file remote. The other Mac claims the first task and pushes while this one, which pulled
-    /// before that push, claims it too. This Mac's push is refused, so it gives the task up,
-    /// takes the next one and leaves its copy able to sync. Skipped where bd or dolt isn't
-    /// installed.
-    #[test]
-    fn two_macs_claiming_one_task_leave_one_owner_and_the_loser_takes_the_next() {
+    /// file remote. The other Mac runs `other` (`$ID` is the first task) and pushes while this
+    /// one, which pulled before that push and has no name set for Dolt, claims the task. Checks
+    /// that this Mac's agent got the task numbered `got` (0 or 1), that the owners are `owners`
+    /// in both copies, and that this copy still syncs. Skipped where bd or dolt isn't installed.
+    fn race(other: &str, got: usize, owners: [&str; 2]) {
         let have = |p: &str| {
             std::process::Command::new("/bin/sh")
                 .args(["-c", &format!("command -v {p}")])
@@ -2763,9 +2884,14 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             "b",
             &format!(
                 "git init -q && bd init --prefix rx --quiet --remote \"$REMOTE\" >/dev/null 2>&1 && \
-                 bd --actor wren update {first} --claim >/dev/null && \
+                 ID={first} && {other} && \
                  bd dolt push --remote origin >/dev/null 2>&1"
             ),
+        );
+        sh(
+            "home",
+            "dolt config --global --unset user.name >/dev/null && \
+             dolt config --global --unset user.email >/dev/null",
         );
         // This Mac's first pull comes before the other Mac's push reaches the remote.
         let stubs = "sysctl() { echo 80; }; \
@@ -2780,13 +2906,15 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
                 pull_next()
             ),
         );
-        assert!(out.contains(&format!("Claimed {second}")), "{out}");
-        assert!(!out.contains(&format!("<{first}:")), "{out}");
+        let ids = [first, second];
+        assert!(out.contains(&format!("Claimed {}", ids[got])), "{out}");
+        assert_eq!(out.matches("<ticket>").count(), 1, "{out}");
+        assert!(!out.contains("Could not send the claim"), "{out}");
         let owner = |dir: &str, id: &str| {
             sh(
                 dir,
                 &format!(
-                    "bd dolt pull --remote origin >/dev/null 2>&1; bd show {id} --json | \
+                    "bd dolt pull --remote origin >/dev/null 2>&1; bd show {id} --json 2>/dev/null | \
                      jq -r 'if type == \"array\" then .[0] else . end | .assignee // \"\"'"
                 ),
             )
@@ -2795,10 +2923,277 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         };
         // Both copies agree, so this Mac's copy syncs again.
         for dir in ["a", "b"] {
-            assert_eq!(owner(dir, first), "wren", "{dir}: {out}");
-            assert_eq!(owner(dir, second), "nova", "{dir}: {out}");
+            for (id, name) in ids.iter().zip(owners) {
+                assert_eq!(owner(dir, id), name, "{dir} {id}: {out}");
+            }
         }
-        sh("a", "bd dolt push --remote origin >/dev/null 2>&1");
+        sh(
+            "a",
+            "bd dolt pull --remote origin && bd dolt push --remote origin",
+        );
+    }
+
+    #[test]
+    fn two_macs_claiming_one_task_leave_one_owner_and_the_loser_takes_the_next() {
+        race(
+            "bd --actor wren update $ID --claim >/dev/null",
+            1,
+            ["wren", "nova"],
+        );
+    }
+
+    /// The shared tracker has no row for it, which must not read as "no one took it".
+    #[test]
+    fn a_task_another_mac_deleted_is_passed_over() {
+        race("bd delete $ID --force >/dev/null", 1, ["", "nova"]);
+    }
+
+    /// Two Macs can each have an agent of one name; the shared tracker then names "this" agent.
+    #[test]
+    fn a_task_an_agent_of_the_same_name_took_on_another_mac_is_passed_over() {
+        race(
+            "bd --actor nova update $ID --claim >/dev/null",
+            1,
+            ["nova", "nova"],
+        );
+    }
+
+    /// Nobody has the task, but the other Mac's change to it still refuses this claim. It is made
+    /// again on top of that change, or this Mac's copy could never sync again.
+    #[test]
+    fn a_task_another_mac_gave_back_is_claimed_on_top_of_its_change() {
+        race(
+            "bd --actor wren update $ID --claim >/dev/null && \
+             bd --actor wren update $ID --assignee '' --status open >/dev/null",
+            0,
+            ["nova", ""],
+        );
+    }
+
+    /// The other Mac's change can take the task out of the work order, with nobody's name on it.
+    #[test]
+    fn a_task_another_mac_held_for_a_person_is_not_claimed_again() {
+        race(
+            "bd --actor wren update $ID --add-label needs-you --priority 0 >/dev/null",
+            1,
+            ["", "nova"],
+        );
+    }
+
+    #[test]
+    fn a_task_another_mac_only_edited_is_claimed_on_top_of_its_change() {
+        race(
+            "bd --actor wren update $ID --priority 0 >/dev/null",
+            0,
+            ["nova", ""],
+        );
+    }
+
+    /// How the shared tracker answers a push in [`refused`]. `CutOff` ran past its limit, which is
+    /// not tried again, and with `AllCutOff` so is any pull made while this Mac has a claim. With
+    /// `NoFetch` pushes work, but Dolt's own fetch fails.
+    #[derive(Clone, Copy)]
+    enum Push {
+        Works,
+        Refused,
+        CutOff,
+        AllCutOff,
+        NoFetch,
+    }
+
+    /// The same with stand-ins, so it runs without bd and Dolt: the shared tracker answers `row`
+    /// for the task's owner. A push is refused, and the pull after it conflicts, while this Mac
+    /// has a claim made before `conflicts` undos; `push` can fail pushes alone. `clock` is what
+    /// each reading of the time adds, in seconds. The first `failed_undos` undos fail. Every wait is
+    /// a tenth as long, so a sync's 50 polls still give it 5 seconds.
+    fn refused(
+        row: &str,
+        conflicts: u32,
+        push: Push,
+        clock: u32,
+        failed_undos: u32,
+    ) -> (i32, String) {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("embeddeddolt/x")).unwrap();
+        std::fs::write(
+            home.path().join("metadata.json"),
+            r#"{"dolt_database":"x"}"#,
+        )
+        .unwrap();
+        for counter in ["undone", "now", "tried"] {
+            std::fs::write(home.path().join(counter), "0").unwrap();
+        }
+        let stubs = format!(
+            "sysctl() {{ echo 80; }}; \
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; \
+sleep() {{ command sleep 0.$1; }}; \
+date() {{ n=$(($(cat \"$HOME/now\") + {clock})); echo $n | tee \"$HOME/now\"; }}; \
+more() {{ echo $(($(cat \"$HOME/undone\") + 1)) > \"$HOME/undone\"; rm -f \"$HOME/claim\"; }}; \
+fits() {{ [ ! -e \"$HOME/claim\" ] || [ $(cat \"$HOME/undone\") -ge {conflicts} ]; }}; \
+bd() {{ case \"$1 $2 $5\" in 'list --limit '*) echo '[]';; 'ready --unassigned '*) printf '%s' '{READY}';; 'where '*) echo \"$HOME\";; \
+'dolt pull '*) {pulled};; 'dolt push '*) {pushed};; *--claim) : > \"$HOME/claim\";; esac; }}; \
+dolt() {{ case \"$*\" in fetch*) {fetched};; *CALL*) c=$(($(cat \"$HOME/tried\") + 1)); echo $c > \"$HOME/tried\"; [ $c -gt {failed_undos} ] && more;; sql*) printf 'assignee\\n{row}';; log*) echo 'abc123 bd: update (auto-commit) by nova [x-1]';; esac; }}; \
+kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
+            pushed = match push {
+                Push::Works | Push::NoFetch => "fits",
+                Push::Refused => "return 1",
+                Push::CutOff | Push::AllCutOff => "return 137",
+            },
+            pulled = if matches!(push, Push::AllCutOff) {
+                "[ ! -e \"$HOME/claim\" ] || return 137"
+            } else {
+                "fits"
+            },
+            fetched = !matches!(push, Push::NoFetch),
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{stubs}\n{} 2>&1", pull_next()))
+            .env("KITCHEN_AGENT", "nova")
+            .env("KITCHEN_NAME", "poolhouse")
+            .env("HOME", home.path())
+            .env("YOKE_SYNC_S", "50")
+            .env("YOKE_ROOM_WAIT_S", "0")
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    }
+
+    /// Dolt's CSV prints an owner that was cleared as `""` and one never set as an empty line.
+    #[test]
+    fn a_blank_owner_on_the_shared_tracker_is_nobody() {
+        let unsent = "Could not send the claim on yet";
+        for row in ["\"\"\\n", "\\n"] {
+            let (code, out) = refused(row, 1, Push::Works, 0, 0);
+            assert_eq!(code, 0, "{row}: {out}");
+            assert!(out.contains("Claimed x-1"), "{row}: {out}");
+            assert!(!out.contains("went to"), "{row}: {out}");
+            assert!(!out.contains(unsent), "{row}: {out}");
+            // No conflict: nothing needs undoing, and the next sync can send the claim.
+            let (code, out) = refused(row, 0, Push::Refused, 0, 0);
+            assert_eq!(code, 0, "{row}: {out}");
+            assert!(out.contains("Claimed x-1"), "{row}: {out}");
+            assert!(out.contains(unsent), "{row}: {out}");
+        }
+        let (_, out) = refused("wren\\n", 1, Push::Works, 0, 0);
+        assert!(out.contains("x-1 went to wren first"), "{out}");
+        assert!(out.contains("Claimed x-2"), "{out}");
+    }
+
+    /// Neither says who the claim lost to: a task deleted there has no row, and an agent on another
+    /// Mac can have this one's name. The pull still finds the conflict.
+    #[test]
+    fn a_conflict_is_undone_when_the_shared_tracker_names_no_one_else() {
+        for row in ["", "nova\\n"] {
+            let (code, out) = refused(row, 1, Push::Works, 0, 0);
+            assert_eq!(code, 0, "{row}: {out}");
+            assert!(out.contains("Claimed x-1"), "{row}: {out}");
+            assert!(!out.contains("Could not send"), "{row}: {out}");
+            let (code, out) = refused(row, 9, Push::Works, 0, 9);
+            assert_eq!(code, 2, "{row}: {out}");
+            assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
+            assert!(!out.contains("holds it"), "{row}: {out}");
+            assert!(!out.contains("<ticket>"), "{row}: {out}");
+            // No conflict, as when the claim did land and only the answer was lost: it is kept.
+            let (code, out) = refused(row, 0, Push::Refused, 0, 0);
+            assert_eq!(code, 0, "{row}: {out}");
+            assert!(out.contains("Claimed x-1"), "{row}: {out}");
+        }
+    }
+
+    /// A claim in conflict that can't be undone gets no ticket, and no word that it will be sent.
+    #[test]
+    fn a_conflicting_claim_that_cant_be_undone_is_said_not_queued() {
+        for row in ["\\n", "wren\\n"] {
+            let (code, out) = refused(row, 9, Push::Works, 0, 9);
+            assert_eq!(code, 2, "{row}: {out}");
+            assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
+            // Named with whoever has it, so nobody takes it for this agent's task.
+            assert_eq!(
+                out.contains("wren holds it on the shared tracker, so leave the task to them."),
+                row == "wren\\n",
+                "{row}: {out}"
+            );
+            assert!(!out.contains("<ticket>"), "{row}: {out}");
+            assert!(!out.contains("next tracker sync"), "{row}: {out}");
+        }
+    }
+
+    /// One failed undo (another process had the tracker for a moment) is tried again.
+    #[test]
+    fn an_undo_that_fails_once_is_tried_again() {
+        for (row, got) in [("\\n", "x-1"), ("wren\\n", "x-2")] {
+            let (code, out) = refused(row, 1, Push::Works, 0, 1);
+            assert_eq!(code, 0, "{row}: {out}");
+            assert!(out.contains(&format!("Claimed {got}")), "{row}: {out}");
+            assert!(!out.contains("nor undone"), "{row}: {out}");
+        }
+    }
+
+    /// A push that ran out of time says nothing of a conflict, so a pull has to.
+    #[test]
+    fn a_conflict_is_found_after_a_push_that_was_cut_off() {
+        // It can't be undone: said, not queued, whoever holds the task.
+        for row in ["\\n", "wren\\n"] {
+            let (code, out) = refused(row, 9, Push::CutOff, 0, 9);
+            assert_eq!(code, 2, "{row}: {out}");
+            assert!(out.contains("x-1 is still claimed by nova here"), "{out}");
+            assert!(!out.contains("<ticket>"), "{row}: {out}");
+        }
+        // Undone each time the task changes again, so nothing stays claimed.
+        let (code, out) = refused("\\n", 9, Push::CutOff, 0, 0);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("so it was undone"), "{out}");
+        assert!(!out.contains("<ticket>"), "{out}");
+        // No conflict: the task is queued, and its claim goes with a later sync.
+        let (code, out) = refused("\\n", 0, Push::CutOff, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        // The pull is cut off too: no sign of a conflict, so the claim isn't undone.
+        let (code, out) = refused("\\n", 9, Push::AllCutOff, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
+    }
+
+    /// What was fetched last still says nobody has the task, so the conflict is undone all the same.
+    #[test]
+    fn a_conflict_is_undone_when_the_shared_tracker_cant_be_fetched() {
+        let (code, out) = refused("\\n", 1, Push::NoFetch, 0, 0);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
+        assert!(!out.contains("Could not send the claim"), "{out}");
+    }
+
+    /// With no conflict this copy still syncs, so a claim that can't be undone stops nothing.
+    #[test]
+    fn a_lost_claim_with_no_conflict_is_passed_over_even_if_it_cant_be_undone() {
+        let (code, out) = refused("wren\\n", 0, Push::Refused, 0, 99);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("x-1 went to wren first"), "{out}");
+        assert!(out.contains("Nothing in the work order to take."), "{out}");
+        assert!(!out.contains("<ticket>"), "{out}");
+        assert!(!out.contains("may not sync"), "{out}");
+    }
+
+    /// Claiming again has an end: at a second conflict, or when too little of the 10 minutes
+    /// an agent gives the command is left. Either way no claim stays behind.
+    #[test]
+    fn a_task_that_keeps_changing_is_left_unclaimed() {
+        for (conflicts, clock) in [(9, 0), (1, 241)] {
+            let (code, out) = refused("\\n", conflicts, Push::Works, clock, 0);
+            assert_eq!(code, 2, "{out}");
+            assert!(
+                out.contains("No task was claimed: the claim on x-1 could not be sent"),
+                "{out}"
+            );
+            assert!(!out.contains("<ticket>"), "{out}");
+        }
     }
 
     #[test]
@@ -2806,7 +3201,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let (code, out) = pull(READY, "x-1", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         let (code, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
@@ -2847,9 +3242,11 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         let o = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(format!(
-                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; {}",
+                "sysctl() {{ return 1; }}; top() {{ echo \"top: $(cat \"$TOP_N\")\" >&2; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }}; {}",
                 pull_next()
             ))
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
             .env("KITCHEN_AGENT", "nova")
             .env("YOKE_ROOM_WAIT_S", "0")
             .env("TOP_N", "/dev/null")
@@ -2939,19 +3336,22 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             t.contains("a 10-minute timeout or run it in the background, and let it finish"),
             "the step allows for the room check's retries and a slow tracker"
         );
-        assert!(
-            t.contains(&pull_next()),
-            "the preamble carries the pull command"
-        );
         assert!(t.contains("You route\n  only the judgment calls."));
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
+            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
         ));
         assert!(
-            t.contains(&format!("`{}`", pull_next())),
+            t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
             "one code span, so the agent copies it whole"
+        );
+        let mut s = scope("P");
+        s.next_task_script = false;
+        let t = render_with("01J", &s, &host("Pat"), "", "x", 0);
+        assert!(
+            t.contains(&format!("`{}`", pull_next())),
+            "a Mac without the script gets the command itself"
         );
     }
 
@@ -3073,6 +3473,28 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     }
 
     #[test]
+    fn only_a_name_whose_handle_is_help_is_refused() {
+        for name in ["help", "Help", "HELP", " Help ", "Help!", "-help-", "help_"] {
+            assert!(refuse_help(name).is_err(), "{name:?}");
+        }
+        for name in [
+            "helper",
+            "Help desk",
+            "help-2",
+            "myhelp",
+            "he-lp",
+            "hel",
+            "",
+        ] {
+            assert!(refuse_help(name).is_ok(), "{name:?}");
+        }
+        assert_eq!(
+            refuse_help(" Help ").unwrap_err().to_string(),
+            "Help is used by Yoke's Help: choose another name."
+        );
+    }
+
+    #[test]
     fn a_leading_at_help_asks_for_the_ticket_block() {
         let t = render("01J", "P", &host("Pat"), "@Help Yoke won't start");
         assert!(
@@ -3143,6 +3565,10 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             "{t}"
         );
         assert!(
+            head.contains("never in an\n  outbox post for the General channel"),
+            "{t}"
+        );
+        assert!(
             head.contains("  - DROdio: swarm drodio-website, folder /p/drodio-website\n"),
             "{t}"
         );
@@ -3175,6 +3601,7 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     fn an_invited_persons_ticket_says_a_post_shows_in_general_and_offers_no_other_channel() {
         let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
         assert!(t.contains("It shows in this project's General channel"));
+        assert!(t.contains("its first line names, <!-- yoke:answers msg-<id> -->"));
         assert!(!t.contains("\"channel\":\"NAME\""));
     }
 
@@ -3200,6 +3627,8 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
+        // Measured with the next-task script in place. Until Yoke has written it to a Mac,
+        // tickets there are about 7 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
         let mut s = scope("P");
         let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
@@ -3220,16 +3649,12 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
             command: "plow".into(),
             agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
         });
-        s.share = Some(Share {
-            percent: 40,
-            total: 10,
-            lent: 10,
-        });
         s.jobs = jobs_brief(&marketing(true), "ash");
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
+        println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";
         assert!(
             plain <= PLAIN,
@@ -3420,6 +3845,19 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         );
         assert!(t.contains("\"here\": only Yoke reaches them"), "{t}");
         assert!(!t.contains("{{presence_read}}"), "{t}");
+    }
+
+    #[test]
+    fn agents_are_told_the_hosts_imessage_is_private() {
+        let t = render_with("01J", &scope("P"), &host("Pat"), "", "hi", 0);
+        let said = "The person's `<!-- yoke:imessage ... -->` messages are private, as marked.";
+        assert!(
+            t.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(said),
+            "{t}"
+        );
     }
 
     #[test]
