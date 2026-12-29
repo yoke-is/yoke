@@ -568,6 +568,35 @@ describe("toolbar", () => {
     } finally { platform.browserGuest = false; }
   });
 
+  it("offers Live only where people can talk, marks it while you're in a talk, and falls back to Chat without it", async () => {
+    const { buildBar, toolbar, withBuildBar } = await import("./toolbar");
+    const { joinLive, setLiveSource } = await import("../liveTalk");
+    const { observeStop } = await import("../stopSignal");
+    const tabs = () => [...buildBar(p).querySelectorAll(".sub-seg button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+    try {
+      app.state.view = "live";
+      expect(tabs(), "no calls here").toEqual([["Chat", "true"], ["Sketch", "false"]]);
+      setLiveSource({ offered: (id) => id === p.id, join: async () => ({ leave: () => {} }) });
+      expect(tabs()).toEqual([["Chat", "false"], ["Sketch", "false"], ["Live", "true"]]);
+      expect(toolbar().querySelector(".view-toggle button")!.getAttribute("aria-pressed"), "Live is part of Discuss").toBe("true");
+      const main = document.createElement("main");
+      main.className = "live";
+      expect(withBuildBar(main, p).firstElementChild!.className).toBe("sub-bar build-bar");
+      withText(buildBar(p), "Live")!.click();
+      expect(app.setView).toHaveBeenLastCalledWith("live");
+      expect(buildBar(p).querySelector(".live-dot")).toBeNull();
+      observeStop(false);
+      await joinLive(p.id);
+      expect(buildBar(p).querySelector('[aria-label="Live, you\'re in it"] .live-dot')).not.toBeNull();
+      app.state.role = "guest";
+      app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
+      expect(tabs(), "someone taken out of the project").toEqual([["Chat", "true"]]);
+    } finally {
+      setLiveSource(null);
+      app.state.view = "chat";
+    }
+  });
+
   it("opens the sketch from Sketch, and Chat closes it with its drawing kept", async () => {
     const { buildBar } = await import("./toolbar");
     const inline = await import("./inlineSketch");

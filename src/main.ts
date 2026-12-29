@@ -23,6 +23,8 @@ import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogP
 import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
+import { liveTalkView } from "./components/liveTalkView";
+import { keepLive } from "./liveTalk";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, threadsView, tickClocks } from "./components/chatView";
@@ -64,7 +66,7 @@ import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
-import { toolbar, withBuildBar } from "./components/toolbar";
+import { canTalk, toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
@@ -272,6 +274,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
+  else if (state.view === "live" && canTalk(p.id)) main = liveTalkView(p);
   else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
@@ -318,6 +321,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   dropComposers(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
+  keepLive((id) => ids.has(id) && !guestShutOut(id));
   showPanel(!!panel && !side);
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.

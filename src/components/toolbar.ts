@@ -13,7 +13,8 @@ import { inlineSketch, keepInlineSketch } from "./inlineSketch";
 import { needsYouTasks } from "./needsYouTasks";
 import { withShortcut } from "../shortcuts";
 import { browserGuest } from "../platform";
-import { Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
+import { AudioLines, Hammer, PackageCheck, Plus, UserPlus, Rocket } from "lucide";
+import { liveIn, liveOffered } from "../liveTalk";
 import { inviteOffer } from "./inviteOffer";
 import { memberAvatars, type Member } from "../room";
 import { personPanelOpen, togglePersonPanel } from "./personPanel";
@@ -30,7 +31,7 @@ import { ownName } from "../people";
  *  and Here/Away. Agents aren't among the people: the Agents panel shows each with its state and
  *  adds more. Every other page has a breadcrumb bar; People's also has Invite people, which the
  *  sidebar offers too, beside People.
- *  The Yoke logo stays in the sidebar; Chat | Sketch is in `buildBar`. */
+ *  The Yoke logo stays in the sidebar; Chat | Sketch | Live is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   const owner = !!admittedOwner(p?.id);
@@ -52,7 +53,7 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   const shown = projectView();
-  toggle.append(tab(DiscussIcon, "Discuss", "Show Chat and Sketch", shown === "chat", () => setView("chat")));
+  toggle.append(tab(DiscussIcon, "Discuss", canTalk(p.id) ? "Show Chat, Sketch and Live" : "Show Chat and Sketch", shown === "chat" || shown === "live", () => setView("chat")));
   toggle.append(boardTab(p, tab(Hammer, "Build", "Show this project's task board", shown === "board", () => setView("board"), "board")));
   const can = featuresIn(p.id);
   if (can.deploy) toggle.append(tab(Rocket, "Ship", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
@@ -194,22 +195,27 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
   return withContext(b, controlContext(`Invite someone to ${p.name}'s chat`, p));
 }
 
-/** Chat or Board when one of them is open. A guest without Owner tabs falls back to Chat. */
-function projectView(): "chat" | "board" | null {
+/** Whether `project` has a Live tab for this person. */
+export const canTalk = (project: string): boolean => liveOffered(project) && !guestShutOut(project);
+
+/** Chat, Live or Board when one of them is open. Without Live here, Chat shows in its place. A guest without Owner tabs falls back to Chat. */
+function projectView(): "chat" | "live" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
+  if (view === "live") return selected && canTalk(selected) ? view : "chat";
   if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }
 
-/** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
+/** The bar under the app bar: Chat | Sketch | Live on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
   if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
   // The web app can't either: sketches are kept by Yoke for Mac.
   const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
-  const sketching = canSketch && !!inlineSketch(p.id);
+  const live = projectView() === "live";
+  const sketching = !live && canSketch && !!inlineSketch(p.id);
   const tab = (glyph: Icon, word: string, says: string, pressed: boolean, go: () => void) => {
     const b = button([icon(glyph, 14), word], go, "");
     b.setAttribute("title", word);
@@ -218,8 +224,17 @@ export function buildBar(p: Project): HTMLElement {
   };
   return h("div", { class: "sub-bar build-bar" },
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
-      withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
-      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));
+      withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !live && !sketching, () => showChat(p)), "chat"),
+      canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null,
+      canTalk(p.id) ? liveTab(p, tab(AudioLines, "Live", "Talk together while agents show what they make", live, () => setView("live"))) : null));
+}
+
+/** Live's tab, with a dot while this person is in the project's talk. */
+function liveTab(p: Project, tab: HTMLElement): HTMLElement {
+  if (liveIn() !== p.id) return tab;
+  tab.setAttribute("aria-label", "Live, you're in it");
+  tab.append(h("span", { class: "live-dot", "aria-hidden": "true" }));
+  return tab;
 }
 
 /** Discuss's Sketch: the drawing canvas over `p`'s message box, whose Attach puts it in the next message. */
@@ -234,9 +249,9 @@ function showChat(p: Project) {
   setView("chat");
 }
 
-/** Puts that bar at the top of a project's Chat or Board; every other main is left as it is. */
+/** Puts that bar at the top of a project's Chat, Live or Board; every other main is left as it is. */
 export function withBuildBar(main: HTMLElement, p: Project | undefined): HTMLElement {
-  if (p && state.mode.kind === "view" && (main.classList.contains("chat") || main.classList.contains("board"))) main.prepend(buildBar(p));
+  if (p && state.mode.kind === "view" && ["chat", "live", "board"].some((c) => main.classList.contains(c))) main.prepend(buildBar(p));
   return main;
 }
 
