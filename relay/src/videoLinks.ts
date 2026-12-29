@@ -59,7 +59,11 @@ export class VideoLinks {
 
   get(id: string): Video | undefined {
     if (!this.open()) return undefined;
-    return this.sql.exec<Video>("SELECT state, visibility, sealed, bytes, have FROM video_links WHERE id = ?", id).toArray()[0];
+    // One that ran out reads as ended before `sweep` gets to it: the alarm can be late.
+    return this.sql.exec<Video>(
+      "SELECT iif(state = 'live' AND touched <= ?, 'going', state) AS state, visibility, sealed, bytes, have FROM video_links WHERE id = ?",
+      Date.now() - VIDEO_KEEP_MS, id,
+    ).toArray()[0];
   }
 
   /** Makes link `id`, ready for its chunks, unless the id was ever used or the person's quota is full. */
