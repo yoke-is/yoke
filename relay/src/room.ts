@@ -335,6 +335,9 @@ export class Room extends DurableObject<RoomEnv> {
   /** Clerk's answers about people on the team who aren't in the project, for MEMBER_TTL_MS. Never stored:
    *  nothing would delete them. Oldest first. */
   private passing = new Map<string, { person: Person; asked: string | undefined; checked: number }>();
+  /** Who a domain let in and Clerk's word took out in the last minute, by which instance: `goneSince`
+   *  reads it, as nothing of them is stored any more. A question to Clerk is over well before that. */
+  private lapsed = new Map<string, { asked: string | undefined; at: number }>();
   /** Whose request to join is being noted (`noteAsked`): another of theirs waits, as it may be dropped. */
   private noting = new Map<string, Promise<boolean>>();
   /** A poke to the members' nodes is due once the write under way is done. */
@@ -756,6 +759,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!fresh && row?.role && row.issuer === asked && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const passed = this.passing.get(user);
     if (!fresh && !row && passed && passed.asked === asked && passed.checked > Date.now() - MEMBER_TTL_MS) return passed.person;
+    const began = Date.now();
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
@@ -766,9 +770,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (via && !(guest ? p?.domains?.includes(via) : await verifiedAt(this.env, user, issuer, via))) {
       if (gone()) return null;
       if (!countsForDomains(this.env, issuer) || row?.issuer !== asked) throw new NotItsWord("another instance's word on a domain");
+      const now = Date.now();
+      for (const [id, { at }] of this.lapsed) if (at < now - 60_000) this.lapsed.delete(id);
+      this.lapsed.set(user, { asked, at: now });
       await this.leftDomain(user, via);
       return null;
     }
+    if (this.goneSince(user, asked, began)) return null;
     // Read after Clerk, so someone who left meanwhile isn't written back.
     this.passing.delete(user);
     if (user !== this.meta("owner") && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length) {
@@ -783,6 +791,14 @@ export class Room extends DurableObject<RoomEnv> {
     // Only the instance that knew them here can say so.
     if (!p && row?.issuer === asked) this.calls.role(user, null);
     return p;
+  }
+
+  /** Whether the instance `asked` said after `began` that `user` is gone, or out of the domain that let them in. Two questions about one person can
+   *  overlap, and the one asked first can be answered last: its yes must not bring them back. */
+  private goneSince(user: string, asked: string | undefined, began: number): boolean {
+    const lapsed = this.lapsed.get(user);
+    if (lapsed && lapsed.asked === asked && lapsed.at > began) return true;
+    return this.sql.exec("SELECT 1 FROM people WHERE id = ? AND role = '' AND issuer = ? AND checked > ?", user, asked ?? "", began).toArray().length > 0;
   }
 
   /** The verified user behind a request's bearer token, if they are a current member of the room's org. */
@@ -1559,11 +1575,13 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("kind") !== "project" || !CallServer.from(this.env)) return error("calls_off", 404);
     const actor = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!actor) return error("unauthorized", 401);
-    // The project may be deleted during any wait below, its tables with it.
+    // Their sign-in may run out during any wait below.
+    const over = () => actor.exp <= Date.now();
+    // The project may be deleted during one too, its tables with it.
     const member = () => !!this.meta("owner") && !this.deleting && !this.meta("shares_closed") && this.shareMember(actor);
     // An emptied role is Clerk's word that they are gone, though their membership here stays.
     const access = () =>
-      member() && this.sql.exec("SELECT 1 FROM people WHERE id = ? AND role != ''", actor.user).toArray().length ? this.access(actor.user) : undefined;
+      !over() && member() && this.sql.exec("SELECT 1 FROM people WHERE id = ? AND role != ''", actor.user).toArray().length ? this.access(actor.user) : undefined;
     const read = await jsonWithin<unknown>(request);
     if (read instanceof Response) return read;
     if (!member()) return error("not_member", 403);
@@ -1576,7 +1594,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const ask = readCallAsk(read.body);
     if (!ask) return error("bad_request", 400);
+    // The creator's account may be deleted without this room having been closed yet.
+    if (await this.ownerDeleted()) return error("not_member", 403);
     const { status, body } = await this.calls.ask(actor.user, ask, access);
+    if (over() && body && "error" in body && body.error === "not_member") return error("unauthorized", 401);
     return body ? json(body, status) : new Response(null, { status });
   }
 
@@ -1876,6 +1897,7 @@ export class Room extends DurableObject<RoomEnv> {
     let addresses: string[];
     let every: string[];
     let domains: string[];
+    const began = Date.now();
     try {
       person = await profile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
@@ -1891,6 +1913,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (!person) return error(wanted !== undefined ? "not_at_domain" : "not_member", 403);
     if (await this.ownerDeleted()) return error("not_invited", 403);
+    if (this.goneSince(token.user, askedOf(this.env, token.issuer), began)) return error("not_member", 403);
     // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
     if (wanted !== undefined) return this.joinDomain(token.user, person, wanted, domains, asked.body?.asks_name);
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
@@ -2441,8 +2464,9 @@ export class Room extends DurableObject<RoomEnv> {
       const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
       if (!token) return error("unauthorized", 401);
       try {
+        const began = Date.now();
         const person = await profile(this.env, token.user, token.issuer);
-        if (!person) return error("not_member", 403);
+        if (!person || this.goneSince(token.user, askedOf(this.env, token.issuer), began)) return error("not_member", 403);
         caller = { user: token.user, person };
       } catch (e) {
         if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);

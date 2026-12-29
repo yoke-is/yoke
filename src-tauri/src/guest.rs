@@ -2147,6 +2147,7 @@ impl GuestRoom {
             from: self.j.member.clone(),
             to: self.j.host.clone()?,
             asks: true,
+            browser: false,
         };
         self.j.reads_said = now;
         self.j.asks_said = true;

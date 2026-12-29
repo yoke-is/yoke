@@ -220,7 +220,12 @@
 //                       mac-starting|mac-failed: the same for the other Mac's agents
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
 //                       mac-off|mac-exited: the other Mac's
+//   restart=held        the local project's agents run, but the work that waited for them hasn't been
+//                       handed out; mac-held: the other Mac's
 //   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
+//   start=up|held|slow|CODE  with restart=off or mac-off: Start agents is offered, and a press brings them
+//                       back, brings them back without their waiting work, takes 3 s, or is refused with
+//                       CODE (src/startAgentsLogic.ts)
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -479,6 +484,7 @@ const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
+let mockStart = params.get("start");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -2351,7 +2357,8 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      const waits = (p?.kitchen.host === "local" && mockRestart === "held") || (p?.id === "01SEEDREMOTE" && mockRestart === "mac-held") ? { awaiting_release: true } : {};
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...waits, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -2714,6 +2721,22 @@ mockIPC(async (cmd, args) => {
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
+    case "open_storage":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Storage");
+      return null;
+    case "agents_can_start":
+      return mockStart !== null;
+    case "start_agents": {
+      await new Promise((r) => setTimeout(r, mockStart === "slow" ? 3000 : 300));
+      if (mockStart && !["up", "held", "slow"].includes(mockStart)) return { state: "refused", code: mockStart, text: "Kitchen's own words about /work/chef." };
+      const held = mockStart === "held";
+      mockRestart = held ? (mockRestart === "mac-off" ? "mac-held" : "held") : null;
+      return { state: "up", attempt: "a1" };
+    }
+    case "hand_out_work":
+      await new Promise((r) => setTimeout(r, 300));
+      mockRestart = null;
+      return true;
     case "open_spoken_content":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
