@@ -44,7 +44,7 @@ export function markdown(text: string | readonly Block[], decorate: Decorate = (
   let pastes = 0;
   const draw = (b: Block, index: number | string): HTMLElement => {
     if (b.kind === "quote") return h("blockquote", { class: "md-quote" }, ...b.blocks.map((inner, n) => draw(inner, `${index}.${n}`)));
-    if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope);
+    if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope, b.name);
     if (b.kind === "table") return markdownTable(b, inl);
     if (b.kind === "image") return messageImage(b.src, literal(b.alt), project, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));

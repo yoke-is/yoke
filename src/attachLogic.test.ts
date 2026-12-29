@@ -25,6 +25,13 @@ describe("attachments in a message", () => {
 });
 
 
+it("carries an invited person's text file whole and named, before the pictures", () => {
+  const image = "data:image/png;base64,aGVsbG8=";
+  const sent = withAttachments("Read this", [{ name: "shot.png", thumb: image, image }, { name: "plan.md", text: "# Plan\n\n- one" }]);
+  expect(sent).toBe(`Read this\n\n\`\`\`pasted plan.md\n# Plan\n\n- one\n\`\`\`\n\n![shot.png](${image})`);
+  expect(parseMarkdown(sent)[1]).toEqual({ kind: "code", lang: "pasted", name: "plan.md", text: "# Plan\n\n- one" });
+});
+
 it("persists an image alongside the path agents can read", () => {
   const image = "data:image/png;base64,aGVsbG8=";
   expect(withAttachments("A?", [{ path: "/tmp/a.png", name: "Option A", image }])).toContain(`![Option A](${image})`);

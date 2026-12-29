@@ -1,4 +1,5 @@
 // What attachments add to a message, apart from the DOM.
+import { fencePasted } from "./pasteLogic";
 import { trimSpace } from "./whiteSpace";
 
 export interface Attachment {
@@ -9,23 +10,28 @@ export interface Attachment {
   thumb?: string;
   /** A readable image persisted with the message, independent of the source file. */
   image?: string;
+  /** A text file's words, for a project joined from another Mac: its message carries them. */
+  text?: undefined;
   /** The id of the sketch this is the picture of, which the Library keeps once. */
   sketch?: string;
 }
 
-/** Inline images from an invited member have no file path on the host's Mac. */
-export type DraftAttachment = Attachment | RoomPicture;
+/** What an invited member attaches is inside the message, with no file path on the host's Mac. */
+export type DraftAttachment = Attachment | RoomPicture | RoomText;
 /** An invited member's picture: `image` is what the message carries, fitted from `source`, the
  *  picture as pasted, which is kept so it can be fitted again when another one is added. */
-export interface RoomPicture { path?: undefined; name: string; thumb: string; image: string; source?: string }
+export interface RoomPicture { path?: undefined; name: string; thumb: string; image: string; source?: string; text?: undefined }
+/** An invited member's text file: the message carries its words. */
+export interface RoomText { path?: undefined; name: string; thumb?: undefined; image?: undefined; text: string }
 
-/** The person's words, paths the agents can read, and images the conversation keeps. */
+/** The person's words, text files, paths the agents can read, and images the conversation keeps. */
 export function withAttachments(text: string, files: DraftAttachment[]): string {
   if (!files.length) return text;
+  const texts = files.flatMap((f) => f.text === undefined ? [] : [fencePasted(f.text, f.name)]);
   const paths = files.flatMap((f) => f.path ? [`- ${f.path}`] : []);
   const list = paths.length ? `Attached:\n${paths.join("\n")}` : "";
   const images = files.filter((f) => f.image).map((f) => `![${f.name.replace(/[\[\]\r\n]/g, " ")}](${f.image})`).join("\n\n");
-  return [text.trimEnd(), list, images].filter(Boolean).join("\n\n");
+  return [text.trimEnd(), ...texts, list, images].filter(Boolean).join("\n\n");
 }
 
 /** Add `f` unless the same path is already attached. */

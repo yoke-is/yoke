@@ -4,6 +4,7 @@
 // It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
+import { PASTED } from "./pasteLogic";
 import { trimSpace } from "./whiteSpace";
 import { readOnce } from "./readOnce";
 
@@ -25,8 +26,8 @@ export type Block =
   | { kind: "heading"; level: number; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
-  /** `lang`: the fence's language tag (```sh), when it has one. */
-  | { kind: "code"; text: string; lang?: string }
+  /** `lang`: the fence's language tag (```sh), when it has one; `name`: the file a pasted block came from. */
+  | { kind: "code"; text: string; lang?: string; name?: string }
   /** Consecutive `>` lines, their markers taken off and read again as blocks of their own. */
   | { kind: "quote"; blocks: Block[] };
 
@@ -448,7 +449,8 @@ function parseBlocks(src: string, depth: number): Block[] {
       for (i++; i < lines.length && !closesCodeFence(lines[i] ?? "", marker); i++) body.push(lines[i] ?? "");
       // In a quote, code is only code: a pasted text or a page preview there isn't this message's.
       const lang = depth > 0 ? "" : fence[2] ?? "";
-      blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
+      const name = lang === PASTED ? trimSpace(line.slice(fence[0].length)) : "";
+      blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}), ...(name ? { name } : {}) });
       continue;
     }
     const header = tableCells(line);

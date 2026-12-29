@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { fitRoomImages, ROOM_IMAGE_LIMIT, ROOM_PICTURES, TOO_MANY_PICTURES } from "./roomImage";
+import { fitRoomImages, ROOM_IMAGE_LIMIT, ROOM_PICTURES, roomTextSize, TOO_MANY_PICTURES } from "./roomImage";
 
 it("fits each of a message's pictures to an equal share of the room, so together they fit", async () => {
   const asked: number[] = [];
@@ -16,4 +16,9 @@ it("refuses more pictures than keep 32 KiB each, rather than shrinking them past
   expect(Math.floor(ROOM_IMAGE_LIMIT / ROOM_PICTURES)).toBeGreaterThanOrEqual(32 * 1024);
   await expect(fitRoomImages(new Array(ROOM_PICTURES).fill("x"), fit)).resolves.toHaveLength(ROOM_PICTURES);
   await expect(fitRoomImages(new Array(ROOM_PICTURES + 1).fill("x"), fit)).rejects.toThrow(TOO_MANY_PICTURES);
+});
+
+it("leaves the pictures what a message's text files don't take, counted as the message escapes them", async () => {
+  expect(roomTextSize('a"\n')).toBe(7);
+  expect(await fitRoomImages(["x".repeat(ROOM_IMAGE_LIMIT)], async (picture, limit) => picture.slice(0, limit), 1000)).toEqual(["x".repeat(ROOM_IMAGE_LIMIT - 1000)]);
 });

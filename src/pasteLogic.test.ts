@@ -30,6 +30,16 @@ describe("long pastes", () => {
     expect(withPastes("words", [])).toBe("words");
   });
 
+  it("carry the name of the file they came from, on one line, whatever is in it", () => {
+    const named = (name: string) => parseMarkdown(fencePasted("# Plan\n```\ncode\n```", name));
+    expect(named("launch plan.md")).toEqual([{ kind: "code", lang: PASTED, name: "launch plan.md", text: "# Plan\n```\ncode\n```" }]);
+    expect(named("a`b\n```\nc\u2028.md")).toEqual([{ kind: "code", lang: PASTED, name: "a b c .md", text: "# Plan\n```\ncode\n```" }]);
+    // The first word is all an older Yoke reads, and it still shows the text as a pill.
+    expect(fencePasted("hi", "launch plan.md")).toBe("```pasted launch plan.md\nhi\n```");
+    // Only a pasted block has a name; what follows another language stays unread.
+    expect(parseMarkdown("```ts title.ts\nx\n```")).toEqual([{ kind: "code", lang: "ts", text: "x" }]);
+  });
+
   it("are summed up by their first words and how many lines they have", () => {
     expect(summarize("\n\n  Hey,   from just watching it really quick, I think what you're doing is\nmore")).toEqual({ start: "Hey, from just watching it really quick, I think…", lines: 2 });
     expect(summarize("short")).toEqual({ start: "short", lines: 1 });

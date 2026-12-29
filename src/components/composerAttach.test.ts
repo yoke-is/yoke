@@ -408,11 +408,38 @@ it("tells an invited person when a picked file isn't a picture or a message alre
  Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"owner"}]});
  try{
   open.mockResolvedValue(["/c.tiff"]);await at.attachFile(p as never);
-  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: Only pictures can be attached in a project you joined.");
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: Only pictures and text files can be attached in a project you joined.");
   // Picked pictures share one room message with pasted ones, five at most.
   open.mockResolvedValue(["/1.png","/2.png","/3.png","/4.png","/5.png","/6.png"]);await at.attachFile(p as never);
   expect(at.messageFor(p.id,"").sent.map(f=>f.name)).toEqual(["1.png","2.png","3.png","4.png","5.png"]);
   expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: A message can carry 5 pictures. Send the rest in another message.");
+ }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
+});
+
+it("attaches an invited person's Markdown file inside the message, and shows it by name in the box and once sent",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {markdown}=await import("./markdownView");
+ const small=(c:string)=>`data:image/png;base64,${c.repeat(1024)}`;const long="x".repeat(60*1024);
+ const texts:Record<string,string>={"/launch plan.md":"# Plan\n\n- Ship it","/a.txt":long,"/b.csv":long};
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  const path=String(args?.path);
+  return cmd==="chat_attach"?{path,name:path.slice(1),...(texts[path]?{text:texts[path]}:{image:small("A")})}:null;
+ });
+ Object.assign(app.state,{role:"guest",joined:[{room:"p",name:"Sam",access:"collaborator"}]});
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  open.mockResolvedValue(["/shot.png","/launch plan.md"]);await at.attachFile(p as never);await at.attachFile(p as never);
+  expect(at.attachmentNote(p as never)).toBeNull();
+  expect([...document.querySelectorAll(".vc-box .attach-name")].map(x=>x.textContent)).toEqual(["launch plan.md"]);
+  const {message,sent}=at.messageFor(p.id,"Read this");
+  expect(sent.map(f=>f.name)).toEqual(["shot.png","launch plan.md","shot.png"]);
+  // The words are in the message, never where the file is on this person's Mac.
+  expect(message).toContain("```pasted launch plan.md\n# Plan\n\n- Ship it\n```");expect(message).not.toContain("/launch plan.md");
+  document.body.replaceChildren(...markdown(message));
+  expect(document.querySelector(".paste-title")?.textContent).toBe("launch plan.md · 3 lines");
+  // Text files share the message with its pictures, so what doesn't fit is refused by name.
+  open.mockResolvedValue(["/a.txt","/b.csv"]);await at.attachFile(p as never);
+  expect(at.messageFor(p.id,"").sent.map(f=>f.name)).toEqual(["shot.png","launch plan.md","shot.png","a.txt"]);
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: b.csv doesn't fit: a message can carry about 96 KB of text files. Send it in another message.");
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 

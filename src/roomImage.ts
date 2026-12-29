@@ -27,13 +27,21 @@ export async function fitRoomImage(picture: string, limit = ROOM_IMAGE_LIMIT): P
   throw new Error("Couldn't fit the image in the message.");
 }
 
+/** The most a room message's text files may take of `ROOM_IMAGE_LIMIT`, as `roomTextSize` counts:
+ *  the pictures beside them keep the rest, and an agent's Mac takes the whole message as one
+ *  command argument, which Linux limits to 128 KiB. */
+export const ROOM_TEXT_LIMIT = 96 * 1024;
+/** What `text` adds to a room message: its bytes, with the line breaks and quotes escaped. */
+export const roomTextSize = (text: string): number => new TextEncoder().encode(JSON.stringify(text)).length;
+
 /** The most pictures one room message carries: each still has 32 KiB, enough for a readable screenshot. */
 export const ROOM_PICTURES = 5;
 export const TOO_MANY_PICTURES = `A message can carry ${ROOM_PICTURES} pictures. Send the rest in another message.`;
 
-/** Several pictures for one room message: each fitted to an equal share of the message's room. */
-export async function fitRoomImages(pictures: string[], fit = fitRoomImage): Promise<string[]> {
+/** Several pictures for one room message: each fitted to an equal share of the message's room, less
+ *  what its text files take. */
+export async function fitRoomImages(pictures: string[], fit = fitRoomImage, texts = 0): Promise<string[]> {
   if (pictures.length > ROOM_PICTURES) throw new Error(TOO_MANY_PICTURES);
-  const share = Math.floor(ROOM_IMAGE_LIMIT / Math.max(1, pictures.length));
+  const share = Math.floor((ROOM_IMAGE_LIMIT - texts) / Math.max(1, pictures.length));
   return Promise.all(pictures.map((picture) => fit(picture, share)));
 }
