@@ -14,11 +14,12 @@ import { SHOWN_MS, threadCopy, threadMessages, threadSecretLink, watchMentions }
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
+import { threadName, type ThreadName } from "./threadName";
 
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
  *  person has scrolled to, which `more` offers to go to. `callOff` drops a
  *  move to the end that waits for the person's scroll to be over. */
-interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; name: ThreadName; list: HTMLElement; line: HTMLElement; box: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -110,7 +111,7 @@ function close() {
   (line || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
 }
 
-function make(p: Project, root: string, key: string, beside: string): Drawn {
+function make(p: Project, root: string, beside: string): Drawn {
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
   const reading = scrollingOf(list);
@@ -121,13 +122,15 @@ function make(p: Project, root: string, key: string, beside: string): Drawn {
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, h("div", { class: "thread-new-slot" }, more), box);
   panel.classList.add("thread-panel");
   panel.querySelector(".side-panel-close")!.before(threadCopy(p, root));
+  const name = threadName(p.id, root);
+  panel.querySelector(".side-panel-titles h3")!.replaceWith(name.el);
   // The box has had the key by now: an open @ menu or a recording took it for itself.
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || !(e.target as Element).closest(".composer-wrap .vc-text")) return;
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: null, unseen: [], more, reading };
+  const made: Drawn = { key: `${p.id}|${root}`, panel, name, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, link: null, beside, known: null, unseen: [], more, reading };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
 }
@@ -142,7 +145,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     return null;
   }
   const key = `${p.id}|${open.root}`;
-  if (drawn?.key !== key) drawn = make(p, open.root, key, beside);
+  if (drawn?.key !== key) drawn = make(p, open.root, beside);
   const d = drawn;
   if (beside && beside !== d.beside) {
     drawn = null;
@@ -159,6 +162,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const end = height - d.list.clientHeight;
   const atEnd = end - d.list.scrollTop <= NEAR_END_PX;
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
+  d.name.show(p);
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
   // Kept while it is there, so its "Link copied" and focus outlast a redraw.
