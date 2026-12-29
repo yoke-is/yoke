@@ -190,7 +190,7 @@ export const CHAT_PAGE = 100;
 export const CHAT_OPENING = 30;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
-let jump: { project: string; key: string; until: number; thread?: boolean } | null = null;
+let jump: { project: string; key: string; until: number; thread?: boolean; focus?: boolean } | null = null;
 /** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
 export const JUMP_MS = 3000;
 /** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
@@ -198,8 +198,8 @@ let shown: { project: string; key: string; until: number } | null = null;
 /** How long a message shown from elsewhere stays highlighted. */
 export const SHOWN_MS = 2000;
 
-/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too. */
-export function showInChat(project: string, key: string, onMissing?: () => void, thread = false) {
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. `thread` opens its thread too, and `focus` puts the keyboard there. */
+export function showInChat(project: string, key: string, onMissing?: () => void, thread = false, focus = false) {
   // The chat drops an agent's own line once it is answered; the agents' log keeps every one.
   if (key.startsWith(AGENT_LINE)) {
     setView("chat");
@@ -207,7 +207,7 @@ export function showInChat(project: string, key: string, onMissing?: () => void,
     return;
   }
   closeThreadList();
-  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread };
+  const requested = { project, key, until: onMissing ? Infinity : Date.now() + JUMP_MS, thread, focus };
   jump = requested;
   if (onMissing) setTimeout(() => {
     if (jump !== requested) return;
@@ -479,6 +479,11 @@ export function chatView(p: Project): HTMLElement {
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
     else if (t && openThread(p.id)?.root !== root) dropThread();
+    const opened = openThread(p.id);
+    if (t && jump.focus && opened) {
+      opened.focus = true;
+      jump.focus = false;
+    }
   }
   const reading = openThread(p.id);
   if (reading && chat.threads.has(p.id) && !groups.some(([first]) => first.id === reading.root)) dropThread();

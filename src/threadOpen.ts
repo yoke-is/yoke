@@ -1,6 +1,6 @@
 // Which thread is open beside the chat, and which ones were read.
 
-let open: { project: string; root: string; /** The reply to bring into view. */ show?: string } | null = null;
+let open: { project: string; root: string; /** The reply to bring into view. */ show?: string; /** Put the keyboard in it. */ focus?: boolean } | null = null;
 
 export const openThread = (project: string) => (open?.project === project ? open : null);
 export function setThread(project: string, root: string, show?: string) {
