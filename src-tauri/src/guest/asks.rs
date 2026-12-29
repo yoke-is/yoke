@@ -563,7 +563,8 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let mut busy: HashSet<String> = HashSet::new();
     let ids: Vec<String> = {
         let r = lock();
-        let ready = |a: &&HeldAsk| a.step != Step::New || r.caught_up;
+        let caught_up = r.caught_up.is_some_and(|at| at <= Instant::now());
+        let ready = |a: &&HeldAsk| a.step != Step::New || caught_up;
         let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });
         busy.extend(open().filter(running).map(|a| a.ask.agent.clone()));

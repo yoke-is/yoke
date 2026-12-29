@@ -55,9 +55,12 @@ pub(crate) const UNOPENED: &str = "guest-unopened";
 /// Where hosting puts a first room that couldn't be opened (`Guest::choose_host`).
 pub(crate) const UNREADABLE: &str = "guest.unreadable.json";
 const PING_EVERY: Duration = Duration::from_secs(20);
-/// Sent in a ping on each `hello`. The relay sends what it kept right behind its `hello`, so the
-/// answer comes after all of it.
-const REPLAYED: &[u8] = b"replayed";
+/// Sent on each `hello`: a frame of a type no relay knows, which it refuses and passes to no one.
+/// The room sends what it kept right behind its `hello`, so its refusal comes after all of it; a
+/// pong can come before, as the relay's socket answers a ping by itself.
+const REPLAYED: &str = r#"{"type":"replayed","body":""}"#;
+/// The longest a message for this person's agent waits for that refusal, from the `hello`.
+const REPLAY_MOST: Duration = Duration::from_secs(5 * 60);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
@@ -674,9 +677,10 @@ pub struct GuestRoom {
     dm_out: std::collections::VecDeque<Frame>,
     /// The connected relay said it carries direct messages.
     dm_relay: bool,
-    /// All the relay kept for this person has come on this connection. Until then a message for
-    /// one of their agents may be over already, with the word of that still to come.
-    caught_up: bool,
+    /// When all the relay kept for this person has come on this connection, or is taken to have.
+    /// Until then a message for one of their agents may be over already, with the word of that
+    /// still to come.
+    caught_up: Option<Instant>,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -1111,7 +1115,7 @@ impl GuestRoom {
             dir: dir.to_path_buf(),
             dm_out: Default::default(),
             dm_relay: false,
-            caught_up: false,
+            caught_up: None,
         };
         // An unanswered offer nobody is known to have picked is never sent again, so the project
         // doesn't hear of an agent its person didn't add. One the host said it holds stays
@@ -1917,7 +1921,7 @@ impl GuestRoom {
         access: Option<crate::room::RoomRole>,
     ) -> bool {
         self.connected = true;
-        self.caught_up = false;
+        self.caught_up = Some(Instant::now() + REPLAY_MOST);
         self.other_account = false;
         self.not_let_in = false;
         if let Some(a) = access.filter(|a| *a != self.j.access) {
@@ -1976,7 +1980,7 @@ impl GuestRoom {
             self.persist();
         }
         self.dm_relay = false;
-        self.caught_up = false;
+        self.caught_up = None;
         self.j.asks.iter_mut().for_each(|a| a.untell());
         // The next socket starts from `last_seq` anyway: no second reconnect for the key.
         self.rejoin = false;
@@ -2307,7 +2311,9 @@ impl GuestRoom {
         }
         // Only the host speaks to guests; another guest's presence or canvas isn't ours to read.
         if !self.is_host(f.from.as_deref()) {
-            if f.kind == "error" {
+            if f.kind == "error" && f.error.as_deref() == Some("bad_type") {
+                self.caught_up = Some(now);
+            } else if f.kind == "error" {
                 eprintln!(
                     "yoke: the relay refused a frame: {}",
                     f.error.as_deref().unwrap_or("?")
@@ -3409,7 +3415,7 @@ fn session(
                                 sent.clear();
                             }
                             lock().set_dm_relay(v["dm"].as_bool() == Some(true));
-                            if ws.send(Message::Ping(REPLAYED.into())).is_err() {
+                            if ws.send(Message::text(REPLAYED)).is_err() {
                                 return greeted;
                             }
                             let here = lock().here();
@@ -3454,7 +3460,6 @@ fn session(
                         }
                         return greeted;
                     }
-                    Message::Pong(p) if p[..] == *REPLAYED => lock().caught_up = true,
                     _ => {}
                 }
             }
@@ -8088,7 +8093,7 @@ pub(crate) mod tests {
                         loop {
                             let m = ws.read().unwrap();
                             let t = m.to_text().unwrap();
-                            if m.is_ping() {
+                            if t == REPLAYED {
                                 continue;
                             }
                             if t.contains("\"presence\"") {
@@ -8117,39 +8122,6 @@ pub(crate) mod tests {
             g.j.removed && g.j.admitted,
             "removed only by the second close"
         );
-    }
-
-    #[test]
-    fn caught_up_only_once_the_relay_has_sent_all_it_kept() {
-        let d = tempfile::tempdir().unwrap();
-        let room = Mutex::new(pair(d.path()).1);
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("ws://{}/ws", l.local_addr().unwrap());
-        let caught_up = || room.lock().unwrap().caught_up;
-        let mut seen = Vec::new();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                stand_in(&l, |ws| {
-                    // Admit brings another hello, with what the relay kept behind it again.
-                    for admitted in [false, true] {
-                        let hello = serde_json::json!({"type": "hello", "admitted": admitted});
-                        ws.send(Message::text(hello.to_string())).unwrap();
-                        while !ws.read().unwrap().is_ping() {}
-                        let early = caught_up();
-                        ws.flush().unwrap();
-                        let until = Instant::now() + Duration::from_secs(10);
-                        while !caught_up() && Instant::now() < until {
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        seen.push((early, caught_up()));
-                    }
-                    close_with(ws, 4003, "revoked");
-                });
-            });
-            run(&room, &tokens(), &url, &AtomicBool::new(false), &|| {});
-        });
-        assert_eq!(seen, [(false, true), (false, true)]);
-        assert!(!caught_up(), "the next connection starts over");
     }
 
     /// A Clerk-shaped session token for `user`: only its payload's `sub` is read.

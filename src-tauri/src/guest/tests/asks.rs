@@ -113,7 +113,7 @@ impl Two {
         h.on_frame(hello, &sous, &relay);
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = true;
+        g.caught_up = Some(Instant::now());
         g.offer("scout", &[("scout".into(), "claude".into())])
             .unwrap();
         g.pin_offer("scout", Some("node-1".into()));
@@ -167,7 +167,7 @@ impl Two {
         let mut g = load_first(&self.d.path().join("guest")).unwrap().unwrap();
         g.hello(true, Some("host-1"), Some(Owner));
         g.set_dm_relay(true);
-        g.caught_up = true;
+        g.caught_up = Some(Instant::now());
         let said = g.say_reads();
         self.g = Mutex::new(g);
         said.into_iter().collect()
@@ -185,7 +185,7 @@ impl Two {
         for f in kept {
             g.on_frame(f.clone(), Instant::now());
         }
-        g.caught_up = all;
+        g.caught_up = all.then(Instant::now);
     }
 
     /// Kim's message to scout, as the host's app takes it from Kim's.
@@ -500,7 +500,49 @@ fn a_message_kept_for_an_owner_who_still_reads_its_channel_runs_once() {
             t.step(&node);
             assert_eq!(node.words(), vec!["just us"; runs], "private: {private}");
         }
+        // With no answer it isn't held for good.
+        let mut g = t.g.lock().unwrap();
+        g.hello(true, Some("host-1"), None);
+        let at = g.caught_up.unwrap();
+        assert!(Instant::now() < at && at <= Instant::now() + REPLAY_MOST);
     }
+}
+
+#[test]
+fn a_kept_message_waits_for_the_rooms_own_answer_not_a_pong() {
+    let (t, asked, over) = asked_while_closed(true, true);
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}/ws", l.local_addr().unwrap());
+    let runs = |came: &dyn Fn(&GuestRoom) -> bool| {
+        let node = FakeNode::new(true);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !came(&t.g.lock().unwrap()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        step(&t.g, &node, &|| true);
+        (came(&t.g.lock().unwrap()), node.words().len())
+    };
+    let mut seen = Vec::new();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            stand_in(&l, |ws| {
+                let json = |f: &Frame| Message::text(serde_json::to_string(f).unwrap());
+                let hello = r#"{"type":"hello","admitted":true,"host":"host-1"}"#;
+                ws.send(Message::text(hello)).unwrap();
+                ws.send(Message::Pong("replayed".into())).unwrap();
+                ws.send(json(&asked[0])).unwrap();
+                seen.push(runs(&|g| !g.j.asks.is_empty()));
+                ws.send(json(&over[0])).unwrap();
+                while ws.read().unwrap() != Message::text(REPLAYED) {}
+                let refusal = r#"{"type":"error","error":"bad_type"}"#;
+                ws.send(Message::text(refusal)).unwrap();
+                seen.push(runs(&|g| g.caught_up.unwrap() <= Instant::now()));
+                close_with(ws, 4003, "revoked");
+            });
+        });
+        run(&t.g, &tokens(), &url, &AtomicBool::new(false), &|| {});
+    });
+    assert_eq!(seen, [(true, 0), (true, 0)]);
 }
 
 #[test]
@@ -1314,7 +1356,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
         name: "Kim".into(),
     };
     g.with(ROOM, |r| {
-        r.caught_up = true;
+        r.caught_up = Some(Instant::now());
         r.j.access = Owner;
         r.j.offers.push(Offer {
             name: "scout".into(),
