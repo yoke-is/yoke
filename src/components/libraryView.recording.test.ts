@@ -78,48 +78,6 @@ afterEach(async () => {
   await flush();
 });
 
-describe("Library recording and Stop", () => {
-  it("ends a recording when everything stops, and turns the microphone off", async () => {
-    await startRecording();
-    expect(recorders[0].state).toBe("recording");
-    stopped();
-    await flush();
-    expect(recorders[0].state).toBe("inactive");
-    expect(tracks.every((t) => t.stopped)).toBe(true);
-    const view = show().textContent;
-    expect(view).not.toContain("Stop recording");
-    // What was recorded before Stop is kept for Save or Discard.
-    expect(view).toContain("Save to Library");
-    expect([...show().querySelectorAll("button")].find((b) => b.textContent === "Discard")!.classList.contains("danger")).toBe(true);
-  });
-
-  it("doesn't start one when the microphone is granted after Stop", async () => {
-    pressStart();
-    await flush();
-    stopped();
-    grant!();
-    await flush();
-    expect(recorders).toHaveLength(0);
-    expect(tracks.every((t) => t.stopped)).toBe(true);
-    const view = show().textContent;
-    expect(view).not.toContain("Waiting for the microphone");
-    expect(view).toContain("Start recording");
-    expect(view).toContain("Stopped. Resume before recording.");
-  });
-
-  it("doesn't ask for the microphone while stopped, and says why", async () => {
-    observeStop(true);
-    pressStart();
-    await flush();
-    expect(getUserMedia).not.toHaveBeenCalled();
-    expect(show().querySelector<HTMLButtonElement>(".lib-panel button.primary")!.disabled).toBe(true);
-    expect(show().textContent).toContain("Stopped. Resume before recording.");
-    // The note is about now: Resume takes it away.
-    observeStop(false);
-    expect(show().textContent).not.toContain("Stopped.");
-  });
-});
-
 describe("a save that ends while the microphone is on", () => {
   /** Holds library_add until the returned function is called. */
   const holdAdd = () => {
@@ -162,6 +120,48 @@ describe("a save that ends while the microphone is on", () => {
     end();
     await settle();
     expect(show().textContent).toContain("Stop recording");
+  });
+});
+
+describe("Library recording and Stop", () => {
+  it("ends a recording when everything stops, and turns the microphone off", async () => {
+    await startRecording();
+    expect(recorders[0].state).toBe("recording");
+    stopped();
+    await flush();
+    expect(recorders[0].state).toBe("inactive");
+    expect(tracks.every((t) => t.stopped)).toBe(true);
+    const view = show().textContent;
+    expect(view).not.toContain("Stop recording");
+    // What was recorded before Stop is kept for Save or Discard.
+    expect(view).toContain("Save to Library");
+    expect([...show().querySelectorAll("button")].find((b) => b.textContent === "Discard")!.classList.contains("danger")).toBe(true);
+  });
+
+  it("doesn't start one when the microphone is granted after Stop", async () => {
+    pressStart();
+    await flush();
+    stopped();
+    grant!();
+    await flush();
+    expect(recorders).toHaveLength(0);
+    expect(tracks.every((t) => t.stopped)).toBe(true);
+    const view = show().textContent;
+    expect(view).not.toContain("Waiting for the microphone");
+    expect(view).toContain("Start recording");
+    expect(view).toContain("Stopped. Resume before recording.");
+  });
+
+  it("doesn't ask for the microphone while stopped, and says why", async () => {
+    observeStop(true);
+    pressStart();
+    await flush();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(show().querySelector<HTMLButtonElement>(".lib-panel button.primary")!.disabled).toBe(true);
+    expect(show().textContent).toContain("Stopped. Resume before recording.");
+    // The note is about now: Resume takes it away.
+    observeStop(false);
+    expect(show().textContent).not.toContain("Stopped.");
   });
 });
 
