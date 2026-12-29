@@ -1331,7 +1331,7 @@ fn host_row(d: &DevicePublic, c: &Countersign, pending: &[&Statement]) -> Value 
         "member": ANN, "device": d.id(),
         "statement": B64.encode(serde_json::to_vec(&c.body).unwrap()),
         "signature": c.sig, "signer": c.body.host, "revoked": null,
-        "pending": pending.iter().map(|s| wired(s)).collect::<Vec<_>>(),
+        "pending": pending.iter().map(wired).collect::<Vec<_>>(),
         "host": true, "created": 1,
     })
 }
