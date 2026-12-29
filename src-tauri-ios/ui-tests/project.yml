@@ -4,6 +4,9 @@ name: YokeUITests
 options:
   deploymentTarget:
     iOS: "16.0"
+packages:
+  Voice:
+    path: ../plugins/voice/ios
 targets:
   YokeUITests:
     type: bundle.ui-testing
@@ -13,6 +16,29 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.yoke.ios.uitests
         GENERATE_INFOPLIST_FILE: YES
+  NoteHost:
+    type: application
+    platform: iOS
+    sources: [NoteHost]
+    dependencies:
+      - package: Voice
+        product: VoiceNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.notehost
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Records a voice note.
+  NoteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [NoteRecorderTests.swift]
+    dependencies:
+      - target: NoteHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.notehost.uitests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   YokeUITests:
     build:
@@ -20,3 +46,10 @@ schemes:
         YokeUITests: [test]
     test:
       targets: [YokeUITests]
+  NoteUITests:
+    build:
+      targets:
+        NoteHost: [test]
+        NoteUITests: [test]
+    test:
+      targets: [NoteUITests]
