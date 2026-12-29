@@ -228,7 +228,10 @@ export async function attachFile(p: Project) {
   }
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
-  for (const path of paths) await add(p, path, to);
+  let failed: { error: unknown } | undefined;
+  for (const path of paths) await attach(p, path, to).catch((error) => (failed ??= { error }));
+  // Said once every file has had its turn: one attached after it would clear the note.
+  if (failed) attachError(p, failed.error, to);
 }
 
 /** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
