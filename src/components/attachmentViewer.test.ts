@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { Bug, LifeBuoy } from "lucide";
+import { LifeBuoy } from "lucide";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
@@ -67,43 +67,42 @@ describe("the attachment viewer", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("puts Help and Bug in a box of their own, reached by Tab, and hands each the image once", () => {
+  it("asks Help beside Chat, and gets support from a life-buoy set apart, each once with the image", () => {
     const act = { copy: vi.fn(async () => {}), download: vi.fn(async () => true), chat: vi.fn() };
     const help = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const bug = vi.fn();
     const open = (more: object) => openViewer({ name: "Selection", picture: page(0) }, null, { ...act, ...more })!;
     let viewer = open({ help, bug, video: vi.fn() });
     const groups = [...viewer.querySelectorAll('.viewer-action-groups > [role="group"]')];
-    expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.title)]))
-      .toEqual([["Image actions", "Copy", "Download", "Sketch", "Video", "Share", "Chat"], ["Help and bugs", "Help", "Bug"]]);
-    const [helpButton, bugButton] = groups[1].querySelectorAll("button");
-    expect([helpButton, bugButton].map((b) => b.querySelector("svg")!.innerHTML)).toEqual([icon(LifeBuoy).innerHTML, icon(Bug).innerHTML]);
+    expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))]))
+      .toEqual([["Image actions", "Copy", "Download", "Sketch", "Video", "Share", "Chat", "Ask Help"], ["Support", "Get support"]]);
+    const askHelp = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    const support = groups[1].querySelector("button")!;
+    expect(support.querySelector("svg")!.innerHTML).toBe(icon(LifeBuoy).innerHTML);
+    expect(askHelp.querySelector("svg")!.innerHTML).not.toBe(icon(LifeBuoy).innerHTML);
+    expect(support.title).toBe("Get support: sends this picture and its text to Yoke's support team");
     const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
     const passed = Array.from({ length: 7 }, tab);
     expect(passed).toContain(groups[0].querySelector(".camera-toggle input"));
-    expect(tab()).toBe(helpButton);
-    expect(tab()).toBe(bugButton);
-    helpButton.click();
+    expect(tab()).toBe(askHelp);
+    expect(tab()).toBe(support);
+    askHelp.click();
     expect(help).toHaveBeenCalledExactlyOnceWith(page(0));
-    // "Help and bugs" only while it holds both.
     viewer = open({ help });
-    expect([...viewer.querySelectorAll(".viewer-support")].map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.title)]))
-      .toEqual([["Support", "Help"]]);
+    expect(viewer.querySelector(".viewer-support")).toBeNull();
     viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
-    viewer = open({ bug });
-    expect(viewer.querySelector(".viewer-support")!.getAttribute("aria-label")).toBe("Support");
-    const alone = viewer.querySelector<HTMLButtonElement>('[aria-label="Bug"]')!;
+    // With nothing in it to ask about, Ask Help says why; the picture alone is still worth a ticket.
+    viewer = open({ help, bug, requiresAnnotationToChat: true });
+    const off = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    expect([off.title, off.getAttribute("aria-disabled")]).toEqual(["No text or labeled items in this selection.", "true"]);
+    off.click();
+    expect(viewer.isConnected).toBe(true);
+    const alone = viewer.querySelector<HTMLButtonElement>('[aria-label="Get support"]')!;
+    expect(alone.hasAttribute("aria-disabled")).toBe(false);
     alone.click();
     alone.click();
     expect(bug).toHaveBeenCalledExactlyOnceWith(page(0));
-    // An image with nothing in it to ask about: each says why, and does nothing.
-    viewer = open({ help, bug, requiresAnnotationToChat: true });
-    for (const b of viewer.querySelectorAll<HTMLButtonElement>('[aria-label="Help and bugs"] button')) {
-      expect([b.title, b.getAttribute("aria-disabled")]).toEqual(["No text or labeled items in this selection.", "true"]);
-      b.click();
-    }
-    expect(viewer.isConnected).toBe(true);
-    expect([help, bug].map((f) => f.mock.calls.length)).toEqual([1, 1]);
+    expect(help).toHaveBeenCalledTimes(1);
   });
 
   it("closes on a click outside the picture, not on one inside it", () => {

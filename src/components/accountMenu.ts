@@ -14,6 +14,7 @@ import { browserGuest } from "../platform";
 import { guestWindow } from "../role";
 import { dragCaptureOn, setDragCapture } from "../drag/capturePreference";
 import { themeChoices } from "../theme";
+import { openUsage, usageView } from "../usage";
 import { askForNotifications, mayAskForNotifications } from "../web/attention";
 import { cmdReturn, cmdReturnSends, setCmdReturnSends } from "../sendKey";
 
@@ -42,17 +43,6 @@ function setOpen(on: boolean, byPointer = false) {
   // Keyboard focus goes into the menu when it opens and back to the row when it closes.
   if (on && !was) document.querySelector<HTMLElement>(".account-menu .item")?.focus();
   else if (!on && was && inside) document.querySelector<HTMLElement>(".account button.account-row, .account .account-more")?.focus();
-}
-
-/** Up and Down move between the menu's items, wrapping at the ends. */
-function arrows(e: KeyboardEvent) {
-  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const items = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(".item")];
-  const at = items.indexOf(document.activeElement as HTMLElement);
-  const down = e.key === "ArrowDown";
-  const next = at < 0 ? (down ? 0 : items.length - 1) : (at + (down ? 1 : items.length - 1)) % items.length;
-  items[next]?.focus();
-  e.preventDefault();
 }
 
 const close = () => setOpen(false);
@@ -122,11 +112,11 @@ function menu(p: Person | null): HTMLElement {
     guestWindow() && !browserGuest ? item(dragCaptureOn() ? "Turn off drag to capture" : "Turn on drag to capture", then(() => setDragCapture(!dragCaptureOn()))) : null,
     // The browser's banners need the person's yes, which the browser asks only from a click.
     browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
+    guestWindow() && usageView()?.available ? item("Anonymous usage", then(openUsage)) : null,
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : askSignOut(p.user_id)))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,
     ...updates,
   );
-  el.addEventListener("keydown", arrows);
   return menuKey(el);
 }
 

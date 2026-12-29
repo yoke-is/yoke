@@ -635,7 +635,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/) });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
@@ -1261,6 +1261,28 @@ describe("a link's full copy for members", () => {
     expect(await (await call(path(r, ""), { method: "GET" })).json()).toEqual({ sealed: hidden });
     expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect((await read(r, admitted.token)).status).toBe(403);
+  });
+
+  it("isn't given to someone removed, or gone from the team, while Clerk is asked about them", async () => {
+    for (const how of ["removed", "gone"]) {
+      const r = await createRoom();
+      const admitted = await guest(r);
+      expect((await publish(r)).status).toBe(201);
+      expect((await put(r)).status).toBe(204);
+      expect((await read(r, admitted.token)).status).toBe(200);
+      await ageCache(r.room, admitted.member);
+      const release = holdClerk(admitted.member);
+      const checking = lookupOf(admitted.member);
+      const reading = read(r, admitted.token);
+      try {
+        await checking;
+        if (how === "gone") clerk.orgs.get(r.org)!.delete(admitted.member);
+        else expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+      } finally {
+        release();
+      }
+      expect((await reading).status, how).toBe(403);
+    }
   });
 
   it("is written by the host alone, keeps one half per link, and goes with a revoke", async () => {
@@ -3603,7 +3625,7 @@ describe("invite email", () => {
     expect(res.status).toBe(409);
   });
 
-  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+  it("says Resend failed without saying why, so the app can offer a link", async () => {
     resend.status = 500;
     const r = await createRoom();
     const res = await send(r, { to: "ada@example.com", link: await link(r) });

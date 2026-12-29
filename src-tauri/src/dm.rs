@@ -46,6 +46,10 @@ pub enum Sealed {
         of: String,
         from: String,
         to: String,
+        /// The copy it kept has the picture. An older app says nothing of it here, whether it
+        /// kept the picture (v0.1.48) or dropped it (before that).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picture: bool,
     },
     /// From the host's app: the project moved to room `room` on `relay`, and `secret` is the
     /// reusable link of this person's role there. The room key stays the same.
@@ -77,6 +81,9 @@ pub enum Sealed {
         /// It also takes messages for that person's own agents (`Ask`).
         #[serde(default)]
         asks: bool,
+        /// It is a browser, which runs no agents: its `asks` says nothing of that person's Mac.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browser: bool,
     },
     /// From the host's app, to the person whose own agent it names: a message for that agent.
     Ask(Ask),
@@ -160,6 +167,10 @@ pub struct SharedChannels {
     /// Message id → channel, for messages the room was sent before each said its own.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub placed: std::collections::BTreeMap<String, String>,
+    /// A thread's first message → the name the host gave it, for threads in General and in those
+    /// channels.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub threads: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,7 +371,16 @@ pub fn open(
 #[serde(untagged)]
 enum Line {
     Message(Message),
-    Receipt { delivered: String },
+    Receipt {
+        delivered: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        picture: bool,
+    },
+    /// The picture of message `picture_of`, which this Mac first kept without it.
+    Picture {
+        picture_of: String,
+        picture: String,
+    },
 }
 
 /// A message as a conversation shows it.
@@ -370,6 +390,9 @@ pub struct Shown {
     pub message: Message,
     /// For one this person sent: the other person's app has it.
     pub delivered: bool,
+    /// For one this person sent with a picture: the other person's app has the words, and hasn't
+    /// said it has the picture.
+    pub picture_unconfirmed: bool,
     /// When it happened as this Mac counts it: what `mark_read` takes.
     pub when: u64,
 }
@@ -462,6 +485,34 @@ impl Store {
         Ok(!had)
     }
 
+    /// Keeps `m` from the other person as [`Store::keep`] does, and the receipt to send back,
+    /// also for one already kept: the sender asks again when no receipt came, or when this Mac's
+    /// Yoke was too old to keep the picture, which is then added to the message kept.
+    pub fn take(&self, me: &str, m: &Message, now: u64) -> io::Result<Sealed> {
+        self.keep(me, m, now)?;
+        if let Some(picture) = &m.picture {
+            let bare = self
+                .conversation(me, &m.from)?
+                .iter()
+                .any(|s| s.message.id == m.id && s.message.picture.is_none());
+            if bare {
+                self.append(
+                    &m.from,
+                    &Line::Picture {
+                        picture_of: m.id.clone(),
+                        picture: picture.clone(),
+                    },
+                )?;
+            }
+        }
+        Ok(Sealed::Receipt {
+            of: m.id.clone(),
+            from: me.into(),
+            to: m.from.clone(),
+            picture: m.picture.is_some(),
+        })
+    }
+
     /// This person's own message `id` to `other`, to send again.
     pub fn sent(&self, me: &str, other: &str, id: &str) -> io::Result<Option<Message>> {
         Ok(self.lines(other)?.into_iter().find_map(|l| match l {
@@ -483,20 +534,21 @@ impl Store {
                 .any(|c| c.what == "delete" && c.with == other && c.wrote))
     }
 
-    /// Notes that `other`'s app has this person's message `of`.
-    pub fn delivered(&self, me: &str, other: &str, of: &str) -> io::Result<()> {
+    /// Notes that `other`'s app has this person's message `of`, and whether with its `picture`.
+    pub fn delivered(&self, me: &str, other: &str, of: &str, picture: bool) -> io::Result<()> {
         let lines = self.lines(other)?;
         let mine = lines
             .iter()
             .any(|l| matches!(l, Line::Message(m) if m.id == of && m.from == me));
         let noted = lines
             .iter()
-            .any(|l| matches!(l, Line::Receipt { delivered } if delivered == of));
+            .any(|l| matches!(l, Line::Receipt { delivered, picture: had } if delivered == of && (*had || !picture)));
         if mine && !noted {
             self.append(
                 other,
                 &Line::Receipt {
                     delivered: of.into(),
+                    picture,
                 },
             )?;
         }
@@ -506,21 +558,40 @@ impl Store {
     /// The conversation with `other`, oldest first.
     pub fn conversation(&self, me: &str, other: &str) -> io::Result<Vec<Shown>> {
         let lines = self.lines(other)?;
-        let delivered: std::collections::HashSet<&str> = lines
-            .iter()
-            .filter_map(|l| match l {
-                Line::Receipt { delivered } => Some(delivered.as_str()),
-                _ => None,
-            })
-            .collect();
+        // Message id → whether a receipt said its picture was kept.
+        let mut delivered = std::collections::HashMap::<&str, bool>::new();
+        let mut pictures = std::collections::HashMap::<&str, &String>::new();
+        for l in &lines {
+            match l {
+                Line::Receipt {
+                    delivered: of,
+                    picture,
+                } => *delivered.entry(of).or_default() |= picture,
+                Line::Picture {
+                    picture_of,
+                    picture,
+                } => {
+                    pictures.insert(picture_of, picture);
+                }
+                Line::Message(_) => {}
+            }
+        }
         let mut out: Vec<Shown> = lines
             .iter()
             .filter_map(|l| match l {
-                Line::Message(m) => Some(Shown {
-                    delivered: m.from == me && delivered.contains(m.id.as_str()),
-                    when: m.when(),
-                    message: m.clone(),
-                }),
+                Line::Message(m) => {
+                    let receipt = delivered.get(m.id.as_str()).filter(|_| m.from == me);
+                    let mut message = m.clone();
+                    if message.from != me && message.picture.is_none() {
+                        message.picture = pictures.get(m.id.as_str()).map(|p| p.to_string());
+                    }
+                    Some(Shown {
+                        delivered: receipt.is_some(),
+                        picture_unconfirmed: m.picture.is_some() && receipt == Some(&false),
+                        when: m.when(),
+                        message,
+                    })
+                }
                 _ => None,
             })
             .collect();
@@ -709,13 +780,29 @@ impl Store {
     }
 
     /// Writes the copy kept at `kept` back as the conversation with `other`, with anything that
-    /// arrived since after it, each message once.
+    /// arrived since after it, each message once, with its picture if either copy has it.
     fn merge_back(&self, other: &str, kept: &Path) -> io::Result<()> {
         let mut lines: Vec<Line> = std::fs::read_to_string(kept)?
             .lines()
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect();
-        for l in self.lines(other)? {
+        for mut l in self.lines(other)? {
+            if let Line::Message(Message {
+                id,
+                picture: Some(picture),
+                ..
+            }) = &l
+            {
+                let bare = lines
+                    .iter()
+                    .any(|x| matches!(x, Line::Message(m) if m.id == *id && m.picture.is_none()));
+                if bare {
+                    l = Line::Picture {
+                        picture_of: id.clone(),
+                        picture: picture.clone(),
+                    };
+                }
+            }
             let dup = lines.iter().any(|x| match (x, &l) {
                 (Line::Message(a), Line::Message(b)) => a.id == b.id,
                 (a, b) => a == b,
@@ -966,6 +1053,121 @@ mod tests {
     }
 
     #[test]
+    fn undo_keeps_a_picture_that_was_sent_again_while_the_words_were_deleted() {
+        let d = tmp();
+        let (_, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        let mut bare = m.clone();
+        bare.picture = None;
+        bo.keep("bo", &bare, 2).unwrap();
+        assert!(bo.forget("ada", 3).unwrap());
+        bo.take("bo", &m, 4).unwrap();
+        assert!(bo.unforget("ada", 5).unwrap());
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].when, 2);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+    }
+
+    const PICTURE: &str = "data:image/png;base64,AAAA";
+
+    /// Ada's Mac with one message to Bo on it, with a picture or not.
+    fn sent_by_ada(dir: &Path, picture: Option<&str>) -> (Store, Message) {
+        let ada = Store::new(dir, "ada");
+        let m = compose("ada", "bo", "look", 1)
+            .unwrap()
+            .with_picture(picture.map(Into::into))
+            .unwrap();
+        ada.keep("ada", &m, 1).unwrap();
+        (ada, m)
+    }
+
+    /// (delivered, picture_unconfirmed) on Ada's Mac after `receipt`, sealed and opened on the way.
+    fn after_receipt(ada: &Store, receipt: &Sealed) -> (bool, bool) {
+        let key = RoomKey::random();
+        let body = seal(&key, Sender::Guest, "r1", receipt).body.unwrap();
+        let Ok(Sealed::Receipt { of, picture, .. }) =
+            open(&key, Sender::Guest, "r1", "bo", "ada", &body)
+        else {
+            panic!("not a receipt")
+        };
+        ada.delivered("ada", "bo", &of, picture).unwrap();
+        let c = ada.conversation("ada", "bo").unwrap();
+        assert_eq!(c.len(), 1);
+        (c[0].delivered, c[0].picture_unconfirmed)
+    }
+
+    /// What an app up to v0.1.48 answers, with or without the picture.
+    fn old_receipt(of: &str) -> Sealed {
+        serde_json::from_value(
+            serde_json::json!({"kind": "receipt", "of": of, "from": "bo", "to": "ada"}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_picture_the_other_app_kept_is_delivered() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        let receipt = bo.take("bo", &m, 2).unwrap();
+        assert_eq!(after_receipt(&ada, &receipt), (true, false));
+        assert_eq!(bo.take("bo", &m, 3).unwrap(), receipt, "sent again");
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+        let file = std::fs::read_to_string(d.path().join("dm/bo/ada.jsonl")).unwrap();
+        assert_eq!(file.lines().count(), 1, "the picture is kept once");
+    }
+
+    #[test]
+    fn a_picture_v0_1_48_kept_is_unconfirmed_until_sent_again_to_an_updated_app() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
+        let bo = Store::new(d.path(), "bo");
+        bo.keep("bo", &m, 2).unwrap();
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, true));
+        let receipt = bo.take("bo", &m, 3).unwrap();
+        assert_eq!(after_receipt(&ada, &receipt), (true, false));
+        let file = std::fs::read_to_string(d.path().join("dm/bo/ada.jsonl")).unwrap();
+        assert_eq!(file.lines().count(), 1, "the picture is kept once");
+    }
+
+    #[test]
+    fn an_older_apps_receipt_for_words_alone_is_delivered() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), None);
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, false));
+    }
+
+    #[test]
+    fn a_picture_an_older_app_dropped_is_unconfirmed_until_sent_again_to_an_updated_one() {
+        let d = tmp();
+        let (ada, m) = sent_by_ada(d.path(), Some(PICTURE));
+        // The older app kept the words alone.
+        let bo = Store::new(d.path(), "bo");
+        let mut bare = m.clone();
+        bare.picture = None;
+        bo.keep("bo", &bare, 2).unwrap();
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, true));
+        // Updated, it adds the picture to the message it has.
+        let again = ada.sent("ada", "bo", &m.id).unwrap().unwrap();
+        let receipt = bo.take("bo", &again, 3).unwrap();
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+        assert_eq!(c[0].when, 2, "it stays where it was");
+        assert_eq!(after_receipt(&ada, &receipt), (true, false));
+        // A late receipt from before the update takes nothing back.
+        assert_eq!(after_receipt(&ada, &old_receipt(&m.id)), (true, false));
+        // Deleted and brought back, it still has its picture.
+        assert!(bo.forget("ada", 4).unwrap());
+        assert!(bo.unforget("ada", 5).unwrap());
+        let c = bo.conversation("bo", "ada").unwrap();
+        assert_eq!(c[0].message.picture.as_deref(), Some(PICTURE));
+    }
+
+    #[test]
     fn compose_refuses_empty_long_and_self() {
         assert_eq!(compose("a", "b", "  ", 1), Err(EMPTY.into()));
         assert_eq!(
@@ -987,10 +1189,10 @@ mod tests {
             "a replay isn't kept twice"
         );
         assert!(!ada.conversation("ada", "bo").unwrap()[0].delivered);
-        ada.delivered("ada", "bo", &m.id).unwrap();
-        ada.delivered("ada", "bo", &m.id).unwrap();
+        ada.delivered("ada", "bo", &m.id, false).unwrap();
+        ada.delivered("ada", "bo", &m.id, false).unwrap();
         // A receipt for a message this person didn't send changes nothing.
-        ada.delivered("ada", "bo", "dm-other").unwrap();
+        ada.delivered("ada", "bo", "dm-other", false).unwrap();
         let c = ada.conversation("ada", "bo").unwrap();
         assert_eq!(c.len(), 1);
         assert!(c[0].delivered);
