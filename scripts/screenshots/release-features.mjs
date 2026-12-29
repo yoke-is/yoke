@@ -3,33 +3,19 @@
 // YOKE_MOCK_URL=… node scripts/screenshots/release-features.mjs --version X.Y.Z [--notes FILE] [--out DIR]
 // With --all --out DIR instead of --version: every scene, to check that they still work.
 // With --scenes ID[,ID] --out DIR: only those scenes, while iterating on them (run --all before review).
-// Each run first clears the .png files in its --out folder.
+// Each run first clears the .png files in its --out folder; the bundled one is replaced only once every scene has passed.
 import { chromium } from 'playwright-core';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { featureDemos } from '../changelog/release-copy.mjs';
 import { SCENES } from './release-scenes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = join(root, 'src/assets/whats-new/release');
-
-/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
-export function featureDemos(notes) {
-  const ids = [], missing = [];
-  let section = null;
-  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
-    if (/^## /.test(line)) break;
-    const heading = line.match(/^### (.+)/);
-    if (heading) section = heading[1].trim();
-    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
-      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
-      if (id) ids.push(id); else missing.push(line.trim());
-    }
-  }
-  return { ids, missing };
-}
 
 /** The middle of the part of `box` inside `clip`, in percent of the clip; null when none of it shows. */
 export function pointIn(box, clip) {
@@ -64,6 +50,20 @@ export async function ready(page, selector, steps = []) {
 }
 
 /**
+ * The mock page's code with the other Mac in its sample data called Sunroom iMac everywhere: a
+ * release picture shows made-up names only.
+ */
+export function madeUpMac(code) {
+  const name = code.match(/id:\s*"01SEEDREMOTE",\s*name:\s*"([^"]+)"/)?.[1];
+  if (!name) throw Error('The other Mac (01SEEDREMOTE) is not in dev/mock.ts, so its name could show in a picture');
+  const words = name.split(' ').map((w) => w.replace(/[^\w]/g, '\\$&')).join('([ -]?)');
+  return code.replace(RegExp(words, 'gi'), (found, gap) => {
+    const made = `Sunroom${gap}iMac`;
+    return found === found.toLowerCase() ? made.toLowerCase() : made;
+  });
+}
+
+/**
  * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
  * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
  */
@@ -74,8 +74,13 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      // Tries again only when the connection is reset.
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    await page.route('**/dev/mock.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: madeUpMac(await response.text()) });
     });
     // A maintainer's own local dumps (real accounts, beads) never show in a picture.
     await page.route('**/dev/*.local.*', (route) => route.abort());
@@ -124,6 +129,25 @@ export async function measured(page, steps, clip) {
   return out;
 }
 
+/**
+ * Where a scene's picture goes and its notes' points in it. The app replaces its whole window when
+ * a poll answers, so a control found just before that is gone by the time its place is read. So
+ * all of it is measured again, for up to `forMs`, until nothing was taken away meanwhile. What
+ * frame() marked never comes back, so that fails at once.
+ */
+export async function framed(page, id, selector, pad, steps, forMs = 5000) {
+  for (const end = Date.now() + forMs; ;) {
+    try {
+      const clip = await sceneClip(page, id, selector, pad);
+      return { clip, steps: await measured(page, steps, clip) };
+    } catch (e) {
+      if (Date.now() >= end || !/^Nothing (to capture|in the picture) for |not attached to the DOM/.test(e.message)) throw e;
+      if (selector.includes('[data-release-frame]') && !(await page.locator(selector).count())) throw e;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
 /** Whether a Playwright wait ran out, also when ready() wrapped it to say which control it was for. */
 const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
 
@@ -131,10 +155,10 @@ const timedOut = (e) => !!e && (e.name === 'TimeoutError' || timedOut(e.cause));
  * Runs one scene on a page `open` loads and returns what `shoot` makes of it. A failure a new page
  * can undo gets one more try from one: the page navigated after the mock was ready (a dev-server
  * reload throws away everything the scene did, and a picture taken after one can't be trusted), a
- * redraw dropped what frame() marked, or a wait timed out, as any can on a loaded Mac. A control
- * that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
+ * redraw dropped what frame() marked or took a control away as it was measured, or a wait timed
+ * out, as any can on a loaded Mac. A control that's really missing fails both times. `flaky` gets a line for a scene that needed its second try.
  */
-export async function captureScene(id, scene, open, shoot, flaky = [], retried = false) {
+export async function captureScene(id, scene, open, shoot, { flaky = [], retried = false } = {}) {
   let page, navigated = null;
   try {
     page = await open(scene.query);
@@ -157,13 +181,17 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
         again = 'the page redrew what frame() marked; give this scene a stable selector instead of frame()';
       } else if (timedOut(e)) {
         again = `timed out (${e.message.split('\n')[0]})`;
+      } else if (/^Nothing (to capture|in the picture) for /.test(e.message)) {
+        again = `something in it had no size when it was measured (${e.message})`;
+      } else if (/not attached to the DOM/.test(e.message)) {
+        again = `the page redrew what the scene was using (${e.message.split('\n')[0]})`;
       }
     }
     if (again && !retried) {
       console.error(`Scene ${id}: ${again}; trying once more from a fresh page.`);
       await page?.context().close().catch(() => {});
       page = null;
-      const shot = await captureScene(id, scene, open, shoot, flaky, true);
+      const shot = await captureScene(id, scene, open, shoot, { flaky, retried: true });
       flaky.push(`${id}: ${again}`);
       return shot;
     }
@@ -177,7 +205,7 @@ export async function captureScene(id, scene, open, shoot, flaky = [], retried =
 export async function captureScenes(ids, scenes, open, shoot) {
   const images = [], flaky = [];
   try {
-    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, flaky));
+    for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, { flaky }));
   } finally {
     if (flaky.length) console.error(`Passed only on the second try, so still worth fixing (${flaky.length}):\n${flaky.map((f) => `  ${f}`).join('\n')}`);
     // On the CI run's page too, since the job is green. Escaped as GitHub asks, so the text stays one command.
@@ -192,6 +220,28 @@ export function chosenScenes(list, scenes) {
   const unknown = ids.filter((id) => !Object.hasOwn(scenes, id));
   if (!ids.length || unknown.length) throw Error(`No scene in scripts/screenshots/release-scenes.mjs for: ${unknown.join(', ') || '(none named)'}`);
   return ids;
+}
+
+/** Makes the folder if needed and removes its .png files. */
+async function clearPictures(dir) {
+  await mkdir(dir, { recursive: true });
+  for (const f of await readdir(dir)) if (f.endsWith('.png')) await rm(join(dir, f));
+}
+
+/**
+ * Replaces the pictures in `out` with the ones `take(dir)` saves in a temporary folder, once every scene has passed.
+ * Vite watches the bundled folder, and reloads the page the next scene is using when a picture changes there.
+ */
+export async function replacePictures(out, take) {
+  const taken = await mkdtemp(join(tmpdir(), 'release-pictures-'));
+  try {
+    const images = await take(taken);
+    await clearPictures(out);
+    for (const { file } of images) await copyFile(join(taken, file), join(out, file));
+    return images;
+  } finally {
+    await rm(taken, { recursive: true, force: true });
+  }
 }
 
 async function main() {
@@ -220,24 +270,26 @@ async function main() {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('Set YOKE_MOCK_URL to the local dev/mock.html');
   const csp = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).app.security.csp;
 
-  // Only this release's images stay bundled.
-  await mkdir(out, { recursive: true });
-  for (const f of await readdir(out)) if (f.endsWith('.png')) await rm(join(out, f));
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
   let images;
   try {
     // Each scene starts from a new context, so what one scene turns on (the mock keeps its state in
     // localStorage) never shows in the next.
     const fresh = (query = '') => openMock(browser, url, csp, query);
-    const shoot = async (page, id, selector, pad, steps) => {
-      const clip = await sceneClip(page, id, selector, pad);
-      const file = `${id}.png`;
+    const shootInto = (dir) => async (page, id, selector, pad, steps) => {
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
-      const measuredSteps = await measured(page, steps, clip);
-      await page.screenshot({ path: join(out, file), clip });
+      const { clip, steps: measuredSteps } = await framed(page, id, selector, pad, steps);
+      const file = `${id}.png`;
+      await page.screenshot({ path: join(dir, file), clip });
       return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
     };
-    images = await captureScenes(ids, SCENES, fresh, shoot);
+    const take = (dir) => captureScenes(ids, SCENES, fresh, shootInto(dir));
+    // Only this release's images stay bundled. Any other folder is written as the scenes run, so a failed run leaves the ones that passed.
+    if (out === bundled) images = await replacePictures(out, take);
+    else {
+      await clearPictures(out);
+      images = await take(out);
+    }
   } finally {
     await browser.close();
   }

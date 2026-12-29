@@ -26,9 +26,10 @@ beforeEach(() => {
   clerk = {
     id: "user_me", first_name: "Ada", last_name: "Lovelace", primary_email_address_id: "idn_1",
     email_addresses: [
-      { id: "idn_1", email_address: "Ada@Example.com", verification: { status: "verified" } },
+      { id: "idn_1", email_address: "Ada@Example.com", verification: { status: "verified", strategy: "email_code" } },
       { id: "idn_2", email_address: "typed@example.com", verification: { status: "unverified" } },
-      { id: "idn_3", email_address: "work@example.org", verification: { status: "verified" } },
+      { id: "idn_3", email_address: "work@example.org", verification: { status: "verified", strategy: "email_link" } },
+      { id: "idn_4", email_address: "other@example.net", verification: { status: "verified", strategy: "from_oauth_microsoft" } },
     ],
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -56,6 +57,20 @@ describe("whoami", () => {
     const answer = await whoami(settings, await appToken(), { profile: true });
     expect(answer.ok && answer.signed.email).toBe("");
     expect(answer.ok && answer.signed.emails).toEqual(["ada@example.com", "work@example.org"]);
+    (clerk as { primary_email_address_id: string }).primary_email_address_id = "idn_4";
+    const other = await whoami(settings, await appToken(), { profile: true });
+    expect(other.ok && other.signed.email).toBe("");
+    expect(other.ok && other.signed.emails).toEqual(["ada@example.com", "work@example.org"]);
+  });
+
+  it("gives no addresses when the sign-in's issuer isn't one whose addresses count", async () => {
+    for (const issuers of [undefined, "", "https://clerk.other.test"]) {
+      settings = { ...env, CLERK_DOMAIN_ISSUERS: issuers } as Env;
+      expect(await whoami(settings, await appToken(), { profile: true })).toEqual({
+        ok: true,
+        signed: { issuer: "https://clerk.yoke.test", user: "user_me", emails: [], email: "", name: "Ada Lovelace" },
+      });
+    }
   });
 
   it("refuses a token that isn't a valid sign-in", async () => {

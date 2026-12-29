@@ -1,14 +1,15 @@
-// The release scenes that frame part of the Board's drawer hold up while the drawer redraws: it
-// is replaced a few times just after it opens, which in CI's capture once failed them with "not
-// attached to the DOM" or "Nothing to capture". Here the app also redraws every 30 ms, so a scene
-// that scrolls or measures a node the drawer then replaces fails some of its runs.
+// The release scenes that frame part of the Board's drawer, or another Mac's agents in the Agents
+// panel, hold up while that part redraws: it is replaced a few times just after it opens, which in
+// CI's capture has failed them with "not attached to the DOM" or "Nothing to capture". Here the app
+// also redraws every 30 ms, so a scene that scrolls or measures a node a redraw then replaces fails
+// some of its runs.
 // Run: python3 scripts/check-ui.py --timeout 600 -- node dev/drawerScenes.check.mjs
 import { chromium } from 'playwright-core';
 import { SCENES } from '../scripts/screenshots/release-scenes.mjs';
 import { measured, ready, sceneClip } from '../scripts/screenshots/release-features.mjs';
 if (!process.env.YOKE_MOCK_URL) throw Error('Set YOKE_MOCK_URL');
 const url = new URL(process.env.YOKE_MOCK_URL);
-const ids = ['epic-discussion', 'task-page', 'responsible-first', 'task-assignee', 'audit-log', 'audit-fields'];
+const ids = ['epic-discussion', 'task-page', 'responsible-first', 'task-assignee', 'audit-log', 'audit-fields', 'remote-agents'];
 const runs = 10;
 const failed = [];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });

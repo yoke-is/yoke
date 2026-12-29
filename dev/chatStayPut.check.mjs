@@ -27,7 +27,7 @@ const ARRIVALS = {
   'their own message': async (id) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event: { type: 'sent', id: 'mine1', at: Date.now(), to: id, label: 'Concierge', text: 'A question of mine from up here' } }); },
   'a reply': async (id) => { const { call } = await import('/src/app.ts'); await call('chat_record', { id, event: { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.md', seq: null, is_final: true, text: 'The answer, at last.' } }); },
 };
-const shows = { 'a status line': 'who is busy', 'a progress update': 'Looking into it now.', "someone's new message": 'A post while you read.', 'their own message': 'A question of mine from up here', 'a reply': 'The answer, at last.' };
+const shows = { 'a status line': 'has it and is busy', 'a progress update': 'See progress', "someone's new message": 'A post while you read.', 'their own message': 'A question of mine from up here', 'a reply': '1 reply' };
 
 async function run(engine) {
   const name = engine.name();
@@ -57,7 +57,8 @@ async function run(engine) {
         const t = document.querySelector('.thread');
         const frame = () => new Promise((r) => requestAnimationFrame(r));
         t.scrollTop = t.scrollHeight - t.clientHeight - 3000;
-        for (let i = 0; i < 20; i++) await frame();
+        // Long enough for the chat to draw the rest of its page above the reader first.
+        for (let i = 0; i < 60; i++) await frame();
         const start = t.scrollTop;
         t.scrollBy({ top: -glide, behavior: 'smooth' });
         const tops = [];

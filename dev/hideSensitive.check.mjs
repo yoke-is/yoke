@@ -31,7 +31,9 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(mock.href);
   await page.locator('html[data-mock-ready]').waitFor();
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+  await page.waitForFunction(() => window.__app.loaded);
   await page.evaluate(async items => {
     const { state } = await import('/src/app.ts');
     const { loadPerson } = await import('/src/signin.ts');
@@ -70,10 +72,15 @@ try {
 
   for (const name of Object.keys(items)) {
     await open(name);
+    if (await visibility.inputValue() === 'members') {
+      await visibility.selectOption('anyone');
+      await hide.waitFor();
+    }
     assert.equal(await visibility.inputValue(), 'anyone');
     assert.equal(await hide.isChecked(), true, `${name}: ticked by default for anyone with the link`);
-    await dialog.getByText('It can miss some.', { exact: false }).waitFor();
     await shot(`hide-sensitive-${name}-anyone.png`);
+    await button('What Hide sensitive data hides').click();
+    await dialog.getByText('It can miss some.', { exact: false }).waitFor();
     await button('Close').click();
   }
 

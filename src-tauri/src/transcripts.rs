@@ -1,16 +1,20 @@
 //! Agents' terminal sessions as Memory turns, for projects whose host allowed it
-//! (`Config::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
+//! (`KitchenBridge::sparkle_transcripts_allowed`). When Memory is read, each agent's screen
 //! (`kitchen peek --full`) is cut down to the lines that are new since the last read, stripped
-//! of control codes and the terminal UI's frame, and redacted like chat (`secrets::redact`)
-//! before it is kept in `memory/transcripts-<project>.json`. Each chunk then goes once, as an
-//! agent turn of the project's live Sparkle conversation, with the chat. Unticking the project
-//! deletes the file (`sparkle::forget`).
+//! of control codes and the terminal UI's frame, and redacted like chat
+//! (`secrets::redact_for_memory`) before it is kept in `memory/transcripts-<project>.json`, with
+//! the runtime id of the swarm it was read from. Each chunk then goes once, as an agent turn of
+//! the project's live Sparkle conversation, with the chat, and only while the project is in that
+//! same swarm: one read from a swarm the project has since left, or kept before chunks named
+//! theirs, never goes.
+//! Unticking the project deletes the file (`sparkle::forget`).
 
 use crate::chat::{AgentPeer, Event};
 use crate::store::{read_json, write_json};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// Lines of the last read kept per agent, to find where the next read's new lines start.
 const MAX_SEEN: usize = 400;
@@ -36,6 +40,9 @@ pub struct Chunk {
     pub at: u64,
     pub cook: String,
     pub lines: Vec<String>,
+    /// The swarm runtime's id for the swarm whose screen this was.
+    #[serde(default)]
+    pub swarm: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -142,19 +149,59 @@ pub fn new_lines(seen: &[String], screen: &[String]) -> Vec<String> {
     fresh
 }
 
-/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read. Not while
-/// its log can't be read at all (one that doesn't parse is started again by `capture`), since
-/// what is read couldn't be kept.
-pub fn due(dir: &Path, project: &str, now: u64) -> bool {
-    match read_json::<Log>(&path(dir, project)) {
-        Ok(log) => log.is_none_or(|log| now.saturating_sub(log.read_at) >= MIN_GAP_MS),
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => true,
-        Err(e) => {
-            crate::applog::write(&format!(
-                "Memory: {project}'s session log can't be read, so no screen is read: {e}"
-            ));
-            false
-        }
+/// A project's log can't be read, or was not written at the last try, so what its screens show
+/// couldn't be kept.
+#[derive(Debug, PartialEq)]
+pub struct CantKeep;
+
+/// Each log whose last write failed, and when (epoch ms).
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+fn unwritten() -> MutexGuard<'static, BTreeMap<PathBuf, u64>> {
+    UNWRITTEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a project's screens may be read again: `MIN_GAP_MS` after the last read. An error
+/// while its log can't be read at all (one that doesn't parse is started again by `capture`), and
+/// for `MIN_GAP_MS` after it couldn't be written; the app log gets the reason once, not on every
+/// look at Memory.
+pub fn due(dir: &Path, project: &str, now: u64) -> Result<bool, CantKeep> {
+    due_telling(dir, project, now, &crate::applog::write)
+}
+
+/// `due`, with `tell` in the app log's place.
+fn due_telling(dir: &Path, project: &str, now: u64, tell: &dyn Fn(&str)) -> Result<bool, CantKeep> {
+    let file = path(dir, project);
+    let read = read_json::<Log>(&file);
+    let broken = match &read {
+        Err(e) if e.kind() != std::io::ErrorKind::InvalidData => Some(e),
+        _ => None,
+    };
+    if newly_broken(&file, broken.is_some()) {
+        tell(&format!(
+            "Memory: {project}'s session log can't be read, so no screen is read: {}",
+            broken.map(ToString::to_string).unwrap_or_default()
+        ));
+    }
+    let failed = unwritten().get(&file).copied();
+    if broken.is_some() || failed.is_some_and(|at| now.saturating_sub(at) < MIN_GAP_MS) {
+        return Err(CantKeep);
+    }
+    Ok(match read {
+        Ok(Some(log)) => now.saturating_sub(log.read_at) >= MIN_GAP_MS,
+        Ok(None) | Err(_) => true,
+    })
+}
+
+/// Whether log `file` has just become unreadable: true once, until it has been readable again.
+fn newly_broken(file: &Path, broken: bool) -> bool {
+    static BROKEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut known = BROKEN.lock().unwrap_or_else(|e| e.into_inner());
+    if broken {
+        known.insert(file.to_path_buf())
+    } else {
+        known.remove(file);
+        false
     }
 }
 
@@ -167,17 +214,32 @@ const MIN_REST: usize = 8;
 /// lines the terminal wrapped can't be told once indents are trimmed, so every pair is tried.
 fn redacted(lines: Vec<String>) -> Vec<String> {
     let word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
-    let mut out: Vec<String> = lines.iter().map(|l| crate::secrets::redact(l)).collect();
+    let mut out: Vec<String> = lines
+        .iter()
+        .map(|l| crate::secrets::redact_for_memory(l))
+        .collect();
     for i in 1..lines.len() {
         let (a, b) = (&lines[i - 1], &lines[i]);
+        // A hidden link or password that reaches the end of its line: the rest of it, from the
+        // next line's start to its first space.
+        let rest = b.split(char::is_whitespace).next().unwrap_or_default();
+        if out[i - 1].ends_with(crate::secrets::MARKER)
+            && rest.len() >= MIN_REST
+            && (rest.bytes()).any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        {
+            if out[i].starts_with(rest) {
+                out[i] = format!("{}{}", crate::secrets::MARKER, &out[i][rest.len()..]);
+            }
+            continue;
+        }
         let tail = &a[a.trim_end_matches(word).len()..];
         let head = &b[..b.len() - b.trim_start_matches(word).len()];
         if tail.is_empty() || head.is_empty() {
             continue;
         }
-        let alone = |w: &str| crate::secrets::redact(w) != w;
+        let alone = |w: &str| crate::secrets::redact_for_memory(w) != w;
         let joined = format!("{tail}{head}");
-        if crate::secrets::redact(&joined) == joined {
+        if crate::secrets::redact_for_memory(&joined) == joined {
             continue;
         }
         // After a key that was one on its own, a short word is the next word, not the key's rest.
@@ -198,21 +260,59 @@ fn redacted(lines: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Take what is new on each agent's screen (`screens`: agent name and raw screen lines) into
-/// the project's log, redacted. The caller has checked the project's consent.
+/// Take what is new on each agent's screen (`screens`: agent name and raw screen lines, read
+/// from the swarm whose runtime id is `swarm`) into the project's log, redacted. The caller has
+/// checked the project's consent. When the log can't be kept, the app log gets the reason once,
+/// until a capture works again.
 pub fn capture(
     dir: &Path,
     project: &str,
+    swarm: &str,
     screens: impl IntoIterator<Item = (String, Vec<String>)>,
     now: u64,
-) -> std::io::Result<()> {
+) -> Result<(), CantKeep> {
+    capture_telling(dir, project, swarm, screens, now, &crate::applog::write)
+}
+
+/// `capture`, with `tell` in the app log's place.
+fn capture_telling(
+    dir: &Path,
+    project: &str,
+    swarm: &str,
+    screens: impl IntoIterator<Item = (String, Vec<String>)>,
+    now: u64,
+    tell: &dyn Fn(&str),
+) -> Result<(), CantKeep> {
     // Two reads at once would both take the same new lines.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let file = path(dir, project);
+    match add(&file, project, swarm, screens, now) {
+        Ok(()) => {
+            unwritten().remove(&file);
+            Ok(())
+        }
+        Err(e) => {
+            if unwritten().insert(file, now).is_none() {
+                tell(&format!(
+                    "Memory: {project}'s agents' sessions can't be kept: {e}"
+                ));
+            }
+            Err(CantKeep)
+        }
+    }
+}
+
+fn add(
+    file: &Path,
+    project: &str,
+    swarm: &str,
+    screens: impl IntoIterator<Item = (String, Vec<String>)>,
+    now: u64,
+) -> std::io::Result<()> {
     // A log that doesn't parse is started again rather than stopping every later read; any
     // other error leaves it as it is.
-    let mut log = match read_json::<Log>(&file) {
+    let mut log = match read_json::<Log>(file) {
         Ok(log) => log.unwrap_or_default(),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             crate::applog::write(&format!(
@@ -255,21 +355,24 @@ pub fn capture(
             at: now,
             cook,
             lines,
+            swarm: Some(swarm.to_string()),
         });
     }
     let drop = log.chunks.len().saturating_sub(MAX_CHUNKS);
     log.chunks.drain(..drop);
-    write_json(&file, &log)
+    write_json(file, &log)
 }
 
-/// The project's chunks as agent turns for Memory, oldest first.
-pub fn events(dir: &Path, project: &str) -> Vec<Event> {
+/// The project's chunks read from swarm `swarm` (a runtime id) as agent turns for Memory,
+/// oldest first. A chunk from another swarm, or one that names none, is left out.
+pub fn events(dir: &Path, project: &str, swarm: &str) -> Vec<Event> {
     let log = read_json::<Log>(&path(dir, project))
         .ok()
         .flatten()
         .unwrap_or_default();
     log.chunks
         .into_iter()
+        .filter(|c| c.swarm.as_deref() == Some(swarm))
         .map(|c| Event::AgentChat {
             id: format!("{ID_PREFIX}{}", c.id),
             at: c.at,
@@ -301,7 +404,9 @@ pub fn events(dir: &Path, project: &str) -> Vec<Event> {
 }
 
 pub fn forget(dir: &Path, project: &str) {
-    let _ = std::fs::remove_file(path(dir, project));
+    let file = path(dir, project);
+    let _ = std::fs::remove_file(&file);
+    unwritten().remove(&file);
 }
 
 #[cfg(test)]
@@ -324,6 +429,27 @@ mod tests {
         );
         assert_eq!(clean("╭──────────╮"), None);
         assert_eq!(clean("   \u{1b}[2K  "), None);
+    }
+
+    #[test]
+    fn a_log_that_cant_be_read_is_told_once_until_it_can_be_read_again() {
+        let d = tempfile::tempdir().unwrap();
+        let file = path(d.path(), "p1");
+        std::fs::create_dir_all(&file).unwrap();
+        assert_eq!(due(d.path(), "p1", 1_000), Err(CantKeep));
+        assert!(!newly_broken(&file, true), "due has told the app log");
+        // Another project's log is its own news.
+        assert!(newly_broken(&path(d.path(), "p2"), true));
+        // Readable again, whatever it holds: the next failure is news.
+        std::fs::remove_dir(&file).unwrap();
+        for text in [None, Some("not json"), Some("{}")] {
+            if let Some(text) = text {
+                std::fs::write(&file, text).unwrap();
+            }
+            newly_broken(&file, true);
+            assert_eq!(due(d.path(), "p1", MIN_GAP_MS), Ok(true), "{text:?}");
+            assert!(newly_broken(&file, true), "{text:?}");
+        }
     }
 
     #[test]
@@ -453,6 +579,12 @@ mod tests {
         let long = "ghp_".to_string() + &"a1".repeat(30);
         let out = redacted(vec![long.clone(), long.clone(), "tail".into()]);
         assert!(out.iter().all(|l| !l.contains("a1a1")), "{out:?}");
+        // An invite link wrapped inside its secret.
+        let out = redacted(lines(&[
+            "join at https://yoke.is/join/acme/0123456789abcdef#i=ab",
+            "c12&w=Zx81kQ then say hi",
+        ]));
+        assert_eq!(out, [format!("join at {m}"), format!("{m} then say hi")]);
         // Ordinary words split across lines are left alone.
         assert_eq!(redacted(lines(&["cargo", "test"])), ["cargo", "test"]);
     }
@@ -462,7 +594,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let key = ["b4Rk9TqZ2wLmX7vNcP3s", "YhG8jD5fKa1eU6oVi0Bz"].concat();
         assert_eq!(key.len(), 40);
-        assert_ne!(crate::secrets::redact(&key), key, "the whole key is one");
+        assert_ne!(
+            crate::secrets::redact_for_memory(&key),
+            key,
+            "the whole key is one"
+        );
         let (first, rest) = key.split_at(20);
         let screen = vec![(
             "eng1".to_string(),
@@ -473,7 +609,7 @@ mod tests {
                 "● done".to_string(),
             ],
         )];
-        capture(d.path(), "P", screen, 1).unwrap();
+        capture(d.path(), "P", "i1", screen, 1).unwrap();
         let raw = std::fs::read_to_string(path(d.path(), "P")).unwrap();
         assert!(
             !raw.contains(first) && !raw.contains(rest),
@@ -487,8 +623,8 @@ mod tests {
         let screen: Vec<String> = (0..400)
             .map(|i| format!("line {i:03} {}", "x".repeat(60)))
             .collect();
-        capture(d.path(), "P", vec![("eng1".into(), screen)], 1).unwrap();
-        let Event::AgentChat { text, .. } = &events(d.path(), "P")[0] else {
+        capture(d.path(), "P", "i1", vec![("eng1".into(), screen)], 1).unwrap();
+        let Event::AgentChat { text, .. } = &events(d.path(), "P", "i1")[0] else {
             unreachable!()
         };
         assert!(text.chars().count() <= 8_000, "{}", text.chars().count());
@@ -502,8 +638,8 @@ mod tests {
         std::fs::create_dir_all(d.path().join("memory")).unwrap();
         std::fs::write(path(d.path(), "P"), "not json").unwrap();
         let line = format!("{}END", "word ".repeat(2_000));
-        capture(d.path(), "P", vec![("eng1".into(), vec![line])], 1).unwrap();
-        let Event::AgentChat { text, .. } = &events(d.path(), "P")[0] else {
+        capture(d.path(), "P", "i1", vec![("eng1".into(), vec![line])], 1).unwrap();
+        let Event::AgentChat { text, .. } = &events(d.path(), "P", "i1")[0] else {
             unreachable!()
         };
         assert!(text.ends_with("END") && text.chars().count() <= 8_000);
@@ -513,18 +649,68 @@ mod tests {
     fn a_log_that_cant_be_read_at_all_is_left_as_it_is_and_no_screen_is_read() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(path(d.path(), "P")).unwrap();
-        assert!(!due(d.path(), "P", 1));
-        assert!(capture(d.path(), "P", Vec::new(), 1).is_err());
+        assert_eq!(due(d.path(), "P", 1), Err(CantKeep));
+        assert!(capture(d.path(), "P", "i1", Vec::new(), 1).is_err());
         assert!(path(d.path(), "P").is_dir());
+    }
+
+    #[test]
+    fn the_app_log_is_told_of_a_log_that_cant_be_read_only_when_that_is_news() {
+        let d = tempfile::tempdir().unwrap();
+        let file = path(d.path(), "P");
+        let told = std::cell::RefCell::new(Vec::new());
+        let look = || due_telling(d.path(), "P", 1, &|l| told.borrow_mut().push(l.to_string()));
+        assert_eq!(look(), Ok(true));
+        assert_eq!(told.borrow().len(), 0, "nothing is wrong yet");
+        std::fs::create_dir_all(&file).unwrap();
+        assert_eq!((look(), look()), (Err(CantKeep), Err(CantKeep)));
+        assert_eq!(told.borrow().len(), 1, "{told:?}");
+        assert!(told.borrow()[0].starts_with("Memory: P's session log can't be read"));
+    }
+
+    #[test]
+    fn a_log_that_cant_be_written_is_told_once_and_tried_again_only_a_minute_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let memory = d.path().join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        let mode =
+            |m| std::fs::set_permissions(&memory, std::fs::Permissions::from_mode(m)).unwrap();
+        let told = std::cell::RefCell::new(Vec::new());
+        let take = |now| {
+            capture_telling(d.path(), "P", "i1", Vec::new(), now, &|l| {
+                told.borrow_mut().push(l.to_string())
+            })
+        };
+        mode(0o555);
+        assert_eq!(take(1_000), Err(CantKeep));
+        assert_eq!(due(d.path(), "P", 60_999), Err(CantKeep));
+        assert_eq!(due(d.path(), "Q", 60_999), Ok(true), "only this project's");
+        assert_eq!(due(d.path(), "P", 61_000), Ok(true));
+        assert_eq!(take(61_000), Err(CantKeep));
+        assert_eq!(told.borrow().len(), 1, "{told:?}");
+        assert!(told.borrow()[0].starts_with("Memory: P's agents' sessions can't be kept: "));
+        // Turned off and on again: nothing is held against it.
+        forget(d.path(), "P");
+        assert_eq!(due(d.path(), "P", 61_001), Ok(true));
+        assert_eq!(take(61_001), Err(CantKeep));
+        // Written again, so the next failure is news.
+        mode(0o755);
+        assert_eq!(take(121_001), Ok(()));
+        assert_eq!(due(d.path(), "P", 121_002), Ok(false));
+        mode(0o555);
+        assert_eq!(take(181_001), Err(CantKeep));
+        assert_eq!(told.borrow().len(), 3, "{told:?}");
+        mode(0o755);
     }
 
     #[test]
     fn screens_are_read_again_only_a_minute_after_the_last_read() {
         let d = tempfile::tempdir().unwrap();
-        assert!(due(d.path(), "P", 5));
-        capture(d.path(), "P", Vec::new(), 1_000).unwrap();
-        assert!(!due(d.path(), "P", 1_000 + MIN_GAP_MS - 1));
-        assert!(due(d.path(), "P", 1_000 + MIN_GAP_MS));
+        assert_eq!(due(d.path(), "P", 5), Ok(true));
+        capture(d.path(), "P", "i1", Vec::new(), 1_000).unwrap();
+        assert_eq!(due(d.path(), "P", 1_000 + MIN_GAP_MS - 1), Ok(false));
+        assert_eq!(due(d.path(), "P", 1_000 + MIN_GAP_MS), Ok(true));
     }
 
     #[test]
@@ -536,15 +722,15 @@ mod tests {
             "eng1".to_string(),
             lines(&[wide, "$ export KEY=", key, "ok"]),
         )];
-        capture(d.path(), "P", first, 1_000).unwrap();
+        capture(d.path(), "P", "i1", first, 1_000).unwrap();
         let second = vec![(
             "eng1".to_string(),
             lines(&[wide, "$ export KEY=", key, "ok", "$ cargo test", "passed"]),
         )];
-        capture(d.path(), "P", second, 2_000).unwrap();
+        capture(d.path(), "P", "i1", second, 2_000).unwrap();
         let raw = std::fs::read_to_string(path(d.path(), "P")).unwrap();
         assert!(!raw.contains(key), "the key is never kept: {raw}");
-        let ev = events(d.path(), "P");
+        let ev = events(d.path(), "P", "i1");
         let texts: Vec<_> = ev
             .iter()
             .map(|e| match e {
@@ -569,9 +755,49 @@ mod tests {
         );
         // Nothing new: nothing added.
         let same = vec![("eng1".to_string(), lines(&["$ cargo test", "passed"]))];
-        capture(d.path(), "P", same, 3_000).unwrap();
-        assert_eq!(events(d.path(), "P").len(), 2);
+        capture(d.path(), "P", "i1", same, 3_000).unwrap();
+        assert_eq!(events(d.path(), "P", "i1").len(), 2);
         forget(d.path(), "P");
-        assert!(events(d.path(), "P").is_empty());
+        assert!(events(d.path(), "P", "i1").is_empty());
+    }
+
+    #[test]
+    fn a_chunk_goes_only_while_the_project_is_in_the_swarm_it_was_read_from() {
+        let d = tempfile::tempdir().unwrap();
+        // A log kept before chunks named their swarm.
+        std::fs::create_dir_all(d.path().join("memory")).unwrap();
+        std::fs::write(
+            path(d.path(), "P"),
+            r#"{"chunks":[{"id":"old","at":1,"cook":"eng1","lines":["from before"]}]}"#,
+        )
+        .unwrap();
+        capture(
+            d.path(),
+            "P",
+            "i1",
+            vec![("eng1".into(), lines(&["in one"]))],
+            2,
+        )
+        .unwrap();
+        capture(
+            d.path(),
+            "P",
+            "i2",
+            vec![("eng1".into(), lines(&["in two"]))],
+            3,
+        )
+        .unwrap();
+        let text = |swarm: &str| -> Vec<String> {
+            events(d.path(), "P", swarm)
+                .into_iter()
+                .map(|e| match e {
+                    Event::AgentChat { text, .. } => text,
+                    _ => unreachable!(),
+                })
+                .collect()
+        };
+        assert_eq!(text("i1"), ["(terminal session)\nin one"]);
+        assert_eq!(text("i2"), ["(terminal session)\nin two"]);
+        assert!(text("i3").is_empty());
     }
 }

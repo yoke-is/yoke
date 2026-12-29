@@ -2,7 +2,8 @@
 //! `audit/<project>.jsonl` in Yoke's own folder. Every event the project's
 //! thread records is entered here as it is written (`Threads::append`), chat
 //! messages and agent replies included, and the approval gate enters each
-//! request, approval, denial and automatic approval with `record`.
+//! request, approval, denial and automatic approval with `record`. A task the host changes on the
+//! Board is entered with `host_changed_task`.
 //!
 //! An entry says who acted, which agent and whose agent it is, who is
 //! Accountable for the project, who asked, the approval in force, the kind of
@@ -22,9 +23,11 @@
 //! A project's log stays when the project is removed: it is the record of what
 //! happened in it.
 
+use crate::accountable;
 use crate::auth;
-use crate::chat::{Author, Event, Role};
+use crate::chat::{Author, Delivered, Event, Role, Threads};
 use crate::owners;
+use crate::room::{self, Member};
 use crate::store::{read_json, Config};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -35,6 +38,12 @@ use std::sync::Mutex;
 
 /// Appends from different threads of the app must not interleave or chain off the same line.
 static WRITE: Mutex<()> = Mutex::new(());
+
+/// What the id of a message the Concierge itself hands to a Plow agent starts with.
+pub(crate) const PLOW_HANDOFF: &str = "plow-outbox-";
+
+/// The kind of an entry for a task the host changed on the Board.
+pub(crate) const TASK: &str = "task";
 
 /// What the project keeps entries for. Nothing deletes them yet.
 pub const RETENTION: &str = "keep";
@@ -161,7 +170,7 @@ pub struct Entry {
     /// The person the agent belongs to, as Yoke recorded its owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_owner: Option<owners::Who>,
-    /// The person Accountable for the project: its host.
+    /// The person Accountable for the project when this was entered. None when that couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accountable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,7 +207,7 @@ pub fn hash(text: &str) -> String {
 
 /// The log's file. A project id is letters and digits only, as a thread's is, so no id can
 /// name a file outside `audit/`.
-fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
+pub(crate) fn path(app_dir: &Path, project: &str) -> io::Result<PathBuf> {
     if project.is_empty() || !project.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -234,11 +243,34 @@ fn last_line(f: &mut fs::File) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The host's name, from `config.json`: Accountable for every project they host.
+/// The host's name, from `config.json`: Accountable for a project they picked no one else for.
 pub(crate) fn host_name(app_dir: &Path) -> Option<String> {
     let c: Config = read_json(&app_dir.join("config.json")).ok().flatten()?;
     let name = c.user_name.trim();
     (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Who is Accountable for `project` now, as its details show: whom the host picked, while that
+/// person may be, or else the host. `members` are its room's, read from the saved room when None.
+/// A pick or a room that can't be read names no one, rather than someone it may not be.
+fn accountable_for(app_dir: &Path, project: &str, members: Option<&[Member]>) -> Option<String> {
+    let host = host_name(app_dir);
+    let picks = accountable::saved(app_dir, project).ok()?;
+    if !picks.contains_key(accountable::PROJECT) {
+        return host;
+    }
+    let saved;
+    let members = match members {
+        Some(m) => m,
+        None => {
+            saved = room::saved_members(app_dir, project).ok()?;
+            &saved
+        }
+    };
+    let host = host.unwrap_or_default();
+    let choices = accountable::choices(&host, members);
+    let name = accountable::project_accountable(&picks, &host, &choices).name;
+    (!name.is_empty()).then_some(name)
 }
 
 fn load_owners(app_dir: &Path) -> Option<owners::Owners> {
@@ -263,21 +295,33 @@ fn hosts_own(owner: Option<&owners::Who>, me: Option<&auth::LocalUser>) -> bool 
 
 /// Enter `facts` in `project`'s log, in order.
 pub fn record(app_dir: &Path, project: &str, facts: &[Fact]) -> io::Result<()> {
-    record_as(app_dir, project, facts, &auth::local_user)
+    record_as(app_dir, project, facts, None, &auth::local_user)
 }
 
-/// `record`, with `me` saying who is signed in on this Mac.
+/// `record` for the project's open room, whose `members` can be newer than the saved room's.
+pub(crate) fn record_in_room(
+    app_dir: &Path,
+    project: &str,
+    facts: &[Fact],
+    members: &[Member],
+) -> io::Result<()> {
+    record_as(app_dir, project, facts, Some(members), &auth::local_user)
+}
+
+/// `record`, with the open room's `members`, if it is one's, and `me` saying who is signed in on
+/// this Mac.
 fn record_as(
     app_dir: &Path,
     project: &str,
     facts: &[Fact],
+    members: Option<&[Member]>,
     me: &dyn Fn() -> auth::LocalUser,
 ) -> io::Result<()> {
     if facts.is_empty() {
         return Ok(());
     }
     let file = path(app_dir, project)?;
-    let accountable = host_name(app_dir);
+    let accountable = accountable_for(app_dir, project, members);
     let owners = load_owners(app_dir);
     let agent_owners: Vec<_> = facts
         .iter()
@@ -354,6 +398,21 @@ fn record_as(
     f.write_all(buf.as_bytes())
 }
 
+/// Enter that the host changed `task` on the Board. The change is already made, so a failed write
+/// is noted and doesn't fail it.
+pub(crate) fn host_changed_task(app_dir: &Path, project: &str, task: &str, at: u64) {
+    let host = Actor {
+        name: host_name(app_dir).unwrap_or_else(|| "The Owner".into()),
+        kind: "person".into(),
+        id: None,
+    };
+    let mut f = Fact::new(at, TASK, format!("{} changed a task", host.name), host);
+    f.link = Some(format!("task:{task}"));
+    if let Err(e) = record(app_dir, project, &[f]) {
+        crate::applog::write(&format!("audit log for {project} not written: {e}"));
+    }
+}
+
 /// `project`'s log, oldest first, and where its chain first breaks.
 pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
     let file = path(app_dir, project)?;
@@ -392,6 +451,84 @@ pub fn read(app_dir: &Path, project: &str) -> io::Result<Log> {
         prev = hash_line(line);
     }
     Ok(Log { entries, broken_at })
+}
+
+/// The message an entry is about, as `words` found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Words {
+    /// Its words, with images by reference as the window's copy of a thread has them.
+    Text {
+        words: String,
+        /// Only the host sees it, by the rule that keeps it from guests and the phone.
+        host_only: bool,
+    },
+    /// The person deleted it before any agent replied.
+    Deleted,
+    /// The thread doesn't have it: it was never sent on, or its line is gone.
+    Missing,
+}
+
+/// The words of the message `entry` of `project`'s log is about, from the project's thread. An
+/// entry about what an agent wrote gets the text with the hash it kept, so one of several replies
+/// to a message is never taken for another. Any other entry gets the person's message by its id.
+pub fn words(app_dir: &Path, threads: &Threads, project: &str, entry: &str) -> io::Result<Words> {
+    let log = read(app_dir, project)?;
+    let Some(entry) = log.entries.into_iter().find(|e| e.id == entry) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "That entry isn't in the log any more.",
+        ));
+    };
+    let link = entry.link.as_deref().unwrap_or("");
+    let (kind, id) = link.split_once(':').unwrap_or_default();
+    // A reaction names what it is on: `message|id`, `reply|id|file` or `posted|id`.
+    let on: Vec<&str> = match kind {
+        "reaction" => id
+            .split_once(':')
+            .map_or(Vec::new(), |(_, t)| t.split('|').collect()),
+        _ => Vec::new(),
+    };
+    let id = on.get(1).copied().unwrap_or(id);
+    if id.is_empty() {
+        return Ok(Words::Missing);
+    }
+    let is_it = |e: &Event| match (on.as_slice(), e) {
+        (["reply", _, f], Event::Reply { id: r, file, .. }) => r == id && file == f,
+        (["posted", _], Event::Posted { id: p, .. }) => p == id,
+        ([], e) if entry.output.is_some() => {
+            let f = from_event(e);
+            f.link == entry.link && f.output == entry.output
+        }
+        (["message", _] | [], Event::Sent { id: m, .. } | Event::Steered { id: m, .. }) => m == id,
+        _ => false,
+    };
+    // The whole thread: a note about a message has its own id, so the lines naming that needn't hold it.
+    let thread = threads.load(project)?;
+    let private = crate::chat::private_ids(&thread);
+    let mut found = Words::Missing;
+    for (at, mut e) in threads.naming(project, id)? {
+        if matches!(&e, Event::Cancelled { id: c, deleted: true, .. } if c == id) {
+            return Ok(Words::Deleted);
+        }
+        if is_it(&e) {
+            let host_only = crate::chat::host_only(&e, &private);
+            crate::chat::refer_images(&mut e, project, at);
+            if let Event::Sent { text, .. }
+            | Event::Steered { text, .. }
+            | Event::Reply { text, .. }
+            | Event::Posted { text, .. }
+            | Event::AgentChat { text, .. }
+            | Event::Bot { text, .. } = e
+            {
+                found = Words::Text {
+                    words: text,
+                    host_only,
+                };
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn agent_of(cook: &Option<String>) -> String {
@@ -475,7 +612,10 @@ pub fn from_event(e: &Event) -> Fact {
                 *at,
                 kind,
                 format!("{} wrote to {}", from.name, to.name),
-                Actor::agent(&from.name),
+                Actor {
+                    kind: if from.person { "person" } else { "agent" }.into(),
+                    ..Actor::agent(&from.name)
+                },
             );
             f.agent = Some(from.name.clone());
             f.requester = Some(from.name.clone());
@@ -506,7 +646,12 @@ pub fn from_event(e: &Event) -> Fact {
         } => {
             let (actor, action) = if role == "me" {
                 (
-                    Actor::person(author),
+                    // The Concierge's own handoffs carry no role that says it is an agent.
+                    if id.starts_with(PLOW_HANDOFF) {
+                        Actor::agent(&author.name)
+                    } else {
+                        Actor::person(author)
+                    },
                     format!("{} wrote to @{alias}", author.name),
                 )
             } else {
@@ -527,6 +672,7 @@ pub fn from_event(e: &Event) -> Fact {
             id,
             at,
             text,
+            to,
             cook,
             author,
             ..
@@ -534,7 +680,7 @@ pub fn from_event(e: &Event) -> Fact {
             let mut f = Fact::new(
                 *at,
                 "steer",
-                format!("{} steered {cook}", author.name),
+                format!("{} steered {cook} in {to}", author.name),
                 Actor::person(author),
             );
             f.agent = Some(cook.clone());
@@ -547,6 +693,7 @@ pub fn from_event(e: &Event) -> Fact {
         Event::Interrupted {
             id,
             at,
+            to,
             cook,
             author,
             ..
@@ -554,7 +701,7 @@ pub fn from_event(e: &Event) -> Fact {
             let mut f = Fact::new(
                 *at,
                 "interrupt",
-                format!("{} interrupted {cook}", author.name),
+                format!("{} interrupted {cook} in {to}", author.name),
                 Actor::person(author),
             );
             f.agent = Some(cook.clone());
@@ -621,6 +768,38 @@ pub fn from_event(e: &Event) -> Fact {
             f.link = Some(format!("message:{id}"));
             f
         }
+        Event::Delivery { id, at, state, .. } => {
+            let how = match state {
+                Delivered::Saved => "A message was saved, to go to its agent",
+                Delivered::Sending => "A message was on its way to its agent",
+                Delivered::Queued => "A message was queued for its agent",
+                Delivered::Unconfirmed => "A message may not have reached its agent",
+                Delivered::Refused => "A message couldn't be queued for its agent",
+            };
+            let yoke = Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut f = Fact::new(*at, "delivery", how.into(), yoke);
+            f.link = Some(format!("message:{id}"));
+            f
+        }
+        Event::Model { id, at, model, .. } => {
+            let yoke = Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut f = Fact::new(
+                *at,
+                "model",
+                format!("A reply was written by {model}"),
+                yoke,
+            );
+            f.link = Some(format!("message:{id}"));
+            f
+        }
     }
 }
 
@@ -674,6 +853,142 @@ mod tests {
         d
     }
 
+    /// The words the log's entries of `events` lead to, each as the window asks for them.
+    fn words_of(events: &[Event], more: &[Fact]) -> Vec<Words> {
+        let d = dir();
+        let threads = Threads::new(d.path());
+        threads.append("p", events).unwrap();
+        record(d.path(), "p", more).unwrap();
+        let log = read(d.path(), "p").unwrap();
+        (log.entries.iter())
+            .map(|e| words(d.path(), &threads, "p", &e.id).unwrap())
+            .collect()
+    }
+
+    fn events(lines: &[serde_json::Value]) -> Vec<Event> {
+        (lines.iter())
+            .map(|v| serde_json::from_value(v.clone()).unwrap())
+            .collect()
+    }
+
+    fn text(t: &str) -> Words {
+        Words::Text {
+            words: t.into(),
+            host_only: false,
+        }
+    }
+
+    #[test]
+    fn a_message_and_what_is_about_it_say_whether_only_the_host_sees_them() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let lines = |id: &str, words: &str| {
+            events(&[
+                serde_json::json!({"type": "sent", "id": id, "at": 1, "text": words, "to": "p", "label": "P", "author": dro}),
+                serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.md"), "seq": null, "is_final": true, "text": format!("Answer to {id}")}),
+                serde_json::json!({"type": "reaction", "id": format!("r-{id}"), "at": 3, "target": format!("reply|{id}|{id}.md"), "emoji": "👍", "on": true, "author": dro}),
+                serde_json::json!({"type": "agent_chat", "id": format!("c-{id}"), "at": 4, "from": {"name": "Yoke", "project": "p"}, "to": {"name": "you", "project": "p"}, "text": "It waits.", "reply_to": id}),
+            ])
+        };
+        let marked = format!(
+            "{} {{}} Private. -->\nBook it",
+            crate::chat::IMESSAGE_MARK.trim_end()
+        );
+        let mut thread = lines("own", &marked);
+        thread.extend(lines("open", "Ship it"));
+        let only: Vec<_> = words_of(&thread, &[])
+            .into_iter()
+            .map(|w| match w {
+                Words::Text { host_only, .. } => host_only,
+                other => panic!("no words: {other:?}"),
+            })
+            .collect();
+        assert_eq!(only, [true, true, true, true, false, false, false, false]);
+        // The window reads these names.
+        assert_eq!(
+            serde_json::to_value(text("Hi")).unwrap(),
+            serde_json::json!({"text": {"words": "Hi", "host_only": false}})
+        );
+    }
+
+    #[test]
+    fn an_entry_leads_to_the_words_of_its_own_message() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Ship it", "to": "p", "label": "P", "author": dro}),
+            serde_json::json!({"type": "reply", "id": "m1", "at": 2, "file": "m1.1.md", "seq": 1, "is_final": false, "text": "On it"}),
+            serde_json::json!({"type": "reply", "id": "m1", "at": 3, "file": "m1.md", "seq": null, "is_final": true, "text": "Shipped"}),
+            serde_json::json!({"type": "reaction", "id": "r1", "at": 4, "target": "reply|m1|m1.1.md", "emoji": "👍", "on": true, "author": dro}),
+            serde_json::json!({"type": "agent_chat", "id": "c1", "at": 5, "from": {"name": "oak", "project": "p"}, "to": {"name": "elm", "project": "p"}, "text": "Review m1"}),
+        ]);
+        let mut approval = gated(
+            6,
+            "approval",
+            "DROdio approved dragon",
+            Actor::agent("dragon"),
+            Approval::NotRequired,
+        );
+        approval.link = Some("message:m1".into());
+        let mut held = approval.clone();
+        held.link = Some("message:never-sent".into());
+        assert_eq!(
+            words_of(&thread, &[approval, held]),
+            [
+                text("Ship it"),
+                text("On it"),
+                text("Shipped"),
+                text("On it"),
+                text("Review m1"),
+                text("Ship it"),
+                Words::Missing,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_its_person_deleted_keeps_its_words_to_itself() {
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": "Oops", "to": "p", "label": "P"}),
+            serde_json::json!({"type": "cancelled", "id": "m1", "at": 2, "deleted": true}),
+            serde_json::json!({"type": "sent", "id": "m2", "at": 3, "text": "Kept", "to": "p", "label": "P"}),
+            serde_json::json!({"type": "cancelled", "id": "m2", "at": 4}),
+        ]);
+        assert_eq!(
+            words_of(&thread, &[]),
+            [Words::Deleted, Words::Deleted, text("Kept"), text("Kept")]
+        );
+    }
+
+    #[test]
+    fn a_picture_in_a_message_is_named_as_the_window_fetches_it() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let thread = events(&[
+            serde_json::json!({"type": "sent", "id": "m1", "at": 1, "text": format!("Look\n![shot]({png})"), "to": "p", "label": "P"}),
+        ]);
+        let Words::Text { words: said, .. } = &words_of(&thread, &[])[0] else {
+            panic!("no words")
+        };
+        assert!(
+            said.contains("yoke-image:") && !said.contains("base64"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_steer_and_an_interruption_say_which_projects_agent_they_were_for() {
+        let dro = serde_json::json!({"id": "", "name": "DROdio", "role": "host"});
+        let said: Vec<_> = events(&[
+            serde_json::json!({"type": "steered", "id": "s1", "at": 1, "text": "Faster", "to": "q", "label": "Q", "cook": "vale", "entered": true, "author": dro}),
+            serde_json::json!({"type": "interrupted", "id": "i1", "at": 2, "to": "q", "label": "Q", "cook": "vale", "author": dro}),
+        ])
+        .iter()
+        .map(|e| from_event(e).action)
+        .collect();
+        assert_eq!(
+            said,
+            ["DROdio steered vale in q", "DROdio interrupted vale in q"]
+        );
+    }
+
     fn dro_signed_in() -> auth::LocalUser {
         auth::LocalUser::Known("user_dro".into())
     }
@@ -718,7 +1033,7 @@ mod tests {
             group_id: None,
             unwatched: false,
         };
-        record_as(d.path(), "p", &[from_event(&message)], &dro_signed_in).unwrap();
+        record_as(d.path(), "p", &[from_event(&message)], None, &dro_signed_in).unwrap();
         let dro = Actor::person(&Author {
             name: "DROdio".into(),
             ..Author::default()
@@ -820,6 +1135,91 @@ mod tests {
         // No words are kept, only their hash.
         let raw = fs::read_to_string(path(d.path(), "p").unwrap()).unwrap();
         assert!(!raw.contains("Ship it") && !raw.contains("Draft the launch post"));
+    }
+
+    /// The project's saved room, with Megan in it as `role`.
+    fn save_room(app_dir: &Path, role: &str) {
+        let megan = serde_json::json!({
+            "id": "m-megan", "name": "Megan", "admitted": true, "role": role,
+        });
+        write_json(
+            &crate::room::path(app_dir, "p"),
+            &serde_json::json!({ "members": [megan] }),
+        )
+        .unwrap();
+    }
+
+    /// The host makes `member` Accountable for the project, as Project details does.
+    fn pick(app_dir: &Path, member: &str) {
+        let megan = crate::arci_lists::Entry::Person {
+            id: "m-megan".into(),
+            name: "Megan".into(),
+        };
+        let choices = [crate::arci_lists::Entry::Name("DROdio".into()), megan];
+        let version = accountable::project_version(app_dir, "p").unwrap();
+        accountable::set_project(
+            app_dir,
+            "p",
+            "",
+            Some(member),
+            "DROdio",
+            None,
+            "DROdio",
+            &choices,
+            version,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_entry_names_the_projects_accountable_person_and_the_earlier_ones_stay() {
+        let d = dir();
+        let threads = Threads::new(d.path());
+        let mut at = 0;
+        let mut enter = || {
+            at += 1;
+            let sent = serde_json::json!({
+                "type": "sent", "id": format!("m{at}"), "at": at, "text": "Ship it", "to": "p", "label": "Yoke",
+            });
+            threads.append("p", &events(&[sent])).unwrap();
+            let log = read(d.path(), "p").unwrap();
+            assert_eq!(log.broken_at, None);
+            log.entries.last().unwrap().accountable.clone()
+        };
+        let raw = || fs::read_to_string(path(d.path(), "p").unwrap()).unwrap();
+        save_room(d.path(), "collaborator");
+        assert_eq!(enter().as_deref(), Some("DROdio"), "nobody picked");
+        let before = raw();
+
+        pick(d.path(), "m-megan");
+        assert_eq!(enter().as_deref(), Some("Megan"));
+        assert!(raw().starts_with(&before), "entries already written stay");
+
+        // A Viewer can't be Accountable, so the host is again, as Project details shows.
+        save_room(d.path(), "viewer");
+        assert_eq!(enter().as_deref(), Some("DROdio"));
+        // Nor can someone in a room that is gone.
+        fs::remove_file(crate::room::path(d.path(), "p")).unwrap();
+        assert_eq!(enter().as_deref(), Some("DROdio"));
+    }
+
+    #[test]
+    fn an_entry_names_no_one_accountable_when_who_was_picked_cant_be_read() {
+        let d = dir();
+        save_room(d.path(), "owner");
+        pick(d.path(), "m-megan");
+        let fact = Fact::new(1, "post", "Posted".into(), Actor::agent("dragon"));
+        let enter = || {
+            record(d.path(), "p", std::slice::from_ref(&fact)).unwrap();
+            let log = read(d.path(), "p").unwrap();
+            log.entries.last().unwrap().accountable.clone()
+        };
+        assert_eq!(enter().as_deref(), Some("Megan"));
+        fs::write(crate::room::path(d.path(), "p"), "{").unwrap();
+        assert_eq!(enter(), None);
+        save_room(d.path(), "owner");
+        fs::write(d.path().join("accountable.json"), "{").unwrap();
+        assert_eq!(enter(), None);
     }
 
     #[test]
@@ -1064,7 +1464,7 @@ mod tests {
             })
         };
         let facts: Vec<_> = ["dragon", "otter", "namesake", "local"].map(sent).to_vec();
-        record_as(d.path(), "p", &facts, &dro_signed_in).unwrap();
+        record_as(d.path(), "p", &facts, None, &dro_signed_in).unwrap();
         let mine = Some(Approval::NotRequired);
         let got = |log: Log| {
             log.entries
@@ -1078,7 +1478,7 @@ mod tests {
         );
         // A sign-in Yoke can't name yet counts as someone else: the entry claims nothing.
         fs::remove_file(path(d.path(), "p").unwrap()).unwrap();
-        record_as(d.path(), "p", &facts, &|| auth::LocalUser::Unresolved).unwrap();
+        record_as(d.path(), "p", &facts, None, &|| auth::LocalUser::Unresolved).unwrap();
         assert_eq!(got(read(d.path(), "p").unwrap()), [None, None, None, mine]);
     }
 

@@ -5,12 +5,13 @@
 import { chromium, webkit } from 'playwright-core';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { openReplies } from './threadFixture.mjs';
 
 const out = process.argv[2] ?? '.';
 await mkdir(out, { recursive: true });
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 
-/** Open a sketch: Annotate on an image (a reply quote opens with it), or the composer's canvas button in Launch. */
+/** Open a sketch: Sketch on an image (a reply quote opens with it), or the composer's canvas button in Launch. */
 async function sketching(browser, width, height, how) {
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
@@ -18,16 +19,17 @@ async function sketching(browser, width, height, how) {
   await page.goto(`${process.env.YOKE_MOCK_URL}?${how === 'annotate' ? 'media&demochannels&channelagents' : 'asks&demochannels'}`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   if (how === 'annotate') {
+    await openReplies(page, 'Option A');
     const media = page.locator('.message-media', { has: page.locator('img[alt="Option A"]') }).first();
     await media.waitFor();
-    await media.scrollIntoViewIfNeeded();
     await media.locator('img').hover();
-    await media.getByRole('button', { name: 'Annotate' }).click();
+    await media.getByRole('button', { name: 'Sketch' }).click();
   } else {
     await page.locator('.channels li', { hasText: 'Launch' }).first().click();
     await page.locator('[aria-label="Draw on a canvas"]').click();
   }
   await page.locator('.inline-sketch .excalidraw').waitFor({ timeout: 20000 });
+  await page.getByRole('button', { name: 'Collapse sketch back above the message box' }).click();
   await page.waitForTimeout(800);
   return { page, errors };
 }
@@ -55,8 +57,8 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.deepEqual(errors, []);
       await page.close();
     }
-    // Four channels, an annotated image and its reply quote: the sketch keeps a slot to draw in, and
-    // the channel list doesn't take it, at the 640px a folding rule switched at and around it.
+    // An annotated image and its reply quote, in the image's thread: the sketch keeps a slot to draw
+    // in below a few lines of the thread.
     for (const height of [560, 639, 640, 700, 860]) {
       const label = `${name} 760x${height}`;
       const { page, errors } = await sketching(browser, 760, height, 'annotate');
@@ -64,7 +66,7 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       assert.ok(slot >= 60, `${label}: the sketch's slot keeps room to draw, got ${slot}px`);
       await page.locator('.sketch-slot').evaluate((el) => { el.scrollTop = 0; });
       assert.ok(await reachable(page, '.inline-sketch button:has-text("draft")'), `${label}: Keep draft takes a click`);
-      assert.ok(await reachable(page, '.thread-box > .channels .channel-row', '.channels'), `${label}: the channel list is shown`);
+      assert.ok(await page.locator('.thread-list').evaluate((el) => el.clientHeight >= 60), `${label}: the thread keeps a few lines`);
       if (height === 640) await page.screenshot({ path: `${out}/${name}-sketch-channels-640${tag}.png` });
       assert.deepEqual(errors, []);
       await page.close();

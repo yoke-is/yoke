@@ -7,17 +7,12 @@ import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { roleLabel } from "../directoryLogic";
-import { domainHelp, joinedLabel, removeQuestion, removedNote, typedDomain, type SharingDomain } from "../domainShareLogic";
-
-const ROLES = [
-  { role: "owner", label: "Owner" },
-  { role: "collaborator", label: "Collaborator" },
-  { role: "viewer", label: "Viewer" },
-] as const;
+import { roleName } from "../roleNames";
+import { ROLES } from "../room";
+import { domainHelp, joinedLabel, NOT_SET_UP, removeQuestion, removedNote, typedDomain, type SharingDomain, type SharingDomains } from "../domainShareLogic";
 
 /** Project id → its domains; "off" when it isn't on the server; null while a first read failed. */
-const lists = new Map<string, SharingDomain[] | "off" | null>();
+const lists = new Map<string, SharingDomains | "off" | null>();
 const reading = new Set<string>();
 const drafts = new Map<string, string>();
 const roles = new Map<string, string>();
@@ -33,10 +28,11 @@ async function read(id: string) {
   if (reading.has(id)) return;
   reading.add(id);
   try {
-    lists.set(id, (await call<SharingDomain[] | null>("room_domains", { id })) ?? "off");
+    lists.set(id, (await call<SharingDomains | null>("room_domains", { id })) ?? "off");
   } catch (e) {
     // A list already on screen stays; only a first read fails visibly.
-    if (!Array.isArray(lists.get(id))) {
+    const had = lists.get(id);
+    if (!had || had === "off") {
       lists.set(id, null);
       notes.set(id, { text: said(e, "Couldn't read the project's domains."), alert: true });
     }
@@ -55,7 +51,7 @@ async function add(p: Project, typed: string) {
   try {
     const added = await call<SharingDomain>("room_domain_add", { id: p.id, domain: typed.trim(), role: roles.get(p.id) ?? "collaborator" });
     drafts.delete(p.id);
-    notes.set(p.id, { text: `Shared with ${added.domain} as ${roleLabel(added.role)}.`, alert: false });
+    notes.set(p.id, { text: `Shared with ${added.domain} as ${roleName(added.role)}.`, alert: false });
   } catch (e) {
     notes.set(p.id, { text: said(e, `Couldn't share with ${domain}.`), alert: true });
   } finally {
@@ -123,7 +119,7 @@ function row(p: Project, d: SharingDomain): HTMLElement {
     "div",
     { class: "share-person domain-row" },
     h("span", { class: "share-person-name" }, d.domain),
-    h("span", { class: "share-person-role" }, roleLabel(d.role)),
+    h("span", { class: "share-person-role" }, roleName(d.role)),
     h("span", { class: "share-person-role" }, joinedLabel(d.joined)),
     go,
   );
@@ -137,7 +133,9 @@ export function domainShare(p: Project): (HTMLElement | null)[] | null {
   const note = notes.get(p.id);
   const noted = note ? h("div", { class: "room-note", role: note.alert ? "alert" : "status" }, note.text) : null;
   if (list === null) return [noted, button("Try again", () => (lists.delete(p.id), notes.delete(p.id), void read(p.id)), "link")];
-  return [form(p), ...list.map((d) => row(p, d)), noted];
+  // The domains it is open to stay listed, so they can still be removed.
+  const top = list.not_set_up ? h("div", { class: "room-note domains-not-set-up" }, NOT_SET_UP, " ", button("Check again", () => void read(p.id), "link domains-check")) : form(p);
+  return [top, ...list.domains.map((d) => row(p, d)), noted];
 }
 
 /** Forget what was read (tests). */

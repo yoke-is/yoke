@@ -9,11 +9,17 @@ on:
     branches: [main]
     paths:
       - relay/**
+      - src/callFormats.ts
       - src/invitePath.ts
+      - src/memory/momentCatalog.json
       # The relay's redactor is built from these (relay/redact-wasm).
       - src-tauri/src/redact.rs
       - src-tauri/src/secrets.rs
       - src-tauri/src/mention.rs
+      # The relay's pages import these from the app (relay/src/sharedItemPage.ts, sign-in.ts).
+      - src/redactedText.ts
+      - src/assets/kinds/*.svg
+      - src/assets/yoke-logo.svg
   workflow_dispatch:
 
 permissions:
@@ -56,11 +62,15 @@ jobs:
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
         run: npm ci
+      - if: steps.token.outputs.ready == 'true'
+        uses: ./.github/actions/rust
+        with:
+          targets: wasm32-unknown-unknown
       # The redactor is built to WebAssembly here, without the token, since cargo runs the build
       # scripts of the crates it compiles.
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
-        run: rustup target add wasm32-unknown-unknown && npm run build:redact
+        run: npm run build:redact
       # --ignore-scripts skips predeploy:staging, the same build, so it doesn't run with the token.
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay

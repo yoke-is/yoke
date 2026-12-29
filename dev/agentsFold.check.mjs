@@ -43,9 +43,8 @@ try {
   await caret('.remote-mac').click();
   await page.waitForTimeout(300);
   await panel.screenshot({ path: `${out}/agents-fold-macs-${tag}.png` });
-  const red = (sel) => panel.locator(`${sel}.mark-red`).count();
-  assert.equal(await count('.agent.on-mac'), await red('.agent.on-mac'), 'a folded Mac shows only its rows that need the person');
-  assert.equal(await count('.remote-cook'), await red('.remote-cook'), 'the other Mac folds the same way');
+  assert.equal(await count('.agent.on-mac'), 0, 'a folded Mac hides every agent on it, its Concierge too');
+  assert.equal(await count('.remote-cook'), 0, 'the other Mac folds the same way');
   assert.equal(await count('.mac-head'), 2, 'both Macs keep their rows');
   assert.ok(await count('.mac-head .agent-counts'), 'a folded Mac keeps its counts');
 

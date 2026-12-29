@@ -421,9 +421,10 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
   };
   box.addEventListener("copy", copy(false));
   box.addEventListener("cut", copy(true));
-  // A textarea keeps its selection while it isn't focused; so does the box.
+  // A textarea keeps its selection while it isn't focused; so does the box. An input method still
+  // composing when the window comes back has its caret on the page, and `sel` is from before it.
   box.addEventListener("focus", () => {
-    showSelection();
+    if (!composing) showSelection();
     follow();
   });
   box.addEventListener("blur", () => {
@@ -456,6 +457,8 @@ export function textBox(opts: { label: string; className?: string; marks?: (word
     disabled: {
       get: () => off,
       set: (d: unknown) => {
+        // Every draw of the chat says it again, and Chromium lays the whole page out at each write.
+        if (off === !!d) return;
         off = !!d;
         box.setAttribute("contenteditable", off ? "false" : "plaintext-only");
         if (off) box.setAttribute("aria-disabled", "true");

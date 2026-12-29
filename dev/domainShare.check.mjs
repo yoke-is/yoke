@@ -2,6 +2,7 @@
 // role and joined count, the confirmation Remove asks with that count, and the People list's
 // "Left ibm.com" for someone the relay took out.
 //   SHOT_DIR=DIR python3 scripts/check-ui.py -- node dev/domainShare.check.mjs
+// On a server without domain sharing (?domains=off) the row says so in place of the form.
 // Mock: ?domains lists ibm.com (Collaborator, 4 joined); ?members=3&relay=up opens Share.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ try {
   for (const [k, v] of [['members', '3'], ['domains', '1'], ['relay', 'up'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
   await page.goto(url.href);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.locator('button.bar-act[aria-label="Invite people"]').click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
   const row = dialog.locator('.domain-row', { hasText: 'ibm.com' });
   await row.waitFor();
@@ -44,6 +45,15 @@ try {
   await dialog.getByText('Removed ibm.com and the 4 people who joined through it.').waitFor();
   assert.equal(await dialog.locator('.domain-row').count(), 0);
   await dialog.screenshot({ path: `${out}/${tag}-domain-removed.png` });
+  url.searchParams.set('domains', 'off');
+  await page.goto(url.href);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.locator('.side button.people-invite').click();
+  await dialog.getByText("Sharing with a domain isn't set up on this server. Invite people by email instead.").waitFor();
+  assert.equal(await dialog.locator('.domain-form').count(), 0);
+  assert.equal(await dialog.locator('button.domains-check').textContent(), 'Check again');
+  assert.equal(await row.locator('button.domain-remove').count(), 1);
+  await dialog.screenshot({ path: `${out}/${tag}-domain-not-set-up.png` });
   assert.deepEqual(errors, []);
   console.log('Domain row, its removal confirmation and Left ibm.com shown');
 } finally {

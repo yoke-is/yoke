@@ -94,6 +94,18 @@ it("a new message shows in what was kept at once", async () => {
   expect(answers()).toEqual(answers([...events()]));
 });
 
+it("the inbox's copy is the thread the chat shows, after a new message too, until a line is only shown here", async () => {
+  const { chat, events, arrive } = await launched();
+  expect(chat.savedThread("p")).toBe(events());
+  await arrive({ type: "sent", id: "m1", at: 2, text: "Staging.", to: "p", label: "AD" });
+  expect(events().map((e) => e.id)).toEqual(["o1", "m1"]);
+  expect(chat.savedThread("p")).toBe(events());
+  chat.chat.threads.set("p", [...events(), { type: "bot", id: "b1", at: 3, alias: "x", role: "bot", from: "x", text: "Shown, never saved" }]);
+  await arrive({ type: "sent", id: "m2", at: 4, text: "And prod.", to: "p", label: "AD" });
+  expect(events().map((e) => e.id)).toEqual(["o1", "m1", "m2", "b1"]);
+  expect(chat.savedThread("p")!.map((e) => e.id)).toEqual(["o1", "m1", "m2"]);
+});
+
 it("a reviewer's edit shows in what was kept at once", async () => {
   const { answers, arrive, events } = await launched();
   // A post shown before review that asks nothing, then the reviewer's edit that makes it ask.
@@ -118,6 +130,30 @@ it("a reaction shows at once, and leaves the question waiting", async () => {
   await arrive({ type: "reaction", id: "x1", at: 2, target: "posted|o1", emoji: "👍", on: true, author: { name: "Sam", role: "guest", id: "u_sam" } });
   expect(answers().reactions).toEqual([["👍", ["Sam"]]]);
   expect(answers().waiting).toHaveLength(1);
+  expect(answers()).toEqual(answers([...events()]));
+});
+
+it("an undelivered note that arrives waits on the person only when they sent the request", async () => {
+  const { answers, arrive, events } = await launched();
+  const { itemsIn } = await import("./attention");
+  const { HOST, pickupDoubted } = await import("./thread");
+  const before = answers().waiting;
+  const yoke = { name: "Yoke", project: "p" };
+  const note = (request: string, at: number, to: { name: string; project: string; person?: true }) =>
+    ({ type: "agent_chat", id: `not-delivered-${request}`, at, from: yoke, to, reply_to: request, is_final: true, text: `${MARK}\nAgent message was not delivered.` });
+  const notified = () => itemsIn(events(), HOST, "AD").map((i) => i.key).filter((k) => k.includes("not-delivered-"));
+  const dragon = { name: "Dragon", project: "p" };
+  await arrive({ type: "agent_chat", id: "r1", at: 2, from: dragon, to: { name: "AP", project: "q" }, text: "@AP run the relay check" });
+  await arrive(note("r1", 3, dragon));
+  expect(events().map((e) => e.id)).toContain("not-delivered-r1");
+  expect(answers().waiting).toEqual(before);
+  expect(notified()).toEqual([]);
+  expect(pickupDoubted(events(), "r1")).toBe(false);
+  const person = { name: "DROdio", project: "p", person: true as const };
+  await arrive({ type: "agent_chat", id: "r2", at: 4, from: person, to: { name: "AP", project: "q" }, text: "@AP deploy it" }, note("r2", 5, person));
+  // Their own request also settles the older question, as anything they send does.
+  expect(answers().waiting).toEqual([`${MARK}\nAgent message was not delivered.`]);
+  expect(notified()).toEqual(["agent_chat|not-delivered-r2"]);
   expect(answers()).toEqual(answers([...events()]));
 });
 
@@ -148,16 +184,16 @@ it("a kept answer is asked again when who is asking, or what they can reach, cha
   expect(thread.waitingAsks(list, { name: "Sam", role: "guest", id: "u_sam" }, new Set()).map((e) => e.id)).toEqual(["a1"]);
 });
 
-it("logs a slow redraw once a minute, with the thread's size and none of its words", async () => {
+it("logs a slow redraw once a minute, with the thread's size, the time spent building it and whether the window showed, and none of its words", async () => {
   const { noteDraw } = await import("./chat");
   app.call.mockResolvedValue(null);
-  noteDraw(900, 28000, 0);
-  noteDraw(1500, 28000, 1000);
-  noteDraw(4000, 28000, 30_000);
-  noteDraw(2000, 28100, 62_000);
+  noteDraw(900, 28000, 700, false, 0);
+  noteDraw(1500, 28000, 1200.4, false, 1000);
+  noteDraw(4000, 28000, 100, false, 30_000);
+  noteDraw(2000, 28100, 40, true, 62_000);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "log_ui")).toEqual([
-    ["log_ui", { line: "slow redraw: 1500 ms, 28000 events in the thread on screen" }],
-    ["log_ui", { line: "slow redraw: 2000 ms, 28100 events in the thread on screen" }],
+    ["log_ui", { line: "slow redraw: 1500 ms, 28000 events in the thread on screen, 1200 ms building it, window showing" }],
+    ["log_ui", { line: "slow redraw: 2000 ms, 28100 events in the thread on screen, 40 ms building it, window hidden" }],
   ]);
 });
 

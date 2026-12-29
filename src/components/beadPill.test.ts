@@ -12,7 +12,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 describe("bead pills in a reply", () => {
   it("shows a known id (dotted child ids too) as a pill with its status dot that opens the card; unknown ids stay text", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     const { chatTask, clearChatTask } = await import("./chatTaskPanel");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-1v8", "yoke-1v8.4"]));
@@ -35,7 +35,7 @@ describe("bead pills in a reply", () => {
 
   it("shows a known id in a sent message as a pill too, beside an @mention", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     const { chatTask, clearChatTask } = await import("./chatTaskPanel");
     app.state.projects = [p];
     chat.beadIds.set("p", new Set(["yoke-1v8"]));
@@ -49,7 +49,7 @@ describe("bead pills in a reply", () => {
   });
 
   it("uses the selected Remix glyph for saved-memory pills", async () => {
-    const { memoryChip } = await import("./chatView");
+    const { memoryChip } = await import("./threadTestHelpers");
     app.state.role = "guest";
     try {
       const pill = memoryChip("deploys-no-approval", "p");
@@ -63,7 +63,7 @@ describe("bead pills in a reply", () => {
   it("resolves a displayed memory id in chat to the stored memory", async () => {
     const { resetMemory } = await import("./memoryView");
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     resetMemory();
     app.call.mockResolvedValue([{ key: "site-matches-app", text: "Keep the site aligned with the app", priority: null, said: null }] as never);
     const shown = memoryId({ project: "p", source: "saved", storageId: "site-matches-app" });
@@ -84,7 +84,7 @@ describe("bead pills in a reply", () => {
   it("says Memory saved only for a confirmed saved memory", async () => {
     const { resetMemory } = await import("./memoryView");
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     resetMemory();
     app.call.mockResolvedValue([{ key: "confirmed", text: "Saved", priority: null, said: null }] as never);
     try {
@@ -106,7 +106,7 @@ describe("bead pills in a reply", () => {
 
   it("shows mem:<key> as a memory pill that opens the Memory view; a guest's is only a label", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     chat.threads.set("p", [
       { type: "sent", id: "m2", at: 1, text: "remember that", to: "p", label: "Concierge" },
@@ -125,7 +125,7 @@ describe("bead pills in a reply", () => {
     pill.click();
     expect(app.setView).toHaveBeenCalledWith("memory");
 
-    const { memoryChip } = await import("./chatView");
+    const { memoryChip } = await import("./threadTestHelpers");
     app.state.role = "guest";
     try {
       const guest = memoryChip("deploys-no-approval", "p");
@@ -140,7 +140,7 @@ describe("bead pills in a reply", () => {
 describe("message references in chat", () => {
   it("uses a chat icon and short label and jumps to the exact message", async () => {
     const { chat } = await import("../chat");
-    const { chatView } = await import("./chatView");
+    const { chatView } = await import("./threadTestHelpers");
     const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
     app.state.projects = [p];
     chat.threads.set("p", [

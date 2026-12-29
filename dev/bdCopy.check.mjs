@@ -28,7 +28,7 @@ try {
   await page.screenshot({ path: `${out}/bd-copy-board.png` });
   await note.screenshot({ path: `${out}/bd-copy-note.png` });
 
-  const controls = { 'Got it': '.bd-copy-seen', 'GitHub sync': '.board-tracker .btn', 'Connect Linear': '.board-tracker .link',
+  const controls = { 'Got it': '.bd-copy-seen', 'GitHub sync': '.board-tracker .btn',
     task: '.bd-copy p:first-child .pill-open', epic: '.bd-copy [data-epic-pill] .pill-open', memory: '.bd-copy .mem-pill' };
   const kept = {};
   for (const [i, [control, selector]] of Object.entries(controls).entries()) {
@@ -44,7 +44,7 @@ try {
     assert.equal(await old.evaluate((el) => el.isConnected), false, `${control} was drawn again`);
     kept[control] = await page.evaluate((selector) => document.activeElement === document.querySelector(selector), selector);
   }
-  assert.deepEqual(kept, { 'Got it': true, 'GitHub sync': true, 'Connect Linear': true, task: true, epic: true, memory: true }, 'focus stays through a redraw');
+  assert.deepEqual(kept, { 'Got it': true, 'GitHub sync': true, task: true, epic: true, memory: true }, 'focus stays through a redraw');
 
   await note.locator('.bd-copy-seen').click();
   await note.locator('p', { hasText: 'put it back' }).waitFor({ state: 'detached' });

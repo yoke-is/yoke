@@ -107,7 +107,8 @@ describe("writing about a task from its card", () => {
     m.box().dispatchEvent(new Event("input"));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
-    expect(app.call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-96ij.5 second" }));
+    const sent = app.call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1);
+    expect(sent).toEqual(["chat_send", expect.objectContaining({ text: "re: yoke-96ij.5 second" })]);
     expect(m.pill()).toBe("yoke-96ij.5");
   });
 

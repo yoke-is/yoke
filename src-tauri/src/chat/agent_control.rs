@@ -422,6 +422,8 @@ mod tests {
                 at: 1,
                 file: "shot.md".into(),
                 text: image,
+                by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();

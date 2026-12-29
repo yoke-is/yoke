@@ -15,6 +15,13 @@ describe("liveStatus", () => {
     expect(liveStatus([stream("a"), stream("b", "paused")])).toEqual({ kind: "live", label: "Live · 2 streams, 1 paused", stop: "Stop all", stopping: 0 });
   });
 
+  it("says a stream is on a server Yoke doesn't use, whatever that server last said, and offers Forget", () => {
+    for (const state of ["live", "paused"] as const) {
+      expect(liveStatus([{ ...stream("a", state, 3), other_server: true }]))
+        .toEqual({ kind: "live", label: "Live stream on a server Yoke doesn't use", stop: "Forget", stopping: 0 });
+    }
+  });
+
   it("says when a stream ends by itself", () => {
     expect(streamEnds(new Date(2026, 11, 27, 15, 4).getTime())).toBe("Ends December 27 at 3:04 PM");
   });

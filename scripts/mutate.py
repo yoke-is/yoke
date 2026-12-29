@@ -11,8 +11,11 @@ SIGKILL still leaves a way back (the path is printed before the command starts).
 
 The command's output streams through. Afterwards the helper names the tests that went red,
 with each one's failing file:line where the output gives it, and says whether the mutation
-was caught. It exits with the command's own status, or 2 when it refused to run, or 3 when
-the restore could not be confirmed.
+was caught. Before it says so it runs the command once more on the restored file: a test that is
+red there too says nothing about the mutation. It exits with the command's own status, or 2 when
+it refused to run, or 3 when the restore could not be confirmed, or 4 when every test that went
+red is red without the mutation too, or when a shell test fails without it in a line the mutated
+run didn't print, which may be the same check.
 
 Unlike scripts/mutation-check.sh, which tests a patch against a fresh checkout of HEAD,
 this edits the working tree, so it mutates uncommitted work and reuses the warm build.
@@ -32,7 +35,8 @@ INTERRUPT_GRACE = 2.0
 
 # libtest: "test a::b ... FAILED" (verbose) and "---- a::b stdout ----" (each failure's header, quiet or not).
 CARGO_FAILED = re.compile(r"^test (\S+) \.\.\. FAILED$|^---- (\S+) stdout ----$", re.M)
-CARGO_PANIC = re.compile(r"^thread '([^']+)' panicked at (\S+?):?$", re.M)
+# Newer Rust puts the thread's number after its name: "thread 'a::b' (47496755) panicked at src/x.rs:2:15:".
+CARGO_PANIC = re.compile(r"^thread '([^']+)'(?: \(\d+\))? panicked at (\S+?):?$", re.M)
 # Vitest: each failure's block opens with " FAIL  file > suite > name" and points at its line with
 # " ❯ file:line:col"; the run's summary lists the same failures as " × suite > name 3ms". A file
 # that fails to load ("FAIL  file [ file ]", a syntax error) names no test, so it isn't matched.
@@ -43,9 +47,13 @@ VITEST_AT = re.compile(r"^\s*❯\s+(\S+\.(?:[cm]?[jt]sx?):\d+:\d+)", re.M)
 # import shows as a test of unittest.loader._FailedTest, which is no test of the code.
 UNITTEST_FAILED = re.compile(r"^(?:FAIL|ERROR): (\S+) \((\S+)\)$", re.M)
 
+# scripts/tests/*.test.sh: "FAIL <what>", one space, often with what it got somewhere in the line. "FAIL can't read ..."
+# is a test that couldn't find what it checks, so it is left out like a build error.
+SHELL_FAILED = re.compile(r"^FAIL (?!can't )(\S.*?)\s*$", re.M)
+
 
 def red_tests(output):
-    """The failing tests named in `output`, in order, each with its first failing location when known."""
+    """The failing tests named in `output`, in order: name -> the name with its first failing location when known."""
     names, where = [], {}
     for m in CARGO_FAILED.finditer(output):
         name = m.group(1) or m.group(2)
@@ -53,26 +61,24 @@ def red_tests(output):
             names.append(name)
     for m in CARGO_PANIC.finditer(output):
         where.setdefault(m.group(1), m.group(2))
-    others = []
+    red = {n: f"{n}  ({where[n]})" if n in where else n for n in names}
     blocks = list(VITEST_FAIL.finditer(output))
     for i, m in enumerate(blocks):
         stop = blocks[i + 1].start() if i + 1 < len(blocks) else len(output)
         at = VITEST_AT.search(output, m.end(), stop)
-        line = f"{m.group(1)}  ({at.group(1)})" if at else m.group(1)
-        if line not in others:
-            others.append(line)
+        red.setdefault(m.group(1), f"{m.group(1)}  ({at.group(1)})" if at else m.group(1))
     if not blocks:
         for m in VITEST_CROSS.finditer(output):
-            if m.group(1) not in others:
-                others.append(m.group(1))
+            red.setdefault(m.group(1), m.group(1))
     for m in UNITTEST_FAILED.finditer(output):
         if m.group(2) == "unittest.loader._FailedTest":
             continue
         name = f"{m.group(2)}.{m.group(1)}"
-        if name not in others:
-            others.append(name)
-    lines = [f"{n}  ({where[n]})" if n in where else n for n in names]
-    return lines + others
+        red.setdefault(name, name)
+    if not red:
+        for m in SHELL_FAILED.finditer(output):
+            red.setdefault(m.group(0).rstrip(), m.group(1))
+    return red
 
 
 def occurrences(text, part):
@@ -127,6 +133,9 @@ def main(argv):
     backup = os.path.join(backup_dir, os.path.basename(path))
     shutil.copy2(path, backup)
     print(f"mutate: original of {path} kept at {backup} until it is restored", file=sys.stderr, flush=True)
+    # roborev's commit hook starts a review that reads this working tree, not the commit.
+    print("mutate: where roborev reviews commits, run this before you commit or once that commit's roborev job "
+          "is done: a review under way would read the mutated file as your change", file=sys.stderr, flush=True)
 
     child = None
     interrupted = None
@@ -143,19 +152,27 @@ def main(argv):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, on_signal)
 
-    status = 1
-    captured = []
-    try:
-        with open(path, "r+b") as f:
-            f.write(original.replace(old_b, new_b, 1))
-            f.truncate()
+    def run(echo):
+        """Run the command with a Python bytecode cache of its own: a .pyc is matched to its source by
+        size and whole-second mtime, so a shared cache could serve one run the other's code."""
+        pycache = tempfile.mkdtemp(prefix="yoke-mutate-pycache.")
+        try:
+            return run_with({**os.environ, "PYTHONPYCACHEPREFIX": pycache}, echo)
+        finally:
+            shutil.rmtree(pycache, ignore_errors=True)
+
+    def run_with(env, echo):
+        """Run the command to its end, or to an interrupt's: its status and its output."""
+        nonlocal child
+        status, captured = 1, []
         child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
+                                 stderr=subprocess.STDOUT, start_new_session=True, env=env)
 
         def stream():
             for chunk in iter(child.stdout.readline, b""):
-                sys.stdout.buffer.write(chunk)
-                sys.stdout.buffer.flush()
+                if echo:
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
                 captured.append(chunk)
 
         reader = threading.Thread(target=stream, daemon=True)
@@ -175,6 +192,14 @@ def main(argv):
         # A process the command left behind would hold the output open and keep the file mutated.
         stop_group(child.pid)
         reader.join(5)
+        return status, b"".join(captured).decode("utf-8", "replace")
+
+    status, output = 1, ""
+    try:
+        with open(path, "r+b") as f:
+            f.write(original.replace(old_b, new_b, 1))
+            f.truncate()
+        status, output = run(echo=True)
     except OSError as e:
         print(f"mutate: cannot run {command[0]}: {e.strerror}", file=sys.stderr)
         status = 2
@@ -199,18 +224,40 @@ def main(argv):
         return 128 + interrupted
     if status == 2 and child is None:
         return 2
-    output = b"".join(captured).decode("utf-8", "replace")
     if status == 0:
         print("mutate: SURVIVED: the command passed with the mutation in place")
         return 0
     red = red_tests(output)
-    if red:
-        print("mutate: CAUGHT by:")
-        for line in red:
-            print(f"  {line}")
-    else:
+    if not red:
         print(f"mutate: the command failed (exit {status}) but named no failing test: a build error is not a caught mutation")
-    return status
+        return status
+    print("mutate: running the command again without the mutation, to see that it passes", file=sys.stderr, flush=True)
+    plain_status, plain_output = run(echo=False)
+    if interrupted is not None:
+        return 128 + interrupted
+    plain_red = red_tests(plain_output) if plain_status != 0 else {}  # a passing shell test can print a stand-in's FAIL line
+    if plain_status != 0 and not plain_red:
+        print(f"mutate: NOT PROVEN: the command fails without the mutation too (exit {plain_status}), and names no test:")
+        print("\n".join(plain_output.splitlines()[-20:]))
+        return 4
+    # A shell check's line can hold what it got, so one that is red either way may read differently in each run.
+    reworded = [line for name, line in plain_red.items() if name.startswith("FAIL ") and name not in red]
+    if reworded:
+        print("mutate: NOT PROVEN: the shell test fails without the mutation too, so this may be the same check:")
+        for line in reworded:
+            print(f"  {line}")
+        return 4
+    caught = [line for name, line in red.items() if name not in plain_red]
+    already = [line for name, line in red.items() if name in plain_red]
+    if caught:
+        print("mutate: CAUGHT by:")
+        for line in caught:
+            print(f"  {line}")
+    if already:
+        print("mutate: NOT PROVEN: these fail without the mutation too, so they say nothing about it:")
+        for line in already:
+            print(f"  {line}")
+    return status if caught else 4
 
 
 if __name__ == "__main__":

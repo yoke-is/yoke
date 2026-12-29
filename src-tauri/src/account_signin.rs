@@ -100,7 +100,7 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Session>> {
 }
 
 /// Start `program args` with a new pseudo-terminal as its controlling terminal and stdio.
-fn spawn_pty(
+pub(crate) fn spawn_pty(
     program: &str,
     args: &[&str],
     env: &[(String, String)],
@@ -225,7 +225,7 @@ pub fn claude_token(screen: &str) -> Option<String> {
 
 /// Stop the CLI and anything it started: it leads its own process group (`setsid`). Once the
 /// CLI has been reaped its id may belong to someone else, so the group is signalled only before.
-fn stop_child(child: &mut Child) {
+pub(crate) fn stop_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
         // SAFETY: the child is not yet reaped, so its id still names its own process group.
         unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
@@ -235,7 +235,7 @@ fn stop_child(child: &mut Child) {
 }
 
 /// Overwrite a token's bytes before it is dropped; volatile, so the writes aren't optimized away.
-fn wipe(token: &mut String) {
+pub(crate) fn wipe(token: &mut String) {
     // SAFETY: zero bytes are valid UTF-8, and each write stays inside the string's bytes.
     unsafe {
         for b in token.as_bytes_mut() {
@@ -353,7 +353,7 @@ pub fn start(
         forget_folder(old);
     }
     let id = new_id().to_lowercase();
-    let dir = store.dir().join("accounts").join(&id);
+    let dir = accounts::new_dir(store, provider, &id)?;
     let bin = dir.join(BIN);
     std::fs::create_dir_all(&bin)?;
     for stub in ["open", "xdg-open"] {
@@ -711,8 +711,8 @@ pub fn name(store: &Store, label: &str) -> io::Result<Signin> {
     Ok(end)
 }
 
-/// Send the code a sign-in page showed back to Claude's sign-in.
-pub fn code(code: &str) -> io::Result<()> {
+/// The code a sign-in page showed, as pasted: one line, with nothing a terminal would act on.
+pub(crate) fn pasted_code(code: &str) -> io::Result<&str> {
     let code = code.trim();
     if code.is_empty() || code.len() > 512 || code.chars().any(|c| c.is_control()) {
         return Err(io::Error::new(
@@ -720,6 +720,12 @@ pub fn code(code: &str) -> io::Result<()> {
             "Paste the whole code from the sign-in page",
         ));
     }
+    Ok(code)
+}
+
+/// Send the code a sign-in page showed back to Claude's sign-in.
+pub fn code(code: &str) -> io::Result<()> {
+    let code = pasted_code(code)?;
     let mut g = lock();
     let s = g
         .as_mut()
@@ -1076,6 +1082,8 @@ mod tests {
         );
         assert!(Path::new(&account.dir).join("auth.json").exists());
         assert!(!Path::new(&account.dir).join(BIN).exists());
+        let root = store.dir().join("codex");
+        assert_eq!(Path::new(&account.dir).parent(), Some(root.as_path()));
         assert_eq!(crate::accounts::find(&store, &account.id).unwrap(), account);
         cancel();
         assert!(
