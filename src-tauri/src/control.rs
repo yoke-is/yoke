@@ -6,6 +6,9 @@
 //! device, only on the commands below, and on each command id at most once.
 //! `stop` stops everything on the Mac, as its own key does; only the Mac resumes.
 
+#[path = "control/photo.rs"]
+mod photo;
+
 use crate::agents::PromptRead;
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
@@ -119,6 +122,11 @@ pub struct Wire {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Op {
     Send {
+        project: String,
+        text: String,
+    },
+    /// Separate from text sending so an older Mac refuses rather than skipping the Library save.
+    SendPhoto {
         project: String,
         text: String,
     },
@@ -402,7 +410,7 @@ fn phone_event(e: &Event) -> Event {
     let mut e = e.clone();
     match &mut e {
         Event::Sent { text, context, .. } => {
-            *text = phone_text(text);
+            *text = phone_text(&photo::for_phone(text));
             if let Some(c) = context {
                 *c = phone_text(c);
             }
@@ -822,7 +830,7 @@ impl Control {
                 .unwrap_or(false)
         };
         match op {
-            Op::Send { project, text } => {
+            Op::Send { project, text } | Op::SendPhoto { project, text } => {
                 if text.trim().is_empty() {
                     return refuse("Nothing to send.");
                 }
@@ -1435,30 +1443,36 @@ impl Host for AppHost {
     }
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
         // Yoke quit after the thread had it and before the phone was told.
-        let id = Some(id).filter(|id| crate::bridge::check_id(id).is_ok());
-        match id.and_then(|id| self.threads.fate(project, id)) {
+        // Phone command ids are base64url; chat ids also name files and allow only letters and digits.
+        let id = if crate::bridge::check_id(id).is_ok() {
+            id.to_string()
+        } else {
+            crate::canvas::scene_sha(&format!("phone-message/{id}"))
+        };
+        match self.threads.fate(project, &id) {
             Some(crate::chat::Fate::Sent) => return Ok(()),
             Some(crate::chat::Fate::NotSent) => return Err(NOT_SENT.into()),
             None => {}
         }
         // Or after it failed: under this id its answer would stay hidden with it.
-        if let Some(id) = id {
-            let gone = self.threads.taken_back(project, id);
-            if gone.map_err(|e| e.to_string())? {
-                return Err(NOT_SENT.into());
-            }
+        let gone = self.threads.taken_back(project, &id);
+        if gone.map_err(|e| e.to_string())? {
+            return Err(NOT_SENT.into());
         }
+        let author = self.bridge.host_author();
+        let target = self.project(project)?;
+        let text = photo::prepare(&self.bridge, &target, &id, text, &author.name)?;
         self.threads
             .send_from_room(
                 &self.bridge,
                 project,
-                &self.project(project)?,
+                &target,
                 None,
-                text,
+                &text,
                 None,
-                &self.bridge.host_author(),
+                &author,
                 true,
-                id.map(str::to_string),
+                Some(id),
             )
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -3382,6 +3396,35 @@ mod tests {
         );
         assert_eq!(acks(&c, &out), [serde_json::json!({"status": "done"})]);
         assert_eq!(h.calls(), ["send P @eng1 ship it"]);
+    }
+
+    #[test]
+    fn a_photo_uses_the_same_owner_checked_project_send_path() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let text = "Look\n\n![Photo](data:image/jpeg;base64,/9j/2Q==)";
+        let out = c.on_frame(
+            cmd(
+                &c,
+                1,
+                "photo1",
+                serde_json::json!({"op":"send_photo", "project":"P", "text":text}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out), [serde_json::json!({"status":"done"})]);
+        assert_eq!(h.calls(), [format!("send P {text}")]);
+        let out = c.on_frame(
+            cmd(
+                &c,
+                2,
+                "photo2",
+                serde_json::json!({"op":"send_photo", "project":"unknown", "text":text}),
+            ),
+            &h,
+        );
+        assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        assert_eq!(h.calls().len(), 1);
     }
 
     #[test]

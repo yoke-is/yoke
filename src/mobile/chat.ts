@@ -3,6 +3,7 @@
 
 import { button, h, mount } from "../dom";
 import { afterCommand, chatLines, newPending, pendingLine, stillPending, type Line, type Pending } from "./chatLogic";
+import { preparePhoto, withPhoto } from "./photo";
 import { phoneMarkdown } from "./phoneMarkdown";
 import { prepareSpeech } from "../speech/prepare";
 import { createTalk, type TalkView, type Voice } from "./talk";
@@ -52,6 +53,11 @@ export function createChat(deps: ChatDeps): Chat {
   let pending: Pending[] = [];
   let count = 0;
   const drafts = new Map<string, string>();
+  const photos = new Map<string, string>();
+  const preparing = new Map<string, number>();
+  const photoErrors = new Map<string, string>();
+  let photoSerial = 0;
+  let pickedFor: string | null = null;
   /** Projects whose text box holds words that were heard but cut off, which only a tap sends. */
   const unsure = new Set<string>();
   const drawn = new Map<string, { sig: string; el: HTMLElement }>();
@@ -60,13 +66,41 @@ export function createChat(deps: ChatDeps): Chat {
   const list = h("ol", { class: "chat-lines", "aria-label": "Messages" });
   const page = h("main", { class: "phone-page chat-page" }, list);
   const box = h("textarea", { class: "chat-box", rows: "1", "aria-label": "Message", placeholder: "Message" });
+  const photoInput = h("input", { type: "file", accept: "image/*", capture: "environment", hidden: "", "aria-label": "Choose a photo" });
+  const photoView = h("div", { class: "chat-photo" });
+  const photoButton = button("Photo", () => {
+    if (!s || photoButton.disabled) return;
+    pickedFor = s.project.id;
+    photoInput.value = "";
+    photoInput.click();
+  }, "chat-photo-button");
+  photoInput.addEventListener("change", () => {
+    const file = photoInput.files?.[0];
+    photoInput.value = "";
+    const project = pickedFor;
+    pickedFor = null;
+    if (!file || !project) return;
+    const serial = ++photoSerial;
+    preparing.set(project, serial);
+    photoErrors.delete(project);
+    drawPhoto(); fit();
+    preparePhoto(file).then(data => {
+      if (preparing.get(project) === serial) photos.set(project, data);
+    }, error => {
+      if (preparing.get(project) === serial) photoErrors.set(project, error instanceof Error ? error.message : "That photo couldn't be prepared. Try again.");
+    }).finally(() => {
+      if (preparing.get(project) !== serial) return;
+      preparing.delete(project);
+      drawPhoto(); fit();
+    });
+  });
   const sendButton = button("Send", send, "chat-send");
   // A tap on Send keeps the text box's focus, so the keyboard stays up. Not on pointerdown: WebKit then drops the tap.
   sendButton.addEventListener("mousedown", (e) => e.preventDefault());
   const holdButton = h("button", { type: "button", class: "chat-talk" }, "Push to Talk");
   const speakButton = button("Speak", () => talk.toggleSpeak(), "chat-talk");
   const heard = h("div", { class: "chat-heard", role: "status" });
-  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
+  const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, photoView, photoInput, box, h("div", { class: "chat-buttons" }, photoButton, sendButton, holdButton, speakButton)));
 
   const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
   /** Agents' messages already here, or already read, while this chat is open. */
@@ -141,19 +175,45 @@ export function createChat(deps: ChatDeps): Chat {
     const can = !!s && canStop(s.link);
     // What is typed goes with the spoken words on their way: it isn't added to, or sent apart from them.
     box.readOnly = !!s && talk.sending() === s.project.id;
-    sendButton.disabled = !can || box.readOnly || !box.value.trim();
-    holdButton.disabled = speakButton.disabled = !can;
+    const project = s?.project.id ?? "";
+    const hasPhoto = photos.has(project);
+    const busyPhoto = preparing.has(project);
+    sendButton.disabled = !can || box.readOnly || busyPhoto || (!box.value.trim() && !hasPhoto);
+    holdButton.disabled = speakButton.disabled = !can || hasPhoto || busyPhoto;
+    photoButton.disabled = !can || busyPhoto || talk.view().phase !== "idle" || talk.view().speak;
   }
 
   function send() {
     if (!s || sendButton.disabled) return;
-    const text = box.value.trim();
+    const photo = photos.get(s.project.id);
+    const text = photo ? withPhoto(box.value, photo) : box.value.trim();
+    // Leave the draft intact if a caption would exceed the native command limit.
+    if (new TextEncoder().encode(text).length > 64 * 1024) {
+      photoErrors.set(s.project.id, "That message is too long. Shorten the line before sending.");
+      drawPhoto();
+      return;
+    }
+    photos.delete(s.project.id);
+    photoErrors.delete(s.project.id);
+    drawPhoto();
     box.value = "";
     drafts.delete(s.project.id);
     unsure.delete(s.project.id);
     dispatch(s.project.id, text);
     fit();
     toEnd();
+  }
+
+  function drawPhoto() {
+    const project = s?.project.id ?? "";
+    const data = photos.get(project);
+    photoView.replaceChildren(
+      ...(data ? [h("img", { src: data, alt: "Photo ready to send" }), h("p", {}, "A smaller copy goes to chat and the project Library."), button("Remove photo", () => {
+        photos.delete(project); preparing.delete(project); photoErrors.delete(project); drawPhoto(); fit();
+      })] : []),
+      ...(preparing.has(project) ? [h("p", { role: "status" }, "Preparing photo…")] : []),
+      ...(photoErrors.has(project) ? [h("p", { role: "status", class: "problem" }, photoErrors.get(project)!)] : []),
+    );
   }
 
   function dispatch(project: string, text: string) {
@@ -264,6 +324,11 @@ export function createChat(deps: ChatDeps): Chat {
     left: () => talk.off(),
     command,
     forget() {
+      pickedFor = null;
+      photoInput.value = "";
+      photos.clear(); preparing.clear(); photoErrors.clear(); drafts.clear(); unsure.clear();
+      box.value = "";
+      drawPhoto(); fit();
       pending = [];
       drawLines();
     },
@@ -282,6 +347,7 @@ export function createChat(deps: ChatDeps): Chat {
         known = new Set(chatLines(next.events).map((l) => l.key));
         box.value = drafts.get(next.project.id) ?? "";
       }
+      drawPhoto();
       drawLines();
       fit();
       if (opened) toEnd();

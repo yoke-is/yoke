@@ -434,6 +434,74 @@ impl Library {
         self.add_item(new, by, now, None, &|| Ok(true))
     }
 
+    /// A bounded camera picture from the owner's phone. Its command identifies the Library copy
+    /// across reconnects and a crash between saving it and sending its message. Keeping it inside
+    /// the Library also gives Forget the same lifetime as any other project file.
+    pub(crate) fn keep_phone_photo(
+        store: &Store,
+        project: &str,
+        command: &str,
+        bytes: &[u8],
+        by: &str,
+        now: u64,
+    ) -> io::Result<PathBuf> {
+        let (ext, mime) = if bytes.starts_with(b"\xff\xd8\xff") {
+            ("jpg", "image/jpeg")
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            ("png", "image/png")
+        } else {
+            return Err(invalid("That photo isn't a JPEG or PNG."));
+        };
+        if bytes.len() > 64 * 1024 {
+            return Err(invalid("That photo is too large to send."));
+        }
+        let library = Self::of(store.dir(), project)?;
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.get_project(project)?;
+        let mut index = library.read()?;
+        let id = crate::canvas::scene_sha(&format!("phone-photo/{project}/{command}"));
+        let key = format!("phone/{id}");
+        if index.kept_pictures.contains(&key) {
+            // Remove stays removed, including after its Undo period expires.
+            let (_, path) = library.find_stored(&id)?;
+            if fs::read(&path)? != bytes {
+                return Err(invalid("That photo command names another picture."));
+            }
+            return Ok(path);
+        }
+        let mut item = Item::new(
+            Kind::File,
+            &format!("Photo from iPhone.{ext}"),
+            by,
+            now,
+            false,
+        );
+        item.id = id;
+        item.mime = mime.into();
+        let name = format!("{}.{ext}", item.id);
+        let path = library.files().join(&name);
+        fs::create_dir_all(library.files())?;
+        let mut staged = tempfile::NamedTempFile::new_in(library.files())?;
+        use std::io::Write;
+        staged.write_all(bytes)?;
+        staged.as_file().sync_all()?;
+        match staged.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                // A crash after the file was saved but before the index was saved.
+                if fs::read(&path)? != bytes {
+                    return Err(invalid("That photo command names another picture."));
+                }
+            }
+            Err(error) => return Err(error.error),
+        }
+        item.file = Some(name);
+        item.size = bytes.len() as u64;
+        index.kept_pictures.insert(key);
+        library.write_added(index, item, true)?;
+        Ok(path)
+    }
+
     /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
     /// is written before the index lock, which Forget's deletion shares, so the commit checks
     /// again under it: a late add can't bring back a forgotten project's Library.
