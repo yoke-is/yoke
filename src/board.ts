@@ -10,6 +10,7 @@ import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
 import { button, focusAgain, focusKeyed } from "./dom";
 import { browserGuest } from "./platform";
+import { holdWhileSelecting, selectingDone } from "./pressHold";
 import { ARCI, ARCI_HELP } from "./arciLogic";
 import { cardComposer, type CardComposer } from "./cardComposer";
 import { voiceMoved } from "./voice/holder";
@@ -355,7 +356,9 @@ class Board {
   /** A control in the open card is pressed: a redraw now would take it off the page before its
    *  release, and the browser would send its click nowhere. */
   private pressed = false;
-  /** A redraw asked for while a control was pressed, drawn once the press ends. */
+  /** The title being typed with an input method: a redraw now would end the word being composed. */
+  private composing: HTMLInputElement | null = null;
+  /** A redraw asked for while a control was pressed or a word composed, drawn once that ends. */
   private pressedRedraw = false;
   /** `bd init` is running: polls pause and the button stays disabled. */
   private initing = false;
@@ -1562,7 +1565,7 @@ class Board {
   render() {
     // A stopped board is gone: a read or canvas close that answers late must not draw it.
     if (this.stopped) return;
-    if (this.pressed) return void (this.pressedRedraw = true);
+    if (this.pressed || (this.composing && this.composing === document.activeElement)) return void (this.pressedRedraw = true);
     this.pressedRedraw = false;
     this.drawing = true;
     try {
@@ -1716,7 +1719,10 @@ class Board {
     this.drawFilters();
     this.stopPillOverflow = watchEpicPillOverflow(this.content);
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
-    if (again && keep) {
+    // Another card's title isn't the field being typed in, whose words are saved as it goes: WebKit doesn't blur it.
+    const gone = keep && again?.dataset.focusKey !== field?.dataset.focusKey;
+    if (gone) field?.dispatchEvent(new Event("blur"));
+    if (again && keep && !gone) {
       again.value = keep.value;
       again.focus({ preventScroll: true });
       if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
@@ -3492,7 +3498,7 @@ class Board {
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
   private titleField(b: Bead, title: string): HTMLElement {
-    const t = h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title });
+    const t = focusKeyed(h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title }), `title:${b.id}`);
     t.value = title;
     t.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -3505,8 +3511,22 @@ class Board {
         t.blur();
       }
     });
-    // A re-render takes the field away mid-edit; only a real blur saves.
-    t.addEventListener("blur", () => t.isConnected && t.value !== title && void this.rename(b, t.value));
+    for (const type of ["compositionstart", "compositionupdate"]) t.addEventListener(type, () => {
+      this.composing = t;
+      holdWhileSelecting();
+    });
+    t.addEventListener("compositionend", () => {
+      this.composing = null;
+      selectingDone();
+      window.setTimeout(() => this.pressedRedraw && this.render(), 0);
+    });
+    // Chromium also blurs a field that a redraw takes off the page. By the end of the redraw the title being
+    // typed has the focus again, in this field or the one drawn in its place: only a real leave saves.
+    t.addEventListener("blur", () => queueMicrotask(() => {
+      const at = document.activeElement;
+      if (document.hasFocus() && at instanceof HTMLElement && at.dataset.focusKey === t.dataset.focusKey) return;
+      if (t.value !== title) void this.rename(b, t.value);
+    }));
     return t;
   }
 
