@@ -614,9 +614,24 @@ mod tests {
         };
         let to_lee = unwatched("@Lee can you check the demo?");
         assert!(open(vec![post("A", ask), to_lee.clone()]).is_empty());
-        assert_eq!(open(vec![to_lee, post("A", ask)]), ["A"]);
+        assert_eq!(open(vec![to_lee.clone(), post("A", ask)]), ["A"]);
         let setup = unwatched("Set up a daily review");
-        assert_eq!(open(vec![post("A", ask), setup]), ["A"]);
+        assert_eq!(open(vec![post("A", ask), setup.clone()]), ["A"]);
+        // The same two when they go to an agent, such as the project's Front desk.
+        let to_fern = |mut e: serde_json::Value| {
+            e["cook"] = "fern".into();
+            e
+        };
+        let desk = vec![post("A", ask), to_fern(to_lee), reply("U")];
+        assert!(open(desk).is_empty());
+        assert_eq!(open(vec![post("A", ask), to_fern(setup)]), ["A"]);
+        // An invited person's message to someone answers nothing for the host.
+        for cook in [None, Some("fern")] {
+            let mut e = unwatched("@Lee can you check the demo?");
+            e["cook"] = cook.into();
+            e["author"] = serde_json::json!({"name": "Ana", "role": "guest"});
+            assert_eq!(open(vec![post("A", ask), e]), ["A"], "{cook:?}");
+        }
     }
 
     #[test]
@@ -1042,7 +1057,17 @@ pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
     let mut open: Vec<(&str, &str)> = Vec::new();
     for event in events {
         let (id, text) = match event {
-            Event::Sent { cook: Some(_), .. } => continue,
+            // The agent may be one the host never named, such as the Front desk.
+            Event::Sent {
+                cook: Some(_),
+                author,
+                ..
+            } => {
+                if author.role == Role::Host && crate::chat::to_people(event) {
+                    open.clear();
+                }
+                continue;
+            }
             Event::Sent {
                 id,
                 author,
