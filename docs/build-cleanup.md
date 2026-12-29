@@ -8,8 +8,9 @@ whether it is on and what the last run on each Mac did.
 
 Deleting counts as a high-risk action, so it runs only while Autonomy lets those go without asking:
 at Senior and YOLO, unless **Ask before other actions at** is set to High or lower, and at any other level
-where that is set to Very high. It never runs on a Mac that has joined someone else's project as a guest,
-or in a checkout that holds the folder of a project whose tasks aren't in bd, which Settings says.
+where that is set to Very high. It never runs from a Mac that hosts no project, and never for a project that
+Mac joined as a guest: a Mac that hosts projects and has joined others clears up for its own. Nor does it run
+in a checkout that holds the folder of a project whose tasks aren't in bd, which Settings says.
 Several projects can work in one checkout. So on each Mac every swarm that is open there counts,
 whichever project it is of. A suspended swarm can't be asked, so the checkout its folder is in waits
 until it is open again or removed with `kitchen close`. For all of these a folder around the checkout, such
@@ -81,6 +82,8 @@ folders. Source files, branches and the worktrees themselves stay.
   files elsewhere.
 - An agent that starts in a worktree in the instant after the last check can find its build output
   gone; the next build makes it again.
+- An agent that Yoke's node runs is in no swarm's list, so it is seen only while its process runs. Between its
+  runs its worktree can lose its build output like any other.
 - A task whose tracker isn't in the project's folder or beside it, and that no swarm on the Mac is set to
   claim from, isn't recognised.
   Neither is one written another way than Yoke or bd writes it, such as `app_a1`.
