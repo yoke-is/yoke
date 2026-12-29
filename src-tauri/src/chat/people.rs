@@ -630,6 +630,7 @@ mod tests {
             Some(&context),
             "Handed on.",
             "ok, go ahead",
+            false,
         )
         .unwrap();
         assert!(handed.contains(WORDS_LEFT_OUT) && !handed.contains("old bucket"));

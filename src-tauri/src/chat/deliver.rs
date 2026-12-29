@@ -226,6 +226,28 @@ impl Threads {
         })
     }
 
+    /// Whether message `id` of `thread` went to its swarm, or may have; `None` while it is saved and
+    /// nobody knows yet, or the thread can't be read.
+    pub(crate) fn sent_yet(&self, thread: &str, id: &str) -> Option<bool> {
+        let left = self.open_index(thread, |index| index.undelivered()).ok()?;
+        if left.iter().any(|(i, _)| i == id) {
+            return None;
+        }
+        let events = self.load(thread).ok()?;
+        if sent_with_id(&events, id).is_none() {
+            return Some(false);
+        }
+        let mut states = (events.iter()).filter_map(|e| match e {
+            Event::Delivery { id: i, state, .. } if i == id => Some(*state),
+            _ => None,
+        });
+        // Every step of one that never went: saved, tried and put back, refused, or cancelled first.
+        let last = states.clone().next_back();
+        let never = matches!(last, Some(Delivered::Saved | Delivered::Refused))
+            && !states.any(|s| matches!(s, Delivered::Queued | Delivered::Unconfirmed));
+        Some(!never)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn send_ticket(
         &self,
@@ -425,6 +447,7 @@ impl Threads {
                 thread,
                 self,
                 hand_off,
+                crate::preamble::in_card_discussion(own_words(&text)),
             )
         };
         let mut left = None;
@@ -1303,6 +1326,37 @@ mod tests {
     }
 
     #[test]
+    fn whether_a_saved_message_went_is_known_only_once_it_is_settled() {
+        for (ends, went) in [("sent", true), ("refused", false), ("cancelled", false)] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let id = saved_from_sam(&rig, &p, None);
+            let t = restarted(&rig);
+            assert_eq!(t.sent_yet(&p.id, "not-there"), Some(false));
+            assert_eq!(t.sent_yet(&p.id, &id), None, "{ends}");
+            match ends {
+                "refused" => std::fs::remove_dir_all(dir.join("rooms")).unwrap(),
+                "cancelled" => t.cancel_by(&rig.bridge, &p.id, &id, "m1").unwrap(),
+                _ => {}
+            }
+            t.poll(&rig.bridge, &p.id).unwrap();
+            assert_eq!(tickets(&rig), usize::from(went), "{ends}");
+            assert_eq!(t.sent_yet(&p.id, &id), Some(went), "{ends}");
+        }
+        // Yoke quit just as its ticket was asked for: it may have gone.
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let first = Threads::new(rig.bridge.store().dir());
+        quits_at("sending", || first.send(&rig.bridge, &p.id, &p, "Ship it"));
+        let t = restarted(&rig);
+        let (id, _) = only_sent(&t.load(&p.id).unwrap());
+        assert_eq!(t.sent_yet(&p.id, &id), None);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(t.sent_yet(&p.id, &id), Some(true));
+    }
+
+    #[test]
     fn a_message_saved_a_day_ago_is_said_not_to_have_gone_rather_than_sent() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
@@ -1376,16 +1430,7 @@ exit $rc"#,
     fn a_ticket_that_never_reached_its_mac_leaves_the_message_as_it_was() {
         let s = Swarm::on("box");
         let id = saved_and_quit(&s);
-        let ssh = s.rig.dir.path().join("ssh");
-        let up = fs::read_to_string(&ssh).unwrap();
-        // Its Mac answers everything until the ticket itself.
-        let asleep = r#"said=$(cat)
-case "$said" in *"kitchen ticket "*)
-  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
-printf '%s\n' "$said" | "#;
-        let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
-        let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
-        fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+        let wake = s.rig.unreachable_for_tickets();
         let (t, project) = (restarted(&s.rig), &s.project.id);
         let resume = |hours: u64| {
             let now = now_ms() + hours * 3_600_000;
@@ -1405,7 +1450,7 @@ printf '%s\n' "$said" | "#;
         assert_eq!(state(&events, &id), Some(Delivered::Refused));
         assert_eq!(notes(&events, "send-unconfirmed-"), 0);
 
-        fs::write(&ssh, &up).unwrap();
+        wake();
         ask().unwrap();
         assert_eq!(
             state(&t.load(project).unwrap(), &id),
