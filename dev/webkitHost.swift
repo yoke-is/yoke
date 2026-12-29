@@ -4,7 +4,10 @@
 // off every screen, see-through and takes no input, and the process never becomes an app.
 //
 // One JSON object a line. In: {"id":1,"js":"..."} runs a script and answers with its value;
-// {"id":2,"glide":[px,...]} sends a trackpad scroll, one step each 25 ms (px > 0 scrolls up).
+// {"id":2,"glide":[px,...]} sends a trackpad scroll, one step each 25 ms (px > 0 scrolls up);
+// with "across":true the steps go sideways (px > 0 scrolls left).
+// {"id":4,"drag":MS} presses the mouse at 640, 430 and moves it round there for that long, then lets
+// go, and answers with how many moves it sent.
 // {"id":3,"pid":true} answers with the process id of the page's own web process.
 // Out: {"id":1,"value":...} or {"id":1,"error":"..."}, and {"said":...} for what the page posts to
 // webkit.messageHandlers.check. Closing stdin ends it.
@@ -42,9 +45,15 @@ window.alphaValue = 0
 window.ignoresMouseEvents = true
 window.orderBack(nil)
 
+/** One mouse event, `i` steps into the drag. */
+func mouse(_ type: NSEvent.EventType, _ i: Int) -> NSEvent {
+  let at = NSPoint(x: 640 + 250 * sin(Double(i) / 18), y: size.height - 430 + 150 * sin(Double(i) / 14))
+  return NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+}
+
 /** One trackpad step over the thread. `phase`: 1 began, 2 changed, 4 ended. */
-func wheel(_ px: Int32, _ phase: Int64) {
-  let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: px, wheel2: 0, wheel3: 0)!
+func wheel(_ px: Int32, _ phase: Int64, across: Bool) {
+  let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: across ? 0 : px, wheel2: across ? px : 0, wheel3: 0)!
   e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
   e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
   // An event made here belongs to no window: its place on the screen, counted from the bottom, is
@@ -58,13 +67,25 @@ func wheel(_ px: Int32, _ phase: Int64) {
   if let js = order["js"] as? String {
     do { out(["id": id, "value": try await web.evaluateJavaScript(js) as Any? ?? NSNull()]) } catch { out(["id": id, "error": "\(error)"]) }
   } else if let glide = order["glide"] as? [Int] {
-    wheel(0, 1)
+    let across = order["across"] as? Bool ?? false
+    wheel(0, 1, across: across)
     for px in glide {
-      wheel(Int32(px), 2)
+      wheel(Int32(px), 2, across: across)
       try? await Task.sleep(nanoseconds: 25_000_000)
     }
-    wheel(0, 4)
+    wheel(0, 4, across: across)
     out(["id": id, "value": glide.reduce(0, +)])
+  } else if let ms = order["drag"] as? Int {
+    web.mouseDown(with: mouse(.leftMouseDown, 0))
+    let from = Date()
+    var i = 0
+    while Date().timeIntervalSince(from) * 1000 < Double(ms) {
+      i += 1
+      web.mouseDragged(with: mouse(.leftMouseDragged, i))
+      try? await Task.sleep(nanoseconds: 8_000_000)
+    }
+    web.mouseUp(with: mouse(.leftMouseUp, i))
+    out(["id": id, "value": i])
   } else if order["pid"] != nil {
     // Not in WebKit's public headers, so a later macOS may not have it.
     let known = web.responds(to: NSSelectorFromString("_webProcessIdentifier"))

@@ -16,7 +16,8 @@ export function host(script, query) {
   execFileSync('swiftc', ['-swift-version', '5', '-o', join(dir, 'host'), fileURLToPath(new URL('./webkitHost.swift', import.meta.url))], { stdio: ['ignore', 'inherit', 'inherit'] });
   writeFileSync(join(dir, 'page.js'), script);
 
-  /** A page: `js` and `glide` (a trackpad scroll, the px of each step, > 0 up) answer when done,
+  /** A page: `js`, `glide` (a trackpad scroll, the px of each step, > 0 up, or left when `across`)
+   *  and `drag` (the mouse pressed and moved for that many ms) answer when done, `pid` with its web process,
    *  `said` when the page next posts to webkit.messageHandlers.check. `starve` pauses the page's
    *  own web process at random (starve.mjs) until the function it answers with is called, which
    *  shows what a Mac swamped by other work does to the page, without loading this one. */
@@ -34,7 +35,7 @@ export function host(script, query) {
     child.on('exit', (code) => { for (const { fail } of [...asked.values(), ...(heard ? [heard] : [])]) fail(new Error(`The WebKit host ended (${code})`)); });
     const ask = (order) => new Promise((done, fail) => { asked.set(++last, { done, fail }); child.stdin.write(`${JSON.stringify({ id: last, ...order })}\n`); });
     let calm = null;
-    return { js: (js) => ask({ js }), starve: async (spells) => (calm = starve(await ask({ pid: true }), spells)), glide: (steps) => ask({ glide: steps }), said: () => new Promise((done, fail) => {
+    return { js: (js) => ask({ js }), starve: async (spells) => (calm = starve(await ask({ pid: true }), spells)), glide: (steps, across = false) => ask({ glide: steps, across }), drag: (ms) => ask({ drag: ms }), pid: () => ask({ pid: true }), said: () => new Promise((done, fail) => {
       const late = setTimeout(() => fail(new Error('The page said nothing for 20 s')), 20_000);
       heard = { done: () => { clearTimeout(late); done(); }, fail: (e) => { clearTimeout(late); fail(e); } };
     }), close: () => { void calm?.().catch(() => {}); child.stdin.end(); } };
