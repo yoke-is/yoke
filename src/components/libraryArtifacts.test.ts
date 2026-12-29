@@ -54,6 +54,9 @@ it("shows a document's opening words on its tile, and a sketch whole", () => {
   expect(tile.querySelector(".words")!.textContent).toBe("The framework\n1. Arrive and say what's broken.\n<h1>A page</h1>");
   expect(view.libraryTile(p, { ...doc, excerpt: "" }).querySelector(".words")).toBeNull();
   expect(view.libraryTile(p, sketch).className).toContain("sketch");
+  // Someone's own large file is never parsed as one.
+  expect(view.libraryTile(p, { ...doc, size: 262_145 }).querySelector(".words")).toBeNull();
+  expect(view.libraryTile(p, { ...doc, size: 262_144 }).querySelector(".words")).not.toBeNull();
 });
 
 it("draws a document opened from a card as one, and a page in it only as code", async () => {

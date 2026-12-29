@@ -276,6 +276,7 @@
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
+import { handOver } from "./mockLibrary";
 import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
@@ -294,7 +295,7 @@ import { slugAlias } from "../src/addAgent";
 import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, rowAutonomy, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
-import { handOver, libraryMock } from "./mockLibrary";
+import { libraryMock } from "./mockLibrary";
 import { IDS_SHOWN_MESSAGE, itemShareMock, madeBeforeMock } from "./mockItemShare";
 import { streamMock } from "./mockStreams";
 import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from "../src/libraryLogic";
@@ -4380,7 +4381,6 @@ function mockPdfPage(index: number, size: number): string {
   return c.toDataURL("image/png");
 }
 
-/** A stand-in for sips' thumbnail: a little window-like picture. */
 /** A quick sketch of three steps, as an agent draws one. */
 function mockSteps(): string {
   const c = document.createElement("canvas");
@@ -4411,6 +4411,7 @@ function mockSteps(): string {
   return c.toDataURL("image/png").split(",")[1];
 }
 
+/** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {
   const c = document.createElement("canvas");
   c.width = c.height = size;

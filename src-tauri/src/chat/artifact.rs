@@ -45,7 +45,26 @@ struct Request {
 
 type Answer<T> = std::result::Result<T, String>;
 
+/// A request that may be kept.
+struct Checked {
+    /// The task or epic's id in the tracker.
+    card: String,
+    made: Made,
+    from_guest: bool,
+}
+
+/// Whether `text` holds a password, a key or an invite link. The check Memory's text gets, which
+/// knows `password: …` and leaves a document's file paths and links alone.
+fn holds_secret(text: &str) -> bool {
+    crate::secrets::redact_for_memory(text) != text
+}
+
 impl Request {
+    /// The title on one line.
+    fn title(&self) -> String {
+        self.title.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     fn card(&self) -> Option<(Kind, &str)> {
         match (&self.task, &self.epic) {
             (Some(t), None) => Some((Kind::Task, t.trim())),
@@ -63,7 +82,7 @@ impl Request {
                 if d.len() > MAX_DOCUMENT {
                     return Err("the document is over 256 KB. Shorten it or split it".into());
                 }
-                if crate::secrets::redact(d) != *d {
+                if holds_secret(d) {
                     return Err("the document looks like it holds a password, key or invite link. Take it out and send it again under a new file name".into());
                 }
                 Ok(Made::Document(d.clone()))
@@ -86,37 +105,41 @@ impl Request {
     }
 }
 
-/// Why nothing may be made from the message `said`: it must be a person's own, still there, and
-/// one that everyone who can open the Library could read.
-fn unusable(dir: &Path, project: &str, events: &[Event], said: &str) -> Result<Option<String>> {
+/// Whether an invited person wrote the message `said`, or why nothing may be made from it: it must
+/// be a person's own, still there, and one that everyone who can open the Library could read.
+fn by_guest(dir: &Path, project: &str, events: &[Event], said: &str) -> Result<Answer<bool>> {
     let id = said.strip_prefix("msg-").unwrap_or_default();
     let found = events.iter().enumerate().find(|(_, e)| {
         matches!(e, Event::Sent { id: i, author, .. } | Event::Steered { id: i, author, .. }
             if i == id && matches!(author.role, Role::Host | Role::Guest))
     });
     let Some((at, event)) = found else {
-        return Ok(Some(
+        return Ok(Err(
             "\"said\" must be a message a person wrote in this project's chat, as msg-<id>".into(),
         ));
     };
     if (events.iter())
         .any(|e| matches!(e, Event::Cancelled { id: i, deleted: true, .. } if i == id))
     {
-        return Ok(Some("that message was deleted".into()));
+        return Ok(Err("that message was deleted".into()));
     }
     if stays_with_host(events, id) {
-        return Ok(Some(
+        return Ok(Err(
             "only the owner sees that message, and others can open the Library".into(),
         ));
     }
     let view = crate::channels::view(dir, project)?;
     let written = crate::channels::written(dir, project)?;
-    Ok(crate::channels::private_at(&view, &written, at, event)
-        .is_some()
-        .then(|| {
+    if crate::channels::private_at(&view, &written, at, event).is_some() {
+        return Ok(Err(
             "that message is in a private channel, and people outside it can open the Library"
-                .into()
-        }))
+                .into(),
+        ));
+    }
+    Ok(Ok(matches!(
+        event,
+        Event::Sent { author, .. } | Event::Steered { author, .. } if author.role == Role::Guest
+    )))
 }
 
 /// A task or epic as people read it: `task-760w.1`.
@@ -144,47 +167,72 @@ impl Threads {
         let body = post.text.strip_prefix(MARKER).unwrap_or_default().trim();
         let request = serde_json::from_str::<Request>(body).ok();
         let from = request.as_ref().map_or("", |r| r.from.trim()).to_string();
-        let checked = match &request {
-            Some(request) => self.checked(bridge, project, request, &from)?,
-            None => Err(UNREADABLE.into()),
+        let entry = crate::audit::hash(&format!("{}\n{}", post.file, post.text));
+        let store = bridge.store();
+        // Read again after its audit entry, its note or its move failed: it is kept, whatever has
+        // become of the message or the agent since.
+        let before = Library::of(store.dir(), &project.id)?.made_before(&entry)?;
+        let checked = match (&request, &before) {
+            (Some(_), Some(_)) => Ok(None),
+            (Some(request), None) => self.checked(bridge, project, request, &from)?.map(Some),
+            (None, _) => Err(UNREADABLE.into()),
         };
         let refuse = |why: &str| {
             let why = format!("Nothing was kept: {}.", why.trim_end_matches('.'));
             agent::tell_session(bridge, project, &from, (&post.file, None), &why, deliver);
             Ok(true)
         };
-        let (kind, card, title, made) = match checked {
-            Ok(found) => found,
-            Err(why) => return refuse(&why),
+        let (request, checked) = match (request, checked) {
+            (Some(request), Ok(checked)) => (request, checked),
+            (_, Err(why)) => return refuse(&why),
+            (None, Ok(_)) => return refuse(UNREADABLE),
         };
         // Checking can take a read of the tracker or of another Mac.
         if !deliver() {
             return Ok(false);
         }
-        let what = made.word();
-        let store = bridge.store();
-        let entry = crate::audit::hash(&format!("{}\n{}", post.file, post.text));
-        let artifact = Artifact::Made {
-            key: &entry,
-            title: &title,
-            card: &card,
+        let title = request.title();
+        if let Some(Checked {
+            card,
             made,
-        };
-        let item = match Library::keep_artifact(store, &project.id, artifact, &from, now_ms()) {
-            Ok(Some(item)) => {
-                if let Some(told) = self.kept.get() {
-                    told(&project.id);
+            from_guest,
+        }) = checked
+        {
+            let artifact = Artifact::Made {
+                key: &entry,
+                title: &title,
+                card: &card,
+                made,
+                from_guest,
+            };
+            match Library::keep_artifact(store, &project.id, artifact, &from, now_ms()) {
+                Ok(_) => {
+                    if let Some(told) = self.kept.get() {
+                        told(&project.id);
+                    }
                 }
-                Some(item.id)
+                Err(e) if e.kind() == io::ErrorKind::InvalidInput => return refuse(&e.to_string()),
+                Err(e) => return Err(e.into()),
             }
-            // Read again after its note or its move failed.
-            Ok(None) => Library::of(store.dir(), &project.id)?.kept_as(&entry)?,
-            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return refuse(&e.to_string()),
-            Err(e) => return Err(e.into()),
+        }
+        let Some((kept, there)) = Library::of(store.dir(), &project.id)?.made_before(&entry)?
+        else {
+            // The project was removed meanwhile, and its Library with it.
+            return refuse("this project's Library is gone");
         };
+        let kind = if request.epic.is_some() {
+            Kind::Epic
+        } else {
+            Kind::Task
+        };
+        let what = if request.document.is_some() {
+            "document"
+        } else {
+            "sketch"
+        };
+        let said = request.said.trim();
+        let card = kept.card;
         let name = card_name(kind, &card);
-        let said = request.map(|r| r.said.trim().to_string());
-        let said = said.unwrap_or_default();
         let entered = |e: &crate::audit::Entry| {
             e.kind == AUDITED && e.input.as_deref() == Some(entry.as_str())
         };
@@ -203,22 +251,24 @@ impl Threads {
             });
             crate::audit::record(store.dir(), &project.id, &[fact])?;
         }
-        let note = match item {
-            Some(id) => format!("lib-{id}\nThe {what} is on {name} and in the Library. Write lib-{id} in your reply to link it."),
-            None => format!("Yoke kept this {what} on {name} earlier, and it has since been removed."),
+        let id = kept.item;
+        let note = if there {
+            format!("lib-{id}\nThe {what} is on {name} and in the Library. Write lib-{id} in your reply to link it.")
+        } else {
+            format!("Yoke kept this {what} on {name} earlier, and it has since been removed.")
         };
         bridge.note_outbox(project, &post.file, OutboxNote::Kept, &note)?;
         Ok(true)
     }
 
-    /// The card, title and content a request names, or why Yoke won't keep it.
+    /// What a request hands over and its card, or why Yoke won't keep it.
     fn checked(
         &self,
         bridge: &KitchenBridge,
         project: &Project,
         request: &Request,
         from: &str,
-    ) -> Result<Answer<(Kind, String, String, Made)>> {
+    ) -> Result<Answer<Checked>> {
         let Some((kind, named)) = request.card() else {
             return Ok(Err(UNREADABLE.into()));
         };
@@ -226,15 +276,11 @@ impl Threads {
             Ok(made) => made,
             Err(why) => return Ok(Err(why)),
         };
-        let title = request
-            .title
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let title = request.title();
         if title.is_empty() {
             return Ok(Err("it needs a title".into()));
         }
-        if crate::secrets::redact(&title) != title {
+        if holds_secret(&title) {
             return Ok(Err(
                 "the title looks like it holds a password, key or invite link".into(),
             ));
@@ -247,15 +293,18 @@ impl Threads {
         }
         let events = self.load(&project.id)?;
         let dir = bridge.store().dir();
-        if let Some(why) = unusable(dir, &project.id, &events, request.said.trim())? {
-            return Ok(Err(why));
-        }
+        let from_guest = match by_guest(dir, &project.id, &events, request.said.trim())? {
+            Ok(from_guest) => from_guest,
+            Err(why) => return Ok(Err(why)),
+        };
         let Some(links) = self.links.get() else {
             return Ok(Err("Yoke can't look up tasks right now".into()));
         };
-        Ok(links
-            .find(&project.id, kind, named)
-            .map(|found| (kind, found.id, title, made)))
+        Ok(links.find(&project.id, kind, named).map(|found| Checked {
+            card: found.id,
+            made,
+            from_guest,
+        }))
     }
 }
 

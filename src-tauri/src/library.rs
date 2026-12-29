@@ -184,6 +184,9 @@ pub(crate) enum Artifact<'a> {
         title: &'a str,
         card: &'a str,
         made: Made,
+        /// Whether it came from an invited person's message: then it isn't listed to agents
+        /// ([`Library::agents_brief`]).
+        from_guest: bool,
     },
 }
 
@@ -193,15 +196,6 @@ pub(crate) enum Made {
     Document(String),
     /// A PNG's bytes.
     Sketch(Vec<u8>),
-}
-
-impl Made {
-    pub(crate) fn word(&self) -> &'static str {
-        match self {
-            Self::Document(_) => "document",
-            Self::Sketch(_) => "sketch",
-        }
-    }
 }
 
 /// What the window sends to add an item: base64 `data` for a file or recording, `text` for
@@ -273,9 +267,20 @@ struct Replaced {
     at: u64,
 }
 
+/// The item an agent's request became, and the card it went on.
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct KeptMade {
+    pub item: String,
+    pub card: String,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct Index {
     items: Vec<Item>,
+    /// What each agent's artifact became, by its request ([`Artifact::Made`]). It outlives the
+    /// item, so a request read again doesn't bring a removed one back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    kept_made: BTreeMap<String, KeptMade>,
     #[serde(default)]
     removed: Vec<Removed>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -283,9 +288,6 @@ struct Index {
     /// An app-generated filename within its source identifies the capture after Remove expires.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     kept_pictures: BTreeSet<String>,
-    /// The item each agent's artifact became, by its request ([`Artifact::Made`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    kept_made: BTreeMap<String, String>,
 }
 
 /// An item's content for previewing.
@@ -725,6 +727,7 @@ impl Library {
                 title,
                 card,
                 made,
+                from_guest,
             } => {
                 if index.kept_made.contains_key(key) {
                     return Ok(None);
@@ -732,9 +735,13 @@ impl Library {
                 if !is_card_id(card) {
                     return Err(invalid("That task or epic can't hold files."));
                 }
-                let mut item = Item::new(Kind::File, title, by, now, false);
+                let mut item = Item::new(Kind::File, title, by, now, from_guest);
                 item.card = Some(card.into());
-                index.kept_made.insert(key.into(), item.id.clone());
+                let kept = KeptMade {
+                    item: item.id.clone(),
+                    card: card.into(),
+                };
+                index.kept_made.insert(key.into(), kept);
                 let bytes = match made {
                     Made::Document(text) => {
                         item.mime = "text/markdown".into();
@@ -755,13 +762,14 @@ impl Library {
         library.write_added(index, item, true).map(Some)
     }
 
-    /// The id of the item request `key` became ([`Artifact::Made`]), while the Library has it.
-    pub(crate) fn kept_as(&self, key: &str) -> io::Result<Option<String>> {
+    /// What request `key` became ([`Artifact::Made`]), if it was kept before, and whether the
+    /// Library still has it.
+    pub(crate) fn made_before(&self, key: &str) -> io::Result<Option<(KeptMade, bool)>> {
         let index = self.read()?;
-        let id = index.kept_made.get(key);
-        Ok(id
-            .filter(|id| index.items.iter().any(|i| i.id == **id))
-            .cloned())
+        Ok(index.kept_made.get(key).map(|kept| {
+            let there = index.items.iter().any(|i| i.id == kept.item);
+            (kept.clone(), there)
+        }))
     }
 
     fn write_item_file(&self, item: &mut Item, bytes: &[u8], ext: &str) -> io::Result<()> {

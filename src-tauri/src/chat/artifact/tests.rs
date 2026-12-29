@@ -265,6 +265,16 @@ fn nothing_is_kept_of_a_request_yoke_refuses_and_its_agent_reads_why() {
         ("empty", json!({"document": "  "}), "is empty"),
         ("big", json!({"document": big}), "over 256 KB"),
         ("secret", json!({"document": secret}), "looks like it holds"),
+        (
+            "labelled",
+            json!({"document": "# Setup\n\nDB_PASSWORD=Spring2026!"}),
+            "looks like it holds",
+        ),
+        (
+            "address",
+            json!({"document": "Read postgres://admin:zqxv7Rt@db.example.com/shop"}),
+            "looks like it holds",
+        ),
         ("title", json!({"title": secret}), "the title looks like"),
         ("both", json!({"sketch": PNG}), "can't read this request"),
         (
@@ -289,6 +299,7 @@ fn nothing_is_kept_of_a_request_yoke_refuses_and_its_agent_reads_why() {
         assert!(note.starts_with("Nothing was kept: "), "{name}: {note}");
         assert!(note.contains(why), "{name}: {note}");
         assert!(!note.contains("sk-ant"), "{name}: {note}");
+        assert!(!note.contains("zqxv"), "{name}: {note}");
     }
     assert!(d.items().is_empty());
     assert!(d.audited().is_empty());
@@ -311,6 +322,67 @@ fn a_sketch_is_kept_up_to_its_limit() {
     assert!(d.items().is_empty());
     d.hand("most.md", png(4 * 1024 * 1024));
     assert_eq!(d.items()[0].size, 4 * 1024 * 1024);
+}
+
+#[test]
+fn a_document_may_name_files_and_links() {
+    let d = desk();
+    let text = "# Where it is\n\nSee docs/superpowers/specs/2026-12-22-instant-concierge-design.md, commit 2c7bf30a57b7540faf1f2724beddce11fb7b1a0a and https://example.com/guides/repair-evenings-2026?part=2#kitchen-table";
+    d.hand("paths.md", framework(serde_json::json!({"document": text})));
+    assert_eq!(d.beside("paths.md.why"), None);
+    assert_eq!(
+        d.library().bytes(&d.items()[0].id).unwrap().1,
+        text.as_bytes()
+    );
+}
+
+/// The agents' list of the Library holds nothing an invited person wrote.
+#[test]
+fn agents_are_told_of_what_came_from_the_hosts_message_only() {
+    let d = desk();
+    d.hand(
+        "guest.md",
+        framework(serde_json::json!({"said": "msg-agree", "title": "From Sam's words"})),
+    );
+    assert_eq!(d.items().len(), 1);
+    assert_eq!(d.library().agents_brief(), None);
+    d.hand(
+        "host.md",
+        framework(serde_json::json!({"said": "msg-idea", "title": "From Pat's words"})),
+    );
+    let brief = d.library().agents_brief().unwrap();
+    assert!(brief.contains("From Pat's words"), "{brief}");
+    assert!(!brief.contains("From Sam's words"), "{brief}");
+}
+
+/// Its audit entry failed after it was kept, and the message was deleted before the next read.
+#[test]
+fn one_already_kept_is_finished_whatever_became_of_its_message() {
+    let d = desk();
+    d.hand(
+        "late.md",
+        framework(serde_json::json!({"said": "msg-idea"})),
+    );
+    let id = d.items()[0].id.clone();
+    fs::remove_file(crate::audit::path(d.rig.bridge.store().dir(), &d.p.id).unwrap()).unwrap();
+    let gone = Event::Cancelled {
+        id: "idea".into(),
+        at: now_ms(),
+        deleted: true,
+    };
+    d.t.append(&d.p.id, &[gone]).unwrap();
+    fs::rename(
+        d.dir().join("sent/late.md"),
+        d.dir().join("claimed/late.md"),
+    )
+    .unwrap();
+    d.read();
+    let note = d.beside("late.md.kept").unwrap_or_default();
+    assert!(note.starts_with(&format!("lib-{id}\n")), "{note}");
+    assert_eq!(d.beside("late.md.why"), None);
+    let log = d.audited();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].link.as_deref(), Some("epic:yoke-2"));
 }
 
 #[test]
