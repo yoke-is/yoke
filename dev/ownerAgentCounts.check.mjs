@@ -54,6 +54,15 @@ try {
       return { inside: n.right <= box.right, apart: who.right <= n.left };
     }).then((x) => x.jsonValue());
     assert.deepEqual(fits, { inside: true, apart: true }, name);
+    const long = await page.evaluate(() => {
+      const head = document.querySelector('.owner-agents-head'), box = document.querySelector('aside.panel').getBoundingClientRect();
+      const who = head.querySelector('.owner-name'), was = who.textContent;
+      who.textContent = 'Maximiliana'.repeat(12);
+      const n = head.querySelector('.agent-counts').getBoundingClientRect(), whole = who.scrollWidth <= who.clientWidth || getComputedStyle(who).display === 'inline';
+      who.textContent = was;
+      return { inside: n.right <= box.right, whole };
+    });
+    assert.deepEqual(long, { inside: true, whole: true }, `${name}: a long name wraps, and its count stays inside`);
     await page.setViewportSize({ width: 1280, height: 900 });
 
     await page.getByRole('button', { name: 'Collapse the agents panel' }).click();

@@ -132,8 +132,8 @@ function swarmAgents(p: Project): HTMLElement {
       const counts = agentCounts(p, g.agents);
       const here = countsBadge(counts);
       if (mac && here) mac.append(here);
-      // With one person listed, the header's total is theirs, so their row doesn't repeat it.
-      const all = groups.length > 1 ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
+      // With only one person's agents in the header's total, their row doesn't repeat it.
+      const all = groups.length > 1 || (!only && listedOwnerAgents(p).some((a) => !a.waiting)) ? countsBadge([...macCount.values()].reduce(addCounts, counts)) : null;
       if (person && all) person.append(all);
     }
     return ul;

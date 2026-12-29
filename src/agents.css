@@ -155,6 +155,8 @@
 .owner-agents-group h2 { margin-top: 22px; }
 .owner-agents { list-style: none; margin: 0; padding: 0; }
 .owner-agents-head { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 12px; color: var(--muted); }
+/* A long name wraps, so the counts after it stay inside the panel. */
+.owner-agents-head .owner-name { min-width: 0; overflow-wrap: anywhere; }
 .owner-agent { display: flex; flex-direction: column; padding: 4px 0 4px 22px; }
 .owner-agent-who { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .owner-agent-who .name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
