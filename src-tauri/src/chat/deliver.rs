@@ -1402,6 +1402,7 @@ mod tests {
             let lost = format!(
                 r#"/bin/sh -c "$1"; rc=$?
 if tr '\036' '\n' < '{}' | grep -aq '^ticket'; then
+  echo '/etc/zprofile:3: Permission denied' >&2
   echo 'Connection to box closed by remote host.' >&2; exit 255
 fi
 exit $rc"#,
@@ -1414,6 +1415,7 @@ exit $rc"#,
             let events = t.load(&p.id).unwrap();
             let (id, _) = only_sent(&events);
             assert_eq!(state(&events, &id), Some(Delivered::Unconfirmed));
+            assert_eq!(notes(&events, "send-unconfirmed-"), 1);
             assert_eq!(tickets(&rig), 1);
 
             let down = rig.project("down", "chef", "/work/chef");
