@@ -2917,6 +2917,8 @@ mod tests {
             };
             let waits = "Findings are in, waiting for P.";
             assert_eq!(w.status_line().unwrap(), waits, "no copy is there yet");
+            w.later(LOOK_MS);
+            assert_eq!(w.status_line().unwrap(), waits, "nor at the next look");
             settle(&w);
             w.later(LOOK_MS);
             let folder = crate::waiting::folder(&w.project.id, "sous");
