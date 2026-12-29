@@ -2,6 +2,7 @@
 import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
+import { usageSection } from "./usage";
 import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
@@ -24,6 +25,7 @@ import { yourMacsSection } from "./components/yourMacsSection";
 import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
+import { macLogins } from "./components/macLogins";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
@@ -356,6 +358,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
+  const otherMacLogins = macLogins(call);
   const phone = phoneSection(call);
   stopRoomList?.();
   const roomList = roomListSection(call);
@@ -836,6 +839,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      otherMacLogins,
       phone,
       roomList.el,
       h(
@@ -895,6 +899,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       onePassword,
       blogs,
       orphanPreviews(call),
+      usageSection(),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),

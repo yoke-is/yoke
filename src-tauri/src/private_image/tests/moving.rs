@@ -305,6 +305,22 @@ fn an_image_a_program_is_using_isnt_closed_under_it() {
     assert!(disk.mounted(&p.at));
 }
 
+/// 40 tries are 12 seconds of macOS holding the disk by itself.
+#[test]
+fn an_image_macos_holds_after_the_copy_is_waited_for() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let held = |s| {
+        if s == Step::Copied {
+            disk.held.set(40);
+        }
+        Ok(())
+    };
+    assert!(copy_until(&p, &keys, &disk, "p-1", &sources, &held).is_ok());
+    assert_eq!(disk.held.get(), 0);
+    assert!(disk.mounted(&p.at));
+}
+
 #[test]
 fn an_id_that_could_name_a_whole_folder_is_refused() {
     let (d, keys, disk, p) = stand_ins();
