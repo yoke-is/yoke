@@ -50,6 +50,13 @@ clerk GH_ANSWERS=1; check "the Mac's own client id wins over the shared one" yes
 clerk GH_ANSWERS="YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID"; check "without the Mac's own client id, the shared one" yes "$(said 'Clerk client YOKE_CLERK_CLIENT_ID-value')"
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "the environment wins over both" yes "$(said 'Clerk client y$')"
 
+# Where anonymous usage goes: anything but an https address stops the release before the build.
+events() { clerk YOKE_EVENTS_URL= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y "$@"; }
+events GH_ANSWERS=; check "no address for usage warns and goes on" "yes yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=https://x/ph/app; check "an address goes on" "no yes" "$(said "can't share anonymous usage") $(said "$stopped")"
+events GH_ANSWERS= YOKE_EVENTS_URL=http://x/ph/app; check "an open one stops it" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+events GH_ANSWERS=YOKE_EVENTS_URL; check "the repository variable is read, and checked too" "yes no" "$(said "isn't an https:// address") $(said "$stopped")"
+
 # Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
 # (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
 notary() { env -u NOTARY_PROFILE -u APPLE_API_KEY -u APPLE_API_ISSUER -u APPLE_API_KEY_PATH \
@@ -124,7 +131,7 @@ leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
 P=--keychain-profile
 copy="node scripts/changelog/release-copy.mjs notes.md"
 gate="$copy
-node scripts/ci/release-gate.mjs --log release-gate.log"
+node scripts/ci/release-gate.mjs --log release-gate.log --notes notes.md"
 app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
 dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
 staged="$gate
@@ -156,6 +163,9 @@ app="$(cd "$repo" && pwd -P)"
 check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
   "$app http://127.0.0.1:1/dev/mock.html $app/node_modules/playwright-core/index.mjs $tmp/site/tools/export-release-visuals.mjs vX.Y.Z $tmp/notes.md" \
   "$(cd "$app" && step export-release-visuals.mjs | sed "s|YOKE_WEBSITE_CHECKOUT|$tmp/site|" | PATH="$tmp/fake:$PATH" /bin/bash)"
+check "between the export and the merge, it says to list the pictures in yoke-website's release-changes.js" "export list merge" \
+  "$(grep -oE 'export-release-visuals.mjs|pictured item of vX.Y.Z in yoke-website.s src/release-changes.js|^Merge it' "$tmp/out" \
+    | sed 's/^export.*/export/; s/^pictured.*/list/; s/^Merge.*/merge/' | paste -sd ' ' -)"
 tip=0123456789abcdef0123456789abcdef01234567
 stub "$tmp/fake/gh" 'if [ "$1" = api ]; then echo '"$tip"'; fi'
 : > "$log"; step 'gh workflow run' | PATH="$tmp/fake:$PATH" /bin/bash

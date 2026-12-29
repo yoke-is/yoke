@@ -1,31 +1,60 @@
 {
-  "version": "0.1.43",
-  "source": "6c3d67072d2ed87f1b5d4fad843f43174e42096c",
+  "version": "0.1.54",
+  "source": "28c1980559bb16f7a9677b9c4ed81a3fafcdb52d",
   "images": [
     {
-      "id": "chat-voices",
-      "file": "chat-voices.png",
-      "alt": "The main chat with other people’s words larger, a line where the next conversation starts, and a thread with a gray routine answer above one that needs you, in the normal colour",
+      "id": "catch-up",
+      "file": "catch-up.png",
+      "alt": "Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided",
       "steps": [
         {
-          "text": "What other people write is a size larger.",
-          "x": 72.2,
-          "y": 25.1
+          "text": "What waits on you comes first.",
+          "x": 33.9,
+          "y": 12.4
         },
         {
-          "text": "A line marks where another person starts the next conversation.",
-          "x": 46.8,
-          "y": 64.5
+          "text": "Click a row to open that exact message.",
+          "x": 59.7,
+          "y": 20.6
         },
         {
-          "text": "An agent’s routine answer is gray.",
-          "x": 76.1,
-          "y": 42.1
+          "text": "Below: what you wait for, and what was decided.",
+          "x": 36.3,
+          "y": 30.5
+        }
+      ]
+    },
+    {
+      "id": "other-mac-login",
+      "file": "other-mac-login.png",
+      "alt": "Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code",
+      "steps": [
+        {
+          "text": "Your other Macs, and how many Claude logins each has.",
+          "x": 42.8,
+          "y": 46.2
         },
         {
-          "text": "One marked as needing you keeps its normal colour.",
-          "x": 64.3,
-          "y": 54.2
+          "text": "Sign in in your browser, then paste the code here.",
+          "x": 63.8,
+          "y": 67.5
+        }
+      ]
+    },
+    {
+      "id": "mention-viewers",
+      "file": "mention-viewers.png",
+      "alt": "An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer",
+      "steps": [
+        {
+          "text": "In a project someone shared with you, type @ and part of a name.",
+          "x": 38.5,
+          "y": 77.1
+        },
+        {
+          "text": "Viewers are in the @ list too.",
+          "x": 41.9,
+          "y": 70.5
         }
       ]
     }

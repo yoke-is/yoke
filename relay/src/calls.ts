@@ -16,6 +16,8 @@ const CHECK_AGAIN_MS = 5 * 60_000;
 /** Between tries at a request that failed: doubling from the first, up to the second while a call
  *  waits on it, else up to the third. */
 const RETRY = [500, 5000, 5 * 60_000] as const;
+/** How often to look whether the call server's settings are back, while a call or an old room waits for them. */
+const SETTINGS_MS = 5 * 60_000;
 
 const KEY = "calls";
 type Saved = {
@@ -214,8 +216,11 @@ export class Calls {
 
   /** When `alarm` next has something to do. */
   due(): number {
-    if (!this.server()) return Infinity;
-    const { state, retry_at, looked_at } = this.now;
+    const { state, looked_at } = this.now;
+    // An alarm can't be set for 0, which is what "at once" is saved as.
+    const retry_at = Math.max(this.now.retry_at, Date.now());
+    // Nothing else wakes the room when they are set again, and someone removed meanwhile holds a pass.
+    if (!this.server()) return state.call || state.closing.length ? retry_at : Infinity;
     return Math.min(
       due(state) ?? Infinity,
       !this.owed ? Infinity : this.working ? Date.now() + REQUEST_MS : retry_at,
@@ -225,7 +230,11 @@ export class Calls {
 
   async alarm() {
     const server = this.server();
-    if (!server) return;
+    if (!server) {
+      const { state: { call, closing }, retry_at } = this.now;
+      if ((call || closing.length) && retry_at <= Date.now()) this.save({ retry_at: Date.now() + SETTINGS_MS });
+      return;
+    }
     // Before the tick, which would end a call whose people the relay missed.
     await this.look(server);
     this.apply({ is: "tick" });
