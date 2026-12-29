@@ -996,7 +996,7 @@ fn a_removal_the_host_still_decides_on_holds_on_the_members_macs_once_its_signer
     let add_c = countersigned(w.take(w.add_stmt(&w.a, &c, 11)));
     let waits = w.revoke_stmt(&b, &c, &[], &[]);
     needs_confirmation(w.take(waits.clone()));
-    w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 20).unwrap();
+    let mut gone = w.h.host_revoke(&w.host, ANN, &b.id(), vec![], 20).unwrap();
     // Signed while b was out: the host never took it.
     let refused = w.revoke_stmt(&b, &w.a, &[], &[]);
     assert_eq!(w.take(refused.clone()), Err(Refusal::SignerRevoked));
@@ -1006,14 +1006,25 @@ fn a_removal_the_host_still_decides_on_holds_on_the_members_macs_once_its_signer
         let back =
             w.h.admit_device(&w.host, ANN, b.public(), "Ann's iMac", at)
                 .unwrap();
-        let mut v = w.view();
-        v.apply(&add_c).unwrap();
-        v.apply(&back).unwrap();
-        assert!(!v.note_revocation(&refused) && !v.note_chain_revocation(&refused));
-        assert!(v.note_revocation(&waits));
-        assert!(v.refuses(&c.id()));
-        w.h.host_revoke(&w.host, ANN, &b.id(), vec![], at + 1)
-            .unwrap();
+        // A Mac that starts over now, and one that heard of b's removal: that one trusts b no more.
+        for heard in [false, true] {
+            let mut v = w.view();
+            v.apply(&add_c).unwrap();
+            if heard {
+                v.apply(&gone).unwrap();
+            }
+            v.apply(&back).unwrap();
+            assert_eq!(v.accepts_from(&b.id()), !heard);
+            assert!(!v.note_revocation(&refused) && !v.note_chain_revocation(&refused));
+            let mut forged = waits.clone();
+            forged.sig = refused.sig.clone();
+            assert!(!v.note_revocation(&forged) && !v.note_chain_revocation(&forged));
+            assert!(v.note_revocation(&waits));
+            assert!(v.refuses(&c.id()));
+        }
+        gone =
+            w.h.host_revoke(&w.host, ANN, &b.id(), vec![], at + 1)
+                .unwrap();
     }
 
     // Once the host has declined it, b's next return names it no more.

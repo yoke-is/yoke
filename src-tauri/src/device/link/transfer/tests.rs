@@ -1339,7 +1339,8 @@ fn host_row(d: &DevicePublic, c: &Countersign, pending: &[&Statement]) -> Value 
 #[test]
 fn a_removal_that_waits_counts_in_a_hand_over_after_its_signer_left_and_came_back() {
     // What waits is the removal of the Mac being linked, then of another one.
-    for of_new in [true, false] {
+    // The old Mac hears of it all at once, or had heard of its signer's removal before.
+    for (of_new, heard) in [(true, false), (false, false), (true, true), (false, true)] {
         let relay = Relay::default();
         let mut m = Macs::started(&relay, 1);
         let held = m.old_held(0);
@@ -1349,7 +1350,7 @@ fn a_removal_that_waits_counts_in_a_hand_over_after_its_signer_left_and_came_bac
             h.h.admit_device(&h.host, ANN, d.clone(), "Ann's", now)
                 .unwrap()
         };
-        host_adds(&mut m, &b.public(), 1);
+        let first = host_adds(&mut m, &b.public(), 1);
         let target = if of_new {
             m.new_key.public()
         } else {
@@ -1359,7 +1360,14 @@ fn a_removal_that_waits_counts_in_a_hand_over_after_its_signer_left_and_came_bac
         let waits = revoke(&m, &b, &held, &target.id());
         let h = m.hosted.get_mut("room000").unwrap();
         h.h.accept(&h.host, waits.clone()).unwrap();
-        h.h.host_revoke(&h.host, ANN, &b.id(), vec![], 3).unwrap();
+        let gone = h.h.host_revoke(&h.host, ANN, &b.id(), vec![], 3).unwrap();
+        if heard {
+            let mut row = host_row(&b.public(), &first, &[]);
+            row["revoked"] = json!(wired(&gone));
+            let new = m.new_key.id();
+            let got = m.old_rooms.heard(&name(0), &json!([row]), &new).unwrap();
+            assert!(got.unwrap().view.refuses(&b.id()));
+        }
         let back = host_adds(&mut m, &b.public(), 4);
         let rows = json!([
             host_row(&target, &added, &[&waits]),

@@ -1127,8 +1127,6 @@ pub enum Ignored {
 struct Trusted {
     public: DevicePublic,
     admission: String,
-    /// Its revocations from an earlier admission that the host still decides on, by hash.
-    waiting: Vec<String>,
     /// The number of the countersignature that says so: an earlier addition changes nothing. A
     /// revocation counts whatever its number, so one from before a readmission, delivered late,
     /// drops the device here.
@@ -1151,6 +1149,9 @@ pub struct MemberView {
     refused: BTreeMap<String, String>,
     /// Revocations the host declined, by hash: delivered again, they change nothing here.
     declined: BTreeSet<String>,
+    /// Revocations the host said it still decides on when it let their signer back in, by hash,
+    /// with that signer. They count here even while the signer itself doesn't.
+    waiting: BTreeMap<String, DevicePublic>,
 }
 
 impl MemberView {
@@ -1167,6 +1168,7 @@ impl MemberView {
             revoked: BTreeSet::new(),
             refused: BTreeMap::new(),
             declined: BTreeSet::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -1200,6 +1202,7 @@ impl MemberView {
             self.generation = b.generation;
             self.trusted.clear();
             self.revoked.clear();
+            self.waiting.clear();
         }
         match &b.counted {
             Counted::Add {
@@ -1208,13 +1211,15 @@ impl MemberView {
                 waiting,
                 ..
             } => {
+                for hash in waiting {
+                    self.waiting.insert(hash.clone(), device.clone());
+                }
                 let id = device.id();
                 let newer = self.trusted.get(&id).is_none_or(|t| t.number <= b.number);
                 if newer && !self.revoked.contains(&id) {
                     let trusted = Trusted {
                         public: device.clone(),
                         admission: admission.clone(),
-                        waiting: waiting.clone(),
                         number: b.number,
                     };
                     self.trusted.insert(id, trusted);
@@ -1239,7 +1244,7 @@ impl MemberView {
     /// A revocation one of this member's trusted devices signed: it holds here at once.
     pub fn note_revocation(&mut self, s: &Statement) -> bool {
         let heeded = s.signer_id().is_some_and(|id| self.accepts_from(id));
-        heeded && self.note_chain_revocation(s)
+        (heeded || self.still_waits(s)) && self.note_chain_revocation(s)
     }
 
     /// [`MemberView::note_revocation`], also when a revocation of its signer waits for the host.
@@ -1257,21 +1262,26 @@ impl MemberView {
             && s.body.room == self.room
             && s.body.member == self.member
             && s.body.chain == self.chain
-            && self.signed(s, signer);
+            && (self.signed(s, signer) || self.still_waits(s));
         if ok {
             self.refused.insert(hash, target.clone());
         }
         ok
     }
 
-    /// Whether `s` is `signer`'s own, signed under the admission this view knows, or a revocation
-    /// from before it that the host said still waits.
+    /// Whether `s` is one of the revocations the host named as waiting when it let their signer
+    /// back in.
+    fn still_waits(&self, s: &Statement) -> bool {
+        self.waiting
+            .get(&s.hash())
+            .is_some_and(|by| s.signer_id() == Some(by.id().as_str()) && s.verify(by))
+    }
+
+    /// Whether `s` is `signer`'s own, signed under the admission this view knows.
     pub(crate) fn signed(&self, s: &Statement, signer: &str) -> bool {
         s.signer_id() == Some(signer)
-            && self.trusted.get(signer).is_some_and(|t| {
-                let current = t.admission == s.body.admission;
-                (current || t.waiting.contains(&s.hash())) && s.verify(&t.public)
-            })
+            && (self.trusted.get(signer))
+                .is_some_and(|t| t.admission == s.body.admission && s.verify(&t.public))
     }
 
     /// `me`'s statement for this chain, under its current admission; None when this view takes
