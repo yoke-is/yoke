@@ -119,8 +119,8 @@ function closeForm(s: People) {
   render();
 }
 
-/** Who can open the private `pr`: the project's members, always, and anyone let in by an email or a
- *  secret link, each with Remove. */
+/** Who can open the private `pr`: the project's members (only its owner and Admins when it is Admins
+ *  only), always, and anyone let in by an email or a secret link, each with Remove. */
 export function productPeople(pr: Product, s: People): HTMLElement | null {
   if (s.links === undefined) return null;
   const retry = () => { s.links = s.error = undefined; render(); void readLinks(pr, s); };
@@ -132,7 +132,7 @@ export function productPeople(pr: Product, s: People): HTMLElement | null {
   };
   const way = (kind: Way, face: Parameters<typeof icon>[0], label: string) => focusKeyed(button([icon(face, 14), label], () => openForm(s, kind), "btn shipped-way"), opener(kind));
   return h("div", { class: "shipped-people", role: "group", "aria-label": "Who can open it" },
-    h("p", { class: "shipped-members" }, icon(Check, 14), "Project members, signed in"),
+    h("p", { class: "shipped-members" }, icon(Check, 14), pr.admins_only ? "The project's owner and Admins, signed in" : "Project members, signed in"),
     s.links === null
       ? h("p", {}, h("span", { role: "alert" }, "Couldn't read this product's links."), " ", focusKeyed(button("Try again", retry, "link"), "shipped-people:retry", "shipped-panel:close"))
       : s.links.length ? h("ul", { "aria-label": "Links" }, ...s.links.map(row)) : null,

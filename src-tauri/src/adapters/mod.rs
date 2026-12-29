@@ -73,6 +73,20 @@ pub struct Want<'a> {
     pub system: Option<&'a str>,
     /// Whether what it says also comes as it is written ([`Event::Delta`]).
     pub partial: bool,
+    /// Whether the runtime keeps no copy of the conversation, which then can't be resumed.
+    pub unsaved: bool,
+    /// The login it runs on; None for whichever one the caller's own environment gives it.
+    pub login: Option<&'a Login>,
+}
+
+/// One login of the person's, fixed for as long as the process runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Login {
+    /// What the runtime's own command line is added to; empty when it is started directly.
+    pub command: Vec<String>,
+    pub set: BTreeMap<String, String>,
+    /// Inherited variables that could choose another login.
+    pub clear: Vec<String>,
 }
 
 /// A tool the caller offers an agent and answers itself.
@@ -94,6 +108,34 @@ pub struct Launch {
     /// Variables that, passed on from a caller running inside the same runtime, would tie the
     /// agent to that caller's session.
     pub env_remove: Vec<String>,
+}
+
+impl Launch {
+    /// This launch on `login`.
+    pub fn on(mut self, login: Option<&Login>) -> Launch {
+        let Some(login) = login else {
+            return self;
+        };
+        if let Some((first, rest)) = login.command.split_first() {
+            let program = std::mem::replace(&mut self.program, first.clone());
+            let args = std::mem::take(&mut self.args);
+            self.args = rest.iter().cloned().chain([program]).chain(args).collect();
+        }
+        self.env_remove.extend(login.clear.iter().cloned());
+        self.env.extend(login.set.clone());
+        self
+    }
+
+    /// The command that starts it. What it takes out of the environment goes first, so a variable
+    /// it also sets stays set.
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        for var in &self.env_remove {
+            command.env_remove(var);
+        }
+        command.args(&self.args).envs(&self.env);
+        command
+    }
 }
 
 pub trait Adapter: Send + Sync {

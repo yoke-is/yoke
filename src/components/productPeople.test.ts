@@ -67,6 +67,15 @@ beforeEach(() => {
   } });
 });
 
+it("names only the owner and Admins as always let in when the product is Admins only", async () => {
+  await opened(product({ admins_only: true }));
+  await flush();
+  expect($(".shipped-members")!.textContent).toBe("The project's owner and Admins, signed in");
+  panel().querySelector<HTMLButtonElement>(".shipped-visibility button")!.click();
+  await flush();
+  expect(calls("site_access_set")).toEqual([]);
+});
+
 it("says who can open a private product, and names each link's person", async () => {
   await opened(product());
   expect(access()).toBe("Checking…");
