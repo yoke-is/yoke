@@ -62,9 +62,12 @@ describe("isSomeoneElse", () => {
   it("is so after a sign-out or a sign-in as another account, not after signing in again or closing the page", () => {
     expect(isSomeoneElse("u1", "sign_out", { kind: "signed_out" })).toBe(true);
     expect(isSomeoneElse("u1", "sign_in", me("u2"))).toBe(true);
-    expect(isSomeoneElse(null, "sign_in", me("u1"))).toBe(true);
     expect(isSomeoneElse("u1", "sign_in", me("u1"))).toBe(false);
     expect(isSomeoneElse("u1", "sign_in", { kind: "signed_out" })).toBe(false);
     expect(isSomeoneElse("u1", "sign_in", { kind: "unknown", error: "x" })).toBe(false);
+  });
+  it("isn't so for a sign-in when the account before wasn't known, as after opening offline", () => {
+    expect(isSomeoneElse(null, "sign_in", me("u1"))).toBe(false);
+    expect(isSomeoneElse(null, "sign_out", { kind: "signed_out" })).toBe(true);
   });
 });
