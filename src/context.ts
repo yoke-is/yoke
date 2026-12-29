@@ -58,7 +58,7 @@ export function factsContext(p: Project, beads: string): YokeContext {
   };
 }
 
-/** A task card on the board; `column` is the lane it shows in, `epic` its epic's title. */
+/** A task card on the board; `column` is the lane it shows in, `epic` its epic's title, or its id when this window doesn't hold it. */
 export function beadContext(
   b: { id: string; title: string; status: string; assignee: string | null },
   column: string,
