@@ -1,38 +1,60 @@
 {
-  "version": "0.1.37",
-  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
+  "version": "0.1.49",
+  "source": "643a7d93755b223206f16de2410b9c297cffb989",
   "images": [
     {
-      "id": "several-shared-projects",
-      "file": "several-shared-projects.png",
-      "alt": "The project list with two projects shared by other people, the second just joined",
+      "id": "send-key",
+      "file": "send-key.png",
+      "alt": "Settings, with ⌘Return picked as the key that sends a message",
       "steps": [
         {
-          "text": "Each project you joined is in your list, with who shared it.",
-          "x": 9.6,
-          "y": 56.7
+          "text": "Pick this, and Return only adds a line.",
+          "x": 48.9,
+          "y": 53.6
         },
         {
-          "text": "Leave one here. The others stay.",
-          "x": 40.1,
-          "y": 43
+          "text": "Or keep Return as the key that sends.",
+          "x": 43.5,
+          "y": 50.8
         }
       ]
     },
     {
-      "id": "yoke-team-mention",
-      "file": "yoke-team-mention.png",
-      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
+      "id": "ticket-list",
+      "file": "ticket-list.png",
+      "alt": "The list of your support tickets beside the chat, each with where it stands",
       "steps": [
         {
-          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
-          "x": 26.3,
-          "y": 78.1
+          "text": "Each ticket says where it stands.",
+          "x": 71.7,
+          "y": 32.5
         },
         {
-          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Click a ticket to read it and answer.",
+          "x": 78.6,
+          "y": 20.4
+        }
+      ]
+    },
+    {
+      "id": "inbox-recheck",
+      "file": "inbox-recheck.png",
+      "alt": "The Inbox’s Only you can do list, where Yoke marked an item handled and says why",
+      "steps": [
+        {
+          "text": "What still needs you says what to do.",
+          "x": 42,
+          "y": 55.9
+        },
+        {
+          "text": "Yoke took this one off your list, and says why.",
+          "x": 40.2,
+          "y": 85.7
+        },
+        {
+          "text": "Undo puts it back, and Yoke leaves it there.",
+          "x": 27.1,
+          "y": 95.9
         }
       ]
     }

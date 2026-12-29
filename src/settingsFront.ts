@@ -2,6 +2,8 @@
 // column on the right: opening the settings puts them in front, opening another panel puts them
 // behind it, and a panel underneath stays open but isn't drawn and doesn't count as shown.
 let front: string | null = null;
+/** A task was opened over the settings, and is drawn in their place until it closes. */
+let underTask = false;
 
 /** Whether the channel settings opened in `project` cover whatever other side panel is open there. */
 export function settingsInFront(project: string): boolean {
@@ -10,6 +12,17 @@ export function settingsInFront(project: string): boolean {
 
 export function putSettingsInFront(project: string): void {
   front = project;
+  underTask = false;
+}
+
+/** A task opened beside the chat, in front of a channel's settings, or closed. */
+export function putTaskOverSettings(over: boolean): void {
+  underTask = over;
+}
+
+/** Whether a task opened after the channel settings covers them. */
+export function settingsUnderTask(): boolean {
+  return underTask;
 }
 
 /** Another panel opened in `project`, or its settings closed. */

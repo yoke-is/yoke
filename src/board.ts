@@ -18,6 +18,7 @@ import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./c
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
+import { headingEl } from "./components/markdownView";
 import { blockedDialog, type BlockedDetail, type BlockedDialog } from "./components/blockedDialog";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
@@ -120,16 +121,17 @@ import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, type BeadMention } from "./thread";
 import { ONE_READING, readingsIn } from "./readingLogic";
 import { chat } from "./chat";
-import { parseMarkdown, type Block, type Inline } from "./markdown";
+import { parseMarkdown, readImageLine, type Block, type Inline } from "./markdown";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences, messagePill } from "./components/messageReference";
-import { taskMedia, type TaskMedia } from "./taskMediaLogic";
+import { distinctMedia, taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
+import { spelled } from "./spelledName";
 import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
@@ -182,6 +184,11 @@ export const AGE_TICK_MS = 5000;
 const STALE_KEY = "yoke.board.stale.";
 const KINDS_KEY = "yoke.board.kinds.";
 const FACETS_KEY = "yoke.board.facets.";
+/** How wide an open card's panel is before its properties sit beside its description: a panel at
+ *  its usual half of a 1280 px window. */
+const WIDE_PANEL_PX = 620;
+/** In a shorter window the properties would leave ARCI out of view, so any panel stays narrow. */
+const WIDE_WINDOW_HEIGHT_PX = 720;
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -285,6 +292,8 @@ class Board {
   private agesRead = new Set<string>();
   /** In-progress tasks whose comments were never read, because each try failed: their age isn't known. */
   private ageUnknown = new Set<string>();
+  /** On a guest's board, task id → the newest comment time the host last sent for it, null for none. */
+  private sentComments = new Map<string, string | null>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
   private lastCommentsVersion: string | null | undefined = undefined;
   private readingComments = false;
@@ -356,7 +365,7 @@ class Board {
   /** Focus the drawer's close button only when a bead is first opened. */
   private focusDrawer = false;
   /** The open priority menu: whose, and where in the board it sits. */
-  private menu: { id: string; top: number; left: number } | null = null;
+  private menu: { id: string; from: string[]; top: number; left: number } | null = null;
   /** A one-line note over the board, e.g. a priority change that failed. */
   private flash: string | null = null;
   /** The panel's audit log is open; closed again for each card opened. */
@@ -522,6 +531,7 @@ class Board {
       const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || this.leasesKey() !== this.drawnLeases || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
+      else this.keepSentComments(beads);
       this.stale = false;
       this.error = null;
       if (changed) this.render();
@@ -709,7 +719,7 @@ class Board {
     if (!ok && !unsure) set(before);
     this.render();
     if (!ok) return;
-    this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
+    this.toast(to ? `Assigned to ${spelled(to)}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
     this.reread();
   }
 
@@ -927,7 +937,7 @@ class Board {
       return;
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
-    const name = arciName(to);
+    const name = spelled(arciName(to));
     if (done?.changed === false) return this.toast(name ? `${name} was already Accountable.` : "Accountable was already the default.");
     const message = name ? `${name} is Accountable now.` : "Accountable is back to the default.";
     // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
@@ -1667,8 +1677,32 @@ class Board {
     const drawer = this.content.querySelector<HTMLElement>(":scope > .drawer");
     this.placeComposer(drawer);
     this.watchChat(drawer?.querySelector<HTMLElement>(".task-chat") ?? null);
+    this.layOut(drawer);
     this.fitDescription(drawer);
   }
+  /** A wide panel sets the task's properties beside what it says, with its status and epic first
+   *  among them; a narrower one keeps those right under the title. */
+  private layOut(drawer: HTMLElement | null) {
+    this.panelSize?.disconnect();
+    const top = drawer?.querySelector<HTMLElement>(".task-top");
+    const state = top?.querySelector<HTMLElement>(":scope > .task-state");
+    const side = drawer?.querySelector<HTMLElement>(".task-side");
+    if (!drawer || !top || !state || !side) return drawer?.removeAttribute("data-wide");
+    const place = () => {
+      const wide = drawer.clientWidth >= WIDE_PANEL_PX && window.innerHeight >= WIDE_WINDOW_HEIGHT_PX;
+      drawer.toggleAttribute("data-wide", wide);
+      if (state.parentElement === (wide ? side : top)) return;
+      const active = document.activeElement;
+      if (wide) side.prepend(state);
+      else top.querySelector(".drawer-head")!.after(state);
+      // A move takes focus off what is inside it.
+      if (active instanceof HTMLElement && state.contains(active)) active.focus({ preventScroll: true });
+    };
+    place();
+    this.panelSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    this.panelSize?.observe(drawer);
+  }
+  private panelSize: ResizeObserver | null = null;
   /** Show the description's "Show more" only when there is more than fits. */
   private fitDescription(drawer: HTMLElement | null) {
     const desc = drawer?.querySelector<HTMLElement>(".desc");
@@ -1709,7 +1743,7 @@ class Board {
     if (!this.el.contains(document.activeElement)) this.focusDrawer = true;
   }
 
-  /** The row under the title: its status, or the Blocked button that says it and why, and the epic
+  /** The row under the title, or first beside the description in a wide panel: its status, or the Blocked button that says it and why, and the epic
    *  it is part of. */
   private stateRow(b: Bead, byId: Map<string, Bead>, status: Column, blocked: HTMLElement | null): HTMLElement {
     const parent = b.parent ? byId.get(b.parent) : undefined;
@@ -1848,8 +1882,18 @@ class Board {
   /** When the task last moved, its newest comment counted. On a guest's board that is as the host
    *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
   private moved(b: Bead): number | null {
-    if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
+    if (this.room) return this.sentComments.has(b.id) ? lastMoved(b, this.sentComments.get(b.id)) : null;
     return this.ageUnknown.has(b.id) ? null : lastMoved(b, this.lastComments.get(b.id));
+  }
+
+  /** Take the comment times the host sent with the tasks. One it couldn't read keeps the time it had. */
+  private keepSentComments(beads: Bead[]) {
+    const had = this.sentComments;
+    this.sentComments = new Map();
+    for (const { id, last_comment } of beads) {
+      const at = last_comment === false ? had.get(id) : last_comment;
+      if (at !== undefined) this.sentComments.set(id, at);
+    }
   }
 
   /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
@@ -2201,6 +2245,7 @@ class Board {
     badge.setAttribute("role", "button");
     badge.setAttribute("tabindex", "0");
     badge.setAttribute("aria-haspopup", "menu");
+    focusKeyed(badge, `rank:${epic.id}`);
     badge.setAttribute("aria-label", `Rank ${n}, change it`);
     badge.title = "Change rank";
     const open = (ev: Event) => {
@@ -2238,6 +2283,7 @@ class Board {
           h("b", {}, `#${i + 1}`),
           h("span", {}, e.epic.id === at.id ? "" : e.epic.title),
         );
+        focusKeyed(item, `rank-menu:${i}`, `rank:${at.id}`);
         item.addEventListener("click", () => {
           this.rankMenu = null;
           void this.rerank(at.id, i);
@@ -2619,8 +2665,9 @@ class Board {
     });
   }
 
-  /** The priority chiclet; on the host's board it opens the menu that changes it. */
-  private pill(b: Bead): HTMLElement {
+  /** The priority chiclet; on the host's board it opens the menu that changes it. An open task
+   *  has two more, `at` its head and among its properties, and shows one of them at a time. */
+  private pill(b: Bead, at: "card" | "head" | "property" = "card"): HTMLElement {
     const pill = chiclet(b.priority);
     const name = priorityLabel(b.priority);
     const title = name ?? "No priority";
@@ -2636,13 +2683,16 @@ class Board {
     pill.setAttribute("role", "button");
     pill.setAttribute("tabindex", "0");
     pill.setAttribute("aria-haspopup", "menu");
+    // One that is hidden can't take focus, so the other gets it.
+    const keys = (at === "card" ? ["card"] : at === "head" ? ["head", "property"] : ["property", "head"]).map((k) => `prio:${b.id}:${k}`);
+    focusKeyed(pill, keys[0]!, ...keys.slice(1));
     const open = (ev: Event) => {
       ev.stopPropagation();
       ev.preventDefault();
       const r = pill.getBoundingClientRect();
       const box = this.el.getBoundingClientRect();
       this.rankMenu = null;
-      this.menu = this.menu?.id === b.id ? null : { id: b.id, top: r.bottom - box.top + 4, left: r.left - box.left };
+      this.menu = this.menu?.id === b.id ? null : { id: b.id, from: keys, top: r.bottom - box.top + 4, left: r.left - box.left };
       this.render();
       this.el.querySelector<HTMLElement>(".prio-menu [aria-checked=true], .prio-menu button")?.focus();
     };
@@ -2664,17 +2714,18 @@ class Board {
     const owned = !!b.assignee && on.some((w) => same(w.owner?.name) === same(b.assignee));
     return [
       line ? h("span", { class: "worker", title: line }, line) : null,
-      b.assignee && !owned ? h("span", { class: "assignee" }, b.assignee) : null,
+      b.assignee && !owned ? h("span", { class: "assignee" }, spelled(b.assignee)) : null,
     ].filter((x): x is HTMLElement => x !== null);
   }
 
-  private priorityMenu(at: { id: string; top: number; left: number }): HTMLElement {
+  private priorityMenu(at: { id: string; from: string[]; top: number; left: number }): HTMLElement {
     const current = this.beads?.find((b) => b.id === at.id)?.priority ?? null;
     return h(
       "div",
       { class: "prio-menu", role: "menu", "aria-label": "Priority", style: `top: ${at.top}px; left: ${at.left}px` },
       ...PRIORITIES.map(({ p, name }) => {
         const item = h("button", { type: "button", role: "menuitemradio", "aria-checked": String(p === current) }, chiclet(p), ` ${name}`);
+        focusKeyed(item, `prio-menu:${p}`, ...at.from);
         item.addEventListener("click", () => this.setPriority(at.id, p));
         return item;
       }),
@@ -2732,7 +2783,7 @@ class Board {
   /** Who has the task, and for an unassigned one a way to start it. */
   private assigneeRow(b: Bead, worker?: Worker): Node | string {
     if (this.server) {
-      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : b.assignee || nobody();
+      return this.server.write && !isEpic(b) ? holderPicker(b.assignee?.trim() ?? "", this.server.people, (to) => void this.hold(b, to)) : spelled(b.assignee ?? "") || nobody();
     }
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
@@ -2742,10 +2793,10 @@ class Board {
       return h("div", { class: "assignee-row" }, pick, start);
     }
     if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
-      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
+      return worker ? taskAgent(worker, spelled(b.assignee)) : h("span", { class: "task-agent" }, spelled(b.assignee));
     }
-    if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
-    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || nobody();
+    if (this.onCards.get(b.id)?.length) return spelled(b.assignee ?? "") || "Not recorded on the task";
+    if (b.assignee || b.issue_type === "epic" || b.status === "closed") return spelled(b.assignee ?? "") || nobody();
     return this.startRow(b);
   }
 
@@ -2808,10 +2859,11 @@ class Board {
       // Agents on the task beside the one Responsible for it: nothing else on the card names them.
       const others = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
-      // Shown only while the panel is too narrow for the header to carry them.
-      const narrow = [this.pill(known), size ? h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null].filter((n) => n !== null);
-      for (const n of narrow) n.classList.add("narrow-only");
-      const chips = [...(risk ? [risk] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
+      // Each named by its data-name where the panel lists them; elsewhere they are a row of chips.
+      const named = (name: string, chip: HTMLElement, ...classes: string[]) => h("span", { class: ["task-prop", ...classes].join(" "), "data-name": name }, chip);
+      // Left out while the header carries them.
+      const inHeader = [named("Priority", this.pill(known, "property"), "in-header"), size ? named("Size", h("span", { class: "size pill-size", title: `Size ${size.code}: ${size.meaning}` }, size.code), "in-header") : null].filter((n) => n !== null);
+      const chips = [...(risk ? [named("Risk", risk)] : []), ...others.map((w) => taskAgent(w)), ...labels.map((l) => this.labelChip(l))];
       // The box uses comments read on their own when they hold more than the copy drawn: none
       // when drawn from the list, or a saved copy older than the Board's latest comment read.
       const early = this.earlyComments(b.id);
@@ -2825,8 +2877,9 @@ class Board {
       body = [
         b.description ? this.description(b.description) : null,
         waitsForPerson ? unblock : null,
-        h("div", { class: `task-labels labels${chips.length ? "" : " narrow-only"}`, role: "group", "aria-label": "Risk, agents and labels" }, ...narrow, ...chips),
-        this.peopleRows(assignee, byId, responsible),
+        h("div", { class: "task-side" },
+          h("div", { class: `task-labels labels${chips.length ? "" : " in-header"}`, role: "group", "aria-label": "Priority, size, risk, agents and labels" }, ...inHeader, ...chips),
+          this.peopleRows(assignee, byId, responsible)),
         this.mediaSection(data),
         this.filesSection(known),
         // Each child as its task ID pill, under its status column.
@@ -2933,7 +2986,7 @@ class Board {
   private async hold(b: Bead, to: string) {
     if ((await this.write(b.id, { kind: "assignee", assignee: to })) !== null) {
       used("task_changed");
-      this.toast(to ? `${to} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
+      this.toast(to ? `${spelled(to)} has ${this.label(b)}.` : `Nobody has ${this.label(b)} now.`);
     }
     this.reread();
     if (this.detail?.id === b.id) await this.reload(b.id);
@@ -3004,7 +3057,7 @@ class Board {
     const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
     const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
-      ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known) }) })
+      ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known, "head") }) })
       : taskIdPill({ id }, focus, { action });
   }
 
@@ -3187,7 +3240,7 @@ class Board {
     if (!ok) put(before);
     this.render();
     const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
-    const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    const said = added ? `${spelled(arciName(added))} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
@@ -3207,8 +3260,8 @@ class Board {
   /** Pictures live together in Media; their captions never expose encoded bytes in the prose.
    *  `markdown`: the text is a chat message, drawn as the chat draws it. */
   private mediaProse(text: string, markdown = false): HTMLElement[] {
-    const imageLine = text.includes("data:image/") && text.split("\n").some((line) => /^!\[[^\]\n]*\]\(data:image\//.test(line.trim()));
-    if (!imageLine && !markdown) return [h("span", {}, ...this.references(text))];
+    const hasImage = text.split("\n").some(line => readImageLine(line) !== null);
+    if (!hasImage && !markdown) return [h("span", {}, ...this.references(text))];
     const blocks = parseMarkdown(text);
     const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
       if (x.kind === "text") return this.references(x.text);
@@ -3227,6 +3280,7 @@ class Board {
       if (b.kind === "image") return [];
       if (b.kind === "quote") return [h("blockquote", { class: "md-quote" }, ...b.blocks.flatMap(draw))];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "heading") return [headingEl(b.level, inline(b.inline))];
       if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
       if (b.kind === "table") return [markdownTable(b, inline)];
@@ -3241,7 +3295,8 @@ class Board {
     const images = this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
     const publications = this.links.pageAccess?.().publications ?? [];
-    return images.map(image => image.kind === "page" ? publishedPage(image, publications) : image);
+    // Copies of one page can differ until each has its published address.
+    return distinctMedia(images.map(image => image.kind === "page" ? publishedPage(image, publications) : image));
   }
 
   private mediaSection(data: BeadDetail): HTMLElement | null {
