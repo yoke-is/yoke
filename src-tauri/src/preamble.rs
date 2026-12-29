@@ -400,7 +400,7 @@ fn asked_brief(lines: &[String]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge):\n",
+        "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge, and being Accountable doesn't mean the task waits on them):\n",
     );
     for line in lines {
         out.push_str(&format!("  - {}\n", inline(line)));
@@ -1579,6 +1579,12 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+        // A status answer keeps to the same five, and otherwise says what the work waits for.
+        assert!(t.contains("look up what each unfinished task waits for now (bd show ID: its open blockers, labels and latest Unblock) and say that: another task, a review, the merge queue, or nobody."));
+        assert!(t.contains("Say it waits on the Owner only when it needs one of those five things, and name which."));
+        assert!(t.contains(
+            "Accountable for it is not one, nor is a needs-you label whose ask is settled."
+        ));
     }
 
     #[test]
@@ -3735,7 +3741,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let text = render_with("01J", &s, &host("Pat"), "", "Make task-ex1 a PDF", 0);
         let (head, message) = text.split_once("[End of Yoke preamble.").unwrap();
         assert!(head.ends_with(&format!(
-            "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge):\n  - {line}\n"
+            "- Who asked for the work this message names (facts from Yoke; whether the asks\n  overlap is yours to judge, and being Accountable doesn't mean the task waits on them):\n  - {line}\n"
         )));
         assert!(message.contains("Make task-ex1 a PDF"));
         let plain = render_with(
