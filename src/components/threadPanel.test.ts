@@ -100,67 +100,6 @@ describe("the thread panel", () => {
     expect(rows[1].querySelector(".threads-about")!.textContent).toBe("Book the clinic");
   });
 
-  it("follows a thread between others, for that person alone, while they can see it", async () => {
-    const kept = new Map<string, string>();
-    const before = globalThis.localStorage;
-    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
-    onTestFinished(() => { vi.stubGlobal("localStorage", before); });
-    const { chat, draw, to } = await start();
-    const { threadsView } = await import("./chatView");
-    (await import("../threadOpen")).pickThreads({ all: true });
-    const kim = { author: { role: "guest", id: "m9", name: "Kim" } };
-    const others = [sent("k", 10, "Between others", kim), answer("k", 11, "Noted.")];
-    const see = (...more: object[]) => { chat.threads.set("p", [...events, ...more] as never); draw(); };
-    const listed = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")].map((r) => [r.dataset.thread, r.classList.contains("unread")]);
-    const follow = () => document.querySelector<HTMLButtonElement>(".thread-panel .thread-follow")!;
-    see(...others);
-    await to("a");
-    expect(follow().hidden, "their own thread is in Threads already").toBe(true);
-    await to("k");
-    expect([follow().hidden, follow().textContent, follow().getAttribute("aria-pressed")]).toEqual([false, "Follow", "false"]);
-    expect(listed()).toEqual([["a", false]]);
-    follow().click();
-    expect([follow().textContent, follow().getAttribute("aria-pressed")]).toEqual(["Following", "true"]);
-    await to(null);
-    expect(listed()).toEqual([["k", false], ["a", false]]);
-    const reply = { ...answer("k", Date.now() + 60_000, "One more thing."), file: "k-2.md" };
-    see(...others, reply);
-    expect(listed()).toEqual([["k", true], ["a", false]]);
-    // Reading it changes nothing else.
-    await to("k");
-    await to(null);
-    expect(listed()).toEqual([["k", false], ["a", false]]);
-
-    // Out of their sight it lists nothing; back in it, it is followed as before.
-    see();
-    expect(listed()).toEqual([["a", false]]);
-    see(...others, reply);
-    expect(listed()).toEqual([["k", false], ["a", false]]);
-
-    // Someone else at the same Yoke follows nothing, and unfollows nothing of the first's.
-    const host = chat.viewer;
-    chat.viewer = { role: "guest", id: "m2", name: "Bo" };
-    draw();
-    expect(listed()).toEqual([]);
-    await to("k");
-    expect(follow().textContent).toBe("Follow");
-    follow().click();
-    follow().click();
-    chat.viewer = host;
-    await to(null);
-    expect(listed()).toEqual([["k", false], ["a", false]]);
-
-    // Once they wrote in it, unfollowing leaves it listed.
-    see(...others, reply, sent("mine", 20, "Me too", { context: encodeReply({ id: "k", source: "message|k", from: "Kim", text: "Between others" }) }));
-    await to("k");
-    follow().click();
-    expect(follow().hidden).toBe(true);
-    await to(null);
-    expect(listed().map(([id]) => id)).toEqual(["k", "a"]);
-    see(...others, reply);
-    expect(listed()).toEqual([["a", false]]);
-  });
-
   it("opens from the line under a message, with the whole thread in it and none of it in the channel", async () => {
     await start();
     const line = document.querySelector<HTMLButtonElement>(".thread .thread-bar")!;
@@ -350,6 +289,74 @@ describe("the thread panel", () => {
     chat.threads.set("p", [sent("a", 1, "Read already"), answer("a", 2, "Yes.")] as never);
     expect(shown()).toEqual([]);
     expect(view().querySelector(".threads-list .note")!.textContent).toBe("No unread threads. Pick All to see the rest.");
+  });
+
+  it("follows a thread between others, for that person alone, while they can see it", async () => {
+    const kept = new Map<string, string>();
+    const before = globalThis.localStorage;
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
+    onTestFinished(() => { vi.stubGlobal("localStorage", before); });
+    const { chat, draw, to } = await start();
+    const { threadsView } = await import("./chatView");
+    (await import("../threadOpen")).pickThreads({ all: true });
+    const kim = { author: { role: "guest", id: "m9", name: "Kim" } };
+    const others = [sent("k", 10, "Between others", kim), answer("k", 11, "Noted.")];
+    const see = (...more: object[]) => { chat.threads.set("p", [...events, ...more] as never); draw(); };
+    const listed = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item")].map((r) => [r.dataset.thread, r.classList.contains("unread")]);
+    const follow = () => document.querySelector<HTMLButtonElement>(".thread-panel .thread-follow")!;
+    see(...others);
+    await to("a");
+    expect(follow().hidden, "their own thread is in Threads already").toBe(true);
+    await to("k");
+    expect([follow().hidden, follow().textContent, follow().getAttribute("aria-pressed")]).toEqual([false, "Follow", "false"]);
+    expect(listed()).toEqual([["a", false]]);
+    follow().click();
+    expect([follow().textContent, follow().getAttribute("aria-pressed")]).toEqual(["Following", "true"]);
+    await to(null);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+    const reply = { ...answer("k", Date.now() + 60_000, "One more thing."), file: "k-2.md" };
+    see(...others, reply);
+    expect(listed()).toEqual([["k", true], ["a", false]]);
+    // Reading it changes nothing else.
+    await to("k");
+    await to(null);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+
+    // Out of their sight it lists nothing; back in it, it is followed as before.
+    see();
+    expect(listed()).toEqual([["a", false]]);
+    see(...others, reply);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+
+    // Who is signed in on this Mac makes no difference to its host, nor does not knowing.
+    const signin = await import("../signin");
+    const account = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dana", name: "Dana", email: "" } as never);
+    draw();
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+    account.mockRestore();
+
+    // Someone else at the same Yoke follows nothing, and unfollows nothing of the first's.
+    const host = chat.viewer;
+    chat.viewer = { role: "guest", id: "m2", name: "Bo" };
+    draw();
+    expect(listed()).toEqual([]);
+    await to("k");
+    expect(follow().textContent).toBe("Follow");
+    follow().click();
+    follow().click();
+    chat.viewer = host;
+    await to(null);
+    expect(listed()).toEqual([["k", false], ["a", false]]);
+
+    // Once they wrote in it, unfollowing leaves it listed.
+    see(...others, reply, sent("mine", 20, "Me too", { context: encodeReply({ id: "k", source: "message|k", from: "Kim", text: "Between others" }) }));
+    await to("k");
+    follow().click();
+    expect(follow().hidden).toBe(true);
+    await to(null);
+    expect(listed().map(([id]) => id)).toEqual(["k", "a"]);
+    see(...others, reply);
+    expect(listed()).toEqual([["a", false]]);
   });
 
   it("says a thread needs you when the post it hangs from asks, though someone else replied", async () => {

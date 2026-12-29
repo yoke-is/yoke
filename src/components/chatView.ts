@@ -72,8 +72,8 @@ import { agentAskCards } from "./agentAsks";
 import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
-import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, takesPart, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, followedThreads, followThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
+import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
+import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -113,6 +113,7 @@ import { ArrowDown, Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
+import { followedIn } from "./threadFollow";
 import { splitLibraryRefs } from "../libraryRefLogic";
 import { libraryPill } from "./libraryPill";
 import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
@@ -651,18 +652,10 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
   mentionMarks(turns, viewerIn(p.id), ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
 
-/** Whose choice of threads to follow it is: a joined project's member, or the account signed in on this Mac. */
-const follower = (p: Project): string => viewerIn(p.id).id ?? signedInPerson()?.user_id ?? "host";
-
-/** Whether the viewer follows the thread under `root`, and whether it is in their Threads anyway. */
-export function threadFollow(p: Project, root: string): { on: boolean; takesPart: boolean; set: (on: boolean) => void } {
+/** Everything sent in the thread under `root`, in the channel on screen. */
+export function turnsUnder(p: Project, root: string): Turn[] {
   const { groups, threads } = channelThreads(p);
-  const turns = [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])].flat();
-  return {
-    on: followedThreads(p.id, follower(p)).has(root),
-    takesPart: takesPart(turns, viewerIn(p.id), ownHandles(p)),
-    set: (on) => { followThread(p.id, follower(p), root, on); render(); },
-  };
+  return [...groups.filter(([t]) => t.id === root), ...(threads.under.get(root) ?? [])].flat();
 }
 
 /** The threads the viewer is in or follows as last worked out, kept while no message, channel, name or follow changed. */
@@ -673,7 +666,7 @@ function myThreads(p: Project): MyThread[] {
   const me = ownHandles(p);
   const askOnly = askWindowOnly(p);
   const viewer = viewerIn(p.id);
-  const followed = followedThreads(p.id, follower(p));
+  const followed = followedIn(p);
   const key = JSON.stringify([p.id, viewer.role, viewer.id, me, [...askOnly], [...followed]]);
   if (!inThreads || inThreads.events !== events || inThreads.view !== view || inThreads.key !== key) inThreads = { events, view, key, threads: threadsOf(chatTurns(p), view, viewer, me, p.id, followed) };
   return inThreads.threads;

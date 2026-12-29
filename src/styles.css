@@ -64,11 +64,6 @@ input, select { font: inherit; color: inherit; }
 .side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
 .side-panel-head .secret-link-button, .side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
 .side-panel-head .secret-link-button:not(.copied):is(:hover, :focus-visible), .side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgb(var(--tint) / 0.06); }
-.thread-follow { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); font-size: 13px; font-weight: 600; cursor: pointer; }
-.thread-follow[aria-pressed="true"] { color: var(--muted); }
-.thread-follow:hover { background: rgb(var(--tint) / 0.06); }
-.thread-follow[hidden] { display: none; }
-@media (pointer: coarse) { .compact-guest .thread-follow { height: 44px; } }
 .side-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 16px; }
 .side-panel-resize { position: absolute; z-index: 2; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
 .side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }

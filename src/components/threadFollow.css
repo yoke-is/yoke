@@ -1,0 +1,5 @@
+.thread-follow { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); font-size: 13px; font-weight: 600; cursor: pointer; }
+.thread-follow[aria-pressed="true"] { color: var(--muted); }
+.thread-follow:hover { background: rgb(var(--tint) / 0.06); }
+.thread-follow[hidden] { display: none; }
+@media (pointer: coarse) { .compact-guest .thread-follow { height: 44px; } }
