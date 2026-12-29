@@ -113,6 +113,14 @@ describe("selection popover", () => {
     expect(pop.el.textContent).toContain("Room talk; leaving it.");
     expect(pop.el.innerHTML).not.toContain("yoke:room-conversation");
     expect(pop.el.textContent).not.toMatch(/review/i);
+    expect(pop.el.querySelectorAll(".msg .who")).toHaveLength(1);
+    chat.threads.set("p", [
+      { type: "sent", id: "m3", at, text: "see you at noon", to: "p", label: "Concierge", context: "[Selected] x" },
+      { type: "reply", id: "m3", at: at + 1, file: "m3.md", seq: null, is_final: true, text: ROOM_MARKER },
+    ]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pop.el.textContent).toContain("see you at noon");
+    expect(pop.el.querySelectorAll(".msg .who")).toHaveLength(0);
 
     chat.threads.set("p", [
       { type: "sent", id: "m2", at, text: "@help why is this offline?", to: "p", label: "Concierge", context: "[Selected] x" },

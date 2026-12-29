@@ -425,7 +425,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   let newest = { at: -Infinity, key: topKey(top, root), lead: withLead(p, top[0]) };
   const all = [top, ...(threads.under.get(root) ?? [])].flat();
   for (const t of all) {
-    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
+    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && !onlyRoomMarker(r.text) && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
   }
   const events = chat.threads.get(p.id) ?? [];
   const posts = limitedChannel(p.id) ? [] : all.filter((t) => t.posted && t.id !== root && t.at >= newest.at);
