@@ -366,11 +366,9 @@ impl Record {
         if !self.publish(session, h)? {
             return Ok(());
         }
-        // Before `can_show`, so nothing is judged by a mark that then goes.
-        let text = crate::reply_review::without_attention_markers(text);
-        if !super::said::can_show(&text) {
+        let Some(text) = super::said::shown(text) else {
             return self.winner_failed(h);
-        }
+        };
         // The model wrote about the target it chose; if another has it by now, say who.
         let moved = self.handoff.as_ref().filter(|a| a.n > 1);
         self.reply.written = moved.is_none();
