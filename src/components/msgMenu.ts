@@ -55,17 +55,6 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
   const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
-  // The channels take the other items' place, which stay in the menu: a click on one that had left it would close it.
-  const chooseChannel = () => {
-    const channels = move!.to().map((c) => {
-      const b = button(`#${c.name}`, () => { close(); move!.run(c.id); }, "item move-channel");
-      b.setAttribute("role", "menuitem");
-      return b;
-    });
-    items.classList.add("choosing");
-    items.append(h("div", { class: "move-channels", role: "group", "aria-label": "Move to channel" }, h("p", { class: "draft-label", role: "none" }, "Move to…"), ...channels));
-    channels[0]?.focus();
-  };
   // A long thread has one menu per message; the rest of its markup is built on opening.
   menu.addEventListener("toggle", () => {
     menu.querySelector(".move-channels")?.remove();
@@ -101,6 +90,17 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (document.activeElement === summary) items.querySelector<HTMLElement>('[role="menuitem"]:not([hidden])')?.focus();
   });
   const close = () => (menu.open = false);
+  // The channels take the other items' place, which stay in the menu: a click on one that had left it would close it.
+  const chooseChannel = () => {
+    const channels = move!.to().map((c) => {
+      const b = button(`#${c.name}`, () => { close(); move!.run(c.id); }, "item move-channel");
+      b.setAttribute("role", "menuitem");
+      return b;
+    });
+    items.classList.add("choosing");
+    items.append(h("div", { class: "move-channels", role: "group", "aria-label": "Move to channel" }, h("p", { class: "draft-label", role: "none" }, "Move to…"), ...channels));
+    channels[0]?.focus();
+  };
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {
       e.stopPropagation();
