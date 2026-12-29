@@ -198,11 +198,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
 
 /** The person pressed Send in `project`'s open thread: it goes to its end, and follows it from there. */
 export function threadToEnd(project: string) {
-  if (!drawn?.key.startsWith(`${project}|`)) return;
-  drawn.unseen = [];
-  // With none unseen, this only drops a move still waiting, for where the end was before.
-  goToNew(drawn);
-  goTo(drawn);
+  if (drawn?.key.startsWith(`${project}|`)) goTo(drawn);
 }
 
 /** Scroll to the message `show`, or to the end. */
