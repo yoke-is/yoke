@@ -69,9 +69,12 @@ video{display:block;width:100%;max-height:75vh;border-radius:8px;background:#000
 video[hidden],progress[hidden]{display:none}
 progress{width:100%;accent-color:#ffb200}
 textarea{width:100%;padding:.6rem .7rem;border:1px solid #cfcabf;border-radius:8px;font:inherit;color:inherit;background:transparent;resize:vertical}
+input{width:100%;padding:.6rem .7rem;border:1px solid #cfcabf;border-radius:8px;font:inherit;color:inherit;background:transparent}
+.name-field{display:grid;gap:.35rem;font-weight:600}
+.name-field input{font-weight:400}
 button{justify-self:end;padding:.48rem 1rem;border:0;border-radius:6px;font:inherit;font-weight:600;color:#21201c;background:#ffb200;cursor:pointer}
 button:hover{background:#f0a400}
-button:focus-visible,textarea:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 dialog{max-width:min(26rem,100%);padding:1.5rem;border:1px solid #e1ded6;border-radius:1rem;color:inherit;background:#fff}
 dialog::backdrop{background:rgba(20,19,17,.45)}
 dialog h2{margin:0 0 .5rem;padding-right:1.75rem;font-size:1.25rem;line-height:1.3;overflow-wrap:anywhere}
@@ -119,7 +122,7 @@ dialog .close svg{width:1.125rem;height:1.125rem}
 .lanes h3{margin:0;font-size:.9rem}
 .lanes .count{font-weight:400}
 .lanes .more{margin:0;font-size:.85rem;color:#6b6860}
-@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}article code,article pre{background:#2e2b26}article .md-quote{color:#b3aea3}article .markdown-table th{background:#2e2b26}article .markdown-table th,article .markdown-table td{border-color:#48443d}}
+@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea,input{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}article code,article pre{background:#2e2b26}article .md-quote{color:#b3aea3}article .markdown-table th{background:#2e2b26}article .markdown-table th,article .markdown-table td{border-color:#48443d}}
 `;
 
 /** Each agent kind's mark, as the app draws it in a mention (`src/components/kindIcon.ts`), with

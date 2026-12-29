@@ -527,7 +527,9 @@ function cardOf(source: CardSource): { title: string; where: string; card: Inbox
 
 /** The open card over the Inbox, or null. */
 export function inboxCardOverlay(): HTMLElement | null {
-  if (open && !inboxShown()) forget();
+  // A question's card opens over its project's Catch up too.
+  const onCatchUp = open?.kind === "ask" && state.mode.kind === "view" && state.view === "catchup" && state.selected === open.item.project;
+  if (open && !inboxShown() && !onCatchUp) forget();
   if (!open) return null;
   const source = open;
   if (!shown) {

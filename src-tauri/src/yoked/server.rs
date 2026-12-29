@@ -89,6 +89,8 @@ pub struct Server {
     log: Log,
     done: Done,
     stopped: bool,
+    /// How many Stops this node took: a start that sees another since it was asked for is off.
+    pub(super) stops: u64,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
     /// Whether the last scan left a file for later because it was still being written.
@@ -122,6 +124,9 @@ pub struct Server {
     starting: HashMap<String, bool>,
     /// The ended agents a message is waking, each with the request that does.
     waking: HashMap<String, String>,
+    /// The agents stopped while they started that the node is still ending: a message doesn't take
+    /// the place of one, since ending it needs its record.
+    pub(super) ending: HashSet<String>,
     /// While a newer node is being installed in this one's place: until when starts are refused.
     pub(super) replacing: Option<Instant>,
     /// The agents this node started.
@@ -203,6 +208,7 @@ impl Server {
             log,
             done,
             stopped,
+            stops: 0,
             seen: HashSet::new(),
             unsettled: false,
             acked: 0,
@@ -220,6 +226,7 @@ impl Server {
             waiting: HashMap::new(),
             starting: HashMap::new(),
             waking: HashMap::new(),
+            ending: HashSet::new(),
             replacing: None,
             agents,
             work,
@@ -327,7 +334,7 @@ impl Server {
             "stopped": self.stopped,
             "key": self.node_key.name(),
             "server": self.uplink,
-            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node})),
+            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node, "user": p.user})),
         })
     }
 
@@ -367,6 +374,7 @@ impl Server {
         EFFECTS
             .iter()
             .chain(OTHERS)
+            .chain(super::front::METHODS)
             .map(|m| m.to_string())
             .collect()
     }
@@ -639,6 +647,7 @@ impl Server {
                 // First, so what a Stop names counts as stopped even when nothing can be saved, and
                 // under the lock that takes it, so no Resume comes between.
                 if method == "stop" {
+                    self.stops += 1;
                     self.starting.values_mut().for_each(|s| *s = true);
                     let live: Vec<String> =
                         self.agents.live().iter().map(|a| a.id.clone()).collect();
@@ -704,7 +713,8 @@ impl Server {
         let has_task = self.work.agents().iter().any(|b| b.id == a.id);
         // Its own start may still be spawning it, though a Stop has it as stopped already.
         let starting = self.starting.contains_key(&a.id) || self.waking.contains_key(&a.id);
-        if has_task || starting || self.agents.may_still_run(&a.id) {
+        let ending = self.ending.contains(&a.id);
+        if has_task || starting || ending || self.agents.may_still_run(&a.id) {
             let mut m = Message::error(id, &format!("{} is still at work.", a.name));
             if let Message::Response { body, .. } = &mut m {
                 body.insert("busy".into(), true.into());
@@ -840,7 +850,7 @@ pub fn read_status(kitchen: &dyn Kitchen) -> Value {
     Value::Object(out)
 }
 
-fn mac_name() -> String {
+pub(super) fn mac_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
     let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
