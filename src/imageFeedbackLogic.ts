@@ -6,6 +6,9 @@ import type { Author, Turn } from "./thread";
 
 export type Reaction = "up" | "down";
 export const REACTION_TEXT: Record<Reaction, string> = { up: "👍", down: "👎" };
+/** What taking a reaction back sends: a reply quoting the same image, so it reaches an agent that has
+ *  already read the reaction. `image_reaction` in src-tauri/src/chat.rs knows these words too. */
+export const TAKE_BACK_TEXT: Record<Reaction, string> = { up: "Took back my 👍", down: "Took back my 👎" };
 
 /** An option's letter at the start of a caption, A to H: "Option B", "B", "B: Dark header", "(C) …",
  *  "D. …", "E — …". A capital alone before other words ("A photo of …") is no option. */
@@ -35,29 +38,46 @@ export function imageReference(message: ReplyReference, image: number, alt: stri
 }
 
 const who = (a: Author) => (a.role === "host" ? "host" : a.id ? `guest:${a.id}` : `guest-named:${a.name}`);
-const reactionIn = (text: string): Reaction | null =>
-  (Object.keys(REACTION_TEXT) as Reaction[]).find((r) => REACTION_TEXT[r] === text.trim()) ?? null;
+const saysReaction = (text: string, words: Record<Reaction, string>): Reaction | null =>
+  (["up", "down"] as Reaction[]).find((r) => words[r] === text.trim()) ?? null;
 
-/** The reaction a turn is, and the image it quotes, when it is a bare thumbs up or down quoting one. */
-function reactionTo(t: Turn): { reaction: Reaction; source: string; image: number } | null {
-  const reaction = reactionIn(t.text);
-  const ref = reaction ? decodeReply(t.context) : null;
-  return reaction && ref?.image !== undefined ? { reaction, source: ref.source, image: ref.image } : null;
+/** What a turn does to the reactions on the image it quotes: `reaction` is null when it takes one
+ *  back. Null for a turn that is neither, or quotes no image. */
+function reactionTo(t: Turn): { reaction: Reaction | null; source: string; image: number } | null {
+  const reaction = saysReaction(t.text, REACTION_TEXT);
+  if (!reaction && !saysReaction(t.text, TAKE_BACK_TEXT)) return null;
+  const ref = decodeReply(t.context);
+  return ref?.image !== undefined ? { reaction, source: ref.source, image: ref.image } : null;
 }
 
-/** A bare thumbs up or down quoting an image: feedback that needs no answer. */
+/** A thumbs up or down quoting an image, or one taken back: feedback that needs no answer. */
 export function isReaction(t: Turn): boolean {
   return reactionTo(t) !== null;
+}
+
+/** A turn that doesn't count: cancelled, refused before it went, or an agent's post. */
+const dropped = (t: Turn) => !!(t.cancelled || t.posted || t.notSent);
+
+/** Whether the reaction `t` is was taken back by whoever sent it, before they reacted to that image again. */
+export function takenBack(all: Turn[], t: Turn): boolean {
+  const mine = reactionTo(t);
+  if (!mine?.reaction) return false;
+  const next = all.slice(all.findIndex((x) => x.id === t.id) + 1).find((x) => {
+    const r = dropped(x) || who(x.author) !== who(t.author) ? null : reactionTo(x);
+    return r?.source === mine.source && r.image === mine.image;
+  });
+  return !!next && !reactionTo(next)!.reaction;
 }
 
 /** Each person's latest reaction to image `image` of the message `source` names, counted. */
 export function imageReactions(all: Turn[], source: string, image: number, viewer: Author): { up: number; down: number; mine: Reaction | null } {
   const latest = new Map<string, Reaction>();
   for (const t of all) {
-    if (t.cancelled || t.posted) continue;
+    if (dropped(t)) continue;
     const r = reactionTo(t);
     if (r?.source !== source || r.image !== image) continue;
-    latest.set(who(t.author), r.reaction);
+    if (r.reaction) latest.set(who(t.author), r.reaction);
+    else latest.delete(who(t.author));
   }
   const values = [...latest.values()];
   return { up: values.filter((r) => r === "up").length, down: values.filter((r) => r === "down").length, mine: latest.get(who(viewer)) ?? null };

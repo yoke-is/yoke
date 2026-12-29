@@ -16,7 +16,8 @@ export interface RailPrompt {
 }
 
 export interface RailAnswer {
-  el: HTMLElement;
+  /** Its message, or the end of the rail its message is past when it isn't drawn. */
+  el: HTMLElement | "start" | "end";
   label: string;
   open: () => void;
   /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
@@ -58,9 +59,6 @@ export function lineLength(chars: number): number {
  *  fade (styles.css). Above that the line runs on past it, all the way down. */
 const LINE_FADE = 72;
 
-/** Where a jumped-to prompt lands below the thread's top edge. */
-const PAD = 16;
-
 /**
  * Dots for prompts whose tops are at `tops` px into a thread `total` px tall, on
  * a rail `height` px tall. A dot nearer than `gap` px to the one above joins it.
@@ -76,9 +74,19 @@ export function placeDots(tops: number[], total: number, height: number, gap = 6
   return dots;
 }
 
-/** The prompt being read: the last one above a third of the view (at the end, the last one shown). */
+/** The document position represented by a scrollbar's progress, from its first to last view. */
+function readingAt(scrollTop: number, view: number, total: number): number {
+  return total <= view ? total : Math.max(0, Math.min(1, scrollTop / (total - view))) * total;
+}
+
+/** One rounded scroll pixel, expressed in the document coordinates used by the marks. */
+function scrollPixel(view: number, total: number): number {
+  return total > view ? total / (total - view) : 0;
+}
+
+/** The prompt at the thumb's reading place, allowing one rounded scroll pixel. */
 export function currentPrompt(tops: number[], scrollTop: number, view: number, total: number): number {
-  const line = scrollTop + (scrollTop + view >= total - 2 ? view : view / 3);
+  const line = readingAt(scrollTop, view, total) + scrollPixel(view, total);
   let cur = -1;
   tops.forEach((t, i) => t <= line && (cur = i));
   return cur;
@@ -86,15 +94,16 @@ export function currentPrompt(tops: number[], scrollTop: number, view: number, t
 
 /** The prompt Option+Up (-1) or Option+Down (+1) goes to, or -1 for none. */
 export function stepTarget(tops: number[], scrollTop: number, view: number, total: number, dir: 1 | -1): number {
-  const at = scrollTop + PAD;
+  const at = readingAt(scrollTop, view, total);
+  const reached = scrollPixel(view, total);
   if (dir < 0) {
     if (scrollTop <= 0) return -1;
     let i = tops.length - 1;
-    while (i >= 0 && tops[i] >= at - 1) i--;
+    while (i >= 0 && tops[i] >= at - reached) i--;
     return i;
   }
   if (scrollTop + view >= total - 1) return -1;
-  return tops.findIndex((t) => t > at + 1);
+  return tops.findIndex((t) => t > at + reached);
 }
 
 /** The rail of the thread on screen, for the keyboard. */
@@ -137,6 +146,8 @@ export interface Rail {
 /** The rail for `thread`, which shows `prompts`. */
 export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   const line = h("div", { class: "rail-line" });
+  const thumb = h("i", { class: "cur" });
+  const reading = h("i", { class: "reading" });
   const answerMarks = h("div", { class: "rail-line rail-answers" });
   const card = h("div", { class: "rail-card" });
   card.hidden = true;
@@ -152,7 +163,9 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   let hoverY = 0;
   let tops: number[] = [];
   // A press on an answer tick opens it unless it moves: then it scrubs like the rail.
-  let drag: { y0: number; moved: boolean; tick: HTMLButtonElement | null } | null = null;
+  let drag: { y0: number; top: number; thumb: boolean; moved: boolean; tick: HTMLButtonElement | null } | null = null;
+  // Marks share document coordinates; the thumb travels the whole rail as the view scrolls.
+  const position = (top: number, view: number, total: number) => Math.max(0, Math.min(view, top / Math.max(1, total) * view));
 
   const layout = () => {
     // Everything is measured before anything is written: each measure after a write makes the
@@ -161,7 +174,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     const total = thread.scrollHeight;
     const view = thread.clientHeight;
     const scrolled = thread.scrollTop;
-    const answerTops = answers.map((a) => a.el.offsetTop);
+    const answerTops = answers.map((a) => (a.el === "start" ? 0 : a.el === "end" ? total : a.el.offsetTop));
     const backTop = backMark?.el.offsetTop ?? 0;
     dots = placeDots(tops, total, view);
     hot = null;
@@ -176,33 +189,39 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       if (many) dot.title = `${d.last - d.first + 1} prompts`;
       return dot;
     });
-    line.replaceChildren(...dotEls);
     // Give each answer its own target, even where ordinary prompt marks would cluster.
     const gap = Math.min(16, view / Math.max(1, answers.length));
     let y = -gap / 2;
     // The line fades out by the top of its lowest mark when that is near the end of the chat, so the
     // mark stands below it on its own. In a short chat the lowest mark can be far up: the line passes it.
-    // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
+    // Each mark that shows at rest, a prompt's or an answer's, is at most an 8 px dot tall. The back
     // mark fades away by itself, so the line doesn't stop short for it.
     let end = dots.length ? dots[dots.length - 1].y - 4 : -Infinity;
     for (let i = 0; i < answers.length; i++) {
-      const pos = (answerTops[i] / (total || 1)) * view;
+      const pos = position(answerTops[i], view, total);
       y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
-      end = Math.max(end, y - 1.5);
+      end = Math.max(end, y - 4);
     }
-    if (backMark && backEl) backEl.style.top = `${(backTop / (total || 1)) * view}px`;
+    if (backMark && backEl) backEl.style.top = `${position(backTop, view, total)}px`;
     if (end >= view - LINE_FADE) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
     else line.style.removeProperty("--rail-end");
     mark(scrolled, view, total);
+    line.replaceChildren(...dotEls, reading, thumb);
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
   };
-  // On scroll only the current dot changes: nothing is measured or redrawn.
+  // Scrolling moves the thumb and reading tick without measuring the prompts or rebuilding them.
   const mark = (scrolled = thread.scrollTop, view = thread.clientHeight, total = thread.scrollHeight) => {
     const cur = currentPrompt(tops, scrolled, view, total);
-    dots.forEach((d, i) => dotEls[i].classList.toggle("cur", cur >= d.first && cur <= d.last));
+    thumb.hidden = total <= view;
+    thumb.style.top = `${position(readingAt(scrolled, view, total), view, total)}px`;
+    reading.hidden = cur < 0;
+    if (cur >= 0) {
+      reading.style.top = `${position(tops[cur], view, total)}px`;
+      reading.style.setProperty("--len", `${lineLength(prompts[cur].text.length)}px`);
+    }
   };
 
   const yOf = (e: PointerEvent) => Math.max(0, Math.min(thread.clientHeight, e.clientY - el.getBoundingClientRect().top));
@@ -224,17 +243,20 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   };
   const jump = (i: number) => {
     if (i < 0) return;
-    thread.scrollTop = tops[i] - PAD;
+    thread.scrollTop = tops[i] / Math.max(1, thread.scrollHeight) * Math.max(0, thread.scrollHeight - thread.clientHeight);
     mark();
   };
 
   el.addEventListener("pointerdown", (e) => {
     const target = e.target as Element;
     if (target.closest(".rail-back")) return;
+    // A right- or Control-click is for the context menu, never a scroll or a jump.
+    if (e.button !== 0 || e.ctrlKey) return;
     const tick = target.closest<HTMLButtonElement>(".rail-answer");
-    // Only a plain primary press opens a tick: a right- or Control-click is for the context menu.
-    if (tick && (e.button !== 0 || e.ctrlKey)) return;
-    drag = { y0: e.clientY, moved: false, tick };
+    const box = thumb.getBoundingClientRect();
+    // A colored mark can cover the thumb, but a drag there still keeps its grab offset.
+    const onThumb = target === thumb || (!thumb.hidden && box.width > 0 && e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom);
+    drag = { y0: e.clientY, top: thread.scrollTop, thumb: onThumb, moved: false, tick };
     // A tick takes the pointer only once it drags. Until then a release off the rail never reaches
     // the rail, so the window ends the press; the rail's own handler runs first for one on it.
     if (tick) {
@@ -265,7 +287,8 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       }
     }
     if (!drag.moved) return;
-    thread.scrollTop = (y / thread.clientHeight) * thread.scrollHeight - PAD;
+    const range = Math.max(0, thread.scrollHeight - thread.clientHeight);
+    thread.scrollTop = drag.thumb ? drag.top + (e.clientY - drag.y0) / thread.clientHeight * range : y / thread.clientHeight * range;
     mark();
   });
   el.addEventListener("pointerup", (e) => {
@@ -276,7 +299,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // drops the click of a press whose element left the page before its release.
     if (press?.tick) {
       if ((e.target as Element).closest(".rail-answer") === press.tick) opens.get(press.tick)?.();
-    } else if (press) jump(nearest(yOf(e))?.first ?? -1);
+    } else if (press && !press.thumb) jump(nearest(yOf(e))?.first ?? -1);
     showCard(null);
   });
   const cancel = () => {
@@ -332,7 +355,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Only a question with an id keeps its button: one known by its place could be another question.
     const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
     answerEls = answers.map((a) => {
-      const key = a.el.dataset.msg;
+      const key = typeof a.el === "string" ? `past-${a.el}` : a.el.dataset.msg;
       const reused = key ? kept.get(key) : undefined;
       const tick = reused ?? answerTick(key);
       if (key) {

@@ -277,6 +277,12 @@ pub const GLOBAL_KEY: &str = "Control+Option+Command+Period";
 /// The app menu's Stop item.
 pub const MENU_ID: &str = "stop-everything";
 
+/// Whether `dir` holds a saved stop, for a tool that only reads: a file it can't read is an error,
+/// left where it is, and the kitchens still to reopen aren't looked at.
+pub fn is_saved(dir: &Path) -> std::io::Result<bool> {
+    Ok(crate::store::read_json::<Stopped>(&dir.join(FILE))?.is_some())
+}
+
 impl Stop {
     /// The state `dir` holds. An unreadable `stopped.json` is kept as `stopped.json.unreadable`
     /// and replaced by a readable one: it counts as stopped, now and after a relaunch.
@@ -1292,6 +1298,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_members", "manage sharing"),
     ("guest_offer_agent", "offer an agent"),
     ("guest_withdraw_agent", "withdraw an agent"),
+    ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
@@ -1323,12 +1330,16 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
-    ("set_environment", "change the project environment"),
+    ("start_agents", "start a project's agents"),
+    // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
+    ("concierge_model", "check what the Concierge can run on"),
+    ("set_concierge_model", "change what the Concierge runs on"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
     ("short_clip_record", "record a short video"),
     ("stream_create", "start a live stream"),
+    ("stream_set_live", "set a live stream live"),
     ("support_dm_block", "change who can message you"),
     ("support_dm_list", "read your messages with the Yoke team"),
     ("support_dm_send", "send a message to the Yoke team"),
@@ -1358,6 +1369,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("worker_folders", "browse a worker Mac's folders"),
     ("worker_trust", "connect a worker Mac"),
+    // Claude logins on the person's other Macs.
+    ("remote_login_remove", "remove an account"),
+    ("remote_signin_code", "sign in an account"),
+    ("remote_signin_start", "sign in an account"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -1381,6 +1396,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
     // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
@@ -1399,6 +1415,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_unforget",
     "hands_list",
     "hands_set_done",
+    // Notes to oneself are a file on this Mac and go nowhere.
+    "self_dm_add",
+    "self_dm_delete",
+    "self_dm_list",
+    "self_dm_undelete",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
     // Which saved Codex accounts it can offer: files on this Mac, and kitchen's own list and help.
@@ -1455,6 +1476,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
+    // Reads its own log and the Autonomy setting; it looks at no worktree.
+    "build_cleanup_state",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "auth_available",
     "auth_cancel_sign_in",
@@ -1493,7 +1516,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "machine_state",
     "machine_unpair",
     "notify",
-    "project_registry",
     "remove_project",
     "rename_project",
     "set_badge",
@@ -1526,6 +1548,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",
@@ -1546,6 +1569,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable_set",
     "room_accountable",
     "room_memory",
+    "room_pictures",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
@@ -1577,12 +1601,14 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
+    "agents_can_start",
     "ai_status",
     "allow_memory_agents",
     "app_mode",
     "app_version",
     "bot_poll",
     "choose_host",
+    "codex_limits",
     "env_list",
     "env_undo_backup",
     "get_settings",
@@ -1590,7 +1616,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_send",
     "guest_canvas_take",
     "help_tickets",
-    "instruction_scan_status",
     "instruction_update_accept",
     "instruction_update_skip",
     "instruction_update_undo",
@@ -1598,6 +1623,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "knightwatch_settings",
     "list_plow_chats",
     "log_copy_text",
+    "progress_pictures",
     // Deleting a link only takes back what was sent; listing reads this Mac's own file.
     "log_link_delete",
     "log_links",
@@ -1615,6 +1641,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "op_vaults",
     "open_in_app",
     "open_spoken_content",
+    "open_storage",
     "open_url",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -1654,6 +1681,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "update_schedule",
     "voices_get",
     "voices_set",
+    // Sharing usage is the person's choice; nothing is counted or sent while stopped.
+    "usage_count",
+    "usage_day",
+    "usage_noted",
+    "usage_sent_show",
+    "usage_set",
+    "usage_view",
     "whats_new",
     "whats_new_seen",
     // The person's own support ticket and reply, as with report_send; reads only when asked.
@@ -1661,6 +1695,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "support_ticket_create",
     "support_ticket_read",
     "support_ticket_send",
+    "support_tickets_mine",
     // The host's own name; it reads config and starts nothing.
     "chat_attach",
     "drawing_save",
@@ -1711,6 +1746,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
+    // Claude logins on the person's other Macs: while stopped the list asks none of them.
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_poll",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
@@ -3463,6 +3502,7 @@ mod tests {
             s.state().left_suspended.is_empty(),
             "a new stop starts over"
         );
+        until("every kitchen answered", || s.state().settled);
     }
 
     #[test]
@@ -3604,6 +3644,37 @@ mod tests {
         let again = Stop::load(d.path());
         assert!(again.is_stopped());
         assert_eq!(again.state().at, st.at);
+    }
+
+    #[test]
+    fn a_look_at_the_saved_stop_changes_no_file() {
+        let d = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| std::fs::write(d.path().join(name), text).unwrap();
+        let kept = || {
+            let mut files: Vec<_> = (std::fs::read_dir(d.path()).unwrap())
+                .map(|f| f.unwrap())
+                .map(|f| {
+                    let text = std::fs::read_to_string(f.path()).unwrap();
+                    (f.file_name().into_string().unwrap(), text)
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let file = |name: &str, text: &str| (name.to_string(), text.to_string());
+        let list = file("reopening.json", "not json");
+        put("reopening.json", "not json");
+        assert!(!is_saved(d.path()).unwrap());
+        assert_eq!(kept(), std::slice::from_ref(&list));
+
+        put("stopped.json", "{ not json");
+        assert!(is_saved(d.path()).is_err());
+        assert_eq!(kept(), [list.clone(), file("stopped.json", "{ not json")]);
+
+        let stopped = r#"{"at":1,"by":"key"}"#;
+        put("stopped.json", stopped);
+        assert!(is_saved(d.path()).unwrap());
+        assert_eq!(kept(), [list, file("stopped.json", stopped)]);
     }
 
     #[test]

@@ -45,6 +45,18 @@ describe("itemsIn", () => {
     "a post nobody asked for: $name", ({ text, notifies }) => {
       expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text, message: "p1#0" }] : []);
     });
+  it("an undelivered note marked as needing an answer notifies only the person who sent the request", () => {
+    const text = "<!-- yoke:needs-answer -->\nAgent message was not delivered.";
+    const note = (person?: true): ChatEvent => ({ type: "agent_chat", id: "not-delivered-r1", at: 4, from: { name: "Yoke", project: "Y" }, to: { name: "AD", project: "Y", person }, reply_to: "r1", is_final: true, text });
+    expect(itemsIn([note()], HOST, "AD")).toEqual([]);
+    expect(itemsIn([note(true)], HOST, "AD")).toEqual([{ key: "agent_chat|not-delivered-r1", who: "Yoke", text, message: "not-delivered-r1" }]);
+  });
+  it.each(["not-picked-up", "cut-short"])("a %s note notifies the person about their own message, never about an agent's request", (kind) => {
+    const text = "<!-- yoke:needs-answer -->\nNot picked up: Dragon is busy and hasn't started on it.";
+    const note = (to: { name: string; person?: true }): ChatEvent => ({ type: "agent_chat", id: `${kind}-r1`, at: 4, from: { name: "Yoke", project: "Y" }, to: { ...to, project: "Y" }, reply_to: "r1", is_final: false, text });
+    expect(itemsIn([note({ name: "AD" })], HOST, "AD")).toEqual([]);
+    for (const to of [{ name: "you" }, { name: "DROdio", person: true as const }]) expect(itemsIn([note(to)], HOST, "AD").map((i) => i.key)).toEqual([`agent_chat|${kind}-r1`]);
+  });
 });
 
 describe("what one agent asks another", () => {

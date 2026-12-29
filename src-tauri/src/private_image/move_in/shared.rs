@@ -548,7 +548,7 @@ pub(super) fn sources(
 }
 
 /// What a person wrote and hasn't sent in the project they joined as `room`, from every file a joined
-/// project is kept in: the first one's, each further one's, and the older copies set aside. A file's
+/// project is kept in: `FILE`, each one in `MORE`, and the older copies set aside. A file's
 /// name doesn't say whose it is, as a project its host moved stays in the one named for its earlier
 /// room. A copy from before the move names that room itself, but has the project's key.
 pub(super) fn unsent(roots: &Roots, project: &str, room: &str) -> Result<Vec<Source>, String> {
