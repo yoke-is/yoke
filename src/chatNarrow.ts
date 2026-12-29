@@ -13,8 +13,10 @@ export function markNarrowChat(main: HTMLElement): void {
   if (!main.classList.contains("chat")) return;
   if (!narrow.has(main)) {
     narrow.set(main, false);
-    if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
-      const now = main.clientWidth < NARROW_CHAT;
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(([{ contentRect }]) => {
+      // The width it is told, not measured: in WebKit measuring here can correct a size just
+      // reported, which it raises as a "ResizeObserver loop" error.
+      const now = contentRect.width < NARROW_CHAT;
       if (now === narrow.get(main)) return;
       narrow.set(main, now);
       main.classList.toggle("narrow", now);

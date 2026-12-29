@@ -24,7 +24,7 @@ vi.mock("../chat", () => ({
   beadTitle: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.title,
   beadPriority: (p: string, id: string) => (world.beads[p] as Bead[] | undefined)?.find((b) => b.id === id)?.priority,
 }));
-vi.mock("./hands", () => ({ handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
+vi.mock("./hands", () => ({ handledTaskIds: () => new Set<string>(), handsCount: () => world.hands.length, handsTaskIds: () => new Set(world.hands), handsSection: () => null, markTaskHandled: (_p: string, id: string) => (world.hands.includes(id) ? world.handled : null) }));
 vi.mock("./needsYouTasks", () => ({ needsYouTasks: (p: string) => ((world.beads[p] ?? []) as Bead[]).filter((b) => b.labels.includes("needs-you")).map((b) => b.id) }));
 vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn(), ownHandles: () => [], selfHandles: () => [] }));
 const card = vi.hoisted(() => ({ openInboxCard: vi.fn() }));
@@ -89,7 +89,7 @@ it("lists a task asking for a merge under Merge approvals, once, with its projec
   expect(inboxBadge()).toBe(before);
 });
 
-it("Review opens the approval card, whose Discuss opens the task; the list itself approves nothing", async () => {
+it("Review opens the approval card, whose Open on the Board opens the task; the list itself approves nothing", async () => {
   const { inboxView } = await inbox();
   const ask = inboxView().querySelectorAll(".merge-ask")[1];
   expect(text(ask)).not.toContain("Approve");

@@ -12,6 +12,7 @@ import {
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { createChat } from "./chat";
+import { createDemo } from "./demo";
 import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { nextStep, type MessageLink } from "./openLogic";
 import { scanAndPair, type PairedView } from "./pairingLogic";
@@ -19,7 +20,10 @@ import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, afterWait, canStop, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
-import type { Link, Tab } from "./shellLogic";
+import { createNameAsk } from "./nameAsk";
+import { emptyState, type Link, type Tab } from "./shellLogic";
+import { phoneVoice } from "./voice";
+import "../theme.css";
 import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */
@@ -41,6 +45,24 @@ const state: ShellState = {
 };
 /** Bumped by each sign-in and sign-out, so the launch read can't overwrite what they found. */
 let accountTurn = 0;
+/** The demo, while it is open. */
+let demo: HTMLElement | null = null;
+
+const names = createNameAsk({
+  needed: () => invoke<string | null>("name_needed"),
+  save: (account, name) => invoke<string>("save_name", { account, name }),
+  kept: (account, name) => {
+    if (state.account?.kind !== "signed_in" || state.account.person.sub !== account) return;
+    state.account = { kind: "signed_in", person: { ...state.account.person, name } };
+    render();
+  },
+});
+
+/** Who is signed in with their projects on screen; null while that isn't so. */
+function atProjects(): string | null {
+  if (state.tab !== "projects" || state.pending || state.scanning || state.account?.kind !== "signed_in") return null;
+  return emptyState("projects", state.link, state.control) ? null : state.account.person.sub;
+}
 
 /** The message link the app was opened with, until its chat is open or the person goes elsewhere. */
 let toOpen: MessageLink | null = null;
@@ -70,6 +92,8 @@ function takeMessageLink() {
       toOpen = to;
       missed = false;
       openProject = null;
+      // The demo would cover what the link opens, or what it waits for.
+      if (demo) return leaveDemo();
       state.tab = "projects";
       render();
     },
@@ -78,6 +102,10 @@ function takeMessageLink() {
 }
 
 function render() {
+  // The demo is for a phone with no Mac: one that turns out to be paired shows its own projects.
+  // A scan takes its place too: the camera shows through the page, with Cancel on it.
+  if (state.link.kind !== "unpaired" || state.scanning) demo = null;
+  if (demo) return;
   follow();
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
@@ -98,10 +126,27 @@ function render() {
     }
     if (reveal) chat.reveal(reveal);
     reveal = null;
+    // The name question would cover the chat and take its keyboard: it waits for the list.
+    names.see(null);
     return;
   }
   if (root.firstElementChild === chat.el) chat.left();
-  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop }));
+  root.replaceChildren(shellView(state, { go, open, scan: startScan, cancelScan, unpair, signIn, signOut, stop, demo: openDemo }));
+  names.see(atProjects());
+}
+
+/** On the page once: the demo redraws itself until the person leaves it. */
+function openDemo() {
+  demo = createDemo(leaveDemo);
+  document.getElementById("app")!.replaceChildren(demo);
+}
+
+function leaveDemo() {
+  demo = null;
+  state.tab = "projects";
+  render();
+  // What coming back to the app does, which the demo held off.
+  invoke("link_wake").catch(() => {});
 }
 
 /** The project whose chat is open. */
@@ -112,6 +157,7 @@ const chat = createChat({
   drop: (id) => void invoke("drop_read", { id }).catch(() => {}),
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
+  voice: phoneVoice,
   back: () => {
     openProject = null;
     render();
@@ -131,6 +177,7 @@ function go(tab: Tab) {
     toOpen = null;
     state.opening = null;
   }
+  if (tab !== "projects") names.leave();
   state.tab = tab;
   render();
 }
@@ -195,6 +242,7 @@ async function unpair() {
 async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   if (state.pending) return;
   accountTurn++;
+  names.forget();
   state.pending = cmd;
   state.accountError = null;
   render();
@@ -304,7 +352,8 @@ followControl({
 }).catch(() => {});
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible") return chat.quiet();
+  if (demo) return;
   notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();

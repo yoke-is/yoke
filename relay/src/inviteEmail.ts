@@ -66,7 +66,7 @@ export function underLimits(sends: number[], now: number, perHour: number, perDa
   return day;
 }
 
-const ROLE_LABELS: Record<string, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_LABELS: Record<string, string> = { owner: "Admin", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 
 /** The email: plain text, naming who invited them, to what, as which role. */
 export function inviteMail(i: { inviter: string; project: string; role: string; link: string }) {

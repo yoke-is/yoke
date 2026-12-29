@@ -7,13 +7,13 @@ const app = vi.hoisted(() => ({
     role: "host",
     mode: { kind: "people" } as { kind: "people"; person?: string },
     selected: "p" as string | null,
-    joined: null as Record<string, unknown> | null,
+    joined: [] as Record<string, unknown>[],
     projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "p" } }, { id: "q", name: "Site", chief: "AS", kitchen: { host: "local", name: "q" } }],
     status: new Map<string, unknown>([["q", { agents: [{ name: "sous", role: "sous", state: "idle" }, { name: "moss", role: "eng", state: "idle", owner: { name: "Kim", user_id: "kim", this_mac: false } }] }], ["p", { agents: [{ name: "fern", role: "eng", state: "busy", active: "t-1", task: "yoke-9", owner: { name: "Ana", user_id: "ana", this_mac: false } }, { name: "sous", role: "sous", state: "idle" }, { name: "wren", role: "eng", state: "stopped" }, { name: "lark", role: "eng", state: "idle", blocked: "Claude stopped picking up tickets" }, { name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] }]]),
   },
   call: vi.fn(async (cmd: string, args?: { photo?: string; id?: string }) => {
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "guest_members" && membersFail.on) throw { message: "The project owner's Yoke didn't answer." };
+    if (cmd === "guest_members" && membersFail.on) throw { message: "DROdio's Yoke didn't answer." };
     if (cmd === "guest_members") return [
       { id: "u1", name: "Sam", admitted: true, role: "owner" },
       { id: "kim", name: "Kim", admitted: true, role: "collaborator" },
@@ -32,7 +32,7 @@ const app = vi.hoisted(() => ({
   setMode: vi.fn(),
   selectedProject: () => app.state.projects.find((p) => p.id === app.state.selected),
   // As the app has it: your own inbox under People is the Inbox, outside a project you joined.
-  inboxShown: () => { const m = app.state.mode as { kind: string; person?: string; inbox?: boolean }; return m.kind === "people" && !!m.inbox && m.person === "you" && !app.state.joined; },
+  inboxShown: () => { const m = app.state.mode as { kind: string; person?: string; inbox?: boolean }; return m.kind === "people" && !!m.inbox && m.person === "you" && !app.state.joined.length; },
 }));
 vi.mock("../app", () => app);
 vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
@@ -57,20 +57,15 @@ it("reads the selected project's room once, then lists each person with their ro
   await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
   const el = directoryView();
   const people = [...el.querySelectorAll("section.dir-person")];
-  expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana Lee", "Ana Lee", "mac-user"]);
-  await vi.waitFor(() => expect([...directoryView().querySelectorAll("h2 .member-avatar")].map((a) => a.querySelector("img")?.getAttribute("src") ?? a.textContent)).toEqual(["data:me", "data:ana", "data:another", "M"]));
-  // Signed in, an agent added under this Mac's account is that account's, said plainly.
-  expect(people[3].querySelector("h2 .member-avatar")!.getAttribute("aria-hidden")).toBe("true");
-  expect([...people[3].querySelector("h2")!.childNodes].slice(1).map((n) => n.textContent).join("")).toBe("mac-user (account on this Mac)");
-  expect(people[3].textContent).toContain("Agents added on this Mac before anyone signed in to Yoke on it.");
-  expect(people[3].textContent).not.toContain("Not in any of your projects' rooms");
+  expect(people.map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Ana Lee", "Ana Lee"]);
+  await vi.waitFor(() => expect([...directoryView().querySelectorAll("h2 .member-avatar")].map((a) => a.querySelector("img")?.getAttribute("src") ?? a.textContent)).toEqual(["data:me", "data:ana", "data:another"]));
   expect(people[0].textContent).toContain("Away");
-  expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: runs the project from this Mac and approves what ships");
-  expect(people[1].textContent).toContain("Owner in Yoke: invites people, sets the project's jobs and edits the Library");
+  expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: manages the project and approves what ships");
+  expect(people[1].textContent).toContain("Admin in Yoke: invites people, sets the project's jobs and edits the Library");
   expect(people[2].textContent).toContain("Viewer in Yoke: can look, not act");
   // The list shows the person: an agent keeps its row only when it needs a person; the rest are a count
   // that opens their page.
-  expect(people.map((s) => s.querySelector(".dir-agent-count")?.textContent)).toEqual(["2 more agents", "1 agent", "No agents", "1 agent"]);
+  expect(people.map((s) => s.querySelector(".dir-agent-count")?.textContent)).toEqual(["3 more agents", "1 agent", "No agents"]);
   expect([...people[0].querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")])).toEqual([["lark", "Not taking tickets", true]]);
   expect(people[1].querySelector(".dir-agent")).toBeNull();
   people[0].querySelector<HTMLButtonElement>(".dir-agent")!.click();
@@ -78,8 +73,8 @@ it("reads the selected project's room once, then lists each person with their ro
   people[1].querySelector<HTMLButtonElement>(".dir-agent-count")!.click();
   expect(openPerson).toHaveBeenLastCalledWith("p", "id:ana");
   expect(app.call.mock.calls.filter(([c]) => c === "room_view")).toHaveLength(1);
-  // Each person has an inbox; a Mac's account doesn't.
-  expect(people.map((s) => s.querySelector(".dir-inbox")?.getAttribute("title") ?? null)).toEqual(["Open your inbox", "Open Ana Lee's inbox", "Open Ana Lee's inbox", null]);
+  // Each person has an inbox.
+  expect(people.map((s) => s.querySelector(".dir-inbox")?.getAttribute("title") ?? null)).toEqual(["Open your inbox", "Open Ana Lee's inbox", "Open Ana Lee's inbox"]);
   people[2].querySelector<HTMLButtonElement>(".dir-inbox")!.click();
   expect(openPersonInbox).toHaveBeenLastCalledWith("p", "id:another");
   // Every agent is on the person's page.
@@ -91,7 +86,7 @@ it("reads the selected project's room once, then lists each person with their ro
     expect(openAgent).toHaveBeenLastCalledWith("p", "sous");
     // Only idle reads as Free; a stopped agent says so, and one needing a person stands out.
     const rows = [...page.querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-does")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")]);
-    expect(rows).toEqual([["AD", "Concierge", "Free", false], ["wren", "eng", "Stopped", false], ["lark", "eng", "Not taking tickets", true]]);
+    expect(rows).toEqual([["AD", "Concierge", "Free", false], ["wren", "eng", "Stopped", false], ["lark", "eng", "Not taking tickets", true], ["kit", "eng", "Free", false]]);
     app.state.mode = { kind: "people", person: "id:ana" };
     const fern = directoryView().querySelector<HTMLButtonElement>(".dir-agent")!;
     expect(fern.textContent).toContain("Working");
@@ -109,7 +104,7 @@ it("lists only the selected project's people, their role there and their agents 
     expect(el.getAttribute("aria-label")).toBe("People in Site");
     expect([...el.querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Kim"]);
     expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
-      "Owner in Site: runs the project from this Mac and approves what ships",
+      "Owner in Site: manages the project and approves what ships",
       "Collaborator in Site: messages the agents and adds to the Library",
     ]);
     expect([...el.querySelectorAll(".dir-agent-count")].map((n) => n.textContent)).toEqual(["1 agent", "1 agent"]);
@@ -121,19 +116,19 @@ it("lists only the selected project's people, their role there and their agents 
 it("says a joined project's people are the owner's to list, and asks to add a project when there is none", async () => {
   const { directoryView } = await import("./directoryView");
   try {
-    app.state.joined = { room: "q" };
+    app.state.joined = [{ room: "q" }];
     app.state.selected = "q";
     const joined = directoryView();
     expect(joined.getAttribute("aria-label")).toBe("People in Site");
     expect(joined.querySelector("section.dir-person")).toBeNull();
-    expect(joined.textContent).toBe("People lists the projects you run. Site is run from the project owner's Mac.");
-    app.state.joined = null;
+    expect(joined.textContent).toBe("You can't see who's in Site here.");
+    app.state.joined = [];
     app.state.selected = null;
     const none = directoryView();
     expect(none.querySelector("section.dir-person")).toBeNull();
     expect(none.textContent).toBe("Add a project to see who's in it.");
   } finally {
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.selected = "p";
   }
 });
@@ -141,16 +136,16 @@ it("says a joined project's people are the owner's to list, and asks to add a pr
 it("lists an admitted Owner's joined project from the host's member list: the host first, then the room, with the viewer as you", async () => {
   const { directoryView } = await import("./directoryView");
   try {
-    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" }];
     app.state.selected = "q";
     await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
     const el = directoryView();
     expect(el.getAttribute("aria-label")).toBe("People in Site");
     expect([...el.querySelectorAll("section.dir-person")].map((s) => s.getAttribute("aria-label"))).toEqual(["DROdio", "Kim", "Sam"]);
     expect([...el.querySelectorAll(".dir-roles li")].map((r) => r.textContent)).toEqual([
-      "Owner in Site: runs the project from their Mac and approves what ships",
+      "Owner in Site: manages the project and approves what ships",
       "Collaborator in Site: messages the agents and adds to the Library",
-      "Owner in Site: invites people, sets the project's jobs and edits the Library",
+      "Admin in Site: invites people, sets the project's jobs and edits the Library",
     ]);
     expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
     expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");
@@ -162,7 +157,7 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
     app.state.mode = { kind: "people" };
     expect(app.call).toHaveBeenCalledWith("guest_members", { id: "q", act: "list" });
   } finally {
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.selected = "p";
   }
 });
@@ -172,7 +167,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
   leaveDirectory();
   membersFail.on = true;
   try {
-    app.state.joined = { room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" };
+    app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" }];
     app.state.selected = "q";
     await vi.waitFor(() => expect(directoryView().querySelector(".dir-failed")).not.toBeNull());
     // A person's page says it too, rather than reading for ever.
@@ -181,7 +176,7 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
     expect(directoryView().textContent).not.toContain("Reading who's in this project");
     app.state.mode = { kind: "people" };
     const note = directoryView().querySelector<HTMLElement>(".dir-failed")!;
-    expect(note.textContent).toBe("Couldn't ask the project owner's Yoke who's here: The project owner's Yoke didn't answer. Try again");
+    expect(note.textContent).toBe("Couldn't ask DROdio's Yoke who's here: DROdio's Yoke didn't answer. Try again");
     membersFail.on = false;
     note.querySelector("button")!.click();
     await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
@@ -189,16 +184,16 @@ it("says when the host's app couldn't list the people, and asks again on Try aga
   } finally {
     membersFail.on = false;
     app.state.mode = { kind: "people" };
-    app.state.joined = null;
+    app.state.joined = [];
     app.state.selected = "p";
   }
 });
 
 it("opens a person's page from their name, and shows that person alone with what they shipped", async () => {
   const { directoryView, shownPerson } = await import("./directoryView");
-  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(4));
+  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
   const names = [...directoryView().querySelectorAll<HTMLButtonElement>(".dir-person-name")];
-  expect(names.map((n) => n.textContent)).toEqual(["DROdio", "Ana Lee", "Ana Lee", "mac-user"]);
+  expect(names.map((n) => n.textContent)).toEqual(["DROdio", "Ana Lee", "Ana Lee"]);
   // Two people share a name: each name opens its own person's page.
   names[2].click();
   expect(openPerson).toHaveBeenLastCalledWith("p", "id:another");
@@ -222,17 +217,11 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(mine.getAttribute("aria-label")).toBe("DROdio in Yoke");
     expect(mine.textContent).toContain("Away");
     expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
+    // The graph comes right after their name, above their roles and agents.
+    expect([...mine.querySelector(".dir-person")!.children].map((c) => c.className || c.tagName)).toEqual(["H2", "ship-stats", "dir-roles", "dir-agents", "dir-links"]);
     expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
     expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
     expect(mine.querySelector(".person-stub")!.textContent).toBe("host:");
-
-    // A Mac's account has no page of shipping: no one makes it Accountable.
-    shippingSection.mockClear();
-    app.state.mode = { kind: "people", person: `name:${JSON.stringify(["mac-user", "this mac"])}` };
-    expect(directoryView().getAttribute("aria-label")).toBe("mac-user in Yoke");
-    expect(shippingSection).not.toHaveBeenCalled();
-    // Nothing in the chat is a Mac's account's own.
-    expect(directoryView().querySelector(".person-details")).toBeNull();
 
     // Someone who has left the room: say so, and go back to everyone.
     app.state.mode = { kind: "people", person: "id:gone" };
@@ -248,7 +237,7 @@ it("opens a person's page from their name, and shows that person alone with what
 
 it("opens a person's inbox: the Inbox itself for you, and what waits for anyone else", async () => {
   const { directoryView, shownPerson } = await import("./directoryView");
-  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(4));
+  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(3));
   try {
     app.state.mode = { kind: "people", person: "you", inbox: true } as typeof app.state.mode;
     expect(directoryView().textContent).toBe("The Inbox");
@@ -269,5 +258,56 @@ it("opens a person's inbox: the Inbox itself for you, and what waits for anyone 
     expect(openPersonInbox).toHaveBeenLastCalledWith("p", "id:ana");
   } finally {
     app.state.mode = { kind: "people" };
+  }
+});
+
+it("shows an invited Owner the agents of the owner's Mac account as that Mac's, with no inbox or page of shipping", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  const kept = app.state.status.get("q");
+  try {
+    app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id: "host-id" }];
+    app.state.selected = "q";
+    app.state.status.set("q", { agents: [{ name: "kit", role: "eng", state: "idle", owner: { name: "mac-user", this_mac: true } }] });
+    await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+    const card = directoryView().querySelector('section[aria-label="mac-user"]')!;
+    expect(card.querySelector("h2")!.textContent).toBe("Mmac-user (account on the project owner's Mac)");
+    expect(card.textContent).toContain("Agents added on the project owner's Mac before anyone signed in to Yoke on it.");
+    expect(card.querySelector(".dir-inbox")).toBeNull();
+    // No one makes it Accountable, and nothing in the chat is its own.
+    shippingSection.mockClear();
+    card.querySelector<HTMLButtonElement>(".dir-person-name")!.click();
+    app.state.mode = { kind: "people", person: openPerson.mock.lastCall![1] };
+    const page = directoryView();
+    expect(page.getAttribute("aria-label")).toBe("mac-user in Site");
+    expect(page.querySelector(".person-details")).toBeNull();
+    expect(shippingSection).not.toHaveBeenCalled();
+  } finally {
+    app.state.status.set("q", kept);
+    app.state.mode = { kind: "people" };
+    app.state.joined = [];
+    app.state.selected = "p";
+    leaveDirectory();
+  }
+});
+
+it("shows an invited Owner the host's own agents under the host: the room sends an owner's name, never their account", async () => {
+  const { directoryView, leaveDirectory } = await import("./directoryView");
+  leaveDirectory();
+  const kept = app.state.status.get("q");
+  try {
+    app.state.selected = "q";
+    // As `shared_agents` in src-tauri/src/room.rs sends it.
+    app.state.status.set("q", { agents: [{ name: "fern", role: "eng", state: "idle", owner: { name: "DROdio", this_mac: false } }] });
+    for (const host_id of [null, "host-id"]) {
+      app.state.joined = [{ room: "q", member: "u1", access: "owner", admitted: true, removed: false, host: { name: "DROdio", photo: null }, host_id }];
+      await vi.waitFor(() => expect(directoryView().querySelector('section[aria-label="Sam"]')).not.toBeNull());
+      expect([...directoryView().querySelectorAll('section[aria-label="DROdio"] .dir-agent-count')].map((n) => n.textContent)).toEqual(["1 agent"]);
+    }
+  } finally {
+    app.state.status.set("q", kept);
+    app.state.joined = [];
+    app.state.selected = "p";
+    leaveDirectory();
   }
 });

@@ -6,6 +6,12 @@ export interface AgentOwner {
   user_id?: string | null;
   /** The name is this Mac's account, not a Yoke sign-in. */
   this_mac: boolean;
+  /** The signed-in person's id, when this is an earlier account of theirs (`mark_earlier_accounts`
+   *  in src-tauri/src/owners.rs says what proves it). */
+  same_as?: string | null;
+  /** The signed-in person's id, when only a matching name links this account to them and they
+   *  haven't said whether its agents are theirs (src/components/ownerAsk.ts asks). */
+  ask?: string | null;
 }
 
 /** The signed-in person. */
@@ -16,17 +22,12 @@ export interface Viewer {
   email?: string;
 }
 
-/** Whether a signed-in owner is the viewer: the same account, or, on the viewer's own Mac, an earlier
- *  account of theirs. Owners there were recorded by whoever used Yoke on this Mac, so one under the
- *  viewer's email or shown name is them; another email is another person, however it starts. In
- *  someone else's project two people can share a name, so there only the account says. */
-export function isViewer(o: Pick<AgentOwner, "name" | "user_id">, viewer: Viewer | null, guest = false): boolean {
+/** Whether a signed-in owner is the viewer: the same account, or one the core says is an earlier
+ *  account of theirs. A shown name or an email never decides it here. In someone else's project only
+ *  the account says. */
+export function isViewer(o: Pick<AgentOwner, "user_id" | "same_as">, viewer: Viewer | null, guest = false): boolean {
   if (!o.user_id || !viewer) return false;
-  if (o.user_id === viewer.user_id) return true;
-  const plain = (x: string | undefined) => (x ?? "").trim().toLowerCase();
-  const [name, email] = [plain(o.name), plain(viewer.email)];
-  if (guest || !name) return false;
-  return name.includes("@") ? name === email : name === plain(viewer.name) || name === email.split("@")[0];
+  return o.user_id === viewer.user_id || (!guest && o.same_as === viewer.user_id);
 }
 
 /** "DROdio's agent", marked "this Mac" when nobody was signed in; null when unknown. */
@@ -39,12 +40,12 @@ export function ownerLine(o: AgentOwner | null | undefined): string | null {
 /** The owner line's tooltip: where the name came from. */
 export function ownerTitle(o: AgentOwner, guest = false): string {
   return o.this_mac
-    ? `Owner: ${o.name.trim()}, named from ${guest ? "the host's Mac account" : "this Mac's account"} (nobody was signed in to Yoke)`
-    : `Owner: ${o.name.trim()}, signed in to Yoke`;
+    ? `${o.name.trim()}'s agent, named from ${guest ? "the owner's Mac account" : "this Mac's account"} (nobody was signed in to Yoke)`
+    : `${o.name.trim()}'s agent, named from their Yoke sign-in`;
 }
 
 /** Machine location comes from the project, independently of the owner's name source. */
-const place = (host: string, guest: boolean) => host === "local" ? guest ? "the host's Mac" : "this Mac" : host;
+const place = (host: string, guest: boolean) => host === "local" ? guest ? "the owner's Mac" : "this Mac" : host;
 
 /** A local agent's own owner is redundant on a host row, but never on a remote or guest row.
  *  Compare accounts (`isViewer`), not display names alone: two people can share a name. */

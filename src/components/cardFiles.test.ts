@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: null } }));
+const app = vi.hoisted(() => ({ render: vi.fn(), call: vi.fn(), state: { joined: [] } }));
 vi.mock("../app", () => app);
 const role = vi.hoisted(() => ({ is: "host" }));
 vi.mock("../role", () => ({ roleIn: () => role.is }));
@@ -62,6 +62,10 @@ describe("a card's Files", () => {
     expect(shown.querySelector("h3")!.textContent).toBe("Files (1)");
     expect([...shown.querySelectorAll(".lib-tile")].map((t) => t.textContent)).toEqual(["plan.png"]);
     expect(shown.querySelector(".card-files-adding")).toBeNull();
+    // The same tiles, for a card that lists another's.
+    const { cardTiles } = await import("./cardFiles");
+    expect(cardTiles(p, "yoke-e1").map((t) => t.textContent)).toEqual(["plan.png"]);
+    expect(cardTiles(p, "yoke-t2")).toEqual([]);
     // Another card lists none of it.
     expect(cardFiles(p, "yoke-t2", false)!.querySelector(".lib-tile")).toBeNull();
   });

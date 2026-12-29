@@ -16,7 +16,7 @@ try {
   // The mock agent claimed its task and added needs-you with its own bd calls. Moving the task
   // back to Backlog takes needs-you off, as the Board does with bd update --remove-label.
   await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("bead_write", { id: "p", bead: "yoke-7k2.7", write: { kind: "status", status: "open" } }));
-  await page.getByText("Board", { exact: true }).first().click();
+  await page.locator('.view-toggle button[aria-label^="Build"]').click();
   await page.locator('[data-bead="yoke-7k2.7"]').first().click();
   const drawer = page.locator(".drawer");
   await drawer.locator(".title-edit").waitFor();

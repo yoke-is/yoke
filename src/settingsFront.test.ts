@@ -6,7 +6,7 @@ const views = { channels: [{ id: "general", name: "General", at: 0 }, launch, { 
 const message = { id: "d1", from: "m1", to: "me", text: "hi", at: 5, delivered: true, when: 5 };
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(),
-  state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
+  state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() },
 }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
@@ -25,6 +25,8 @@ let dmp: typeof import("./components/dmPanel");
 let ticket: typeof import("./components/ticketPanel");
 let room: typeof import("./components/ticketRoom");
 let tickets: typeof import("./supportTicket");
+let support: typeof import("./supportDm");
+let supportPanel: typeof import("./components/supportDmPanel");
 
 beforeAll(async () => {
   // One at a time: these import each other, and loading them together never finishes.
@@ -38,6 +40,8 @@ beforeAll(async () => {
   ticket = await import("./components/ticketPanel");
   room = await import("./components/ticketRoom");
   tickets = await import("./supportTicket");
+  support = await import("./supportDm");
+  supportPanel = await import("./components/supportDmPanel");
 }, 30_000);
 beforeEach(async () => {
   app.call.mockReset();
@@ -62,6 +66,7 @@ afterEach(() => {
   agent.closeAgentPanel();
   dm.closeDm();
   tickets.resetTicket();
+  support.closeSupport();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -69,7 +74,7 @@ afterEach(() => {
 /** What main.ts's draw does: settle the agent panel, then the first panel open has the column. */
 const draw = (inChat = true): string | null => {
   agent.keepAgentPanelFor("p");
-  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null) ?? ticket.ticketPanel(p);
+  const panel = log.agentChatLogPanel(p) ?? person.personPanel(p) ?? agent.agentPanel(p) ?? supportPanel.supportDmPanel() ?? dmp.dmPanel(p) ?? (inChat ? channels.channelSettingsPanel(p) : null) ?? ticket.ticketPanel(p);
   document.body.replaceChildren(...(panel ? [panel] : []));
   return panel?.dataset.panel ?? null;
 };
@@ -150,6 +155,21 @@ it.each(Object.entries(others))("shows a support ticket asked for over the setti
   expect(draw()).toBe("channel-settings");
   room.roomForTicket("p");
   tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+});
+
+it("shows a support ticket asked for over a conversation with the Yoke team, and the other way round", () => {
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  document.querySelector("textarea")!.value = "half a thought";
+  room.roomForTicket("p");
+  tickets.startTicket(p, "I need support for...");
+  expect(draw()).toBe("ticket");
+  supportPanel.clearForSupport();
+  support.openSupportConversation(1);
+  expect(draw()).toBe("support-dm");
+  expect(document.querySelector("textarea")!.value, "what was typed and not sent").toBe("half a thought");
+  support.closeSupport();
   expect(draw()).toBe("ticket");
 });
 
