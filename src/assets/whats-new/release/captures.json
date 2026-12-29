@@ -1,5 +1,57 @@
 {
-  "version": "0.1.51",
-  "source": "fb932133af8342384e8a75d390ff7d326f22f27e",
-  "images": []
+  "version": "0.1.52",
+  "source": "24dbe227224522a06cd17b313bfe235a11d8143b",
+  "images": [
+    {
+      "id": "preview-admins",
+      "file": "preview-admins.png",
+      "alt": "A project’s live preview in the Ship tab, with its access set to Admins only",
+      "steps": [
+        {
+          "text": "Pick Admins only, beside Permissioned and Public.",
+          "x": 18.5,
+          "y": 26.4
+        },
+        {
+          "text": "This line says who can open the preview now.",
+          "x": 49.5,
+          "y": 19
+        }
+      ]
+    },
+    {
+      "id": "board-add",
+      "file": "board-add.png",
+      "alt": "The Board’s filter row, with + Epic and + Task at its end and the form for a new task open",
+      "steps": [
+        {
+          "text": "Press + Task, or + Epic beside it.",
+          "x": 95.7,
+          "y": 10.3
+        },
+        {
+          "text": "Type its name and press Return. It’s on the Board, and opens.",
+          "x": 85.7,
+          "y": 16.8
+        }
+      ]
+    },
+    {
+      "id": "codex-limits",
+      "file": "codex-limits.png",
+      "alt": "Settings → Accounts, where the Agents list shows how much of its limit a Codex agent on another Mac has used",
+      "steps": [
+        {
+          "text": "A Codex agent on another of your Macs, with how much of its limit is used and when it resets.",
+          "x": 68,
+          "y": 57.7
+        },
+        {
+          "text": "A Claude agent there shows its limits as of its last reply.",
+          "x": 68,
+          "y": 50.1
+        }
+      ]
+    }
+  ]
 }
