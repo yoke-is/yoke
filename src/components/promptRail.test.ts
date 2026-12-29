@@ -105,6 +105,10 @@ describe("the rail", () => {
     const el = mount();
     pointer(el, "pointermove", 0);
     expect(document.querySelector(".rail-text")?.textContent).toBe("Testing (ignore)\nA. The agent");
+    prompts[0].text = 'run `find -name "*.ts" -o -name "*.rs"`';
+    pointer(el, "pointerleave", 0);
+    pointer(el, "pointermove", 0);
+    expect(document.querySelector(".rail-text")?.textContent).toBe('run find -name "*.ts" -o -name "*.rs"');
   });
 
   it("measures everything before it writes, and nothing when told of a place to go back to", () => {
@@ -548,5 +552,24 @@ describe("a resized thread", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("puts the mark of a message that isn't drawn at the end of the rail it is past, in one button through redraws", () => {
+    const thread = document.createElement("div"), msg = document.createElement("div");
+    msg.dataset.msg = "m";
+    Object.defineProperty(msg, "offsetTop", { get: () => 500 });
+    Object.defineProperty(thread, "clientHeight", { get: () => 400 });
+    Object.defineProperty(thread, "scrollHeight", { get: () => 1000 });
+    const rail = promptRail(thread, []);
+    const show = (label: string) => {
+      rail.update([], [{ el: "start", label, open: () => {} }, { el: msg, label: "here", open: () => {} }, { el: "end", label: "later", open: () => {} }]);
+      rail.layout();
+      return [...rail.el.querySelectorAll<HTMLElement>(".rail-answer")];
+    };
+    const marks = show("earlier");
+    expect(marks.map((b) => b.style.top)).toEqual(["8px", "200px", "392px"]);
+    const again = show("even earlier");
+    expect(again.every((b, i) => b === marks[i])).toBe(true);
+    expect(again[0].getAttribute("aria-label")).toBe("even earlier");
   });
 });

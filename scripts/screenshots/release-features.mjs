@@ -64,6 +64,20 @@ export async function ready(page, selector, steps = []) {
 }
 
 /**
+ * The mock page's code with the other Mac in its sample data called Sunroom iMac everywhere: a
+ * release picture shows made-up names only.
+ */
+export function madeUpMac(code) {
+  const name = code.match(/id:\s*"01SEEDREMOTE",\s*name:\s*"([^"]+)"/)?.[1];
+  if (!name) throw Error('The other Mac (01SEEDREMOTE) is not in dev/mock.ts, so its name could show in a picture');
+  const words = name.split(' ').map((w) => w.replace(/[^\w]/g, '\\$&')).join('([ -]?)');
+  return code.replace(RegExp(words, 'gi'), (found, gap) => {
+    const made = `Sunroom${gap}iMac`;
+    return found === found.toLowerCase() ? made.toLowerCase() : made;
+  });
+}
+
+/**
  * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
  * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
  */
@@ -74,8 +88,13 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      // Tries again only when the connection is reset.
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    await page.route('**/dev/mock.ts*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: madeUpMac(await response.text()) });
     });
     // A maintainer's own local dumps (real accounts, beads) never show in a picture.
     await page.route('**/dev/*.local.*', (route) => route.abort());

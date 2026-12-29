@@ -112,6 +112,16 @@ if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: this build can't sign in, so rooms won't work" >&2
 fi
 
+# Where the app sends anonymous usage (src-tauri/src/usage.rs). Without it the app counts and sends
+# none. It holds no PostHog key: yoke.is adds that.
+[ -n "${YOKE_EVENTS_URL:-}" ] || YOKE_EVENTS_URL="$(repo_var YOKE_EVENTS_URL)"
+export YOKE_EVENTS_URL
+case "$YOKE_EVENTS_URL" in
+  '') echo "release-local: WARNING: no YOKE_EVENTS_URL (environment or repository variable): this build can't share anonymous usage" >&2 ;;
+  https://?*) ;;
+  *) echo "release-local: YOKE_EVENTS_URL isn't an https:// address" >&2; exit 1 ;;
+esac
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
 [[ "$identity" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] || die "APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""
@@ -261,6 +271,8 @@ else
   # shellcheck disable=SC2016 # expanded by the shell check-ui.py starts
   echo '  python3 scripts/check-ui.py --timeout 600 -- sh -c '\''YOKE_APP_DIR="$PWD" YOKE_APP_URL="$YOKE_MOCK_URL" PLAYWRIGHT_MODULE="$PWD/node_modules/playwright-core/index.mjs" node "$@"'\'' sh' \
     "YOKE_WEBSITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+  echo "In the same PR, list each pictured item of $tag in yoke-website's src/release-changes.js, with the changes"
+  echo "it covers or an empty list (tools/release-visuals.md there says how). Its Test run fails until you do."
   echo "Merge it. Once yoke-website's Test run has passed on main's tip, deploy that tip, all 40 characters,"
   echo "with yoke-is/yoke-site's Deploy workflow (it refuses any other commit):"
   # shellcheck disable=SC2016 # run by the person, who pastes it
