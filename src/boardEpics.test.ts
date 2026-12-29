@@ -19,7 +19,7 @@ describe("an epic's detail header", () => {
     expect(pill.querySelector(".pill-id")?.textContent).toBe("epic-kuok");
     expect(pill.querySelector("svg.epic-mark")).not.toBeNull();
     expect(pill.hasAttribute("data-epic-pill")).toBe(true);
-    expect(pill.title).toContain("yoke-kuok · Epic");
+    expect(pill.title).toContain("epic-kuok · Epic");
   });
 });
 

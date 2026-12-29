@@ -35,6 +35,28 @@ it("refreshes size-only metadata and clears it after a failed metadata read", as
   expect(chat.beadSizes.has("p")).toBe(false);
 });
 
+it("goes on reading task- and epic- when the tasks can no longer be read", async () => {
+  const { noteBeads, loadBeadIds } = await import("../chat");
+  const { beadChip } = await import("./beadChip");
+  const b = { status: "open", priority: 1, labels: [], title: "", description: "", parent: null, assignee: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
+  noteBeads("p", [{ ...b, id: "yoke-6r31b", issue_type: "task" }, { ...b, id: "yoke-760w", issue_type: "epic" }] as never);
+  const { call } = await import("../app");
+  vi.mocked(call).mockRejectedValueOnce(new Error("offline"));
+  await loadBeadIds("p");
+  const shown = ["yoke-6r31b", "yoke-760w"].map((id) => beadChip(id, "p")).map((pill) => [pill.textContent, pill.title]);
+  expect(shown).toEqual([["task-6r31b", "task-6r31b · open task details"], ["epic-760w", "epic-760w · open task details"]]);
+});
+
+it("reads task- or epic- before its status is known, never the tracker's own id", async () => {
+  const { taskIdPill } = await import("./taskIdPill");
+  const words = (data: { id: string; epic?: boolean }) => {
+    const pill = taskIdPill(data, vi.fn());
+    return [pill.textContent, pill.title, pill.querySelector("button")!.getAttribute("aria-label")];
+  };
+  expect(words({ id: "yoke-6r31b" })).toEqual(["task-6r31b", "task-6r31b · open on the board", "task-6r31b · Open on the board"]);
+  expect(words({ id: "yoke-760w", epic: true })).toEqual(["epic-760w", "epic-760w · open on the board", "epic-760w · Open on the board"]);
+});
+
 it("keeps passive excerpts honest and leaves the surrounding control in charge", async () => {
   const { taskIdPill } = await import("./taskIdPill");
   const open = vi.fn();

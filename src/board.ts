@@ -137,6 +137,7 @@ import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./
 import { termHelp } from "./components/termHelp";
 import { onItsWay } from "./components/waitingRoom";
 import { withHelpAsk } from "./components/helpAsk";
+import { beadKind } from "./components/inboxKind";
 import { liveServerMove, liveServerMoveKey } from "./room";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -1823,7 +1824,7 @@ class Board {
   private stateRow(b: Bead, byId: Map<string, Bead>, status: Column, blocked: HTMLElement | null): HTMLElement {
     const parent = b.parent ? byId.get(b.parent) : undefined;
     // An epic the list doesn't hold still opens, by its id.
-    const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
+    const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent, epic: true }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
     if (parent && epic) epic.title = `${parent.title}\n${epic.title}`;
     if (epic) focusKeyed(epic.querySelector<HTMLElement>(".pill-open")!, "card-epic");
     // On a project server nothing else changes a task's status without a mouse.
@@ -3189,7 +3190,7 @@ class Board {
     const action = hasTitle ? "Focus task title" : "Focus task status";
     return known
       ? this.identityPill(known, byId, { open: focus, action, ...(canvasOpen ? {} : { priorityControl: this.pill(known, "head") }) })
-      : taskIdPill({ id }, focus, { action });
+      : taskIdPill({ id, epic: beadKind(this.project.id, id) === "epic" }, focus, { action });
   }
 
   /** Its instructions may contain code blocks, so the text sits in divs. */

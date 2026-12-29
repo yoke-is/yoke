@@ -784,9 +784,9 @@ export function commentTicket(b: Bead, actor: string, text: string): string {
   return `${actor} commented on ${name(b)}:\n\n${text.trim()}\n\nPass it to whichever agent holds ${b.id}. Ask them to reply in a comment on that task in the project’s tracker.`;
 }
 
-/** A human-facing label; bd calls and stored bead identities keep the canonical id. */
-export function beadLabel(id: string, epic?: boolean): string {
-  if (epic === undefined) return id;
+/** A human-facing label, a task's until its kind is read; bd calls and stored bead identities keep
+ *  the canonical id. */
+export function beadLabel(id: string, epic = false): string {
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
 }

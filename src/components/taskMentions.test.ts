@@ -96,17 +96,16 @@ describe("task mentions in the composer", () => {
     expect(options[1].textContent).toContain("other-msd7.1");
   });
 
-  it("keeps an unknown kind canonical and never calls a known epic a task", async () => {
+  it("offers a task as a task and an epic as an epic while what they are doing can't be read", async () => {
     const { type } = await load();
     const { chat } = await import("../chat");
-    chat.beadMarks.get("p")!.delete("yoke-msd7.1");
-    type("@task-msd7");
-    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
-    const { beadChip } = await import("./beadChip");
-    expect(beadChip("yoke-msd7.1", "p").querySelector(".pill-id")!.textContent).toBe("yoke-msd7.1");
-    expect(beadChip("yoke-msd7.1", "p").title).toContain("yoke-msd7.1");
+    chat.beadMarks.delete("p");
+    chat.beadEpics.set("p", new Set(["yoke-msd7"]));
+    const offered = () => [...document.querySelectorAll('.mentions [role="option"]')].map((o) => o.textContent);
     type("@task-");
-    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
+    expect(offered()).toEqual([expect.stringContaining("@task-msd7.1")]);
+    type("@epic-");
+    expect(offered()).toEqual([expect.stringContaining("@epic-msd7")]);
   });
 
   it("lists tasks and epics on a bare @ by their display ids; guests can reference shared tasks without agent choices", async () => {
