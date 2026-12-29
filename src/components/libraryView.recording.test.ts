@@ -152,6 +152,21 @@ describe("Library recording and Stop", () => {
     expect(view).toContain("Stopped. Resume before recording.");
   });
 
+  it("reads another project's Library once while the microphone is still being asked for, and doesn't use a late yes", async () => {
+    const other = { id: "p2", name: "Other", folder: "/", kitchen: { host: "local", name: "p2" } } as never;
+    pressStart();
+    app.call.mockClear();
+    for (let i = 0; i < 3; i++) {
+      libraryView(other);
+      await flush();
+    }
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "library_list")).toHaveLength(1);
+    grant!();
+    await flush();
+    expect(recorders).toHaveLength(0);
+    expect(tracks[0].stopped).toBe(true);
+  });
+
   it("doesn't ask for the microphone while stopped, and says why", async () => {
     observeStop(true);
     pressStart();

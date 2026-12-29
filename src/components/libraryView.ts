@@ -1195,7 +1195,7 @@ export function libraryView(p: Project): HTMLElement {
   visibleThumbnails.clear();
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
-  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id && onScreen !== p.id)) leaveLibrary();
   checkMemoryAvailability(p);
   if (s.items === "loading") loadOnce(p);
   // Opening the Library reads it again, so what a teammate added since shows; a redraw doesn't.
