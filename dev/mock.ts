@@ -2510,8 +2510,8 @@ mockIPC(async (cmd, args) => {
       if (agent.state !== "busy") throw { kind: "invalid", message: `${cook} isn't in the middle of a turn, so there's nothing to interrupt.` };
       const e: ChatEvent = { type: "interrupted", id: `01MSG${Date.now()}`, at: Date.now(), to, label: cook, cook };
       record(id, e);
-      // Escape ended its turn: it waits at its prompt until told to go on.
-      agent.state = "idle";
+      // Escape ended its turn: it waits at its prompt until told to go on. Kitchen hears of it a moment later.
+      setTimeout(() => { agent.state = "idle"; }, 500);
       return e;
     }
     case "chat_cancel": {
@@ -2642,6 +2642,15 @@ mockIPC(async (cmd, args) => {
       if (Array.isArray(listed)) return withLastComments(listed as Record<string, unknown>[]);
       const answer = listed as { beads?: Record<string, unknown>[] };
       return answer.beads ? { ...answer, beads: withLastComments(answer.beads) } : listed;
+    }
+    case "bead_create": {
+      const hooks = window as unknown as { __bdWriteMs?: number; __bdWriteFails?: unknown };
+      if (hooks.__bdWriteMs) await new Promise((r) => setTimeout(r, hooks.__bdWriteMs));
+      if (hooks.__bdWriteFails) throw hooks.__bdWriteFails;
+      const bead = `yoke-new${SAMPLE_BEADS.length}`;
+      const at = new Date().toISOString();
+      SAMPLE_BEADS.push({ id: bead, title: a.title, description: "", status: "open", issue_type: a.kind, priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: at, updated_at: at, closed_at: null });
+      return bead;
     }
     case "bead_set_priority":
       logField(a.bead, "priority", priorities.get(a.bead) ?? (SAMPLE_BEADS.find((x) => x.id === a.bead) as { priority?: number } | undefined)?.priority, Number(a.priority));
@@ -3523,6 +3532,10 @@ mockIPC(async (cmd, args) => {
       // Vite answers a missing file with its HTML page.
       return r?.ok && r.headers.get("content-type")?.includes("json") ? [...(await r.json()), ...savedAccounts.filter((x) => !String(x.id).endsWith("-default"))] : savedAccounts;
     }
+    case "codex_limits": {
+      await new Promise((r) => setTimeout(r, 300));
+      return a.id === "01SEEDREMOTE" ? { "ph-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
+    }
     case "op_status": {
       if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
       const none = { choice: null, accounts: [], chosen_account_missing: false };
@@ -4015,7 +4028,7 @@ mockIPC(async (cmd, args) => {
       return null;
     case "screen_video_start":
       if (mockStop.stopped) throw { kind: "stopped", message: "Everything is stopped. Resume to record a video." };
-      return { cap: 180, sound: true, x: 0, y: 0 };
+      return { cap: 600, sound: true, x: 0, y: 0 };
     case "screen_video_stop":
       return mockStop.stopped ? null : { path: `/tmp/yoke-videos/Yoke-video-${++shots}.mp4`, early: false };
     case "screen_video_recording":
@@ -4159,10 +4172,10 @@ mockIPC(async (cmd, args) => {
         const products = [...(own ? [{ id: project, name: find(project)?.name ?? "Preview" }] : []), ...namedProducts(project)];
         return products.map(({ id, name }) => {
           const paused = siteMode === "several" && id === demoPreview(project) && !previewOnline.has(id);
-          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
+          return { id, project, name, url: previewUrl(id), visibility: previewAccess.get(id) === "public" ? "public" : "private", admins_only: previewAccess.get(id) === "admins", can_switch: !paused, state: paused ? "paused" : "live", description: null, built_by: "Wren Ito", deployed_at: opened };
         });
       }
-      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
+      return SHIPPED.map(([id, name, description, state, access, built_by, ago]) => ({ id, project, name, url: `https://ydp-${id}.yoke-is.workers.dev`, visibility: (previewAccess.get(id) ?? access) === "public" ? "public" : "private", admins_only: previewAccess.get(id) === "admins", can_switch: state === "live", state, description, built_by, deployed_at: opened - ago }));
     }
     case "product_links":
       if (params.get("links") === "fail") throw { kind: "failed", message: "Couldn't read this product's links." };
