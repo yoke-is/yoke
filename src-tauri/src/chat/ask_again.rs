@@ -559,6 +559,7 @@ impl Threads {
         let resending = crate::limit_move::resending(bridge.store(), to);
         let _sending = match (resending.try_lock(), retry) {
             (Ok(sending), _) => sending,
+            (Err(std::sync::TryLockError::Poisoned(e)), _) => e.into_inner(),
             (Err(std::sync::TryLockError::WouldBlock), Some(_)) => return Ok(None),
             _ => resending.lock().unwrap_or_else(|e| e.into_inner()),
         };
@@ -1089,6 +1090,35 @@ mod tests {
             assert_eq!(copies.len(), 1, "by hand: {by_hand}, {sent:?}");
             assert!(copies[0].contains("Your usage limit reset."), "{sent:?}");
             assert_eq!(sent.len(), 1 + usize::from(by_hand), "{sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_is_asked_again_after_a_reset_that_panicked() {
+        for by_hand in [false, true] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", "queued")]);
+            let resending = crate::limit_move::resending(s.rig.bridge.store(), &s.project.id);
+            let held = resending.clone();
+            let panicked = std::thread::spawn(move || {
+                let _held = held.lock().unwrap();
+                panic!("the reset panicked");
+            });
+            assert!(panicked.join().is_err());
+            assert!(resending.is_poisoned());
+            // On a thread of its own, so an ask that waits for itself fails here.
+            let (done, asked) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if by_hand {
+                    ask(&s).unwrap();
+                } else {
+                    retries(&s, 10, 10);
+                }
+                done.send(tickets(&s).len()).unwrap();
+            });
+            let sent = asked.recv_timeout(std::time::Duration::from_secs(30));
+            assert_eq!(sent, Ok(1), "by hand: {by_hand}");
         }
     }
 
