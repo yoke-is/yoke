@@ -42,7 +42,7 @@ pub struct HandoffLine {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
     /// When its agent picked it up. None once a usage limit moved it to another agent,
-    /// until that one's pickup is seen.
+    /// unless the pickup is known to be that one's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     /// When the agent it waits on was given it. None while none has it, so nobody is late.
