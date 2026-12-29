@@ -62,7 +62,7 @@ Yoke is the open-source, multiplayer software factory. Bring your people, your C
 ## Install
 
 1. [Download Yoke](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) (macOS 13 or later, Apple silicon). It's signed and notarized by Apple.
-2. Drag it to Applications.
+2. Open it, and in the window that appears drag Yoke into Applications.
 3. [Connect your first project](https://yoke.is/docs/install). Keep the local defaults or [choose where to store tasks, saved memories and chat logs](docs/project-storage.md).
 
 Yoke is early and moving fast. [Tell us what's missing](https://github.com/yoke-is/yoke/issues).

@@ -15,6 +15,7 @@ npx tauri build --features voice     # ad-hoc signed Yoke.app and DMG under src-
 
 Leave out `--features voice` for a build without voice input (see below). Add `--bundles app` to
 skip the DMG; building it arranges its window through Finder, which macOS asks you to allow once.
+A release's DMG gets its window, with the picture, from `scripts/dmg_window.py`, which needs no Finder.
 
 ## Signed releases
 

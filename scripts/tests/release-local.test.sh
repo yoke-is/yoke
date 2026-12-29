@@ -87,7 +87,7 @@ stub() { # file body: an executable that logs its name and arguments, then runs 
 }
 for s in build-tmux.sh verify-bundle.sh updater-artifacts.sh; do stub "$repo/scripts/$s" ''; done
 stub "$tmp/fake/security" 'echo "  1) ABC \"Developer ID Application: Test (ABCDE12345)\""'
-for t in node codesign gh; do stub "$tmp/fake/$t" ''; done
+for t in node codesign gh python3; do stub "$tmp/fake/$t" ''; done
 stub "$tmp/fake/ditto" 'for a; do z="$a"; done; : > "$z"'
 # Tauri's build: an app and a DMG, with the DMG script and icon it leaves beside the DMG.
 # The names of the variables it was handed are kept (never their values).
@@ -115,8 +115,9 @@ release() { # VAR=…: run the copy with those settings; prints its exit code
 }
 # Named on purpose, the keychain profile is used even with no terminal attached, as here.
 with_profile() { release NOTARY_PROFILE=yoke-notary "$@"; }
-# The gate, uploads, staples, final check and update files, in order, with paths shortened.
-steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh)' "$log" \
+# The gate, uploads, staples, the DMG's window and signature, final check and update files, in
+# order, with paths shortened.
+steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh|python3|codesign)' "$log" \
   | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g; s|$tmp/||g"; }
 # The notary and updater credentials the build was handed, if any; "unseen" if it never ran.
 leaked() { [ -s "$tmp/build-env" ] || { echo unseen; return; }
@@ -127,9 +128,13 @@ gate="$copy
 node scripts/ci/release-gate.mjs --log release-gate.log"
 app_up="xcrun notarytool submit macos/Yoke.zip --wait --output-format json --no-s3-acceleration $P yoke-notary"
 dmg_up="xcrun notarytool submit dmg/Yoke_1.0_aarch64.dmg --wait --output-format json --no-s3-acceleration $P yoke-notary"
+# The window goes in before the signature, which covers it.
+dmg_made="python3 -I scripts/dmg_window.py dmg/Yoke_1.0_aarch64.dmg
+codesign --force --sign Developer ID Application: Test (ABCDE12345) --timestamp dmg/Yoke_1.0_aarch64.dmg"
 staged="$gate
 $app_up
 xcrun stapler staple macos/Yoke.app
+$dmg_made
 $dmg_up
 xcrun stapler staple dmg/Yoke_1.0_aarch64.dmg
 verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --notarized
@@ -150,7 +155,8 @@ check "it prints the publish steps, with the notes it was given and the DMG also
 # Run the printed export and publish steps as a person would paste them, against stand-ins.
 step() { grep -F -- "$1" "$tmp/out" | sed 's/^ *//'; }
 mkdir -p "$tmp/site/tools"
-stub "$tmp/fake/python3" 'while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
+stub "$tmp/fake/python3" 'case " $* " in *" -- "*) ;; *) exit 0 ;; esac
+while [ "$1" != -- ]; do shift; done; shift; YOKE_MOCK_URL=http://127.0.0.1:1/dev/mock.html exec "$@"'
 stub "$tmp/fake/node" 'echo "$YOKE_APP_DIR $YOKE_APP_URL $PLAYWRIGHT_MODULE $*"'
 app="$(cd "$repo" && pwd -P)"
 check "the export step runs yoke-website's exporter on this checkout, with the tag and the notes" \
@@ -215,6 +221,7 @@ check "Apple rejecting the DMG stops the release with only the app stapled" "1 y
 $gate
 $app_up
 xcrun stapler staple macos/Yoke.app
+$dmg_made
 $dmg_up" "$(with_profile FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')
 $(steps)"
 check "with no terminal, the profile nobody named stops it before the gate and the build" "1 yes
