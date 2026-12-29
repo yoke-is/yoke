@@ -158,10 +158,10 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
-  /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
-  omittedBeads?: () => number;
   /** On a guest's board: whether any task, open or closed, didn't fit the snapshot. */
   tasksLeftOut?: () => boolean;
+  /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
+  omittedBeads?: () => number;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */

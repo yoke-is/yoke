@@ -101,8 +101,8 @@ function content(p: Project, presentation?: DetailPresentation) {
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
-    tasksLeftOut: () => isGuestIn(p.id) && !!joinedIn(p.id)?.omitted_beads,
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
+    tasksLeftOut: () => isGuestIn(p.id) && !!joinedIn(p.id)?.omitted_beads,
   }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
 }
 
