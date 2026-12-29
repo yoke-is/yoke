@@ -215,7 +215,11 @@ impl HostChains {
     }
 
     /// The newest addition of device `id` that waits for nothing, since its last revocation.
-    fn released_addition<'a>(&self, mc: &'a MemberChain, id: &str) -> Option<&'a Logged> {
+    pub(super) fn released_addition<'a>(
+        &self,
+        mc: &'a MemberChain,
+        id: &str,
+    ) -> Option<&'a Logged> {
         (mc.log.iter().rev())
             .take_while(|l| !l.revokes(id))
             .find(|l| {
