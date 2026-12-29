@@ -3,8 +3,9 @@
 
 import { call, render, selectedProject, state } from "./app";
 import { inFront } from "./attention";
-import { agesOf, READ_MS, SEND_MS, type Read } from "./checkInsLogic";
+import { agesOf, READ_MS, RETRY_MS, SEND_MS, type Read } from "./checkInsLogic";
 import { startPoll, stopPoll } from "./components/previewPoll";
+import type { UiError } from "./logic";
 import { browserGuest } from "./platform";
 import { SOON } from "./renderSoon";
 import { isGuestIn, joinedIn, onServer } from "./role";
@@ -19,23 +20,28 @@ function reachable(id: string): boolean {
   return !!v && v.connected && v.host_online && v.admitted && !v.removed;
 }
 
-const sent = new Map<string, number>();
+/** When the next check-in may go, by project. */
+const next = new Map<string, number>();
 
 /** The person did something in this window: they have the project on screen in front of them. */
 function used() {
   const p = selectedProject();
   if (!p || !inFront() || (state.mode.kind !== "view" && state.mode.kind !== "people") || !reachable(p.id)) return;
-  const since = Date.now() - (sent.get(p.id) ?? -Infinity);
-  if (since >= 0 && since < SEND_MS) return;
-  sent.set(p.id, Date.now());
-  // An older host's app doesn't know what this is, and nobody is shown it.
-  void call("check_in", { id: p.id }).catch(() => {});
+  const now = Date.now();
+  const wait = (next.get(p.id) ?? now) - now;
+  // A wait past the longest one means the clock was set back.
+  if (wait > 0 && wait <= SEND_MS) return;
+  next.set(p.id, now + SEND_MS);
+  void call("check_in", { id: p.id }).catch((e: Partial<UiError> | null) => {
+    // An older host's app answered that it doesn't know what this is: asking sooner won't help.
+    if (!/^not a library ask/i.test(e?.message ?? "")) next.set(p.id, Date.now() + RETRY_MS);
+  });
 }
 
 export function startCheckIns() {
   // Once the click or key has done its work: it may be what opened the project.
   const later = () => void setTimeout(used, 0);
-  for (const does of ["click", "keyup", "wheel"]) document.addEventListener(does, later, { capture: true, passive: true });
+  for (const does of ["click", "keyup", "wheel", "touchend"]) document.addEventListener(does, later, { capture: true, passive: true });
   window.addEventListener("focus", later);
 }
 

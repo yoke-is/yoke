@@ -84,6 +84,25 @@ it("says nothing from a window that isn't in front, isn't on the project, is sto
   expect(calls("check_in")).toEqual([{ id: "q" }]);
 });
 
+it("goes again soon when it didn't reach the host's app, but not when an older one refused it", async () => {
+  vi.setSystemTime(T + 5_400_000);
+  app.call.mockRejectedValue({ kind: "room", message: "Waiting for the owner's Library. Try again." });
+  await use("touchend");
+  await vi.advanceTimersByTimeAsync(4_999);
+  await use();
+  expect(calls("check_in")).toHaveLength(1);
+  app.call.mockRejectedValue({ kind: "room", message: "Not a Library ask: unknown variant `check_in`." });
+  await vi.advanceTimersByTimeAsync(1);
+  await use();
+  expect(calls("check_in")).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(59_999);
+  await use();
+  expect(calls("check_in")).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await use();
+  expect(calls("check_in")).toHaveLength(3);
+});
+
 it("checks in from the browser, where nothing reads whether everything is stopped", async () => {
   vi.setSystemTime(T + 7_200_000);
   stop.observeStop(true);

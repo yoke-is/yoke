@@ -13,6 +13,8 @@ export interface Read { ages: Ages; at: number }
 
 /** A check-in goes at most this often for each project. */
 export const SEND_MS = 60_000;
+/** One that didn't reach the host's app may go again this soon. */
+export const RETRY_MS = 5_000;
 /** How often People asks again while it is open. */
 export const READ_MS = 30_000;
 /** Past this an answer is too old to say who is here: the asks since have failed. */
