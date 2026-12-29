@@ -483,6 +483,10 @@ function goesToHelp(p: Project, text: string, recipientText: string, groups: rea
   return !authoredMentions(recipientText, (k) => recipients.has(k)).some((k) => recipients.has(k));
 }
 
+/** The chosen Reply in `context` as it bears on who gets the message: none for one to an agent's own
+ *  line, which goes where any message would. */
+const routing = (context: string | undefined) => (decodeReply(context)?.source.startsWith("agent_chat|") ? undefined : context);
+
 /** Who the host's message goes to, past Help: whoever it @-mentions, else the agent it speaks to by
  *  name or answers, else the Concierge. `context` carries a chosen Reply. Said in a channel that
  *  holds only some agents (`inChannel`), one of them takes the Concierge's place. */
@@ -553,7 +557,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   // A bare @name, or one said where it can't go, is refused on send, so it reaches no one.
   if (owned) return ownerAgentRefusal(p, owned, text, recipientText, context, [], true) ? [] : [owned.label];
   if (isGuestIn(p.id)) {
-    const { target: g } = guestTarget(p, text, recipientText, context, true, true, inThread);
+    const { target: g } = guestTarget(p, text, recipientText, routing(context), true, true, inThread);
     // A bare @name is refused on send, so it reaches no one.
     if (g.kind === "cook") return saysSomething(g.body) ? [g.label] : [];
     // Nor does one to the Concierge from a channel that doesn't hold it.
@@ -561,7 +565,7 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
-  const targets = hostTargets(p, text, recipientText, context, groups, true, inThread);
+  const targets = hostTargets(p, text, recipientText, routing(context), groups, true, inThread);
   if (isBotRoute(targets)) return [];
   const sent = hostRecipients(text, targets);
   if ("bare" in sent) return [];
@@ -608,7 +612,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     return false;
   }
   if (isGuestIn(p.id)) {
-    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel, inThread, fresh);
+    const { target: g, text: words } = guestTarget(p, text, recipientText, routing(context), help, inChannel, inThread, fresh);
     if (g.kind !== "cook") return send(p.id, words);
     if (saysSomething(g.body)) return send(p.id, words, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
@@ -618,7 +622,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
   const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const groups = agentGroups(p);
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
-  const select = () => hostTargets(p, text, recipientText, context, groups, inChannel, inThread, fresh);
+  const select = () => hostTargets(p, text, recipientText, routing(context), groups, inChannel, inThread, fresh);
   let targets = select();
   if (isBotRoute(targets) && targets[0].kind === "setup") {
     // Maybe set up a moment ago: check Settings again before saying it isn't.
@@ -685,6 +689,17 @@ export function askInterrupt(key: string, ask: boolean) {
   render();
 }
 
+/** Read `to`'s status again until `cook` isn't busy, which "Tell it to go on" waits for: Kitchen hears
+ *  that Escape ended a turn a moment after the press. Gives up after a few, as it may be on other work. */
+async function readUntilIdle(to: string, cook: string) {
+  for (let i = 0; i < 5; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    await refreshProject(to, false);
+    const st = state.status.get(to);
+    if (!st || st === "loading" || "kind" in st || st.agents.find((a) => a.name === cook)?.state !== "busy") return;
+  }
+}
+
 /** Press Escape on `cook` in project `to`'s swarm, ending its current turn; recorded in `p`'s thread. Host only.
  *  A second press that comes after the ask went stale asks again instead. */
 export async function interruptCook(p: Project, to: string, cook: string, key: string): Promise<void> {
@@ -697,6 +712,7 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
   try {
     const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
     showSaved(p.id, e);
+    void readUntilIdle(to, cook);
   } catch (e) {
     chat.sendError.set(p.id, (e as UiError).message);
   } finally {

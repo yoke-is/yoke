@@ -277,6 +277,8 @@ fn run(adapter: &dyn Adapter, model: &str, id: &str, message: &str) -> Result<Ra
         bare: true,
         system: Some(INSTRUCTIONS),
         partial: true,
+        unsaved: true,
+        login: None,
     };
     let launch = adapter.launch(&folder, &want)?;
     let session = Session::new(adapter.protocol(&want));
