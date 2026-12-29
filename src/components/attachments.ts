@@ -265,8 +265,10 @@ async function keepRecordings(p: Project, sounds: { file: File; mime: string }[]
       problems.push(`Couldn't add ${file.name}: ${why(e)}`);
     }
   }
-  // With nothing to say, a reason another drop gave meanwhile stays.
-  if (problems.length && state.projects.some(({ id }) => id === p.id)) say(problems);
+  if (!problems.length || !state.projects.some(({ id }) => id === p.id)) return;
+  // A reason another drop gave meanwhile stays.
+  const since = soundNotes.get(heldAt(p.id, to.thread));
+  say(since ? [since.text, ...problems] : problems);
 }
 
 export async function attachFile(p: Project) {

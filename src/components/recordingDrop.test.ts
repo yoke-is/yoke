@@ -186,6 +186,20 @@ describe("a recording dropped on the chat", () => {
     expect(note()).toBe("");
   });
 
+  it("says both reasons when it fails after another was refused", async () => {
+    let fail = () => {};
+    add = () => new Promise((_, reject) => (fail = () => reject({ kind: "invalid", message: "That file is empty." })));
+    const { chat, channels } = await open();
+    drop(chat, sound());
+    await vi.waitFor(() => expect(adds()).toHaveLength(1));
+    channels.showChannel("p", "c1");
+    app.render();
+    drop(chat, sound("Second.m4a"));
+    fail();
+    await vi.waitFor(() => expect(note()).toContain("Couldn't add Call.m4a: That file is empty."));
+    expect(note()).toContain("private channel");
+  });
+
   it("says why one couldn't be added and still adds the next", async () => {
     const usual = add;
     add = async (item) => {
