@@ -59,6 +59,9 @@ export const signInUnchecked = () => unchecked && !person;
 
 export const signedInPerson = () => person ?? null;
 
+/** Whether someone is signed in; undefined while that isn't known. */
+export const signedInYet = (): boolean | undefined => (person ? true : person === undefined || unchecked ? undefined : false);
+
 /** Clerk's name for `p`, else the email's local part, else the account id: what is sent and edited. */
 export function recordedName(p: Person | null): string {
   if (!p) return "";

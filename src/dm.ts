@@ -116,6 +116,11 @@ export function startDmPolling(): void {
 export async function sendDm(text: string): Promise<string | null> {
   if (!open) return null;
   const { project, with: to } = open;
+  return sendDmTo(project, to, text);
+}
+
+/** Send `text` to `to` in `project`, open or not. Resolves with an error sentence, or null. */
+export async function sendDmTo(project: string, to: string, text: string): Promise<string | null> {
   try {
     await call("dm_send", { id: project, to, text });
   } catch (e) {

@@ -1,72 +1,21 @@
 {
-  "version": "0.1.48",
-  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
   "images": [
     {
-      "id": "sketch-send",
-      "file": "sketch-send.png",
-      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
       "steps": [
         {
-          "text": "Send the sketch and its note to the chat.",
-          "x": 79.8,
-          "y": 77.3
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
         },
         {
-          "text": "Or pick one or more people to send it to as a DM.",
-          "x": 21.1,
-          "y": 85.4
-        }
-      ]
-    },
-    {
-      "id": "agent-queue",
-      "file": "agent-queue.png",
-      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
-      "steps": [
-        {
-          "text": "Approved once, this agent starts by itself when it’s its turn.",
-          "x": 46.1,
-          "y": 41.6
-        },
-        {
-          "text": "Changed your mind? Deny it before it starts.",
-          "x": 92.3,
-          "y": 36.4
-        }
-      ]
-    },
-    {
-      "id": "reply-model",
-      "file": "reply-model.png",
-      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
-      "steps": [
-        {
-          "text": "The Concierge’s reply, in the message’s thread.",
-          "x": 58.6,
-          "y": 41.9
-        },
-        {
-          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
-          "x": 61.7,
-          "y": 38.4
-        }
-      ]
-    },
-    {
-      "id": "selection-help",
-      "file": "selection-help.png",
-      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
-      "steps": [
-        {
-          "text": "Drag over any part of Yoke to select it.",
-          "x": 50,
-          "y": 48.6
-        },
-        {
-          "text": "Press Help to ask about it.",
-          "x": 63.2,
-          "y": 77.6
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
         }
       ]
     }

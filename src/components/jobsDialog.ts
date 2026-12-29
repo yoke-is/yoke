@@ -1,5 +1,6 @@
 // The Jobs dialog: a project's Marketing and Engineering jobs, each with its lead, workers and
 // rules. The host and an admitted Owner edit them; everyone else in the project reads them.
+import { used } from "../called";
 import { call, showNotice, state } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
@@ -70,6 +71,7 @@ export function jobsForm(p: Project): HTMLElement {
       notes.set(k, undo ? "Put back as it was." : changed ? "Saved." : "Nothing changed.");
       if (undo || !changed) undoable.delete(k);
       else undoable.add(k);
+      if (changed) used("job_changed");
       if (changed) showNotice(undo ? `Undid the last change to ${JOB_NAMES[k]}.` : `Saved ${JOB_NAMES[k]}.`);
     } catch (e) {
       notes.set(k, `Couldn't save: ${message(e)}`);
