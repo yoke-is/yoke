@@ -587,6 +587,8 @@ main.chat:has(> .composer-wrap.sketching):is(.narrow, .compact-guest > *) :is(.t
 .threads-picks { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 13px; }
 :is(.threads-item, .catch-up-item) { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; margin-bottom: 8px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 :is(.threads-item, .catch-up-item):hover { background: var(--side-hover); }
+.threads-item.names-you { background: color-mix(in srgb, var(--mention) 10%, var(--white)); }
+.threads-item.names-you:hover { background: color-mix(in srgb, var(--mention) 18%, var(--white)); }
 .threads-item.current { background: var(--side-sel); }
 .threads-where { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
 .threads-channel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

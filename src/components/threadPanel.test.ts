@@ -1333,6 +1333,38 @@ describe("the thread panel", () => {
     }
   });
 
+  it.each(["host", "guest"])("sets apart a thread with an unread mention of the %s, until they read it there or in its channel", async (role) => {
+    const me = { role, name: "Sam", ...(role === "guest" ? { id: "g1" } : {}) };
+    const bo = { author: { role: "guest", id: "m1", name: "Bo" } };
+    Object.assign(app.state, { role, joined: role === "host" ? [] : [{ room: "p", member: "g1", name: "Sam", access: "member", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] }] });
+    try {
+      const { chat } = await start();
+      const { threadsView } = await import("./chatView");
+      const { listThreads, markThreadRead, pickThreads, threadUnread } = await import("../threadOpen");
+      pickThreads({ all: true });
+      threadUnread("p", "a", 0);
+      const now = Date.now() + 60_000;
+      const thread = (id: string, text: string, by: object, reply = "Done.") => [sent(id, now, text, by), answer(id, now + 1, reply)];
+      const all = [...thread("person", "@all-people look", bo), ...thread("agent", "Is it up?", { author: me }, "@all it is."), ...thread("mine", "@all-people late", { author: me }),
+        ...thread("others", "@all-agents stop, @Boris", bo), ...thread("gone", "@all-people oops", { ...bo, group_id: "g" })];
+      chat.threads.set("p", [...all, { type: "cancelled", id: "gone", at: now + 2, deleted: true }] as never);
+      listThreads("p");
+      const tinted = () => [...threadsView(p as never).querySelectorAll<HTMLElement>(".threads-item.names-you")].map((r) => [r.dataset.thread, r.querySelector(".threads-new")!.textContent]);
+      expect(tinted().sort()).toEqual([["agent", "New mention"], ["person", "New mention"]]);
+      markThreadRead("p", "agent", now + 1);
+      expect(tinted()).toEqual([["person", "New mention"]]);
+      vi.stubGlobal("localStorage", { ...localStorage, getItem: (key: string) => (key === "yoke.mentionsOpened" ? '{"p":["person"]}' : null) });
+      expect(tinted(), "read in its channel").toEqual([]);
+      expect(threadsView(p as never).querySelector('[data-thread="person"] .threads-new')!.textContent).toBe("New");
+      vi.stubGlobal("localStorage", { ...localStorage, getItem: () => null });
+      chat.threads.set("p", [...chat.threads.get("p")!, { ...answer("agent", now + 9, "@all again."), file: "2.md" }] as never);
+      expect(tinted().map(([id]) => id).sort(), "a later mention").toEqual(["agent", "person"]);
+    } finally {
+      vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+      Object.assign(app.state, { role: "host", joined: [] });
+    }
+  });
+
   it("says in a joined person's unread list that a thread they read needs them, while their reply to it didn't go", async () => {
     const context = encodeReply({ id: "m", source: "reply|m|m.md", from: "AD", text: "Yes." });
     const outbox: unknown[] = [];
