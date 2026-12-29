@@ -3,6 +3,8 @@ import { expect, it, vi } from "vitest";
 
 const p = vi.hoisted(() => ({ id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } }));
 const board = vi.hoisted(() => vi.fn((..._args: unknown[]) => document.createElement("div")));
+const owned = vi.hoisted(() => ({ list: [] as unknown[] }));
+vi.mock("./ownerAgents", async (real) => ({ ...(await real<typeof import("./ownerAgents")>()), listedOwnerAgents: () => owned.list }));
 const sendMessage = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => true));
 vi.mock("../app", () => ({ call: vi.fn(async () => null), render: vi.fn(), setView: vi.fn(), showNotice: vi.fn(), state: { role: "host", projects: [p], selected: "p", status: new Map(), mode: { kind: "view" } } }));
 vi.mock("../board", async (real) => ({ ...(await real<typeof import("../board")>()), boardView: board }));
@@ -31,6 +33,10 @@ it("a task's start hint names a Concierge only in a project that has one", () =>
     return (board.mock.lastCall![7] as () => string | null)();
   };
   expect(hint({ ...p, id: "g", kitchen: { host: "local", name: "no-swarm:g" } })).toBe("This project has no agents yet.");
+  // Nor does it say there are none once an Admin has brought theirs.
+  owned.list = [{ name: "finch", kind: "codex", member: "m1", owner: "Kim" }];
+  expect(hint({ ...p, id: "g", kitchen: { host: "local", name: "no-swarm:g" } })).toBeNull();
+  owned.list = [];
   expect(hint(p)).toBe("This project has no agents yet. Ask the Concierge to add an agent.");
   state.status.clear();
 });
