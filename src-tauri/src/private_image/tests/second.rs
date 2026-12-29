@@ -287,6 +287,16 @@ fn use_files(p: &Place, project: &str) {
 }
 
 #[test]
+fn keeping_one_projects_copy_leaves_the_others_kept() {
+    let (d, keys, disk, _) = stand_ins();
+    let direct = moved_direct(d.path(), &keys, &disk);
+    assert_eq!(
+        twice(&direct, &keys, &disk, &[]).unwrap_err(),
+        "the second copy is being kept, and can't be made again"
+    );
+}
+
+#[test]
 fn one_image_of_several_projects_is_kept_until_the_last_ones_days_are_over() {
     let (d, keys, disk, _) = stand_ins();
     let direct = moved_direct(d.path(), &keys, &disk);
