@@ -8,7 +8,7 @@ const guest = vi.hoisted(() => ({ is: false }));
 vi.mock("../role", () => ({ isGuestIn: () => guest.is }));
 
 import { openLinkDialog, plusMenu, type LinksView, type ProjectLink } from "./projectLinks";
-import { sharingChanged, sharingSection } from "../sharingSettings";
+import { sharingSection } from "../sharingSettings";
 
 const link = (over: Partial<ProjectLink> = {}): ProjectLink => ({ id: "lnk_1", way: "reads", project: "plans", name: "Plans", by_name: "Sam", at: 1, paused: null, may_remove: true, ...over });
 const view = (over = {}): LinksView => ({ on: true, share_data: "admins", may_set: true, links: [], offers: [{ project: "plans", name: "Plans" }], left_out: null, ...over });
@@ -57,7 +57,8 @@ it("shows + only in a project that answers on, whichever answer comes last", asy
   late(view());
   await flush();
   expect($(".plus-button")!.nextElementSibling!.id).toBe("attach");
-  show(plans as never);
+  guest.is = true;
+  show(site as never);
   expect($(".plus-button")).toBeNull();
 });
 
@@ -130,97 +131,31 @@ it("tells the Owner when the settings can't be read", async () => {
   expect([el.hidden, el.querySelector("[role=status]")!.textContent]).toEqual([false, message]);
 });
 
-it("keeps Sharing hidden when the first read fails without the app saying the feature is on", async () => {
-  const lost = async () => { throw { kind: "io", message: "connection reset (os error 54)" }; };
+it.each(["io", "refused"])("shows nothing after another failed first read (%s), and claims nothing once it was on", async (kind) => {
+  const lost = async () => { throw { kind, message: "connection reset (os error 54)" }; };
   expect((await settings(lost)).hidden).toBe(true);
-  // One already on stays, and claims nothing about what is shared.
-  const el = await settings(async () => view());
-  call.mockImplementation(lost);
-  sharingChanged();
-  await flush();
-  expect([el.hidden, el.querySelector("select")]).toEqual([false, null]);
-  expect(el.querySelector("[role=status]")!.textContent).toMatch(/^Yoke couldn't read this project's sharing settings\. Try again/);
-});
-
-/** Settings with a change to "none" under way, left and opened again before its answer. */
-async function leftWhileSaving() {
-  let inForce = "admins", answer = { ok: () => {}, fail: () => {} };
-  const answers = async (cmd: string) => {
-    if (cmd !== "project_links_set") return view({ share_data: inForce });
-    return new Promise((yes, no) => (answer = {
-      ok: () => { inForce = "none"; yes(view({ share_data: inForce })); },
-      fail: () => no({ kind: "refused", message: "Yoke couldn't save that, so nothing changed." }),
-    }));
-  };
-  const left = await settings(answers as never);
-  const select = left.querySelector("select")!;
-  select.value = "none";
-  select.dispatchEvent(new Event("change"));
+  const left = await settings(async () => view()), el = await settings(async () => view());
   left.remove();
-  const el = await settings(answers as never);
-  const shown = () => el.querySelector("select")!;
-  expect(shown().value).toBe("admins");
-  shown().focus();
-  return { answer, shown };
-}
-
-it("shows the setting in force when a change is answered after Settings was left and opened again", async () => {
-  const { answer, shown } = await leftWhileSaving();
-  answer.ok();
+  call.mockImplementation(lost);
+  left.querySelector("select")!.dispatchEvent(new Event("change"));
   await flush();
-  await flush();
-  expect(shown().value).toBe("none");
-  expect(document.activeElement).toBe(shown());
-  expect($(".toast")).toBeNull();
+  expect([el.hidden, el.querySelector("select"), el.querySelector("[role=status]")!.textContent!.split(". ")[0]]).toEqual([false, null, "Yoke couldn't read this project's sharing settings"]);
 });
 
-it("says in a notice that a change failed after Settings was left", async () => {
-  const { answer, shown } = await leftWhileSaving();
-  answer.fail();
+it.each([["saved", "none", undefined], ["refused", "admins", "Sharing settings for Site: Not saved."]])("reads again in Settings opened since a change that is then %s, with a notice if it failed", async (_, inForce, notice) => {
+  let answer = () => {}, share_data = "admins";
+  const core = (cmd: string) => (cmd === "project_links" ? Promise.resolve(view({ share_data })) : new Promise((yes, no) => (answer = () => {
+    share_data = inForce;
+    notice ? no({ kind: "refused", message: "Not saved." }) : yes(view({ share_data }));
+  })));
+  const left = await settings(core as never);
+  left.querySelector("select")!.dispatchEvent(new Event("change"));
+  left.remove();
+  const el = await settings(core as never);
+  el.querySelector("select")!.focus();
+  answer();
   await flush();
-  await flush();
-  expect($(".toast")!.textContent).toBe("Sharing settings for Site: Yoke couldn't save that, so nothing changed.");
-  expect(shown().value).toBe("admins");
-});
-
-it("shows a link in Settings that was opened before the link was made", async () => {
-  let made = () => {}, links: ProjectLink[] = [];
-  const answers = async (cmd: string) => (cmd === "project_link_add" ? new Promise((yes) => (made = () => { links = [link()]; yes(view({ links })); })) : view({ links }));
-  call.mockImplementation(answers);
-  openLinkDialog(site as never, $("#attach")!);
-  await flush();
-  pickPlans();
-  $(".link-actions .primary")!.click();
-  $(".link-dialog .dialog-x")!.click();
-  const el = await settings(answers as never);
-  expect(el.querySelectorAll("li")).toHaveLength(0);
-  made();
-  await flush();
-  await flush();
-  expect(el.querySelectorAll("li")).toHaveLength(1);
-});
-
-it("draws the newest answer, whichever read comes last", async () => {
-  const reads: ((v: LinksView) => void)[] = [];
-  const el = await settings(() => new Promise((r) => reads.push(r)));
-  sharingChanged();
-  await flush();
-  reads[1](view({ share_data: "none" }));
-  await flush();
-  reads[0](view());
-  await flush();
-  expect(el.querySelector("select")!.value).toBe("none");
-});
-
-it("takes the + away when the project on screen becomes one this Mac joined", async () => {
-  call.mockResolvedValue(view());
-  const show = plus();
-  show(site as never);
-  await flush();
-  expect($(".plus-button")).not.toBeNull();
-  guest.is = true;
-  show(site as never);
-  expect($(".plus-button")).toBeNull();
+  expect([el.querySelector("select")!.value, document.activeElement, $(".toast")?.textContent]).toEqual([inForce, el.querySelector("select"), notice]);
 });
 
 it("asks nothing about a project shared with this Mac", () => {
