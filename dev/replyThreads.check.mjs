@@ -174,7 +174,7 @@ async function move(browser, name, window) {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const shows = (keys) => page.waitForFunction((keys) => [...document.querySelectorAll('.thread [data-msg]')].map((m) => m.dataset.msg).join() === keys, keys).catch(async (e) => { throw new Error(`${name}: ${await page.locator('.thread [data-msg]').evaluateAll((all) => all.map((m) => m.dataset.msg))} is not ${keys}`, { cause: e }); });
   const row = (channel) => page.locator(`.channel-row[data-channel="${channel}"]`);
-  const more = (key, at = '.thread') => page.locator(`${at} [data-msg="${key}"] .msg-menu > summary`);
+  const menu = (key, at = '.thread') => page.locator(`${at} [data-msg="${key}"] .msg-menu`), more = (key, at) => menu(key, at).locator('> summary');
   const item = page.locator('.msg-menu[open] .move-message'), list = page.getByRole('group', { name: 'Move to channel' });
   const said = page.locator('.thread-moved'), panel = page.locator('.thread-panel');
   const shot = (n) => out ? page.screenshot({ path: `${out}/move-${n}-${name}.png` }) : null;
@@ -182,11 +182,13 @@ async function move(browser, name, window) {
   await page.locator('.thread-bar[data-thread="a"]').click();
   await panel.locator('.vc-text').fill('Half written');
   await more('b', '.thread-panel').click();
+  await menu('b', '.thread-panel').getByText('Draft in…').waitFor();
   assert.equal(await item.isVisible(), false, 'a reply goes only with its thread');
   await more('a', '.thread-panel').click();
   // A mouse press on an item there closes the menu in WebKit until yoke-is/yoke#3742 lands: a key does it.
   const press = (it) => name.startsWith('webkit') ? it.press('Enter') : it.click();
-  await press(item);
+  await press(menu('a', '.thread-panel').locator('.move-message'));
+  await list.waitFor();
   assert.deepEqual(await list.getByRole('menuitem').allInnerTexts(), ['#launch', '#engineering'], 'no private channel, nor its own');
   await shot('list');
   await press(list.getByText('#launch'));
@@ -204,6 +206,7 @@ async function move(browser, name, window) {
   await panel.locator('.side-panel-close').click();
   await row('c-design').click();
   await more('01MSGDESIGN1').click();
+  await menu('01MSGDESIGN1').getByText('Draft in…').waitFor();
   assert.equal(await item.isVisible(), false, 'nothing leaves a private channel');
   await row('general').click();
   await shows('p#0,e,d');
@@ -223,6 +226,7 @@ async function move(browser, name, window) {
     assert.equal(await more('d').evaluate((el) => el === document.activeElement && !el.parentElement.open), true, 'Escape closes the list');
     await more('d').press('Enter');
     await item.waitFor();
+    assert.equal(await list.count(), 0, 'the menu starts over');
     await item.press('Enter');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');

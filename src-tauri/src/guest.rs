@@ -15215,6 +15215,8 @@ pub(crate) mod tests {
                 old.on_frame(f.clone(), Instant::now());
                 new.on_frame(f, Instant::now());
             }
+            // The host's own iMessage moves along; no one else is told of it.
+            assert!(!new.j.shared.as_ref().unwrap().moved.contains("s3"));
             // An older app reads no such field.
             old.j.shared.as_mut().unwrap().moved.clear();
             let at = |g: &GuestRoom| {
@@ -15225,9 +15227,14 @@ pub(crate) mod tests {
             };
             (at(&new), at(&old), sent)
         };
-        let mut begun = [said("s0", "Hi"), said("s1", "Ready?"), said("s2", "Yes")];
-        if let Event::Sent { context, .. } = &mut begun[2] {
-            *context = Some("[Quoted Yoke message]\n{\"id\":\"s1\"}".into());
+        let own = crate::chat::IMESSAGE_MARK;
+        let mut begun = ["Hi", "Ready?", "Yes", own].map(|text| said("s0", text));
+        for (n, e) in begun.iter_mut().enumerate() {
+            let Event::Sent { id, context, .. } = e else {
+                continue;
+            };
+            *id = format!("s{n}");
+            *context = (n > 1).then_some("[Quoted Yoke message]\n{\"id\":\"s1\"}".into());
         }
         let general = (String::new(), 3);
         assert_eq!(hear(&mut h, &begun), (general.clone(), general.clone(), 3));

@@ -1412,8 +1412,6 @@ pub(crate) fn move_messages(
     by: &str,
 ) -> Result<(View, String)> {
     let refused = |why: String| Err(BridgeError::Invalid(why));
-    // Notes where a channel just opened was opened, which `private_at` goes by.
-    written(dir, project)?;
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = load(dir, project)?;
     let before = view_of(dir, project, saved.clone());

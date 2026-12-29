@@ -15405,6 +15405,7 @@ mod tests {
             "deploy_",
             "site_",
             "starter_ci",
+            "thread_",
             "env_",
             "op_",
             "knightwatch_",

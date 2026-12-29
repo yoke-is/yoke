@@ -402,7 +402,7 @@ describe("the Channels panel", () => {
     const note = async (id: string, moved: boolean) => {
       const q = { ...(p as object), id } as never;
       const drawWith = () => document.body.replaceChildren(panel.channelsPanel(q, [], new Set(), [], people));
-      app.call.mockResolvedValueOnce({ channels: [general], placed: {}, ...(moved ? { moved } : {}) });
+      app.call.mockResolvedValueOnce({ channels: [general, launch], placed: {}, ...(moved ? { moved } : {}) });
       drawWith();
       await flush();
       drawWith();
@@ -414,6 +414,7 @@ describe("the Channels panel", () => {
     };
     expect(await note("add-moved", true)).toContain("it can't be opened to everyone again");
     expect(await note("add-here", false)).toBe("From now on, only you and the people chosen can read what's said here.");
+    expect(["add-moved", "add-here"].map((id) => panel.movableTo(id, "m1").length)).toEqual([0, 1]);
   });
 
   it("drops a read begun before a change made here, and reads again", async () => {
@@ -598,6 +599,7 @@ describe("an invited person's Channels panel", () => {
     document.querySelector<HTMLButtonElement>('[data-channel="c-ours"]')!.click();
     drawGuest();
     expect(document.querySelector(".channel-add, .group-add, .channel-settings, .channel-undo")).toBeNull();
+    expect(panel.movableTo("r", "m1")).toEqual([]);
     expect(app.call).not.toHaveBeenCalled();
   });
 

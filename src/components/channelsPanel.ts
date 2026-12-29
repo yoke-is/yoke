@@ -536,7 +536,7 @@ export async function renameThread(project: string, root: string, name: string):
   return r.before ?? "";
 }
 
-/** The channels message `id` can move to: open ones, from an open one, in a project this Mac keeps. */
+/** The channels the host can move message `id` to: open ones, from an open one, in a project this Mac keeps. */
 export function movableTo(project: string, id: string): Channel[] {
   const view = views.get(project);
   if (!view || view.moved) return [];

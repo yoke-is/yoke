@@ -1757,11 +1757,11 @@ const hostOnlyRow = (project: string, key: string): boolean => read(() => hostOn
 const keepRow: typeof keepMessageAction = (project, key, text, title) =>
   hostOnlyRow(project, key) ? null : keepMessageAction(project, key, text, title);
 
-/** Move to channel, for the host: offered on a thread's first message, which its replies go with. */
-const moveOf = (p: Project, id: string) => isGuestIn(p.id) ? null : {
+/** Move to channel: offered on a thread's first message, which its replies go with. */
+const moveOf = (p: Project, id: string) => ({
   to: () => (channelThreads(p).threads.top(id) === id ? movableTo(p.id, id) : []),
   run: (channel: string) => void moveThread(p.id, id, channel, () => showInChat(p.id, id)),
-};
+});
 
 function messageSecretLink(p: Project, id: string, author: string, read: () => string): HTMLButtonElement | null {
   // The core refuses a link to a message only the host sees (`shared_message`).

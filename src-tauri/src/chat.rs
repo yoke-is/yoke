@@ -6371,6 +6371,7 @@ exit 5
         let post = crate::channels::message_of(events.last().unwrap()).unwrap();
         let (one, two) = (["ROOT", "DEEP", "DEEPER", post], ["G1", "G2", "TOG"]);
 
+        assert_eq!(m.at(&["APART"]), "Product");
         assert_eq!(m.go("ROOT", "Product", &[]), "General");
         assert_eq!(m.at(&one), "Product Product Product Product");
         assert_eq!(m.at(&two), "General General General");
