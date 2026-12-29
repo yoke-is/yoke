@@ -762,6 +762,14 @@ const NAMES_LIMIT: usize = 10 * (1 << 20);
 /// name holds one of its own.
 const JOINT: char = '\u{1}';
 
+/// The zero-width non-joiner and joiner: part of a word in the scripts that use them, such as
+/// Persian, and often typed as a space or left out.
+const JOINERS: [char; 2] = ['\u{200C}', '\u{200D}'];
+
+/// Stands in a name's form for a joiner, and finds nothing or what `JOINT` does. No folded name
+/// holds one of its own.
+const GAP: char = '\u{2}';
+
 /// Stands in a folded text for a control character, which shows as nothing or as
 /// a gap: it may be anywhere in a name, inside a word or between two.
 const SPLIT: char = '\u{1}';
@@ -954,17 +962,17 @@ fn shown_names(people: &People) -> impl Iterator<Item = String> + '_ {
 /// The names that hold unseen characters, as a text without those spells them: with nothing in
 /// their place, as some join two parts of one word, and with one space for each run, as some
 /// stand between two words. The host's and the agents' own such spellings count as theirs.
+/// Joiners stay in `names` and `whole`, for `gapped`.
 /// Known limit: a name with unseen characters of both uses isn't found with each written its way.
 fn respelled(people: &People) -> People {
     let unseen = |names: &[String]| -> Vec<String> {
         let held = names.iter().filter(|n| n.contains(is_invisible));
         held.cloned().collect()
     };
-    let bare = |n: &String| n.replace(is_invisible, "");
+    let other = |c| is_invisible(c) && !JOINERS.contains(&c);
+    let bare = |n: &String| n.replace(other, "");
     let spaced = |n: &String| {
-        // These two are part of a word in the scripts that use them, such as Persian.
-        let name = n.replace(['\u{200C}', '\u{200D}'], "");
-        let words = name.split(is_invisible).filter(|w| !w.is_empty());
+        let words = n.split(other).filter(|w| !w.is_empty());
         words.collect::<Vec<_>>().join(" ")
     };
     let both = |n: &String| [bare(n), spaced(n)];
@@ -974,7 +982,8 @@ fn respelled(people: &People) -> People {
         names: unseen(&people.names).iter().map(bare).collect(),
         whole: unseen(&people.whole).iter().flat_map(both).collect(),
     };
-    (more.agents).extend(people.host.iter().chain(&people.agents).flat_map(both));
+    let own = people.host.iter().chain(&people.agents).flat_map(both);
+    more.agents.extend(own.map(|n| n.replace(JOINERS, "")));
     for name in unseen(&people.names).iter().map(spaced) {
         let first = folded(&name);
         let first = first.split_whitespace().next().unwrap_or_default();
@@ -986,6 +995,21 @@ fn respelled(people: &People) -> People {
         }
     }
     more
+}
+
+/// The `forms` of `respelled` people with a `GAP` for each joiner, so a name is found with a space
+/// there, with nothing, or with some of each. Neither part alone is a form, so a short one hides no
+/// ordinary word. One that could then read as the host's or an agent's name has nothing there.
+fn gapped(forms: Vec<String>, more: &People) -> Vec<String> {
+    let run = |f: &str| f.replace(|c| joins(c) || c == JOINT || JOINERS.contains(&c), "");
+    let own = more.host.iter().chain(&more.agents);
+    let own: HashSet<String> = own.map(|n| run(&folded(n))).collect();
+    let gap = |f: String| {
+        let theirs = own.contains(&run(&f));
+        let gap = if theirs { String::new() } else { GAP.into() };
+        f.trim_matches(JOINERS).replace(JOINERS, &gap)
+    };
+    distinct(forms.into_iter().map(gap).collect(), more)
 }
 
 /// `forms`, longest first, without the host's or an agent's, without
@@ -1031,12 +1055,14 @@ fn names_pattern(forms: &[String], limit: usize, split: bool) -> Result<Regex, r
                     .chars()
                     .map(|c| match c {
                         JOINT => r"[\s\x01._-]+".into(),
+                        GAP => r"[\s\x01._-]*".into(),
                         c => regex::escape(c.encode_utf8(&mut [0; 4])),
                     })
                     .collect();
                 each.join(r"\x01?")
             } else {
-                regex::escape(f).replace(JOINT, r"[\s._-]+")
+                let form = regex::escape(f).replace(JOINT, r"[\s._-]+");
+                form.replace(GAP, r"[\s._-]*")
             };
             format!("{start}{form}{end}")
         })
@@ -1144,7 +1170,9 @@ fn names(people: &People, limit: usize, split: bool) -> Names {
     let more = respelled(people);
     let both = |forms: fn(&People) -> Vec<String>| {
         let mut all = patterns(forms(people), limit, split)?;
-        all.extend(patterns(forms(&more), limit, split)?);
+        let (gaps, rest) = (gapped(forms(&more), &more).into_iter()).partition(|f| f.contains(GAP));
+        all.extend(patterns(rest, limit, split)?);
+        all.extend(patterns(gaps, limit, split)?);
         Ok::<_, regex::Error>(all)
     };
     let build = || {
@@ -2187,6 +2215,29 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_joiners_is_hidden_with_a_space_for_any_of_them() {
+        let name = "Tes\u{200C}ta Fake\u{200D}name";
+        for (said, want) in [
+            ("so Tes ta Fake name said", "so <n16> said"),
+            ("so Testa Fake name said", "so <n16> said"),
+            ("so tes-ta Fake\u{200D}name said", "so <n16> said"),
+            ("so T\u{1}es ta Fake name said", "so <n20> said"),
+        ] {
+            assert_eq!(hides(&[name], &[], said), want, "{said:?}");
+            assert_eq!(hides(&[], &[name], said), want, "{said:?}");
+        }
+        // The first name too, and no part of it alone, however short.
+        let names = [name, "A\u{200C}lex", "گل\u{200C}نمونه"];
+        let said = "Tes ta, A lex, گل نمونه: a tes, ta, lex, گل, نمونه";
+        let want = "<n8>, <n8>, <n8>: a tes, ta, lex, گل, نمونه";
+        assert_eq!(hides(&names, &[], said), want);
+        // An agent's name stays, and the spelling that isn't the agent's is still hidden.
+        let said = "code review, codereview";
+        let want = "code review, <n12>";
+        assert_eq!(hides(&["Code\u{200C}review"], &[], said), want);
+    }
+
+    #[test]
     fn a_name_whose_words_an_unseen_character_parts_is_hidden_in_each_spelling() {
         for part in [
             "\u{200B}",
@@ -2237,11 +2288,11 @@ mod tests {
         // Nor when it is theirs that holds one, another or none.
         let people = People {
             host: Some("Hollis\u{200B}Quent".into()),
-            agents: vec!["ot\u{AD}ter".into()],
-            names: vec!["Ott\u{200D}er".into()],
+            agents: vec!["ot\u{AD}ter".into(), "fe\u{200C}rn".into()],
+            names: vec!["Ott\u{200D}er".into(), "Fer\u{AD}n".into()],
             whole: vec!["hollis\u{2800}quent".into()],
         };
-        let said = "Hollis Quent, HollisQuent and otter";
+        let said = "Hollis Quent, HollisQuent, fern and otter";
         assert_eq!(redact(said, Level::Full, &people), said);
     }
 
