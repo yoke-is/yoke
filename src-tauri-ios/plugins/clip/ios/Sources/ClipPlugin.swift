@@ -27,10 +27,17 @@ class ClipPlugin: Plugin {
             self.picker = picker
             picker.pick(over: screen) { result in
                 Task { @MainActor in
+                    var kept = false
                     do {
                         let source = try result.get()
-                        defer { try? FileManager.default.removeItem(at: source) }
-                        let clip = try await self.store.add(source)
+                        let clip: Clip
+                        do {
+                            clip = try await self.ready(source)
+                        } catch {
+                            kept = picker.finished(with: source, ready: false)
+                            throw error
+                        }
+                        _ = picker.finished(with: source, ready: true)
                         var answer: JsonObject = ["file": clip.file, "size": clip.size, "seconds": clip.seconds]
                         if let poster = clip.poster { answer["poster"] = "data:image/jpeg;base64," + poster.base64EncodedString() }
                         invoke.resolve(answer)
@@ -39,11 +46,34 @@ class ClipPlugin: Plugin {
                     } catch PickError.camera {
                         invoke.reject("Yoke can't use the camera. Turn it on for Yoke in iOS Settings.", code: "camera")
                     } catch {
-                        invoke.reject((error as? ClipError)?.message ?? ClipError.unreadable.message, code: "failed")
+                        let why = (error as? ClipError ?? .unreadable).message
+                        invoke.reject(kept ? why + " Your recording is kept: press Video, then Use last recording." : why, code: "failed")
                     }
                 }
             }
         }
+    }
+
+    /// Asks iOS for time to finish when the person leaves the app meanwhile, and starts again once
+    /// they are back when that wasn't enough.
+    @MainActor
+    private func ready(_ source: URL) async throws -> Clip {
+        let app = UIApplication.shared
+        for _ in 0..<3 {
+            var task = UIBackgroundTaskIdentifier.invalid
+            let end = {
+                app.endBackgroundTask(task)
+                task = .invalid
+            }
+            task = app.beginBackgroundTask(expirationHandler: end)
+            defer { if task != .invalid { end() } }
+            do {
+                return try await store.add(source)
+            } catch ClipError.interrupted {
+                while app.applicationState != .active { try await Task.sleep(nanoseconds: 300_000_000) }
+            }
+        }
+        throw ClipError.interrupted
     }
 
     @objc public func drop(_ invoke: Invoke) throws {

@@ -80,16 +80,21 @@ pub trait Host {
     /// A message from the host to the project's Concierge, `id` being the command's: the same
     /// command again sends nothing more.
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String>;
-    /// `send`, with the file at `path`, which the phone sent ahead: kept in the project's Library
-    /// first, so the message never names one that isn't there.
-    fn send_file(
+    /// Keep the file at `path`, which the phone sent ahead, in the project's Library, and answer
+    /// the chat id of command `id`'s message and where the project's agents can read the file. For
+    /// a project on another Mac this copies it there, for up to 30 s and 1 s per 100 kB (about 5
+    /// minutes for the largest), so it is never called with the control room held. It gives up as
+    /// soon as `cancelled` says so.
+    fn place_file(
         &self,
         project: &str,
-        text: &str,
         id: &str,
         path: &Path,
         file: &files::Named,
-    ) -> Result<(), String>;
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, String), String>;
+    /// Whether everything on this Mac is stopped.
+    fn is_stopped(&self) -> bool;
     /// The desktop board's move: status, a comment, and a ticket to the Concierge.
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String>;
     /// The desktop board's comment: on the bead, and passed to the Concierge.
@@ -239,6 +244,12 @@ pub struct Control {
     /// seq, command id, sealed body, looks left); carried out after the commands
     /// that came in meanwhile. `last_seq` stays below them, so a relaunch replays them.
     held: Vec<(Option<u64>, String, String, u8)>,
+    /// Commands whose file `place_next` still has to put in its place, oldest first.
+    placing: VecDeque<files::Waiting>,
+    /// What came of placing the file of the command being carried out.
+    placed: Option<Result<(String, String), String>>,
+    /// Answers to commands finished away from the socket, for `pump` to send.
+    finished: Vec<Wire>,
     /// The highest relay seq handled, which `last_seq` catches up to once nothing is held.
     high: u64,
     /// Unpaired: this room and key are forgotten, and nothing saves them again.
@@ -513,6 +524,9 @@ impl Control {
             looked: false,
             unread: Vec::new(),
             held: Vec::new(),
+            placing: VecDeque::new(),
+            placed: None,
+            finished: Vec::new(),
             high: rec.last_seq,
             retired: false,
             rec,
@@ -722,6 +736,7 @@ impl Control {
             .held
             .iter()
             .filter_map(|(seq, _, _, _)| *seq)
+            .chain(self.placing.iter().filter_map(|w| w.seq))
             .min()
             .map(|s| s.saturating_sub(1));
         let to = floor.map_or(self.high, |f| f.min(self.high));
@@ -762,6 +777,31 @@ impl Control {
                 self.held.push((seq, id, body.to_string(), wait));
             }
             return Vec::new();
+        }
+        // Its file is put in its place first, away from the socket.
+        if let (
+            Ok(Op::SendFile {
+                project,
+                text,
+                file,
+            }),
+            None,
+        ) = (&op, &self.placed)
+        {
+            if self.placing.iter().any(|w| w.id == id) {
+                return Vec::new();
+            }
+            if let Ok(path) = self.sendable(project, text, file, &id, host) {
+                self.placing.push_back(files::Waiting {
+                    seq,
+                    body: body.to_string(),
+                    id,
+                    project: project.clone(),
+                    path,
+                    file: file.clone(),
+                });
+                return Vec::new();
+            }
         }
         // An ask's id doesn't say whose it is once it is answered.
         self.note = match &op {
@@ -837,6 +877,26 @@ impl Control {
         self.out("ack", id, &serde_json::json!({"id": id, "ack": ack}))
     }
 
+    /// The whole file command `id` sends, or why it can't be sent.
+    fn sendable(
+        &self,
+        project: &str,
+        text: &str,
+        file: &files::Named,
+        id: &str,
+        host: &dyn Host,
+    ) -> Result<PathBuf, String> {
+        file.check()?;
+        if text.trim().is_empty() {
+            return Err("Nothing to send.".into());
+        }
+        let known = |ps: Vec<(String, String)>| ps.iter().any(|(id, _)| id == project);
+        if !host.projects().map(known).unwrap_or(false) {
+            return Err("No such project on this Mac.".into());
+        }
+        files::whole(&self.files_dir(), id, file)
+    }
+
     fn apply(&mut self, op: Op, id: &str, host: &dyn Host) -> (Ack, Vec<Wire>) {
         let refuse = |e: &str| {
             (
@@ -870,22 +930,17 @@ impl Control {
                 text,
                 file,
             } => {
-                let dir = self.files_dir();
-                let sent = file.check().and_then(|()| {
-                    if text.trim().is_empty() {
-                        return Err("Nothing to send.".into());
-                    }
-                    if !known(&project) {
-                        return Err("No such project on this Mac.".into());
-                    }
-                    files::whole(&dir, id, &file)
-                });
-                let r = match sent {
-                    Ok(path) => done(host.send_file(&project, text.trim(), id, &path, &file)),
-                    Err(e) => refuse(&e),
-                };
-                files::drop_file(&dir, id);
-                r
+                if let Some(at) = self.placed.take() {
+                    return done(at.and_then(|(chat, at)| {
+                        let text = format!("{}\n\nAttached:\n- {at}", text.trim());
+                        host.send(&project, &text, &chat)
+                    }));
+                }
+                let why = self.sendable(&project, &text, &file, id, host);
+                files::drop_file(&self.files_dir(), id);
+                refuse(
+                    &why.map_or_else(|e| e, |_| "The file didn't arrive whole. Try again.".into()),
+                )
             }
             Op::Move { project, bead, to } => {
                 if !COLUMNS.iter().any(|(c, _, _)| *c == to) {
@@ -1519,41 +1574,38 @@ impl Host for AppHost {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    fn send_file(
+    fn place_file(
         &self,
         project: &str,
-        text: &str,
         id: &str,
         path: &Path,
         file: &files::Named,
-    ) -> Result<(), String> {
-        // A chat id also names files, so it takes only letters and digits; the phone's has more.
-        let id = crate::canvas::scene_sha(&format!("phone-file/{id}"));
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(String, String), String> {
+        let chat = files::chat_id(path, id).map_err(|e| e.to_string())?;
         // Yoke quit after the thread had it and before the phone was told: `send` answers.
-        let text = if self.threads.fate(project, &id).is_some() {
-            text.to_string()
-        } else {
-            let p = self.project(project)?;
-            let kept = Library::keep_phone_file(
-                self.bridge.store(),
-                project,
-                file,
-                path,
-                &self.bridge.host_author().name,
-                crate::chat::now_ms(),
-            )
-            .map_err(|e| e.to_string())?;
-            let kept = if p.is_local() {
-                kept.to_string_lossy().into_owned()
-            } else {
-                // Agents on another Mac read a copy there.
-                crate::capture::attach(&self.bridge, &p, &kept)
-                    .map_err(|e| e.to_string())?
-                    .path
-            };
-            format!("{text}\n\nAttached:\n- {kept}")
-        };
-        self.send(project, &text, &id)
+        if self.threads.fate(project, &chat).is_some() {
+            return Ok((chat, path.to_string_lossy().into_owned()));
+        }
+        let p = self.project(project)?;
+        let kept = Library::keep_phone_file(
+            self.bridge.store(),
+            project,
+            file,
+            path,
+            &self.bridge.host_author().name,
+            crate::chat::now_ms(),
+        )
+        .map_err(|e| e.to_string())?;
+        if p.is_local() {
+            return Ok((chat, kept.to_string_lossy().into_owned()));
+        }
+        crate::capture::attach_until(&self.bridge, &p, &kept, cancelled)
+            .map(|copy| (chat, copy.path))
+            .map_err(|e| e.to_string())
+    }
+    fn is_stopped(&self) -> bool {
+        self.stop.is_stopped()
     }
     fn move_card(&self, project: &str, bead: &str, column: &str) -> Result<(), String> {
         let p = self.project(project)?;
@@ -1945,9 +1997,59 @@ impl crate::stop::Halt for Controls {
     }
 }
 
-/// Keep the control room connected until `stop`: reconnect with backoff,
-/// handle the phone's commands, and send what changed every few seconds.
+/// Put the oldest waiting file in its place and carry out its command. The control room is held only
+/// before and after, so the phone's other commands, its Stop included, don't wait for a copy to
+/// another Mac. A Stop leaves the command for the relay to bring again after Resume. False when
+/// nothing was done.
+fn place_next(ctl: &Mutex<Control>, host: &dyn Host, stop: &AtomicBool) -> bool {
+    let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
+    let halted = || stop.load(Ordering::Relaxed) || host.is_stopped();
+    let Some(w) = lock().placing.front().cloned() else {
+        return false;
+    };
+    if halted() {
+        return false;
+    }
+    let at = host.place_file(&w.project, &w.id, &w.path, &w.file, &halted);
+    let mut c = lock();
+    if halted() || c.stop_pending() || c.retired {
+        return false;
+    }
+    c.placing.pop_front();
+    c.placed = Some(at);
+    let out = c.on_control(w.seq, &w.body, 0, host);
+    c.placed = None;
+    c.finished.extend(out);
+    c.catch_up();
+    c.persist();
+    files::drop_file(&c.files_dir(), &w.id);
+    true
+}
+
+/// Keep the control room connected until `stop`, and put the files the phone sends in their place
+/// meanwhile, on a thread of its own.
 pub fn run(
+    ctl: &Mutex<Control>,
+    host: &(dyn Host + Sync),
+    token: &crate::relay::Token,
+    url: &str,
+    stop: &AtomicBool,
+) {
+    std::thread::scope(|scope| {
+        // Ends with the connection: both check the stop.
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                if !place_next(ctl, host, stop) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        connected(ctl, host, token, url, stop);
+    });
+}
+
+/// Reconnect with backoff, handle the phone's commands, and send what changed every few seconds.
+fn connected(
     ctl: &Mutex<Control>,
     host: &(dyn Host + Sync),
     token: &crate::relay::Token,
@@ -2091,6 +2193,7 @@ fn pump(
         while let Ok(frames) = looked.try_recv() {
             queue.extend(frames);
         }
+        queue.extend(std::mem::take(&mut lock().finished));
         if pinged.elapsed() >= PING_EVERY {
             pinged = Instant::now();
             ws.send(Message::Ping(Vec::new()))
@@ -2633,18 +2736,21 @@ mod tests {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
             Ok(())
         }
-        fn send_file(
+        fn place_file(
             &self,
             p: &str,
-            text: &str,
             _: &str,
             path: &Path,
             file: &files::Named,
-        ) -> Result<(), String> {
+            _: &dyn Fn() -> bool,
+        ) -> Result<(String, String), String> {
             let bytes = std::fs::read(path).unwrap();
-            let line = format!("send {p} {text} + {} ({})", file.name, bytes.len());
+            let line = format!("place {p} {} ({})", file.name, bytes.len());
             self.calls.borrow_mut().push(line);
-            Ok(())
+            Ok(("chat1".into(), "/lib/clip.mp4".into()))
+        }
+        fn is_stopped(&self) -> bool {
+            false
         }
         fn move_card(&self, p: &str, bead: &str, column: &str) -> Result<(), String> {
             if let Some(e) = self.move_error.borrow().clone() {
@@ -2926,15 +3032,18 @@ mod tests {
         fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn send_file(
+        fn place_file(
             &self,
-            _: &str,
             _: &str,
             _: &str,
             _: &Path,
             _: &files::Named,
-        ) -> Result<(), String> {
+            _: &dyn Fn() -> bool,
+        ) -> Result<(String, String), String> {
             unreachable!()
+        }
+        fn is_stopped(&self) -> bool {
+            false
         }
         fn move_card(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())

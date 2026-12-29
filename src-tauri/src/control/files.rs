@@ -156,6 +156,30 @@ pub fn whole(dir: &Path, id: &str, named: &Named) -> Result<PathBuf, String> {
     }
 }
 
+/// The chat id of the message command `id` sends with the file at `path`: the same each time that
+/// command is carried out, and made when the file's last part came, as its ULID says.
+pub fn chat_id(path: &Path, id: &str) -> io::Result<String> {
+    let came = fs::metadata(path)?.modified()?;
+    let came = came
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let digest = Sha256::digest(format!("phone-file/{id}"));
+    let rest = u128::from_be_bytes(digest[..16].try_into().unwrap());
+    Ok(ulid::Ulid::from_parts(came.as_millis() as u64, rest).to_string())
+}
+
+/// A checked file whose message waits for it to be put where the project's agents can read it.
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    pub seq: Option<u64>,
+    /// The command, as it came: carried out once the file is there.
+    pub body: String,
+    pub id: String,
+    pub project: String,
+    pub path: PathBuf,
+    pub file: Named,
+}
+
 /// Command `id` is over: its copy here goes.
 pub fn drop_file(dir: &Path, id: &str) {
     if let Ok(path) = place(dir, id) {
@@ -219,6 +243,15 @@ mod tests {
             .map_or(json!(null), |f| open(c, f)["file"].clone())
     }
 
+    /// Puts the waiting file in its place and carries out its command, as `run`'s thread does.
+    fn place(c: Control, h: &dyn Host) -> (Control, Vec<Wire>) {
+        let ctl = Mutex::new(c);
+        assert!(place_next(&ctl, h, &AtomicBool::new(false)));
+        let mut c = ctl.into_inner().unwrap();
+        let out = std::mem::take(&mut c.finished);
+        (c, out)
+    }
+
     fn op(project: &str, all: &[u8]) -> serde_json::Value {
         json!({"op": "send_file", "project": project, "text": "Use this scene",
             "file": {"name": "Video from iPhone.mp4", "mime": "video/mp4", "size": all.len(), "sha256": sha(all)}})
@@ -246,17 +279,27 @@ mod tests {
         c.on_frame(super::super::tests::hello(), &h);
         assert_eq!(say(&mut c, &h, OWNER, ask)["have"], 8);
         assert_eq!(say(&mut c, &h, OWNER, part(id, clip, 8, 12))["have"], 20);
-        let out = c.on_frame(cmd(&c, 1, id, op("P", clip)), &h);
+        // The relay brings a command again after a dropped connection: it waits once.
+        for _ in 0..2 {
+            assert!(c.on_frame(cmd(&c, 1, id, op("P", clip)), &h).is_empty());
+        }
+        assert_eq!(c.rec.last_seq, 0, "a restart now gets the command again");
+        let (mut c, out) = place(c, &h);
         assert_eq!(acks(&c, &out), [json!({"status": "done"})]);
+        assert_eq!(c.rec.last_seq, 1);
         assert_eq!(
             h.calls(),
-            ["send P Use this scene + Video from iPhone.mp4 (20)"]
+            [
+                "place P Video from iPhone.mp4 (20)",
+                "send P Use this scene\n\nAttached:\n- /lib/clip.mp4"
+            ]
         );
         assert_eq!(fs::read_dir(dir(d.path())).unwrap().count(), 0);
         // The phone never heard: the same command again sends nothing more.
         let out = c.on_frame(cmd(&c, 2, id, op("P", clip)), &h);
         assert_eq!(acks(&c, &out), [json!({"status": "done"})]);
-        assert_eq!(h.calls().len(), 1);
+        assert_eq!(h.calls().len(), 2);
+        assert!(c.placing.is_empty());
     }
 
     #[test]
@@ -378,19 +421,26 @@ mod tests {
             threads: Arc::new(Threads::new(&root)),
             stop: Arc::new(crate::stop::Stop::load(&root)),
         };
-        let from = dir.path().join("clip");
-        fs::write(&from, b"clip").unwrap();
-        let file = Named {
-            name: "Video from iPhone.mp4".into(),
-            mime: "video/mp4".into(),
-            size: 4,
-            sha256: sha(b"clip"),
-        };
         let words = "Use this scene\n\nVideo from iPhone · 0:42 · 5.1 MB";
-        for id in ["QpXo-z_pE3RrkL8MnSw4dg", "QpXo-z_pE3RrkL8MnSw4dg", "again"] {
-            host()
-                .send_file(&project.id, words, id, &from, &file)
+        // The file as its last part leaves it, then its command, as a phone sends them.
+        let came = SystemTime::now() - Duration::from_secs(5);
+        let send = |id: &str, bytes: &[u8]| {
+            let mut c = control(&root);
+            let part = serde_json::from_value(part(id, bytes, 0, bytes.len())).unwrap();
+            take(&super::dir(&root), &part).unwrap();
+            let staged = fs::File::options()
+                .write(true)
+                .open(super::dir(&root).join(id))
                 .unwrap();
+            staged.set_modified(came).unwrap();
+            let mut op = op(&project.id, bytes);
+            op["text"] = words.into();
+            assert!(c.on_frame(cmd(&c, 1, id, op), &host()).is_empty());
+            let (c, out) = place(c, &host());
+            assert_eq!(acks(&c, &out), [json!({"status": "done"})]);
+        };
+        for id in ["QpXo-z_pE3RrkL8MnSw4dg", "QpXo-z_pE3RrkL8MnSw4dg", "again"] {
+            send(id, b"clip");
         }
         let library = Library::of(&root, &project.id).unwrap();
         let items = library.list().unwrap();
@@ -409,9 +459,14 @@ mod tests {
             .filter(|e| matches!(e, Event::Sent { .. }))
             .collect();
         assert_eq!(sent.len(), 2, "a command that came twice is one message");
-        let Event::Sent { text, .. } = sent[0] else {
+        let Event::Sent { text, id, .. } = sent[0] else {
             unreachable!()
         };
+        let id: ulid::Ulid = id.parse().expect("an id others can cite");
+        assert!(id.timestamp_ms() <= crate::chat::now_ms());
+        // An agent told of the item by its reference gets its path.
+        let named = library.with_refs(&format!("Look at lib-{}", items[0].id));
+        assert!(named.contains(path.to_str().unwrap()), "{named}");
         assert_eq!(*text, format!("{words}\n\nAttached:\n- {}", path.display()));
         let Event::Sent { text, .. } = phone_event(sent[0]) else {
             unreachable!()
@@ -426,10 +481,71 @@ mod tests {
         library
             .remove(&items[0].id, "Sam", crate::chat::now_ms())
             .unwrap();
-        host()
-            .send_file(&project.id, words, "third", &from, &file)
-            .unwrap();
+        send("third", b"clip");
+        send("fourth", b"clip");
         assert_eq!(library.list().unwrap().len(), 1);
         assert_ne!(library.list().unwrap()[0].id, items[0].id);
+    }
+
+    #[test]
+    fn a_copy_to_another_mac_holds_up_neither_the_phone_nor_a_stop() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::new();
+        // This one never answers.
+        let project = rig.project("slow", "chef", "/work/chef");
+        rig.add_host("slow");
+        let root = rig.bridge.store().dir().to_path_buf();
+        let Rig { dir: _dir, bridge } = rig;
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::new(Threads::new(&root)),
+            stop: Arc::new(crate::stop::Stop::load(&root)),
+        };
+        let mut c = control(&root);
+        let sent = serde_json::from_value(part("a1", b"clip", 0, 4)).unwrap();
+        take(&super::dir(&root), &sent).unwrap();
+        assert!(c
+            .on_frame(cmd(&c, 1, "a1", op(&project.id, b"clip")), &host)
+            .is_empty());
+        let (ctl, stop) = (Mutex::new(c), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let copying = s.spawn(|| place_next(&ctl, &host, &stop));
+            let library = Library::of(&root, &project.id).unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while library.list().unwrap().is_empty() {
+                assert!(Instant::now() < until, "the file is kept first");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut c = ctl.try_lock().expect("the phone's commands go on");
+            let ask = cmd(&c, 2, "s1", json!({"op": "stop"}));
+            let out = c.on_frame(ask, &host);
+            assert_eq!(acks(&c, &out), [json!({"status": "done"})]);
+            assert!(!copying.is_finished());
+            drop(c);
+            stop.store(true, Ordering::Relaxed);
+            let stopped = Instant::now();
+            assert!(!copying.join().unwrap());
+            assert!(stopped.elapsed() < Duration::from_secs(10));
+        });
+        let c = ctl.into_inner().unwrap();
+        assert!(
+            c.finished.is_empty() && c.rec.last_seq == 0,
+            "it waits for Resume"
+        );
+        assert!(super::dir(&root).join("a1").exists());
+        assert!((host.threads.poll(&host.bridge, &project.id).unwrap().events).is_empty());
+    }
+
+    #[test]
+    fn a_stop_asked_for_as_the_copy_ends_sends_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        say(&mut c, &h, OWNER, part("a1", b"clip", 0, 4));
+        c.on_frame(cmd(&c, 1, "a1", op("P", b"clip")), &h);
+        c.on_frame(cmd(&c, 2, "s1", json!({"op": "stop"})), &h);
+        let ctl = Mutex::new(c);
+        assert!(!place_next(&ctl, &h, &AtomicBool::new(false)));
+        assert_eq!(h.calls(), ["place P Video from iPhone.mp4 (4)"]);
+        assert_eq!(ctl.lock().unwrap().placing.len(), 1);
     }
 }

@@ -128,15 +128,15 @@ export function stillPending(pending: Pending[], project: string, events: unknow
   return pending.filter((p) => !gone.has(p)).map((p) => (taken.size && p.project === project ? { ...p, before: new Set([...p.before, ...taken]) } : p));
 }
 
-/** What is said under a message on its way. */
-export function pendingLine(p: Pending, mac: string): string {
+/** What is said under a message on its way; `there` while the phone reaches the Mac. */
+export function pendingLine(p: Pending, mac: string, there = true): string {
   switch (p.state) {
     case "sending":
       return "Sending…";
     case "queued":
       return `Waiting to reach ${mac}`;
     case "uploading":
-      return `Sending the video, ${p.percent}%. Keep Yoke open`;
+      return there ? `Sending the video, ${p.percent}%. Keep Yoke open` : `Waiting to reach ${mac}. It has ${p.percent}% of the video`;
     case "leaving":
       return "Sending…";
     case "sent":

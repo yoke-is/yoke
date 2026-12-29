@@ -643,6 +643,16 @@ pub fn local_picture(file: &Path) -> Result<Attachment> {
 /// Make `file` readable by `project`'s agents. On this Mac that's the file where it is; for a
 /// project on another Mac, a copy in that Mac's temp folder.
 pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attachment> {
+    attach_until(b, project, file, &|| false)
+}
+
+/// `attach`, whose copy to another Mac is given up as soon as `cancelled` says so.
+pub(crate) fn attach_until(
+    b: &KitchenBridge,
+    project: &Project,
+    file: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Attachment> {
     let meta = fs::metadata(file)
         .map_err(|_| BridgeError::Invalid(format!("{} isn't there any more.", file.display())))?;
     if !meta.is_file() {
@@ -693,10 +703,11 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         return Err(too_big());
     }
     let k = b.kitchen_of(project)?;
-    let path = b.put_temp_file(
+    let path = b.put_temp_file_until(
         &k.host,
         &format!("yoke-attach-{}-{}", ulid::Ulid::new(), safe_name(&name)),
         &bytes,
+        cancelled,
     )?;
     let (thumb, image) = previews(&resolved);
     Ok(Attachment {

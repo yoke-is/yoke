@@ -6,12 +6,15 @@ import ImageIO
 
 public enum ClipError: Error, Equatable {
     case tooLong, tooBig, unreadable
+    /// iOS stopped the work, as it does when the app leaves the screen: the video is fine.
+    case interrupted
 
     public var message: String {
         switch self {
         case .tooLong: return "That video is longer than two minutes. Pick a shorter one, or trim it first."
         case .tooBig: return "That video couldn't be made small enough to send. Pick a shorter one."
         case .unreadable: return "That video couldn't be read. Try another."
+        case .interrupted: return "Yoke was interrupted while getting the video ready. Try again and keep Yoke open."
         }
     }
 }
@@ -69,7 +72,11 @@ public struct ClipStore {
             // Far over by iOS's own estimate: not worth the wait.
             if preset != Self.presets.last, let guess = try? await export.estimatedOutputFileLengthInBytes, guess > Int64(largest) * 3 / 2 { continue }
             await export.export()
-            guard export.status == .completed else { try? FileManager.default.removeItem(at: to); continue }
+            guard export.status == .completed else {
+                try? FileManager.default.removeItem(at: to)
+                if Self.interrupted(export.error) { throw ClipError.interrupted }
+                continue
+            }
             read = true
             let size = (try? to.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             if size > 0, size <= largest {
@@ -78,6 +85,11 @@ public struct ClipStore {
             try? FileManager.default.removeItem(at: to)
         }
         throw read ? ClipError.tooBig : ClipError.unreadable
+    }
+
+    static func interrupted(_ error: Error?) -> Bool {
+        // AVError.operationInterrupted, which only iOS names.
+        (error as? AVError)?.errorCode == -11847
     }
 
     private static func poster(_ asset: AVAsset) -> Data? {

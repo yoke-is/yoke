@@ -296,11 +296,12 @@ export function createChat(deps: ChatDeps): Chat {
     if (!s) return;
     pending = stillPending(pending, s.project.id, s.events);
     const mac = "mac" in s.link ? s.link.mac : "your Mac";
+    const there = s.link.kind === "connected";
     const lines = chatLines(s.events);
     const waiting = pending.filter((p) => p.project === s!.project.id);
     const rows = [
       ...lines.map((l) => kept(l.key, JSON.stringify(l), () => lineRow(l))),
-      ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.percent}|${p.error}|${mac}`, () => pendingRow(p, mac))),
+      ...waiting.map((p) => kept(`pending|${p.n}`, `${p.state}|${p.percent}|${p.error}|${mac}|${there}`, () => pendingRow(p, mac, there))),
     ];
     const live = new Set(rows);
     for (const [k, v] of drawn) if (!live.has(v.el)) drawn.delete(k);
@@ -314,7 +315,7 @@ export function createChat(deps: ChatDeps): Chat {
     dispatchPending({ ...newPending(++count, p.project, p.text, s?.project.id === p.project ? s.events : []), clip: p.clip });
   }
 
-  function pendingRow(p: Pending, mac: string): HTMLElement {
+  function pendingRow(p: Pending, mac: string, there: boolean): HTMLElement {
     const actions =
       p.state === "queued" || p.state === "uploading" ? [button("Don't send", () => void takeBack(p))]
       : p.state === "failed" ? [
@@ -326,7 +327,7 @@ export function createChat(deps: ChatDeps): Chat {
       "li",
       { class: p.state === "failed" ? "line mine failed" : "line mine pending" },
       h("div", { class: "bubble" }, phoneMarkdown(p.text)),
-      h("div", { class: "line-state", role: "status" }, pendingLine(p, mac), ...actions),
+      h("div", { class: "line-state", role: "status" }, pendingLine(p, mac, there), ...actions),
     );
   }
 

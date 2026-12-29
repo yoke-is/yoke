@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChat, type ChatState } from "./chat";
-import { clipFacts, clipName, withClip, type Clip } from "./clip";
+import { invoke } from "@tauri-apps/api/core";
+import { clipFacts, clipName, phoneClips, withClip, type Clip } from "./clip";
 import type { CommandState } from "./stopLogic";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
@@ -33,6 +34,18 @@ function mount() {
 beforeEach(() => { HTMLElement.prototype.setPointerCapture = vi.fn(); });
 afterEach(() => document.body.replaceChildren());
 
+describe("the phone's own picker", () => {
+  it("answers nothing when it was closed, and says why when it failed", async () => {
+    const answers = (e: unknown) => vi.mocked(invoke).mockRejectedValueOnce(e);
+    answers({ code: "cancelled", message: "nothing was picked" });
+    expect(await phoneClips.pick()).toBeNull();
+    answers({ code: "camera", message: "Yoke can't use the camera." });
+    await expect(phoneClips.pick()).rejects.toBe("Yoke can't use the camera.");
+    answers({ code: "failed", message: "That video couldn't be read." });
+    await expect(phoneClips.pick()).rejects.toBe("That video couldn't be read.");
+  });
+});
+
 describe("a video from the phone", () => {
   it("shows its length and size, goes with the words, counts up, and gives way to the Mac's copy", async () => {
     const { chat, deps, type, add, tap, row, lines, find } = mount();
@@ -48,6 +61,10 @@ describe("a video from the phone", () => {
     expect(lines()[0]).toContain("Waiting to reach imac");
     chat.command("c1", { state: "uploading", have: 2_400_000, size: CLIP.size });
     expect(lines()[0]).toContain("Sending the video, 44%. Keep Yoke openDon't send");
+    chat.update(base({ link: { kind: "offline", mac: "imac" } }));
+    expect(lines()[0]).toContain("Waiting to reach imac. It has 44% of the videoDon't send");
+    chat.update(base());
+    expect(lines()[0]).toContain("Sending the video, 44%");
     chat.command("c1", { state: "uploading", have: 4_800_000, size: CLIP.size });
     expect(lines()[0]).toContain("89%");
     chat.command("c1", { state: "sent" });

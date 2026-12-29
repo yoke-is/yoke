@@ -16,6 +16,12 @@ final class ClipTests: XCTestCase {
 
     private func kept() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: store.dir.path)) ?? [] }
 
+    func testLeavingTheAppIsToldFromAVideoThatCantBeRead() {
+        XCTAssertTrue(ClipStore.interrupted(NSError(domain: AVFoundationErrorDomain, code: -11847)))
+        XCTAssertFalse(ClipStore.interrupted(AVError(.decodeFailed)))
+        XCTAssertFalse(ClipStore.interrupted(nil))
+    }
+
     func testAVideoIsMadeSmallerWithoutWhereItWasFilmed() async throws {
         let source = dir.appendingPathComponent("source.mov")
         try await film(source, seconds: 3, place: "+37.7749-122.4194/")

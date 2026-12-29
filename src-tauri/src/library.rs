@@ -485,20 +485,23 @@ impl Library {
         store.get_project(project)?;
         let index = library.read()?;
         let mut item = Item::new(Kind::File, &file.name, by, now, false);
-        let id = crate::canvas::scene_sha(&format!("phone-file/{project}/{}", file.sha256))[..26]
-            .to_string();
-        if index.items.iter().any(|i| i.id == id) {
-            return library.find_stored(&id).map(|(_, path)| path);
+        // The ids this file can have here: the next one once the person removed the one before,
+        // which can still be put back.
+        let ids: Vec<String> = (0..16)
+            .map(|n| phone_file_id(project, &file.sha256, n))
+            .collect();
+        if let Some(live) = index.items.iter().find(|i| ids.contains(&i.id)) {
+            return library.find_stored(&live.id).map(|(_, path)| path);
         }
-        // One the person removed can still be put back under this id: sent again, it is a new item.
-        if !index.removed.iter().any(|r| r.item.id == id) {
+        let free = |id: &&String| !index.removed.iter().any(|r| r.item.id == **id);
+        if let Some(id) = ids.iter().find(free) {
             // Left by a Yoke that quit before the index had it.
             let left = library
                 .files()
                 .join(format!("{id}.{}", extension(item.kind, &file.name, "")));
             match fs::remove_file(left) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => item.id = id,
+                _ => item.id = id.clone(),
             }
         }
         item.mime = clean_mime(&file.mime);
@@ -1529,6 +1532,14 @@ fn clean_labels(labels: Vec<String>) -> io::Result<Vec<String>> {
         return Err(invalid(format!("An item takes {LABELS} labels at most.")));
     }
     Ok(kept)
+}
+
+/// The `n`th id a file from the phone can have in `project`, in the ULID syntax a reference to an
+/// item takes.
+fn phone_file_id(project: &str, sha256: &str, n: u8) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("phone-file/{project}/{sha256}/{n}"));
+    ulid::Ulid::from_bytes(digest[..16].try_into().unwrap()).to_string()
 }
 
 /// A tracker id as a card names it (`yoke-qgycs.2`): short, and only letters, digits, `-`, `.`
