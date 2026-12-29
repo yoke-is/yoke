@@ -243,7 +243,12 @@ impl<'a> Connection<'a> {
                     return self.send(&Message::error("-", why));
                 }
                 match read {
-                    Ok(0) => open = false,
+                    Ok(0) => {
+                        open = false;
+                        // Now, not once its requests are answered: one may be such a session's
+                        // start or message.
+                        front::closed(self.shared, self.number);
+                    }
                     Ok(_) if line.ends_with(b"\n") => {
                         heard = Instant::now();
                         let text = String::from_utf8_lossy(&line).trim().to_string();
