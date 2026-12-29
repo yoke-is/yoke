@@ -3,6 +3,7 @@
 
 mod account;
 pub mod auth;
+mod files;
 mod link;
 mod mirror;
 mod pairing;
@@ -202,6 +203,47 @@ fn send_message(
     let op = message(&project, &text)?;
     let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
     Ok(w.0.command(&t.room, op))
+}
+
+/// Where the video plugin leaves what the person picked (`ClipStore` in its Swift code).
+fn clips(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let cache = app.path().app_cache_dir();
+    Ok(cache
+        .map_err(|_| "This phone has nowhere to keep the video.")?
+        .join("clips"))
+}
+
+fn file_message(
+    project: &str,
+    text: &str,
+    name: &str,
+    file: &files::Outgoing,
+) -> Result<serde_json::Value, String> {
+    let mut op = message(project, text)?;
+    op["op"] = "send_file".into();
+    op["file"] = serde_json::json!({
+        "name": name, "mime": "video/mp4", "size": file.size, "sha256": file.sha256,
+    });
+    Ok(op)
+}
+
+/// `send_message`, with a video the person added: `file` in the plugin's folder, kept in the
+/// Mac's Library as `name`.
+#[tauri::command]
+async fn send_clip(
+    project: String,
+    text: String,
+    file: String,
+    name: String,
+    app: tauri::AppHandle,
+    s: tauri::State<'_, Pairing>,
+    w: tauri::State<'_, Wire>,
+) -> Result<String, String> {
+    let dir = clips(&app)?;
+    let file = blocking(move || files::outgoing(&dir, &file)).await?;
+    let op = file_message(&project, &text, &name, &file)?;
+    let t = target(s.0.as_ref())?.ok_or("This phone isn't paired with a Mac.")?;
+    Ok(w.0.command_with(&t.room, op, file))
 }
 
 /// Where one of this phone's commands is, for a page that may have missed its events.
@@ -484,6 +526,7 @@ pub fn run() {
         .plugin(tauri_plugin_yoke_web_auth::init())
         .plugin(tauri_plugin_yoke_push::init())
         .plugin(tauri_plugin_yoke_voice::init())
+        .plugin(tauri_plugin_yoke_clip::init())
         .manage(push)
         .manage(session.clone())
         .manage(pairing.clone())
@@ -545,6 +588,7 @@ pub fn run() {
             control_state,
             stop_mac,
             send_message,
+            send_clip,
             command_state,
             withdraw_command
         ])
@@ -748,6 +792,21 @@ mod tests {
         // Quotes and new lines take two bytes on the way, control characters six.
         assert!(message("p1", &"\"".repeat(MESSAGE_MAX)).is_ok());
         assert!(message("p1", &"\u{1}".repeat(MESSAGE_MAX)).is_err());
+    }
+
+    #[test]
+    fn a_clips_message_names_its_file_the_way_the_mac_reads_it() {
+        let file = files::Outgoing {
+            path: "/tmp/x.mp4".into(),
+            size: 4,
+            sha256: "ab".into(),
+        };
+        assert_eq!(
+            file_message("p1", " Use this \n", "Video from iPhone.mp4", &file).unwrap(),
+            serde_json::json!({"op": "send_file", "project": "p1", "text": "Use this",
+                "file": {"name": "Video from iPhone.mp4", "mime": "video/mp4", "size": 4, "sha256": "ab"}})
+        );
+        assert!(file_message("p1", " ", "a.mp4", &file).is_err());
     }
 
     #[test]

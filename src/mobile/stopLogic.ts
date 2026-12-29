@@ -44,6 +44,8 @@ export interface StopReport {
 
 export type CommandState =
   | { state: Phase }
+  /** Its file is on its way, ahead of it: the Mac has `have` of `size` bytes. */
+  | { state: "uploading"; have: number; size: number }
   | { state: "acked"; ack: { status: string; error?: string }; report?: StopReport };
 
 /** The Mac reports within 10 s of acking; past this the phone stops waiting for it. */
@@ -69,6 +71,8 @@ export function afterState(stop: Stop, id: string, c: CommandState | null): Stop
     return c?.state === "acked" && c.report ? outcome(c.report) : stop;
   }
   if (!c) return { kind: "idle" };
+  // Only a message brings a file.
+  if (c.state === "uploading") return stop;
   if (c.state !== "acked") {
     // A command only moves forward: an older read answered after a newer event is stale.
     return PHASES.indexOf(c.state) > PHASES.indexOf(stop.phase) ? { ...stop, phase: c.state } : stop;

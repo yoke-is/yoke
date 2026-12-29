@@ -12,6 +12,7 @@ import {
 } from "@tauri-apps/plugin-barcode-scanner";
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { createChat } from "./chat";
+import { clipName, phoneClips } from "./clip";
 import { createDemo } from "./demo";
 import { shellView, stopBar, stopButtons, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
@@ -108,7 +109,11 @@ function openDemo() {
 /** The project whose chat is open. */
 let openProject: string | null = null;
 const chat = createChat({
-  send: (project, text) => invoke<string>("send_message", { project, text }),
+  send: (project, text, clip) =>
+    clip
+      ? invoke<string>("send_clip", { project, text, file: clip.file, name: clipName(new Date()) })
+      : invoke<string>("send_message", { project, text }),
+  clips: phoneClips,
   withdraw: (id) => invoke<boolean>("withdraw_command", { id }),
   read: (id) => invoke<CommandState | null>("command_state", { id }),
   voice: phoneVoice,
