@@ -5,6 +5,7 @@ import { call } from "../app";
 import { button, h } from "../dom";
 import { plainSentence, type Project } from "../logic";
 import { isGuestIn } from "../role";
+import { sharingChanged } from "../sharingSettings";
 import { closeX } from "./closeX";
 import { icon, iconButton } from "./icons";
 import { modal } from "./modal";
@@ -52,6 +53,7 @@ export function openLinkDialog(p: Project, from: HTMLElement) {
     try {
       await call<LinksView>("project_link_add", { project: p.id, source: pick.value });
       if (scrim.isConnected) close();
+      sharingChanged();
       toast(`${p.name} is linked to ${name}. See it in Settings, under Sharing.`);
     } catch (e) {
       const why = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't link that project." });
@@ -104,6 +106,7 @@ export function openLinkDialog(p: Project, from: HTMLElement) {
  *  on the page otherwise. The returned function says which project that is, at each draw. */
 export function plusMenu(next: HTMLElement): (p: Project) => void {
   let at: Project | null = null;
+  let guest = false;
   let opened: AbortController | null = null;
   const close = (refocus = false) => {
     if (!opened) return;
@@ -138,15 +141,16 @@ export function plusMenu(next: HTMLElement): (p: Project) => void {
     e.stopPropagation();
   });
   return (p) => {
-    const same = at?.id === p.id;
+    const same = at?.id === p.id && guest === isGuestIn(p.id);
     at = p;
+    guest = isGuestIn(p.id);
     if (same) return;
     close();
     plus.remove();
     // The core answers only for projects this Mac runs.
-    if (isGuestIn(p.id)) return;
+    if (guest) return;
     call<LinksView | null>("project_links", { project: p.id }).then((v) => {
-      if (at?.id === p.id && v?.on) next.before(plus);
+      if (at?.id === p.id && !guest && v?.on) next.before(plus);
     }, () => {});
   };
 }
