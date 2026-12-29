@@ -300,9 +300,14 @@ fn refused_before_queueing(detail: &str) -> bool {
 
 /// Whether ssh says it never got in, so the command it was given didn't run. Anything else it says,
 /// such as a connection that closed, can come after the command ran. So can a bare "Permission
-/// denied" from that Mac's own shell or tools: ssh's names the sign-ins it tried in brackets.
+/// denied" from that Mac's own shell or tools: ssh's line ends with the sign-ins it tried, as in
+/// `(publickey,password).`
 fn never_connected(said: &str) -> bool {
-    let refused = |after: &str| !after.starts_with("os error");
+    let refused = |line: &str| {
+        let line = line.trim_end().strip_suffix(").");
+        line.and_then(|l| l.rsplit_once(": Permission denied ("))
+            .is_some_and(|(_, ways)| ways.chars().all(|c| matches!(c, 'a'..='z' | '-' | ',')))
+    };
     [
         "connect to host",
         "Could not resolve hostname",
@@ -314,7 +319,7 @@ fn never_connected(said: &str) -> bool {
     ]
     .iter()
     .any(|words| said.contains(words))
-        || said.split("Permission denied (").skip(1).any(refused)
+        || said.lines().any(refused)
 }
 
 /// What the chief of staff is told when the human cancels message `id`: the
@@ -6105,7 +6110,8 @@ exec /bin/sh -s
             (true, ""),
             (false, ""),
             (true, "/etc/zprofile:3: Permission denied\n"),
-            (true, "log: Permission denied (os error 13)\n"),
+            (true, "log: Permission denied (os error 13).\n"),
+            (true, "rsync: open failed: Permission denied (13)\n"),
         ] {
             let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
             let project = rig.project("mini", "chef", "/work/chef");
@@ -6127,7 +6133,10 @@ exec /bin/sh -s
 
     #[test]
     fn a_tailnet_address_that_never_let_ssh_in_falls_back_to_the_mac_s_name() {
-        for said in ["", "mini.tail1.ts.net: Permission denied (publickey).\n"] {
+        for said in [
+            "",
+            "mini.tail1.ts.net: Permission denied (publickey,password).\n",
+        ] {
             for ticket in [true, false] {
                 let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
                 let project = rig.project("mini", "chef", "/work/chef");
