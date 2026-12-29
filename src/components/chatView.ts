@@ -813,15 +813,23 @@ function newMessagesPill(project: string, s: Scroller): HTMLButtonElement {
   const pill = button([icon(ArrowDown, 14), "New messages"], () => {
     const place = topVisible(s.el, true);
     if (place) leftAt(project, s, { anchor: place, top: s.el.scrollTop, at: Date.now() });
-    s.unseen = false;
-    s.anchor = null;
-    s.top = s.el.scrollTop;
-    s.win.atBottom = true;
-    pressing(s);
+    chatToEnd(project);
     render();
   }, "chat-new-messages");
   pill.hidden = true;
   return pill;
+}
+
+/** The person pressed Send or New messages: `project`'s chat goes to its end, and follows it from there. */
+export function chatToEnd(project: string) {
+  const s = scrollers.get(project);
+  if (!s) return;
+  s.unseen = false;
+  if (s.pill) s.pill.hidden = true;
+  s.anchor = s.below = null;
+  s.win.atBottom = true;
+  pressing(s);
+  pin(s);
 }
 
 /** The message groups from `start` to `end`. A window that stops short of the end ends with
