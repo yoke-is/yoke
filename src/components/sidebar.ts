@@ -242,7 +242,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   return h("div", { class: "project-switcher" }, trigger, menu);
 }
 
-/** Chat, Catch up, People, Library and Memory as the selected project's own pages, grouped under its name. */
+/** People, Library and Memory as the selected project's own pages, grouped under its name. */
 function projectSections(rows: HTMLElement[]): HTMLElement | null {
   if (!rows.length) return null;
   const p = selectedProject();
