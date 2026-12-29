@@ -110,8 +110,11 @@ order before the request, and the returned session before responding. After
 Stripe's idempotency retention window, an unresolved attempt goes to support
 reconciliation rather than a blind second create. Never accept an arbitrary return
 URL. Success/cancel URLs are fixed HTTPS routes on this relay; browser return does
-not grant credits. Store the order reference in session and PaymentIntent metadata
-for refunds, but treat metadata as a cross-check against the server's order.
+not grant credits. The server writes the verified buyer's Clerk user ID and order
+reference into both Session and PaymentIntent metadata; Stripe receives that user
+ID. Metadata example: `{"yoke_buyer":"user_example","yoke_order":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}`.
+A signed webhook uses the pair only to locate the buyer's ledger and stored order,
+never as payment or grant authority; all stored-order checks still apply.
 
 `GET /api/credits/orders/{order}` returns the requesting buyer's measured state:
 
@@ -121,14 +124,16 @@ for refunds, but treat metadata as a cross-check against the server's order.
 
 States: `creating`, `checkout`, `pending`, `credited`, `expired`, `refunded`,
 `review`. `credited_units`/`reversed_units` describe committed journal entries;
-zero while uncommitted. `problem` is null or a bounded code, never Stripe's raw
-response. Return 404 for unknown/other-buyer orders. A cancelled browser visit
-leaves the session resumable; only Stripe-confirmed expiry is `expired`. Returning
+zero while uncommitted. `problem` is null or one of `payment_pending`,
+`confirmation_unavailable`, `payment_failed`, `refund_pending`, `billing_hold`,
+`account_closed`, `order_expired`; never Stripe's raw response. Return 404 for
+unknown/other-buyer orders. A cancelled browser visit leaves the session resumable; only Stripe-confirmed expiry is `expired`. Returning
 from an older checkout cannot overwrite a newer one in the window.
 
 Errors use the existing `{"error":"code"}` shape: malformed input 400,
-unauthenticated 401, unsupported pack 400, attempt conflict 409, verified-email
-required 409 when that account rule applies, rate-limited 429, unavailable 503.
+unauthenticated 401, unsupported pack 400, `operation_conflict` 409,
+`verified_email_required` 409 when that account rule applies, rate-limited 429,
+unavailable 503.
 Check configuration and account eligibility before opening checkout. Unknown or
 failed eligibility checks do not start a payment. Limit creation per buyer and
 bound all bodies and upstream waits. No arbitrary Stripe proxy is exposed.
@@ -141,9 +146,11 @@ mode and merchant namespace, catalog snapshot, amount/currency, credited and
 reversed units, status, timestamps and minimal bounded failure codes. No card
 number, address, email, full Stripe event or checkout URL in the credit journal,
 chat, agent tickets or analytics. Stripe keeps the payment details and receipts.
-Orders are queried by the authenticated account. A webhook may resolve its
-server-created order from the signed event's metadata, but an unknown/mismatched
-order never opens an account or receives a grant.
+Orders are queried by the authenticated account. The signed event's buyer ID
+selects the existing CreditAccount by Clerk user ID, and its order reference
+selects the record within it. This lookup does not initialize/reopen an account;
+unknown, closed or mismatched orders receive no grant. Refund/dispute events use
+the same pair from their retrieved PaymentIntent, followed by the same checks.
 
 New internal ledger operation `applyPurchase` accepts verified server facts only:
 
@@ -165,6 +172,8 @@ and mode as well as session (the short example above assumes the configured sing
 merchant). Never use Stripe event ID alone as a purchase ID: different events can
 refer to the same payment. Purchase credits are independent of sign-up eligibility;
 opening checkout first resolves the normal account initialization.
+Known limit: literal order-creation, reversal, hold and resolution schemas are left
+to the ledger chunk, which lands before their server consumer.
 
 `POST /api/stripe/webhook` authenticates the unmodified bounded body with Stripe's
 official SDK and the endpoint signing secret, including timestamp tolerance.
@@ -179,9 +188,11 @@ agreement with the durable order's buyer/catalog. No grant for `unpaid` or
 `no_payment_required`. Taxes do not buy extra credits. Async failure/expiry updates
 a noncredited order only; it never undoes a paid result from a later current read.
 
-The event handler either commits the journal transaction before 2xx, or durably
-records retry work with an alarm before 2xx. If neither succeeds, return retryable
-5xx. Lost responses, concurrent deliveries, eviction and delivery in a different
+For supported events, commit handling (including any journal change or duplicate
+receipt) before 2xx; if it cannot commit, return retryable 5xx so Stripe resends.
+Do not queue purchase retries on CreditAccount's alarm: Memory owns it. The
+operator tool reconciles unresolved payments after Stripe's finite retry window.
+Lost responses, concurrent deliveries, eviction and delivery in a different
 order must converge to one grant. Stripe event ordering is not an authority.
 When recovering a paid session, reconcile current refund/dispute state too: a
 refund delivered before its completion must not be followed by spendable credits.
@@ -193,16 +204,20 @@ Dashboard refunds move money; webhook reconciliation updates credits. Initially
 automate full, succeeded refunds only. Mark pending refunds as pending without
 claiming a completed reversal; failed/cancelled refunds restore no credits unless
 a prior hold/reversal actually happened. Handle `refund.created`, `refund.updated`
-and `refund.failed`, retrieving current Stripe facts. A full successful refund
+and `refund.failed`, plus `charge.dispute.created`, `charge.dispute.updated` and
+`charge.dispute.closed`, retrieving current Stripe facts. A full successful refund
 revokes that purchase's units once in a journal transaction. Never edit or remove
 the original purchase entry.
 
 A partial refund, dispute, or full refund whose units have already been spent
 requires billing review. Place a durable metered-spending hold before further
-allowances; preserve saved content, account sign-in and free project use. Close
-and reconcile existing Memory/speech reservations through their existing protocols
-before deciding what remains. Do not set a negative balance, silently forgive an
-inconsistency, collect debt, offset future purchases or choose a partial-refund
+Memory, speech or preview charges; preserve saved content, account sign-in and free
+project use. Refuse those charges with `billing_hold`, never `insufficient_credits`:
+preview renewal must retry and leave the existing site up. The balance read adds
+`problem:"billing_hold"` (null/absent normally); Settings reports the hold and AI
+inactive without changing AI Enabled. Close and reconcile existing Memory/speech
+reservations through their existing protocols before deciding what remains. Do not
+set a negative balance, silently forgive an inconsistency, collect debt, offset future purchases or choose a partial-refund
 formula. These money policies are not settled by “refunds from the dashboard.”
 
 The same server chunk must include a restricted operator reconciliation tool and
@@ -322,8 +337,9 @@ No runtime change is part of this design PR.
    production and unconfigured servers off. There is no unfinished customer-facing
    checkout or hold without its recovery path between this and the app chunk.
 3. **Buy from Mac Settings.** Depends on 2's full contract. Extend aiSettings and
-   native relay commands, with synthetic mock support. Done when the signed-in test
-   buyer chooses each pack in Settings, opens Stripe, and sees only server-confirmed
+   native relay commands, with synthetic mock support. Add the purchase disclosure
+   under AGENTS.md's “What leaves the Mac,” including Stripe receiving the buyer ID.
+   Done when the signed-in test buyer chooses each pack in Settings, opens Stripe, and sees only server-confirmed
    credit state; AI preference, account-switch, sign-in, Stop and pending/error
    behavior pass. Browser checks at wide/narrow sizes and synthetic screenshots
    cover disabled, test, pending, credited and review states. Existing server/app
