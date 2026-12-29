@@ -11,7 +11,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
 
-  await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await page.locator('.panel-add-agent').click();
   const dialog = page.getByRole('dialog', { name: 'Add agents to Yoke' });
   const where = dialog.getByRole('group', { name: 'Where agents run' });
   await where.waitFor();
@@ -49,7 +49,7 @@ try {
   await dialog.screenshot({ path: `${out}/add-agents-plow-chat-added.png` });
   await page.keyboard.press('Escape');
 
-  await page.locator('.bar-act', { hasText: 'Add agents' }).click();
+  await page.locator('.panel-add-agent').click();
   await dialog.getByRole('button', { name: /Add another Mac/ }).click();
   await dialog.waitFor({ state: 'detached' });
   const setup = page.locator('section.worker-setup');

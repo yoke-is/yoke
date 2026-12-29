@@ -2,8 +2,10 @@
  *  `<!-- yoke:one-reading bead=task-x a=msg-<id> b=msg-<id> -->`, and labels the bead `one-reading`
  *  so no agent claims it. The chat draws the two asks side by side from the thread (each person's
  *  own words, never the agent's paraphrase) under the Concierge's proposed reading. */
+import { withoutImessageMark } from "./imessageLogic";
 import type { Column } from "./boardLogic";
 import { readOnce } from "./readOnce";
+import { spelled } from "./spelledName";
 import { HOST, markerLines, resolves, type Author, type ChatEvent } from "./thread";
 
 /** The label that holds a bead until one reading of two people's asks is agreed. */
@@ -111,8 +113,8 @@ export function answerLine(answer: ReadingAnswer, stopped: boolean): string {
     if (answer.waits === "notice") return stopped ? "Agents are told after Resume." : "The Concierge hasn't been told yet.";
     return done;
   };
-  if (!answer.undone) return `${answer.by} chose ${choice}. ${told("The Concierge was told.")}`;
-  return [`${answer.undone[0]} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
+  if (!answer.undone) return `${spelled(answer.by)} chose ${choice}. ${told("The Concierge was told.")}`;
+  return [`${spelled(answer.undone[0])} took back ${choice}.`, told(""), "Work already done under it isn't undone."].filter(Boolean).join(" ");
 }
 
 /** Why `choice` can't be given on this card, if it can't. */
@@ -139,7 +141,7 @@ function agentsWord(e: ChatEvent): e is Extract<ChatEvent, { type: "reply" | "po
 /** The person's message `id` in the thread: what they sent, in their words. */
 export function askIn(events: readonly ChatEvent[], id: string): Ask {
   const sent = events.find((e) => e.type === "sent" && e.id === id);
-  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: sent.text } : { id, found: false };
+  return sent?.type === "sent" ? { id, found: true, author: sent.author ?? HOST, at: sent.at, text: withoutImessageMark(sent.text) } : { id, found: false };
 }
 
 /**

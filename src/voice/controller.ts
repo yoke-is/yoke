@@ -41,7 +41,7 @@ export interface LevelSample {
 }
 
 export interface ModelProgress {
-  stage: "download" | "unpack" | "verify" | "load";
+  stage: "download" | "load";
   fraction: number | null;
 }
 
@@ -93,11 +93,13 @@ export interface ControllerOptions {
   /** Rejecting hands the words back to the draft, unless `handOff()` ran meanwhile:
    *  then the draft is another conversation's and the words are the caller's to keep. */
   send: (text: string) => void | Promise<void>;
-  /** Whether Send may go with no words, because the message carries something else (an attachment). */
+  /** Whether the next Send can go without words; excludes items already being sent. */
   canSendEmpty?: () => boolean;
   /** Whether Send has to wait for the person to say where the words go: they stay in the draft,
    *  and neither Send, a pause nor a push to talk moves them until this is false. */
   waits?: () => boolean;
+  /** A send that was asked for won't run: what the caller noted for it isn't for the next one. */
+  onSendDropped?: () => void;
   /** Where words are being said: read as each utterance starts, and handed to `onWords` when its
    *  words reach the draft, which can be after the person has gone elsewhere. */
   place?: () => string | undefined;
@@ -108,6 +110,8 @@ export interface ControllerOptions {
   onDraftReplaced?: (draft: string) => void;
   now?: () => number;
   prefs?: Prefs;
+  /** When answers were marked as room conversation, shared by every box the person may be using. */
+  roomReplies?: { at: number[] };
   /** Whether Yoke's window is in front, checked when the Mac wakes or unlocks. */
   inFront?: () => boolean;
   /** The id of the thread a send goes to now, which the voice log names on the line of a
@@ -241,8 +245,8 @@ export function joinTranscript(draft: string, text: string): string {
 }
 
 export class VoiceController {
-  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">> &
-    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "place" | "onWords" | "thread">;
+  private o: Required<Omit<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSendDropped" | "place" | "onWords" | "thread" | "roomReplies">> &
+    Pick<ControllerOptions, "onChange" | "onDraftReplaced" | "prefs" | "canSendEmpty" | "waits" | "onSendDropped" | "place" | "onWords" | "thread">;
   private s: VoiceView;
   private timer: AutoSendState = initialState();
   private unlisten: (() => void) | null = null;
@@ -254,8 +258,8 @@ export class VoiceController {
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
   /** The words of each segment held as not the owner's voice, oldest first. */
   private heldTexts: { text: string; unchecked?: Unchecked; places: string[] }[] = [];
-  /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
-   *  succeeded), sending the draft as it stands then, as pressing Send would. */
+  /** A send is in flight. A later Send with new words or attachments waits for it to
+   *  succeed, then sends the current draft. */
   private sending = false;
   private sendQueued = false;
   /** `handOff()` is waiting for the last words: nothing is sent from this draft. */
@@ -276,6 +280,7 @@ export class VoiceController {
 
   constructor(opts: ControllerOptions) {
     this.o = { now: () => Date.now(), ...opts, inFront: opts.inFront ?? (() => true) };
+    this.roomReplies = opts.roomReplies ?? { at: [] };
     const mode = (opts.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
     this.s = {
       mode: MODES.includes(mode) ? mode : "send",
@@ -318,7 +323,7 @@ export class VoiceController {
     // An utterance under way was said here too, and goes on elsewhere.
     const here = this.o.place?.();
     if (this.s.speaking && here !== undefined) this.said.at(-1)?.push(here);
-    this.sendQueued = false;
+    this.dropSend();
     this.pttSendPending = false;
     this.command = null;
     if (this.s.draft.trim()) this.s.pauseWontSend = true;
@@ -407,20 +412,20 @@ export class VoiceController {
   noteRoomConversation(): void {
     if (this.s.mode !== "speak") return;
     const now = this.o.now();
-    this.roomReplies = [...this.roomReplies, now].filter((t) => now - t <= ROOM_WINDOW_MS);
-    if (this.roomReplies.length < 2) return;
+    this.roomReplies.at = [...this.roomReplies.at, now].filter((t) => now - t <= ROOM_WINDOW_MS);
+    if (this.roomReplies.at.length < 2) return;
     this.setMode("ptt");
     this.s.notice = ROOM_NOTICE;
     this.changed();
   }
-  private roomReplies: number[] = [];
+  private roomReplies: { at: number[] };
 
   setMode(mode: Mode): void {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
     this.s.notice = null;
     this.clearHeld();
-    this.roomReplies = [];
+    this.roomReplies.at = [];
     this.s.mode = mode;
     this.command = null;
     this.s.pttHeld = false;
@@ -447,6 +452,13 @@ export class VoiceController {
     this.s.autoSend = on;
     this.armTimer();
     this.changed();
+  }
+
+  /** Another message box changed the saved mode or Auto-send: this one follows. */
+  reloadPrefs(): void {
+    const mode = (this.o.prefs?.get(MODE_KEY) as Mode | null) ?? "send";
+    if (MODES.includes(mode)) this.setMode(mode);
+    this.reloadAutoSend();
   }
 
   /** "Try again" after an error: reopen the mic (and reload the model in Push to talk). */
@@ -532,6 +544,21 @@ export class VoiceController {
     this.changed();
   }
 
+  /** Words written here before, such as a post that failed, go ahead of the draft (or, with `last`,
+   *  after it) and wait for Send, as a failed send's do. */
+  handBack(text: string, last = false): void {
+    if (!text.trim()) return;
+    const draft = last ? joinTranscript(this.s.draft, text) : joinTranscript(text, this.s.draft);
+    if (this.utteranceFrom !== null) this.utteranceFrom += draft.length - this.s.draft.length;
+    this.s.draft = draft;
+    this.command = null;
+    this.s.pauseWontSend = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.o.onDraftReplaced?.(this.s.draft);
+    this.changed();
+  }
+
   /** "It was me": the latest held words go into the draft, where they wait for Send; a
    *  countdown already running for the draft stops. */
   claimHeld(): void {
@@ -579,7 +606,7 @@ export class VoiceController {
     this.handingOff = true;
     this.handOffs += 1;
     // A queued send's words go back with the draft; it mustn't send the next one.
-    this.sendQueued = false;
+    this.dropSend();
     this.s.pttHeld = false;
     this.pttSendPending = false;
     this.hold = null;
@@ -996,15 +1023,21 @@ export class VoiceController {
     });
   }
 
+  private dropSend(): void {
+    this.sendQueued = false;
+    this.o.onSendDropped?.();
+  }
+
   private async doSend(): Promise<void> {
-    if (this.handingOff) return;
+    if (this.handingOff) return this.dropSend();
     if (this.sending) {
-      this.sendQueued = true;
+      if (this.s.draft.trim() || this.o.canSendEmpty?.()) this.sendQueued = true;
       return;
     }
     const text = this.s.draft.trim();
-    if (!text && !this.o.canSendEmpty?.()) return;
+    if (!text && !this.o.canSendEmpty?.()) return this.dropSend();
     if (this.o.waits?.()) {
+      this.dropSend();
       this.command = null;
       this.s.pauseWontSend = true;
       this.timer = noteManualSend(this.timer);
@@ -1034,7 +1067,7 @@ export class VoiceController {
       if (era !== this.handOffs) return;
       // Give the words back rather than lose them, and let the user see why before
       // anything is sent again.
-      this.sendQueued = false;
+      this.dropSend();
       const spoken = this.s.draft;
       this.s.draft = joinTranscript(text, spoken);
       // Words spoken during the send now sit after the handed-back text.

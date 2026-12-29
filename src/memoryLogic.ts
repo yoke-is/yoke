@@ -2,6 +2,7 @@
 import type { Bead } from "./boardLogic";
 import type { Turn } from "./thread";
 import catalog from "./memory/momentCatalog.json";
+import { spelled } from "./spelledName";
 
 /** A moment as Sparkle returns it, with `at` turned into epoch milliseconds by the core. */
 export interface Moment {
@@ -268,7 +269,7 @@ export function chatKey(turns: Turn[], message: string | null, at?: number): str
 
 /** "Lena Ortiz", "Lena Ortiz via ranker", "ranker, unasked" or "Not recorded". */
 export function creditLine(it: Pick<Item, "human" | "via" | "source">): string {
-  if (it.human) return it.via ? `${it.human} via ${it.via}` : it.human;
+  if (it.human) return it.via ? `${spelled(it.human)} via ${it.via}` : spelled(it.human);
   if (it.source === "agent") return `${it.via ?? "An agent"}, unasked`;
   return "Not recorded";
 }
@@ -297,6 +298,6 @@ export function splitMemoryKeys(text: string, known: (key: string) => boolean = 
  */
 export function missingNote(missing: string[] | undefined): string | null {
   if (!missing?.length) return null;
-  const names = missing.map((k) => `"${k}"`).join(" and ");
+  const names = new Intl.ListFormat("en", { type: "disjunction" }).format(missing.map((k) => `"${kindLabel(k)}"`));
   return `The Sparkle account Memory reads with has no ${names} finder switched on, so Sparkle won't find those here. Its other finds and your saved memories still show.`;
 }

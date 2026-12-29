@@ -8,7 +8,7 @@
 
 use super::contract::{self, Message};
 use super::server::Step;
-use super::Shared;
+use super::{front, Shared};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -59,13 +59,18 @@ pub fn serve(l: UnixListener, shared: Arc<Shared>, timing: Timing) {
     for conn in l.incoming().flatten() {
         let (shared, timing) = (shared.clone(), timing.clone());
         // one-shot: one connection, which ends when either side closes it.
-        std::thread::spawn(move || {
-            // An agent runs as this account too: it reaches the node only through its own
-            // connection, never this one, so it can't start agents or resume after a Stop.
-            if same_account(&conn) && !from_an_agent(&conn, &shared) {
-                let _ = Connection::new(conn, &shared, timing).and_then(|c| c.run());
-            }
-        });
+        std::thread::spawn(move || serve_one(conn, &shared, timing));
+    }
+}
+
+/// Serve `conn` until either side closes it, or close it at once when it isn't the person's.
+pub(super) fn serve_one(conn: UnixStream, shared: &Arc<Shared>, timing: Timing) {
+    // An agent runs as this account too: it reaches the node only through its own
+    // connection, never this one, so it can't start agents or resume after a Stop.
+    if same_account(&conn) && !from_an_agent(&conn, shared) {
+        let number = front::opened(shared);
+        let _ = Connection::new(conn, number, shared, timing).and_then(|c| c.run());
+        front::closed(shared, number);
     }
 }
 
@@ -90,13 +95,14 @@ fn from_an_agent(conn: &UnixStream, shared: &Shared) -> bool {
     if apples_own(pid) {
         return true;
     }
-    let roots: Vec<i32> = shared
+    let mut roots: Vec<i32> = shared
         .lock()
         .agents
         .running()
         .iter()
         .filter_map(|a| a.pid)
         .collect();
+    roots.extend(shared.front().pids());
     super::tree::in_any(pid, &roots)
 }
 
@@ -175,6 +181,8 @@ fn same_account(_: &UnixStream) -> bool {
 }
 
 struct Connection<'a> {
+    /// Its number among the node's connections: the front-line sessions it starts end with it.
+    number: u64,
     out: UnixStream,
     input: BufReader<UnixStream>,
     shared: &'a Arc<Shared>,
@@ -183,20 +191,26 @@ struct Connection<'a> {
     version: Option<u64>,
     /// After `attach`: the last event sent.
     attached: Option<u64>,
-    /// Responses of requests running on their own threads.
+    /// Responses of requests running on their own threads, and the parts of them that come first.
     done_tx: mpsc::Sender<Message>,
     done_rx: mpsc::Receiver<Message>,
     running: usize,
 }
 
 impl<'a> Connection<'a> {
-    fn new(conn: UnixStream, shared: &'a Arc<Shared>, timing: Timing) -> io::Result<Self> {
+    fn new(
+        conn: UnixStream,
+        number: u64,
+        shared: &'a Arc<Shared>,
+        timing: Timing,
+    ) -> io::Result<Self> {
         conn.set_read_timeout(Some(TICK))?;
         // A client that stops reading fills the socket's buffer and blocks a send; after this
         // long the send fails and the connection is dropped, as a silent one is.
         conn.set_write_timeout(Some(timing.offline))?;
         let (done_tx, done_rx) = mpsc::channel();
         Ok(Connection {
+            number,
             out: conn.try_clone()?,
             input: BufReader::new(conn),
             shared,
@@ -251,7 +265,9 @@ impl<'a> Connection<'a> {
                 }
             }
             while let Ok(m) = self.done_rx.try_recv() {
-                self.running -= 1;
+                if matches!(m, Message::Response { .. }) {
+                    self.running -= 1;
+                }
                 self.send(&m)?;
             }
             self.stream()?;
@@ -299,6 +315,13 @@ impl<'a> Connection<'a> {
         }
         if self.version.is_none() {
             return self.send(&Message::error(&id, "Send connect first."));
+        }
+        if front::METHODS.contains(&method.as_str()) {
+            self.running += 1;
+            let (shared, number, tx) = (self.shared.clone(), self.number, self.done_tx.clone());
+            // one-shot: runs one request, then ends.
+            std::thread::spawn(move || front::run(&shared, number, &id, &method, params, &tx));
+            return Ok(());
         }
         let step = self.shared.lock().handle(&id, &method, &params);
         match step {

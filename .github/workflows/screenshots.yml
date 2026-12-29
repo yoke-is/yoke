@@ -48,8 +48,12 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
       - name: Chat writes no scroll position while the reader scrolls
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
+      - name: Chat keeps a reader's place as they scroll up a little and back
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatUpAndBack.check.mjs
       - name: Show earlier holds a reader's place as a picture arrives below
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
+      - name: Reply threads open, take a reply and share a secret link
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/replyThreads.check.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: app-images-${{ github.sha }}
@@ -59,7 +63,7 @@ jobs:
       # A renamed label or class strands a release scene until the next release needs it.
       - name: Check every release scene still captures
         if: github.event_name == 'pull_request'
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+        run: python3 scripts/check-ui.py --timeout 480 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

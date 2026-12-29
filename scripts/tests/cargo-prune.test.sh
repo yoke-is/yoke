@@ -7,6 +7,7 @@
 set -uo pipefail
 script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "${tmp:?}"' EXIT
+export YOKE_SLOT_MAX_LOAD=0 # the slots below are given out however busy this Mac is
 unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO CARGO_TARGET_DIR \
   CARGO_BUILD_TARGET_DIR CARGO_BUILD_BUILD_DIR RUSTC_WRAPPER
 export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_LOAD=0 YOKE_CARGO_MIN_FREE_GIB=0 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
@@ -161,6 +162,9 @@ print(prune.busy(output, set(), {os.stat(f"{sys.argv[2]}/out/libapp.rlib").st_in
 EOS
 )
 expect "a file open under a name outside its output is found by its number" "True False" "$out"
+
+over; YOKE_SLOT_MAX_LOAD=50 YOKE_SLOT_LOAD=400 prune >/dev/null
+expect "a load past slot.sh's limit doesn't stop it" 0 "$(objects)"
 
 # A test run holds its slot, but not cargo's lock.
 hold() { mkdir -p "$YOKE_CARGO_SLOT_DIR/0"; sleep "$1" & holder=$!; printf '%s\n%s\ntests\n' "$holder" "$(ps -o lstart= -p $holder)" > "$YOKE_CARGO_SLOT_DIR/0/owner"; }

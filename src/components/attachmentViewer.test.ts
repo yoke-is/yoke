@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
+import { LifeBuoy } from "lucide";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
-import { CanvasIcon, icon } from "./icons";
+import { icon, ScreenRecordIcon, SketchPencilIcon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
@@ -48,6 +49,44 @@ describe("the attachment viewer", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("asks Help beside Chat, and gets support from a life-buoy set apart, each once with the image", () => {
+    const act = { copy: vi.fn(async () => {}), download: vi.fn(async () => true), chat: vi.fn() };
+    const help = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const bug = vi.fn();
+    const open = (more: object) => openViewer({ name: "Selection", picture: page(0) }, null, { ...act, ...more })!;
+    let viewer = open({ help, bug, video: vi.fn() });
+    const groups = [...viewer.querySelectorAll('.viewer-action-groups > [role="group"]')];
+    expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))]))
+      .toEqual([["Image actions", "Copy", "Download", "Sketch", "Video", "Share", "Chat", "Ask Help"], ["Support", "Get support"]]);
+    const askHelp = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    const support = groups[1].querySelector("button")!;
+    expect(support.querySelector("svg")!.innerHTML).toBe(icon(LifeBuoy).innerHTML);
+    expect(askHelp.querySelector("svg")!.innerHTML).not.toBe(icon(LifeBuoy).innerHTML);
+    expect(support.title).toBe("Get support: sends this picture and its text to Yoke's support team");
+    const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
+    const passed = Array.from({ length: 7 }, tab);
+    expect(passed).toContain(groups[0].querySelector(".camera-toggle input"));
+    expect(tab()).toBe(askHelp);
+    expect(tab()).toBe(support);
+    askHelp.click();
+    expect(help).toHaveBeenCalledExactlyOnceWith(page(0));
+    viewer = open({ help });
+    expect(viewer.querySelector(".viewer-support")).toBeNull();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
+    // With nothing in it to ask about, Ask Help says why; the picture alone is still worth a ticket.
+    viewer = open({ help, bug, requiresAnnotationToChat: true });
+    const off = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    expect([off.title, off.getAttribute("aria-disabled")]).toEqual(["No text or labeled items in this selection.", "true"]);
+    off.click();
+    expect(viewer.isConnected).toBe(true);
+    const alone = viewer.querySelector<HTMLButtonElement>('[aria-label="Get support"]')!;
+    expect(alone.hasAttribute("aria-disabled")).toBe(false);
+    alone.click();
+    alone.click();
+    expect(bug).toHaveBeenCalledExactlyOnceWith(page(0));
+    expect(help).toHaveBeenCalledTimes(1);
+  });
+
   it("closes on a click outside the picture, not on one inside it", () => {
     openViewer({ name: "shot.png", picture: page(0) });
     document.querySelector<HTMLElement>(".image-dialog img")!.click();
@@ -62,9 +101,9 @@ describe("the attachment viewer", () => {
     const chat = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share", "Chat"]);
     expect(buttons.slice(2, 4).map((b) => b.querySelector("svg")?.innerHTML))
-      .toEqual([icon(CanvasIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
+      .toEqual([icon(SketchPencilIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
     expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
     expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
@@ -94,10 +133,34 @@ describe("the attachment viewer", () => {
     const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Video", "Share", "Chat"]);
+    expect(buttons[3].querySelector("svg")!.innerHTML).toBe(icon(ScreenRecordIcon).innerHTML);
+    expect(buttons.map((b) => b.querySelector("svg")!.getAttribute("width"))).toEqual(["16", "16", "16", "20", "16", "16"]);
+    expect(buttons[3].querySelector("svg")!.getAttribute("height")).toBe("16");
     buttons[3].click();
     expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
+  });
+
+  it("has a Camera checkbox beside Video that keeps the person's choice and takes Tab after it", () => {
+    localStorage.removeItem("yoke.cameraBubble");
+    const open = () => openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video: vi.fn() })!;
+    const viewer = open();
+    const box = viewer.querySelector<HTMLInputElement>(".camera-toggle input")!;
+    expect(viewer.querySelector(".viewer-video")!.nextElementSibling!.textContent).toBe("Camera");
+    expect(box.checked).toBe(true);
+    viewer.querySelector<HTMLElement>(".viewer-video")!.focus();
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(box);
+    box.click();
+    document.querySelector<HTMLElement>(".image-scrim")!.click();
+    expect(open().querySelector<HTMLInputElement>(".camera-toggle input")!.checked).toBe(false);
+    localStorage.removeItem("yoke.cameraBubble");
+  });
+
+  it("has no Camera checkbox where there is no Video", () => {
+    const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn() })!;
+    expect(viewer.querySelector(".camera-toggle")).toBeNull();
   });
 
   it("reports image action failures and leaves the status blank when the save picker is dismissed", async () => {
@@ -426,7 +489,7 @@ describe("the attachment viewer", () => {
     })!;
     const share = shareButton(viewer);
     share.click();
-    viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(editor.mount).toHaveBeenCalledOnce();
 
@@ -445,7 +508,7 @@ describe("the attachment viewer", () => {
       copy: vi.fn(), download: vi.fn(), chat: ask, requiresAnnotationToChat: true,
     })!;
     const chat = viewer.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
-    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!;
+    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!;
     expect(chat.getAttribute("aria-disabled")).toBe("true");
     chat.click();
     expect(ask).not.toHaveBeenCalled();
@@ -563,7 +626,7 @@ describe("attachment thumbnails", () => {
     ], "p", false, "msg", undefined, viewScreenshot));
     const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
     shot.click();
-    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
+    expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function), null);
     const opener = viewScreenshot.mock.calls[0][1] as () => HTMLElement;
     expect(opener()).toBe(shot);
     photo.click();

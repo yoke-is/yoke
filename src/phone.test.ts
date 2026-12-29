@@ -105,6 +105,8 @@ describe("Your phone", () => {
     expect(decodeURIComponent(img.src)).toBe(`data:image/svg+xml;charset=utf-8,${SVG}`);
     expect(el.querySelector("svg, script")).toBeNull();
     expect(el.innerHTML).not.toContain("secret-room-key");
+    // The iPhone's Camera app reads the code too, but only Yoke's own scanner pairs with it.
+    expect(el.querySelector(".phone-pair")!.textContent).toMatch(/tap Scan the code.*the Camera app can't pair/);
   });
 
   it("makes one code however often Pair is clicked while it's being made", async () => {

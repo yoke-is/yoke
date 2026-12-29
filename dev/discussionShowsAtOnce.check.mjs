@@ -27,16 +27,16 @@ const check = async (name, engine) => {
         return invoke(cmd, args, ...rest);
       };
     }, HAND_OFF);
-    await page.getByText('Board', { exact: true }).first().click();
+    await page.locator('.view-toggle button[aria-label^="Build"]').click();
     await page.locator('.board .card:not(.epic-card)', { hasText: 'Mock data for the board' }).first().click();
     const section = page.locator('.drawer .card-discussion');
-    const box = section.locator('.discussion-box textarea');
+    const box = page.locator('.drawer .task-compose .vc-text');
     const send = async (words) => {
       await box.fill(words);
       // Timed in the page, from the press to the first frame that has the message.
       return page.evaluate((words) => new Promise((done) => {
         const start = performance.now();
-        document.querySelector('.drawer .discussion-box button.post').click();
+        document.querySelector('.drawer .task-compose .vc-send').click();
         const look = () => {
           if ([...document.querySelectorAll('.drawer .discussion-line .text')].some((t) => t.textContent.includes(words))) done(Math.round(performance.now() - start));
           else requestAnimationFrame(look);
@@ -55,15 +55,15 @@ const check = async (name, engine) => {
     await line(words).locator('.msg-pill').waitFor({ timeout: HAND_OFF + 5000 });
     assert.equal(await line(words).count(), 1, `${name}: the sent message shows once`);
     assert.equal(await line(words).getByText('Sending…').count(), 0);
-    await page.waitForFunction(() => document.querySelector('.drawer .discussion-box textarea').value === '');
+    await page.waitForFunction(() => document.querySelector('.drawer .task-compose .vc-text').value === '');
     await page.locator('.drawer').screenshot({ path: join(out, `${name}-sent.png`) });
 
     await page.evaluate(() => { window.__refuse = true; });
     await send('Feed the cat');
-    await section.locator('.discussion-error').waitFor({ timeout: HAND_OFF + 5000 });
-    assert.match(await section.locator('.discussion-error').textContent(), /the swarm is not open/);
+    const refused = page.locator('.drawer .vc-banner', { hasText: 'the swarm is not open' });
+    await refused.waitFor({ timeout: HAND_OFF + 5000 });
     assert.equal(await line('Feed the cat').count(), 0, `${name}: a message that didn't go isn't in the list`);
-    assert.equal(await box.inputValue(), 'Feed the cat');
+    assert.equal(await box.evaluate((e) => e.value), 'Feed the cat');
   } finally {
     await browser.close();
   }

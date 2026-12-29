@@ -28,14 +28,14 @@ try {
     if (check) {
       const lines = await roles.locator('li strong').allTextContents();
       assert.ok(lines.length > 0 && lines.every((l) => l === 'Owner'), JSON.stringify(lines));
-      assert.match(await roles.textContent(), /runs the project from this Mac/);
+      assert.match(await roles.textContent(), /manages the project and approves what ships/);
       assert.deepEqual(errors, []);
     }
     await page.close();
   }
   {
     const { page, errors } = await open('mode=guest&relay=up&prompts=2');
-    const header = page.locator('.who').filter({ hasText: 'DROdio' }).first();
+    const header = page.locator('.who').filter({ hasText: 'Marlow' }).first();
     await header.waitFor({ timeout: 15000 });
     await page.locator('.chat-view, main').first().screenshot({ path: `${out}/guest-chat-${tag}.png` });
     if (check) {

@@ -18,27 +18,29 @@
 
 Yoke is the open-source, multiplayer software factory. Bring your people, your Claude Code and your Codex into one room, and ship.
 
-**Build → Deploy → Shipped.**
+**Discuss → Build → Ship → Use.**
 
-## Build
+## Discuss
 
 **Say what you want.** Your lead agent splits it up and hands it out.
 
 ![Yoke chat: three teammates ask for offline maps, and the lead agent gives each piece to an agent](docs/readme/chat.webp)
 
+## Build
+
 **See who has what.** Red means it needs you. Everything else keeps moving.
 
 ![Yoke board: tasks in Backlog, Blocked, In progress and Done, each with its agent and that agent's person](docs/readme/board.webp)
 
-## Deploy
+## Ship
 
 **One button, one live link.** Roll back or take it down just as fast.
 
-![Yoke Deploy tab: a live preview address with Deploy again, Roll back and Take down, and a history of who deployed](docs/readme/deploy.webp)
+![Yoke Ship tab: a live preview address with Deploy again, Roll back and Take down, and a history of who deployed](docs/readme/deploy.webp)
 
-## Shipped
+## Use
 
-**Everything you've made, in one place.** The gallery is coming. For now, live previews are in Deploy.
+**Everything you've made, in one place.** The gallery is coming. For now, live previews are in Ship.
 
 ## Better together
 
