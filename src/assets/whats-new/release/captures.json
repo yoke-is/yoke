@@ -1,48 +1,55 @@
 {
-  "version": "0.1.44",
-  "source": "0a3ec3192b9021c93e0ead9fe0b202a5385c959d",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "task-layers",
-      "file": "task-layers.png",
-      "alt": "A task’s page: a large title, its description under it, a quiet column of properties on the right, and the chat below",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "The title has a line of its own, with what the task says under it.",
-          "x": 70.2,
-          "y": 9.7
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Status, priority, size and risk sit in a quiet column, one to a line.",
-          "x": 88.7,
-          "y": 19.3
-        },
-        {
-          "text": "Who’s Accountable, Responsible, Consulted and Informed is below them.",
-          "x": 88.7,
-          "y": 51.2
-        },
-        {
-          "text": "The chat runs under both.",
-          "x": 58.4,
-          "y": 73.5
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "inbox-card",
-      "file": "inbox-card.png",
-      "alt": "An Inbox question open as a card, with the recommendation and Approve",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Click an Inbox item: a card says what it needs from you, why, and what’s recommended.",
-          "x": 26.3,
-          "y": 35
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "The first button is the step it needs: here, Approve sends the answer. Show in the chat opens the question there.",
-          "x": 20.2,
-          "y": 83.5
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
+        }
+      ]
+    },
+    {
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
+      "steps": [
+        {
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
+        },
+        {
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

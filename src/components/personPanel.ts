@@ -17,8 +17,9 @@ import { rosterPhoto } from "../ownerRoster";
 import { personFacts, type PersonFacts } from "../personLogic";
 import { isPersonMention } from "../peopleMentionLogic";
 import { addedBy, asksFor, sentBy } from "../personPanelLogic";
+import { openAsksIn } from "../taskAsks";
 import { memberAvatar, photoAt } from "../photos";
-import { featuresIn, isGuestIn, joinedIn } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
 import { roleName } from "../roleNames";
 import { roomMembers } from "../room";
 import { authorName, authorPlace, type Author, type ChatEvent } from "../thread";
@@ -88,7 +89,9 @@ function asker(p: Project, e: ChatEvent): string {
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
-  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
+  const events = chat.threads.get(p.id) ?? [];
+  const still = new Set(openAsksIn(p.id, events, who, writableAgents(p)));
+  const asks = asksFor(events, who, writableAgents(p), handles, you && who.role === "host").filter((e) => still.has(e));
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
@@ -108,7 +111,7 @@ function only(p: Project, who: Author, you: boolean, name: string): HTMLElement 
   const count = rows.reduce((n, el) => n + el.querySelectorAll(":scope > li, .agent-prompt:not(.closed)").length, 0);
   const empty = you
     ? "Nothing only you can do right now."
-    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. Yoke keeps that list for the project's owner.`;
+    : who.role === "host" ? `Only ${name}'s own Yoke lists what only they can do.` : `Nothing only ${name} can do. ${callOwner("Yoke keeps that list for the project owner.", p.id)}`;
   return section("only", you ? "Only you can do" : `Only ${name} can do`, count, rows, empty);
 }
 

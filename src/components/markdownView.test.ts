@@ -21,6 +21,26 @@ describe("links in chat messages", () => {
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/13" });
   });
 
+  it("draw a long address in short, keeping the whole of it for a copy, on hover and to open", async () => {
+    const { markdown } = await import("./markdownView");
+    const long = "https://docs.example.com/guides/getting-started/installing-on-a-mac?from=chat";
+    const pull = "https://github.com/some-long-organization/some-long-repository/pull/1234";
+    const [p] = markdown(`See ${long}, [${long}](${long}), [the long guide to installing it on a Mac](${long}), [${long}](https://evil.example/), yoke.is and ${pull}.`);
+    const drawn = [...p.querySelectorAll<HTMLElement>('[role="link"]')].map((a) => [[...a.childNodes].filter((n) => !(n instanceof HTMLElement && n.className === "link-unseen")).map((n) => n.textContent).join(""), a.title]);
+    expect(drawn.slice(0, 5)).toEqual([
+      ["docs.example.com/guides/getting-started/", long],
+      ["docs.example.com/guides/getting-started/", long],
+      ["the long guide to installing it on a Mac", long],
+      [long, "https://evil.example/"],
+      ["yoke.is", "https://yoke.is"],
+    ]);
+    expect(p.querySelector(".pr-label")!.textContent, "a pull request keeps its pill").toBe(pull);
+    const [first] = p.querySelectorAll<HTMLElement>("a");
+    expect(first.textContent).toBe(long);
+    first.click();
+    expect(call).toHaveBeenLastCalledWith("open_url", { url: long });
+  });
+
   it("open a bare domain such as yoke.is at its https address", async () => {
     const { markdown } = await import("./markdownView");
     const [p] = markdown("Live on yoke.is now.");
