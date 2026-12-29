@@ -346,12 +346,18 @@ export class ProjectLog {
     const about = this.sql.exec<Row>("SELECT * FROM events WHERE kind IN ('message', 'message_deleted') AND json_extract(data, '$.id') = ? ORDER BY seq DESC", id).toArray().filter((e) => sees(eventOf(e)));
     // The same answer for one that doesn't exist and one in a channel they aren't in.
     if (!about.length) throw new Refused("no_message", 404);
-    const mine = about.find((e) => e.by === author.user);
-    if (!mine) throw new Refused("not_yours", 403);
-    if (mine.kind === "message_deleted") return { status: 200, body: { id, seq: mine.seq } };
-    for (const r of this.each("seq = ? AND state = 'waiting'", mine.seq)) this.settle(author, r, "cancelled");
-    this.sql.exec("DELETE FROM events WHERE seq = ?", mine.seq);
-    return { status: 200, body: { id, seq: this.append(author, "message_deleted", mine.ref, { id }) } };
+    const mine = about.filter((e) => e.by === author.user);
+    if (!mine.length) throw new Refused("not_yours", 403);
+    // Ids are forgotten in time, so several can have this one. They all go: clients drop every
+    // message with the id once one is deleted, and couldn't ask again for the rest.
+    const stored = mine.filter((e) => e.kind === "message");
+    if (!stored.length) return { status: 200, body: { id, seq: mine[0].seq } };
+    for (const e of stored) {
+      for (const r of this.each("seq = ? AND state = 'waiting'", e.seq)) this.settle(author, r, "cancelled");
+      this.sql.exec("DELETE FROM events WHERE seq = ?", e.seq);
+    }
+    const seqs = [...new Set(stored.map((e) => e.ref))].map((channel) => this.append(author, "message_deleted", channel, { id }));
+    return { status: 200, body: { id, seq: seqs.at(-1)! } };
   }
 
   /** The requests `user` sent or whose agent is theirs, in channels they can read, each with its message. */
@@ -477,6 +483,11 @@ export class ProjectLog {
     this.commit(() => this.place(id, role, name));
   }
 
+  /** The same for several people at once. */
+  members(people: { id: string; role: string; name: string }[]) {
+    this.commit(() => people.forEach((p) => this.place(p.id, p.role, p.name)));
+  }
+
   private place(id: string, role: string | null, name: string | undefined) {
     const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
     const named = this.sql.exec<{ name: string }>("SELECT json_extract(data, '$.name') AS name FROM events WHERE kind = 'member' AND ref = ? AND json_extract(data, '$.name') IS NOT NULL ORDER BY seq DESC LIMIT 1", id).toArray()[0];
@@ -510,9 +521,9 @@ export class ProjectLog {
    *  from, asked or put in a channel. A task's creator and assignee count only from an import, whose
    *  tasks keep their tracker's ids and creators: elsewhere any member could make a word a name.
    *  Anyone can give a write an agent's name, so only the creator's say which names are agents, and
-   *  one already in a channel they changed doesn't count. `seq` is the newest event read. */
-  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[] } {
-    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[] };
+   *  one already in a channel they changed doesn't count. `ids` are the imported tasks'. `seq` is the newest event read. */
+  named(after: number): { seq: number; people: string[]; imported: string[]; agents: string[]; ids: string[] } {
+    const found = { seq: after, people: [] as string[], imported: [] as string[], agents: [] as string[], ids: [] as string[] };
     const rows = this.sql.exec<{ seq: number; ref: string; writer: string | null; made: number; agent: string | null; person: string | null; author: string | null; assignee: string | null; asked: string | null; held: string | null; before: string | null }>(
       `SELECT seq, ref, agent AS writer, kind = 'task' AND json_extract(data, '$.created_at') IS NOT NULL AS made, CASE by WHEN ?2 THEN agent END AS agent,
          CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
@@ -526,7 +537,9 @@ export class ProjectLog {
       found.seq = r.seq;
       if (typeof r.person === "string") found.people.push(r.person);
       // A task made here has the id the server gave it, and its writer as its creator.
-      const here = r.made && /^t-[0-9a-f]{10}$/.test(r.ref) && r.author === (r.writer ?? this.host);
+      const minted = /^t-[0-9a-f]{10}$/.test(r.ref);
+      const here = r.made && minted && r.author === (r.writer ?? this.host);
+      if (r.made && !minted) found.ids.push(r.ref);
       if (!here) for (const n of [r.author, r.made && r.assignee]) if (typeof n === "string") found.imported.push(n);
       const had = new Set(r.before ? JSON.parse(r.before) as string[] : []);
       const added = r.held ? (JSON.parse(r.held) as string[]).filter((a) => !had.has(a)) : [];

@@ -30,6 +30,7 @@ Yoke can't do it in-app.
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
+  a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   opt-in automatic staffing, and the warm researcher pool, which keeps one idle researcher per running lead even with staffing off (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
@@ -39,6 +40,8 @@ Yoke can't do it in-app.
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
+
+- An Unblock correction is a proposal for its author to verify and post only if supported. Its proposed checklist does not replace the source task while that verification is outstanding.
 
 ## Spec and design PRs
 
