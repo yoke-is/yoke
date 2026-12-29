@@ -149,10 +149,10 @@ def activity(cwd):
 
 
 def merged_prs(snapshot, tree):
-    """The merged PRs whose head is exactly this checkout's commit, on its branch if it has one. There can
-    be several: one into main and one into another branch, say."""
-    return [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
-            (tree["branch"] is None or pr.get("headRefName") == tree["branch"])]
+    """Every merged PR whose head is exactly this checkout's commit, whatever its branch: one into main and
+    one into another branch, say. None, when the checkout has a branch and no such PR is of it."""
+    prs = [pr for pr in snapshot["prs"] if pr.get("mergedAt") and pr.get("headRefOid") == tree["head"]]
+    return prs if tree["branch"] is None or any(pr.get("headRefName") == tree["branch"] for pr in prs) else []
 
 
 @functools.lru_cache(maxsize=None)

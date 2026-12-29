@@ -752,21 +752,28 @@ class ProjectTest(unittest.TestCase):
         def reason(*prs):
             self.prs = [{"headRefName": "two", "headRefOid": head, "mergedAt": "y", "baseRefName": "main", **pr} for pr in prs]
             return self.reasons()["two"]
-        stacked = {"baseRefName": "stacked"}
-        self.assertEqual(reason({}), "would-remove")
-        for other, why in ((stacked, "work is not a closed task"),
-                           ({"baseRefName": "gone"}, "this checkout doesn't have the merged PR's base branch"),
-                           ({"baseRefName": None}, "the merged PR's base branch is unknown")):
-            with self.subTest(other=other):
-                self.assertEqual(reason({}, other), why)
-                self.assertEqual(reason(other, {}), why)
-        # Nor does one that brings that base nothing: it names no task.
+        # A base that has every commit already gets nothing from it, so that PR names no task.
         self.git("update-ref", "refs/remotes/origin/whole", head)
-        self.assertEqual(reason({}, {"baseRefName": "whole"}), "its commits cite no task")
-        # One that isn't merged, or is of another branch or commit, says nothing about this one.
-        for other in ({"mergedAt": None}, {"headRefName": "else"}, {"headRefOid": first}):
-            with self.subTest(other=other):
-                self.assertEqual(reason({}, {**stacked, **other}), "would-remove")
+        stacked, elsewhere = {"baseRefName": "stacked"}, {"headRefName": "else"}
+        # On its branch, then with none checked out.
+        for detached in (False, True):
+            if detached:
+                self.git("checkout", "-q", "--detach", at=path)
+            self.assertEqual(reason({}), "would-remove")
+            for other, why in ((stacked, "work is not a closed task"),
+                               ({"baseRefName": "whole"}, "its commits cite no task"),
+                               ({"baseRefName": "gone"}, "this checkout doesn't have the merged PR's base branch"),
+                               ({"baseRefName": None}, "the merged PR's base branch is unknown")):
+                for other in (other, {**other, **elsewhere}):
+                    with self.subTest(detached=detached, other=other):
+                        self.assertEqual(reason({}, other), why)
+                        self.assertEqual(reason(other, {}), why)
+            # One that isn't merged, or is of another commit, says nothing about this one.
+            for other in ({"mergedAt": None}, {"headRefOid": first}):
+                with self.subTest(detached=detached, other=other):
+                    self.assertEqual(reason({}, {**stacked, **other}), "would-remove")
+            # Another branch's PR alone doesn't finish the branch checked out here.
+            self.assertEqual(reason(elsewhere), "would-remove" if detached else "checkout does not match a merged PR")
 
     def test_a_base_branch_this_checkout_does_not_have_keeps_the_worktree(self):
         self.worktree("stacked", "app-a1b", base="gone")
