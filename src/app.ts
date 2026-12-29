@@ -4,7 +4,9 @@
 import { forgetCardDrafts } from "./cardDrafts";
 import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
+import { called } from "./called";
 import { rememberRemote } from "./remoteStatus";
+import { forgetProjectDrafts } from "./settingsDrafts";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { Arrival, SAVED_MS, SOON, SOON_BATCH } from "./renderSoon";
@@ -114,7 +116,7 @@ export const state = {
   preparingSwarms: false,
   swarmFailures: new Set<string>(),
   selected: null as string | null,
-  view: (["board", "library", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
+  view: (["board", "library", "memory", "deploy", "shipped", "catchup"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -222,13 +224,15 @@ export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingS
 // A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke", "message_timing_read"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
   try {
-    return await invoke<T>(cmd, args);
+    const result = await invoke<T>(cmd, args);
+    called(cmd, result);
+    return result;
   } catch (e) {
     const error = kitchenWorded(toUiError(e));
     if (error.details) logLeftOut(invoke, error.kind, error.details);
@@ -375,7 +379,12 @@ export async function refreshProject(id: string, draw = true) {
   if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
   // Refresh can discover metadata, but must never provision swarms or run host work for guests.
-  try { state.projects = await call<Project[]>("list_projects"); } catch { /* keep what we have */ }
+  // A load begun meanwhile has the newer list.
+  const load = projectLoad;
+  try {
+    const projects = await call<Project[]>("list_projects");
+    if (load === projectLoad) state.projects = projects;
+  } catch { /* keep what we have */ }
   render();
 }
 
@@ -408,6 +417,7 @@ export async function removeProject(p: Project) {
   try {
     note = await call<string | null>("remove_project", { id: p.id });
     forgetCardDrafts(p.id);
+    forgetProjectDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return;
@@ -426,6 +436,7 @@ export async function forgetMac(p: Project): Promise<boolean> {
   try {
     note = await call<string | null>("remove_project", { id: p.id });
     forgetCardDrafts(p.id);
+    forgetProjectDrafts(p.id);
   } catch (e) {
     showNotice((e as UiError).message);
     return false;
@@ -450,13 +461,29 @@ export async function initBeads(p: Project) {
 /** Whether a project is being added: preparing its swarm can't be stopped, so another waits. */
 let adding = false;
 
+const STILL_ADDING: UiError = { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
+
+/** Run `make`, which makes a project, unless one is being made already: the Add form can be open over
+ *  setup, and two at once would leave two projects. The project is listed before another can be made,
+ *  since setup asks the list whether there is one and reading it again takes a while. */
+export async function makingProject(make: () => Promise<Project>): Promise<Project> {
+  if (adding) throw STILL_ADDING;
+  adding = true;
+  try {
+    const p = await make();
+    state.projects = [...state.projects.filter((x) => x.id !== p.id), p];
+    return p;
+  } finally {
+    adding = false;
+  }
+}
+
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
 export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
-  if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
-  adding = true;
+  if (adding) return STILL_ADDING;
   try {
-    const p = await call<Project>("add_project", f);
+    const p = await makingProject(() => call<Project>("add_project", f));
     if (shown()) {
       state.mode = { kind: "view" };
       state.selected = p.id;
@@ -468,7 +495,5 @@ export async function addProject(f: { name: string; folder: string; host: string
   } catch (e) {
     if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up.", unconfirmed: "Add it again and stay on the form to see how to fix that." })}`);
     return e as UiError;
-  } finally {
-    adding = false;
   }
 }
