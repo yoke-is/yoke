@@ -146,8 +146,6 @@ function swarmAgents(p: Project): HTMLElement {
     const project = agentCounts(p, ordered);
     const swarms = macs.filter((r) => r.kitchen.host === p.kitchen.host).map(swarmId).filter((id) => id !== swarmId(p));
     const elsewhere = agentsElsewhere(here, swarms);
-    // With the host's Yoke away an invited person's list is the last one sent, which counts nothing now.
-    const away = guest && !joinedIn(p.id)?.host_online;
     for (const g of groups) {
       const person = groups.length > 1 || ownRow || !!macsOf.get(g.key)?.length ? personHead(p, g) : null;
       if (person) ul.append(person);
@@ -185,7 +183,7 @@ function swarmAgents(p: Project): HTMLElement {
       if (!personShut) ul.append(...[...alone, ...theirMacs].map((m) => sharedMacRow(m)));
       // Each Mac's row counts its own agents, whatever project they are in; the person's row counts
       // theirs across their Macs, and not another person's in this project.
-      const theirs = away ? countMarks([]) : agentCounts(p, g.agents);
+      const theirs = agentCounts(p, g.agents);
       const counts = onMacs && elsewhere ? addCounts(theirs, elsewhere) : theirs;
       const onIt = countsBadge(!here?.agents ? counts : elsewhere ? addCounts(project, elsewhere) : project);
       if (mac && onIt) mac.append(onIt);
@@ -479,8 +477,10 @@ function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>
   return markColor(p, a, task && task.project !== p.id ? task : undefined);
 }
 
-/** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */
+/** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped.
+ *  None for an invited person while the host's Yoke is away: their list is then the last one it sent. */
 function agentCounts(p: Project, list: readonly AgentState[], remote = false, panel: string | null = null): MarkCounts {
+  if (!remote && isGuestIn(p.id) && !joinedIn(p.id)?.host_online) return countMarks([]);
   const colors = list.map((a) => agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color);
   return countMarks(colors, list.filter((a, i) => a.state === "stopped" && colors[i] === "gray").length);
 }

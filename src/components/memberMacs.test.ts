@@ -117,6 +117,11 @@ it("shows an invited person no counts while the host's Yoke is away, but the Mac
   const ben = { ...agent, name: "ben", role: "eng", state: "busy", owner: { name: "Ben", this_mac: false } };
   app.state.status = new Map([["p", { kitchen_id: "k", agents: [agent, ben], macs }]]);
   expect(await tree()).toEqual(["# You", "Sam's Mac Agents unknown", "# Hana", "Studio Runs CI", "# Ben", "# Priya", "Mini Agents unknown"]);
+  const { agentsPanel, agentsPanelOpener } = await import("./agentsPanel");
+  const counted = () => [agentsPanel(project as never), agentsPanelOpener(project as never)].map((el) => el.querySelectorAll(".agent-counts").length);
+  expect(counted()).toEqual([0, 0]);
+  guest();
+  expect(counted().every((n) => n > 0)).toBe(true);
 });
 
 it("keeps the others' Macs in the host's panel while the project's agents can't be read", async () => {
