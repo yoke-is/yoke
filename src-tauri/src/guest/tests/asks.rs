@@ -1264,42 +1264,81 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
 }
 
 #[test]
-fn a_private_message_isnt_sent_again_to_an_agent_whose_person_was_taken_out_since() {
+fn unread_channels_hold_up_a_message_in_a_channel_and_none_in_general() {
     let mut t = Two::new();
     let host = t.d.path().join("host");
     let both = vec!["m1".to_string(), "m2".into()];
     let (c, _) = crate::channels::add(&host, "P", "Plans", None, Some(both), "Dan").unwrap();
-    let body = serde_json::json!({
-        "text": "just us", "to": crate::room::to_people(None), "channel": c.id,
-        "agent": {"member": "m1", "name": "scout"},
-    });
-    let key = t.g.lock().unwrap().key.clone();
-    let f = Frame {
-        v: 1,
-        kind: "send".into(),
-        body: Some(key.seal(
-            Sender::Guest,
-            "send",
-            ROOM,
-            "k1",
-            body.to_string().as_bytes(),
-        )),
-        ..Default::default()
-    };
-    // Sam's Yoke is closed, so it never says it has it.
-    let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
-    t.h.on_frame(f, &t.sous, &t.relay);
-    assert_eq!(t.thread().len(), 1);
-    for people in [Some(vec!["m2".to_string()]), None] {
-        crate::channels::set_people(&host, "P", &c.id, people, "Dan").unwrap();
+    std::fs::write(host.join("channels/P.json"), "not json").unwrap();
+    assert!(t.kim_asks("in Plans", Some(&c.id)).is_err());
+    for general in [None, Some(crate::channels::GENERAL)] {
+        t.kim_asks("in General", general).unwrap();
     }
-    let (_, changed) = t.h.settle_asked(crate::chat::now_ms(), &t.sous);
-    assert!(changed);
-    let (role, words) = t.last();
-    assert!(
-        role == "note" && words.contains("private"),
-        "{role}: {words}"
-    );
+    assert_eq!(t.thread().len(), 2);
+}
+
+#[test]
+fn a_private_message_isnt_sent_again_to_an_agent_whose_person_was_taken_out_since() {
+    // Kim's, with a note of which time it was written and from a Yoke that adds none; the host's.
+    let noted = crate::room::to_people(None);
+    for (from_kim, to) in [(true, Some(noted)), (true, None), (false, None)] {
+        // Whether Sam was taken out before the channel was opened.
+        for taken_out in [true, false] {
+            let case = format!("from Kim {from_kim}, noted {to:?}, taken out {taken_out}");
+            let mut t = Two::new();
+            let host = t.d.path().join("host");
+            let both = vec!["m1".to_string(), "m2".into()];
+            let (c, _) =
+                crate::channels::add(&host, "P", "Plans", None, Some(both), "Dan").unwrap();
+            // Sam's Yoke is closed, so it never says it has it.
+            if from_kim {
+                let mut body = serde_json::json!({
+                    "text": "just us", "channel": c.id,
+                    "agent": {"member": "m1", "name": "scout"},
+                });
+                if let Some(to) = &to {
+                    body["to"] = to.as_str().into();
+                }
+                let key = t.g.lock().unwrap().key.clone();
+                let body = body.to_string();
+                let f = Frame {
+                    v: 1,
+                    kind: "send".into(),
+                    body: Some(key.seal(Sender::Guest, "send", ROOM, "k1", body.as_bytes())),
+                    ..Default::default()
+                };
+                let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
+                t.h.on_frame(f, &t.sous, &t.relay);
+            } else {
+                let (dan, plans) = (Author::default(), Some(c.id.as_str()));
+                t.h.ask_owner_agent(&dan, None, &scout(), "just us", None, plans, &t.sous)
+                    .unwrap();
+            }
+            assert_eq!(t.thread().len(), 1, "{case}");
+            if taken_out {
+                let kim = Some(vec!["m2".to_string()]);
+                crate::channels::set_people(&host, "P", &c.id, kim, "Dan").unwrap();
+            }
+            crate::channels::set_people(&host, "P", &c.id, None, "Dan").unwrap();
+            // The host connects again, and sends what Sam's Yoke never said it has.
+            let hello = Frame {
+                channels: Some(true),
+                ..host_hello_as("host-1")
+            };
+            t.h.on_frame(hello, &t.sous, &t.relay);
+            let (again, _) = t.h.settle_asked(crate::chat::now_ms(), &t.sous);
+            t.deliver(again);
+            let got = t.g.lock().unwrap().j.asks.len();
+            assert_eq!(got, usize::from(!taken_out), "{case}");
+            let (role, words) = t.last();
+            // It was sent once, so the thread never says that it didn't go.
+            let ended = role == "note"
+                && words.contains("private")
+                && words.contains("Sam's Yoke may have it already")
+                && !words.contains("didn't go");
+            assert_eq!(ended, taken_out, "{case}: {role}: {words}");
+        }
+    }
 }
 
 #[test]
