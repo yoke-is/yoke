@@ -79,9 +79,14 @@ function readingAt(scrollTop: number, view: number, total: number): number {
   return total <= view ? total : Math.max(0, Math.min(1, scrollTop / (total - view))) * total;
 }
 
-/** The prompt at the thumb's reading place; a pixel allows for rounded browser scroll offsets. */
+/** One rounded scroll pixel, expressed in the document coordinates used by the marks. */
+function scrollPixel(view: number, total: number): number {
+  return total > view ? total / (total - view) : 0;
+}
+
+/** The prompt at the thumb's reading place, allowing one rounded scroll pixel. */
 export function currentPrompt(tops: number[], scrollTop: number, view: number, total: number): number {
-  const line = readingAt(scrollTop, view, total) + 1;
+  const line = readingAt(scrollTop, view, total) + scrollPixel(view, total);
   let cur = -1;
   tops.forEach((t, i) => t <= line && (cur = i));
   return cur;
@@ -90,14 +95,15 @@ export function currentPrompt(tops: number[], scrollTop: number, view: number, t
 /** The prompt Option+Up (-1) or Option+Down (+1) goes to, or -1 for none. */
 export function stepTarget(tops: number[], scrollTop: number, view: number, total: number, dir: 1 | -1): number {
   const at = readingAt(scrollTop, view, total);
+  const reached = scrollPixel(view, total);
   if (dir < 0) {
     if (scrollTop <= 0) return -1;
     let i = tops.length - 1;
-    while (i >= 0 && tops[i] >= at - 1) i--;
+    while (i >= 0 && tops[i] >= at - reached) i--;
     return i;
   }
   if (scrollTop + view >= total - 1) return -1;
-  return tops.findIndex((t) => t > at + 1);
+  return tops.findIndex((t) => t > at + reached);
 }
 
 /** The rail of the thread on screen, for the keyboard. */

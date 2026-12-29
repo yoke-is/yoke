@@ -168,6 +168,42 @@ describe("the rail", () => {
     expect(currentPrompt([0, 300, 500], 200, 400, 600)).toBe(2);
   });
 
+  it("steps past reached prompts in both directions when the browser truncates scroll offsets", () => {
+    const short = document.createElement("div");
+    let scrollTop = 0;
+    Object.defineProperty(short, "scrollHeight", { get: () => 1500 });
+    Object.defineProperty(short, "clientHeight", { get: () => 800 });
+    Object.defineProperty(short, "scrollTop", {
+      get: () => scrollTop,
+      set: (top: number) => { scrollTop = Math.trunc(Math.max(0, Math.min(top, 700))); },
+    });
+    const tops = [0, 1000, 1200];
+    const entries = tops.map((top) => {
+      const el = document.createElement("div");
+      Object.defineProperty(el, "offsetTop", { get: () => top });
+      short.append(el);
+      return { el, text: `Message at ${top}`, at: 0, who: "You" };
+    });
+    document.body.append(short);
+    const rail = promptRail(short, entries);
+    document.body.append(rail.el);
+    rail.layout();
+    const key = (name: string) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: name, altKey: true, bubbles: true }));
+    const tick = () => parseFloat(rail.el.querySelector<HTMLElement>("i.reading")!.style.top);
+    key("ArrowDown");
+    expect(short.scrollTop).toBe(466);
+    expect(tick()).toBeCloseTo(1000 / 1500 * 800);
+    key("ArrowDown");
+    expect(short.scrollTop).toBe(560);
+    expect(tick()).toBe(640);
+    key("ArrowUp");
+    expect(short.scrollTop).toBe(466);
+    expect(tick()).toBeCloseTo(1000 / 1500 * 800);
+    key("ArrowUp");
+    expect(short.scrollTop).toBe(0);
+    expect(tick()).toBe(0);
+  });
+
   it("keeps the grab offset when a colored mark covers the thumb", () => {
     const r = promptRail(thread, prompts);
     document.body.append(r.el);
