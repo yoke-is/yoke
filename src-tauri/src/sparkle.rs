@@ -1215,15 +1215,26 @@ pub fn read_held(
         return Err("This chat line needs more credits before Memory can read it.".into());
     }
     new.truncate(allowed);
-    // Only lines still in the chat's window are remembered, and session pieces still in their log:
-    // those of a swarm the project left return when it does.
+    // Remembered are the lines in the chat's window, session pieces still in their log (those of a
+    // swarm the project left return when it does), and the last lines sent, twice what a window
+    // holds: one comes back when agents' lines are no longer read, or a later line is deleted.
     let logged = crate::transcripts::ids(dir, project);
     let in_log = |id: &str| {
         let piece = id.strip_prefix("agent-").unwrap_or(id);
         session(id) && logged.as_ref().is_none_or(|ids| ids.contains(piece))
     };
     let window: HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
-    (cache.turn_ids).retain(|id| window.contains(id.as_str()) || in_log(id));
+    let (mut chat, mut agents) = (2 * MAX_TURNS, 2 * MAX_AGENT_TURNS);
+    let mut last = |id: &str| {
+        let agent = id.starts_with("agent-");
+        let left = if agent { &mut agents } else { &mut chat };
+        let kept = !session(id) && *left > 0;
+        *left -= usize::from(kept);
+        kept
+    };
+    cache.turn_ids.reverse();
+    (cache.turn_ids).retain(|id| last(id) || window.contains(id.as_str()) || in_log(id));
+    cache.turn_ids.reverse();
     let now = crate::chat::now_ms();
     if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
         // Ended, a conversation still live sends the last of what it found, and soon.
@@ -3689,6 +3700,57 @@ mod tests {
             "the next slot after the chat line"
         );
         assert_eq!(added[1].1[1].start, 2.0 * SLOT);
+    }
+
+    #[test]
+    fn a_line_goes_once_whatever_leaves_the_window_and_one_never_sent_still_goes() {
+        type Reads = Vec<Vec<Event>>;
+        // `n` chat lines, then `more` agents' lines whose ids start with `kind`.
+        let said = |n: usize, kind: &str, more: usize| -> Vec<Event> {
+            let line = |i| sent(&format!("m{i}"), 1, "Ship it", Author::default(), None);
+            let agent = |i| agent_chat(&format!("{kind}{i}"), 2, "e", "", "ok", None, true, None);
+            (0..n).map(line).chain((0..more).map(agent)).collect()
+        };
+        let (chat, all) = (said(300, "", 0), said(300, "a", 100));
+        let pieces = said(300, crate::transcripts::ID_PREFIX, 50);
+        let long = |chat: usize, agents| (1..6).map(|n| said(n * chat, "a", n * agents)).collect();
+        // A long chat whose newest line is then deleted, so an older one is back in the window.
+        let mut deleted: Reads = long(300, 0);
+        deleted.push(deleted[4].clone());
+        deleted[5].push(Event::Cancelled {
+            id: "m1499".into(),
+            at: 3,
+            deleted: true,
+        });
+        // Each project's reads, how many lines each sends, and the most that are remembered.
+        let projects: [(Reads, &[usize], usize); 5] = [
+            (vec![chat.clone(), pieces, chat.clone()], &[300, 50, 0], 350),
+            (
+                vec![chat.clone(), all.clone(), chat.clone(), all.clone()],
+                &[300, 100, 0, 0],
+                400,
+            ),
+            // The oldest hundred didn't fit beside the agents' lines: they go once there is room.
+            (vec![all.clone(), chat, all], &[300, 100, 0], 400),
+            (deleted, &[300, 300, 300, 300, 300, 0], 900),
+            (long(0, 100), &[100; 5], 300),
+        ];
+        for (reads, sends, most) in projects {
+            let (dir, api) = (tempfile::tempdir().unwrap(), fake());
+            let send = |events: &Vec<Event>| {
+                let before = api.sent_ids().concat().len();
+                go(&api, dir.path(), events).unwrap();
+                api.sent_ids().concat().len() - before
+            };
+            assert_eq!(reads.iter().map(send).collect::<Vec<_>>(), sends);
+            let ids = api.sent_ids().concat();
+            assert_eq!(
+                ids.iter().collect::<HashSet<_>>().len(),
+                ids.len(),
+                "each once"
+            );
+            assert!(kept(dir.path())["turn_ids"].as_array().unwrap().len() <= most);
+        }
     }
 
     #[test]
