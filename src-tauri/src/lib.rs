@@ -9306,15 +9306,18 @@ async fn codex_accounts(b: State<'_, Bridge>, id: String) -> R<agents::CodexAcco
     .await
 }
 
-/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
-/// the node, without kitchen, with the default instructions. The agent's id.
+/// Add agent on this Mac's node: start an agent on `backend` (Claude Code when none is named) in a
+/// local project's folder through the node, without kitchen, with the default instructions. The
+/// agent's id.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn node_agent_start(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
     name: String,
     folder: String,
+    backend: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 ) -> R<String> {
@@ -9343,6 +9346,7 @@ async fn node_agent_start(
             &id,
             &name,
             folder,
+            backend.as_deref().unwrap_or("claude"),
             &prompt,
             model.as_deref(),
             effort.as_deref(),

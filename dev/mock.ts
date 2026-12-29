@@ -3980,7 +3980,7 @@ mockIPC(async (cmd, args) => {
       };
     case "node_agent_start": {
       await new Promise((r) => setTimeout(r, 400));
-      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
+      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: a.backend ?? "claude", at: Date.now() });
       return `mock-${a.name}`;
     }
     case "node_agent_stop": {

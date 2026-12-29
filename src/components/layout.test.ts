@@ -1786,7 +1786,7 @@ describe("toolbar", () => {
       name.value = "builder-2";
       submit();
       await vi.waitFor(() => expect(form.querySelector(".hire-status")!.textContent).toContain("Started builder-2 on this Mac, in Garden."));
-      expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden" });
+      expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-2", folder: "/garden", backend: "claude" });
       expect(call).not.toHaveBeenCalledWith("guest_hire", expect.anything());
       // The one they started is added, and it alone: their other running agent is only listed here.
       const offered = () => call.mock.calls.filter(([c]) => c === "guest_offer_agent").map(([, a]) => a);
@@ -1799,6 +1799,18 @@ describe("toolbar", () => {
       expect(offered().at(-1)).toEqual({ id: p.id, name: "acme-merger" });
       form.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "mine", agent: "a-1" }));
+      // Picking Codex starts the next one on it, and presses that tile alone. The choice for an agent
+      // on the host's Mac is its own.
+      const kinds = [...form.querySelectorAll<HTMLButtonElement>('[aria-label="Kind of your agent"] button')];
+      const pressed = () => kinds.map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+      expect(pressed()).toEqual([["Claude", "true"], ["Codex", "false"]]);
+      kinds[1].click();
+      expect(pressed()).toEqual([["Claude", "false"], ["Codex", "true"]]);
+      expect([...adding.querySelectorAll('[aria-label="Kinds of agent"] button')].map((b) => b.getAttribute("aria-pressed"))).toEqual(["true", "false"]);
+      name.value = "builder-3";
+      submit();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "mine", name: "builder-3", folder: "/garden", backend: "codex" }));
+      await vi.waitFor(() => expect(offered().at(-1)).toEqual({ id: p.id, name: "builder-3" }));
       // With no project of their own here, it says why and offers to add one.
       app.state.projects = [p, far];
       openDialog("bots", p.id);

@@ -52,6 +52,17 @@ try {
   assert.equal(await dialog.locator('.held-agents li').count(), 0, 'nothing waits for the host');
   await dialog.screenshot({ path: join(output, `own-agent-started-${tag}.png`), animations: 'disabled' });
 
+  // The next one runs on Codex, picked with its tile.
+  if (tag === 'after') {
+    const kinds = mine.getByRole('list', { name: 'Kind of your agent' });
+    assert.equal(await kinds.getByRole('button', { name: 'Claude' }).getAttribute('aria-pressed'), 'true');
+    await kinds.getByRole('button', { name: 'Codex' }).click();
+    await mine.locator('[name="own-agent"]').fill('builder-kai');
+    await dialog.screenshot({ path: join(output, `own-agent-codex-${tag}.png`), animations: 'disabled' });
+    await mine.getByRole('button', { name: 'Start on this Mac' }).click();
+    await mine.getByText('Started builder-kai on this Mac').waitFor();
+  }
+
   // The host's Mac is a choice apart, and still waits for the host.
   await dialog.locator('.agent-there summary').click();
   const there = dialog.locator('form[aria-label="New agent"]');
@@ -63,7 +74,11 @@ try {
 
   const row = page.locator('.owner-offer').filter({ hasText: 'builder-sam' });
   await row.waitFor();
-  assert.deepEqual((await page.locator('.owner-offer .name').allInnerTexts()).sort(), ['Atlas', 'builder-sam']);
+  assert.deepEqual((await page.locator('.owner-offer .name').allInnerTexts()).sort(), ['Atlas', ...(tag === 'after' ? ['builder-kai'] : []), 'builder-sam']);
+  // Each shows the kind it runs on.
+  const kind = (name) => page.locator('.owner-offer').filter({ hasText: name }).locator('.kind').getAttribute('aria-label');
+  assert.equal(await kind('builder-sam'), 'Claude Code');
+  if (tag === 'after') assert.equal(await kind('builder-kai'), 'Codex');
   assert.match((await row.innerText()).replace(/\s+/g, ' '), /In this project\./);
   await page.locator('.owner-agents-group').screenshot({ path: join(output, `own-agent-listed-${tag}.png`), animations: 'disabled' });
 

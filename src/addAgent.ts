@@ -181,7 +181,7 @@ export function guestHireText(r: GuestHire): string {
 
 /** What Add agents says of the person's own agent, for the joined project `project`. */
 export function ownAgentHelp(project: string): string {
-  return `Your own agent runs on this Mac, on your own Claude login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
+  return `Your own agent runs on this Mac, on your own Claude or Codex login, in a project of yours. It joins ${project} under your name, with nobody to ask. People there can write to it with @ and its name; Settings → Autonomy says whether each message waits for your Approve.`;
 }
 
 /** What Add agents says once `name` has started in the person's own project `at`. */
