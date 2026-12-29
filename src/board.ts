@@ -8,7 +8,7 @@ import { callOwner } from "./role";
 import { roleName } from "./roleNames";
 import { blockedFor, noteBlockStarts } from "./blockedFor";
 import type { RiskSettings } from "./autonomyLogic";
-import { button, focusAgain, focusKeyed } from "./dom";
+import { button, focusAgain, focusKeyed, onLeave } from "./dom";
 import { browserGuest } from "./platform";
 import { holdWhileSelecting, selectingDone } from "./pressHold";
 import { ARCI, ARCI_HELP } from "./arciLogic";
@@ -3521,13 +3521,7 @@ class Board {
       selectingDone();
       window.setTimeout(() => this.pressedRedraw && this.render(), 0);
     });
-    // Chromium also blurs a field that a redraw takes off the page. By the end of the redraw the title being
-    // typed has the focus again, in this field or the one drawn in its place: only a real leave saves.
-    t.addEventListener("blur", () => queueMicrotask(() => {
-      const at = document.activeElement;
-      if (document.hasFocus() && at instanceof HTMLElement && at.dataset.focusKey === t.dataset.focusKey) return;
-      if (t.value !== title) void this.rename(b, t.value);
-    }));
+    onLeave(t, () => t.value !== title && void this.rename(b, t.value));
     return t;
   }
 
