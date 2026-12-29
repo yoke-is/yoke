@@ -154,20 +154,28 @@ def delete_new(path):
         try:
             return delete(path)
         except RuntimeError:  # A closed folder in it isn't closed anywhere else.
-            os.rename(path, MOVED)
+            try:
+                os.rename(path, MOVED)
+            except OSError as e:
+                raise RuntimeError(f"couldn't delete or move {path}") from e
             return delete(MOVED)
     if stat.S_ISDIR(is_.st_mode):
         subprocess.run(["/bin/chmod", "u+rwx", path], stderr=subprocess.DEVNULL)
         closed = CLOSED.lower() if os.path.dirname(path) == SHARED_TMP[1] else None
         try:
-            for entry in list(os.scandir(path)):
-                if entry.name.lower() != closed:
-                    delete_new(entry.path)
+            inside = [entry.path for entry in os.scandir(path) if entry.name.lower() != closed]
         except FileNotFoundError:
             return
         except PermissionError as e:  # Another user's can be closed to this one, and so to its jobs.
             if mine:
                 raise RuntimeError(f"couldn't empty {path}") from e
+            return
+        for each in inside:
+            try:
+                delete_new(each)
+            except PermissionError as e:  # From looking at it, in a folder that can be listed and no more.
+                if mine:
+                    raise RuntimeError(f"couldn't empty {path}") from e
 
 
 def clear():

@@ -139,6 +139,17 @@ class OwnMacWorker(unittest.TestCase):
                     worker.delete_new(folder)
             with mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1), mock.patch.object(worker.os, "scandir", side_effect=FileNotFoundError):
                 worker.delete_new(folder)
+        os.chmod(folder, 0o755)
+        os.mkdir(f"{folder}/e")
+        seen, delete_new = [], worker.delete_new
+
+        def out_of_reach(path):
+            seen.append(os.path.basename(path))
+            raise PermissionError
+
+        with mock.patch.object(worker, "delete_new", out_of_reach), mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1):
+            delete_new(folder)
+        self.assertEqual(sorted(seen), ["d", "e"])  # One out of reach doesn't keep the others.
 
     def test_the_runner_can_report_a_job_that_doesnt_start(self):
         shutil.rmtree(f"{self.root}/home")
@@ -228,9 +239,11 @@ class OwnMacWorker(unittest.TestCase):
         self.assertEqual(os.listdir(tmp), [])
 
     def test_what_a_job_that_was_cut_short_left_is_cleared_before_the_next(self):
-        os.makedirs(f"{self.root}/job/home")
-        open(f"{self.root}/job/home/left", "w").close()
+        for folder in ("job/home", "moved"):
+            os.makedirs(f"{self.root}/{folder}")
+            open(f"{self.root}/{folder}/left", "w").close()
         self.assertEqual(self.job('ls -A "$HOME"'), (0, ".cargo\n"))
+        self.assertEqual(self.left(), self.kept)
 
     def test_what_it_left_in_the_shared_folders_is_cleared_too(self):
         with open(f"{self.root}/shared-before.json", "w") as f:
