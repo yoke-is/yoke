@@ -2093,6 +2093,39 @@ mod tests {
     }
 
     #[test]
+    fn a_front_line_reply_can_t_settle_an_agent_s_question() {
+        let w = World::on(LOCAL);
+        w.message("sous", true);
+        w.word(|r, h| r.line(FL, Line::Answer, h).map(|_| ()));
+        // The lead asks while the reply is being written.
+        let asks = serde_json::json!({"type": "posted", "id": "q1", "at": 1, "file": "q1.md",
+            "by_concierge": true, "text": "<!-- yoke:needs-answer -->\nMerge it now?"});
+        let asks = serde_json::from_value(asks).unwrap();
+        w.threads.note(&w.project.id, &[asks]).unwrap();
+        let said = "Three agents are busy.\n<!-- yoke:resolved msg-q1 -->";
+        w.word(|r, h| r.finish(FL, said, h));
+        let open = crate::hands::open_questions(&w.events());
+        assert_eq!(open.len(), 1, "{:?}", w.replies());
+        assert_eq!(open[0].id, "q1");
+        assert_eq!(w.record().unwrap().handoff.unwrap().to.name, LEAD);
+    }
+
+    #[test]
+    fn a_front_line_reply_that_is_only_a_mark_goes_to_the_lead() {
+        for mark in ["needs-answer", "room-conversation", "resolved msg-q1"] {
+            let mut w = World::on(LOCAL);
+            w.answers_first(Line::Answer, &format!("<!-- yoke:{mark} -->"));
+            let handoff = w.record().unwrap().handoff;
+            assert_eq!(handoff.map(|a| a.to.name).as_deref(), Some(LEAD), "{mark}");
+            let replies = w.replies();
+            assert!(
+                !replies[0].1.contains("<!--") && !replies[0].2,
+                "{replies:?}"
+            );
+        }
+    }
+
+    #[test]
     fn answers_are_told_once_to_a_lead_that_took_and_answered_between_two_looks() {
         let mut w = World::on(LOCAL);
         w.answers_first(Line::Answer, "Three agents are busy.");
