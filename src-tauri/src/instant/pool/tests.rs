@@ -742,6 +742,22 @@ fn sessions_still_starting_end_with_ai_off_or_a_stop_and_none_is_used_after() {
 }
 
 #[test]
+fn a_message_waiting_for_a_session_is_told_at_once_that_ai_went_off() {
+    let (set, node) = set();
+    *node.hold.lock().unwrap() = true;
+    let pool = Pool::with(Box::new(set.clone()));
+    wait_for("two starting", || node.runs.lock().unwrap().len() == 2);
+    // one-shot: joined before the scope ends.
+    std::thread::scope(|threads| {
+        let waits = threads.spawn(|| pool.take(&scope("general", Writer::Host), HANG * 2));
+        wait_for("the message", || !pool.0.lock().book.asked.is_empty());
+        set.switches.lock().unwrap().ai = false;
+        wait_for("its answer", || waits.is_finished());
+        assert_eq!(waits.join().unwrap().err(), Some(NoSession::Off));
+    });
+}
+
+#[test]
 fn a_stop_ends_every_session_at_once_and_resume_brings_the_spares_back() {
     let (pool, _set, node) = open();
     let halts = Halts(Arc::downgrade(&pool.0));

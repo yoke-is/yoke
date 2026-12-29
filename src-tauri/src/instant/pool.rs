@@ -732,6 +732,8 @@ impl Inner {
             s.tried = None;
             s.book = Book::default();
             node.close();
+            // A message waiting for a session gets none.
+            self.changed.notify_all();
             return;
         }
         let now = Instant::now();
