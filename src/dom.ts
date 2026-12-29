@@ -19,6 +19,13 @@ export function button(label: Child | Child[], onClick: () => void, cls = ""): H
   return b;
 }
 
+/** A mouse press on `el` moves no focus. For a control in a pop-up that closes when focus leaves it:
+ *  WebKit focuses the nearest parent that takes focus (a thread's list, a dialog) instead of the pressed
+ *  button, so the pop-up would close before the click lands. */
+export function pressKeepsFocus(el: HTMLElement) {
+  el.addEventListener("mousedown", (e) => e.preventDefault());
+}
+
 /** Make `nodes` the children of `parent`, in order, leaving each one already in its place where it
  *  is. Taking an element out of the page, even to put it straight back, resets the scroll of every
  *  box inside it and stops a scroll under way, so a redraw that keeps an element keeps it mounted.
