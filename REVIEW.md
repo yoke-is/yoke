@@ -27,6 +27,7 @@ Yoke can't do it in-app.
   permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
+  retries of the host's unanswered messages, which ask the message's agent again after gaps that double, at most 13 times within a day, and send the words again only when their delivery failed or a pause cut them off (`src-tauri/src/chat/ask_again.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
   the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
