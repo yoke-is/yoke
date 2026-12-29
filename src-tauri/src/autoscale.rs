@@ -1517,11 +1517,10 @@ impl World for Live<'_> {
         }
         if c.work {
             self.check_owner(&p, c)?;
-            let roster = self.b.status(&p).map_err(|e| e.to_string())?;
+            let roster = crate::reserved::others(self.b, &p).map_err(|e| e.to_string())?;
             if !roster.agents.iter().any(|a| a.name == c.name && free(a)) {
                 return Err("Agent is no longer idle".into());
             }
-            self.check_shared(&p, &roster.kitchen_id, &c.name)?;
             if self.paused() {
                 return Err("Staffing is paused".into());
             }
@@ -1620,20 +1619,6 @@ impl Live<'_> {
         }
     }
 
-    /// Refuses for an agent kept for one person, or while who is can't be read.
-    fn check_shared(
-        &self,
-        p: &Project,
-        swarm: &str,
-        agent: &str,
-    ) -> std::result::Result<(), ApplyError> {
-        let kept = Reserved::read(self.b, &p.kitchen.host).map_err(|e| e.to_string())?;
-        if kept.has(swarm, agent) {
-            return Err("That agent is reserved for one person".into());
-        }
-        Ok(())
-    }
-
     fn retire(&self, p: &Project, c: &Change) -> std::result::Result<Applied, ApplyError> {
         let try_retire = |host_checked_at| {
             if c.reviewer {
@@ -1669,7 +1654,7 @@ impl Live<'_> {
         host_checked_at: Option<Instant>,
     ) -> std::result::Result<Option<Applied>, ApplyError> {
         self.check_owner(p, c)?;
-        let roster = self.b.status(p).map_err(|e| e.to_string())?;
+        let roster = crate::reserved::others(self.b, p).map_err(|e| e.to_string())?;
         let Some(agent) = roster
             .agents
             .iter()
@@ -1677,7 +1662,6 @@ impl Live<'_> {
         else {
             return Err("Agent is no longer idle".into());
         };
-        self.check_shared(p, &roster.kitchen_id, &c.name)?;
         if self.paused() {
             return Err("Staffing is paused".into());
         }
@@ -2308,7 +2292,7 @@ mod tests {
         assert_eq!(state.managed.len(), 1);
         for work in [true, false] {
             assert!(
-                matches!(live.apply(&change(work)), Err(ApplyError::Refused(why)) if why == "That agent is reserved for one person"),
+                matches!(live.apply(&change(work)), Err(ApplyError::Refused(why)) if why == "Agent is no longer idle"),
                 "work {work}"
             );
         }
@@ -2331,6 +2315,56 @@ mod tests {
         std::fs::write(dir.join("i2.Atlas"), "m1").unwrap();
         assert!(live.apply(&change(false)).is_ok());
         assert!(rig.calls().iter().any(|args| args[0] == "clock-out"));
+    }
+    #[test]
+    fn a_reviewer_reserved_for_one_person_is_not_a_spare_one_when_another_is_retired() {
+        let reviewer = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","role":"reviewer","state":"idle","queued":0,"backend":"claude"}}"#
+            )
+        };
+        let all = ["reviewer1", "reviewer2", "reviewer3"]
+            .map(reviewer)
+            .join(",");
+        let rig = crate::bridge::tests::Rig::with_status(&format!(
+            r#"{{"kitchen_id":"i1","agents":[{all}]}}"#
+        ));
+        let p = rig.project("box", "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let me = crate::owners::current(&rig.bridge);
+        crate::owners::hired(store, &p.id, "reviewer1", me).unwrap();
+        let on = State {
+            enabled: true,
+            ..State::default()
+        };
+        store::write_json(&store.dir().join(FILE), &on).unwrap();
+        let c = Change {
+            project: p.id.clone(),
+            host: "box".into(),
+            name: "reviewer1".into(),
+            backend: "claude".into(),
+            hire: false,
+            work: false,
+            reviewer: true,
+            researcher: false,
+            owner_since: Some(
+                crate::owners::load(store).unwrap().projects[&p.id]["reviewer1"].since,
+            ),
+            at: 1000,
+        };
+        let live = Live {
+            b: &rig.bridge,
+            paused: &|| false,
+        };
+        let dir = rig.dir.path().join(".yoke/reserved");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("i1.reviewer3"), "m1").unwrap();
+        assert!(
+            matches!(live.apply(&c), Err(ApplyError::Refused(why)) if why == "The reviewer is needed in the pool")
+        );
+        assert!(!rig.calls().iter().any(|args| args[0] == "clock-out"));
+        std::fs::remove_file(dir.join("i1.reviewer3")).unwrap();
+        assert!(live.apply(&c).is_ok());
     }
     #[test]
     fn a_stop_or_keep_while_another_swarm_is_asked_about_a_message_keeps_the_agent() {

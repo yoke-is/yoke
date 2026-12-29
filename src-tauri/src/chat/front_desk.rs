@@ -146,10 +146,10 @@ fn recently_given(b: &KitchenBridge) -> Vec<String> {
 /// hand-off names to let Yoke choose one of them.
 pub(crate) const RESEARCHER: &str = "researcher";
 
-/// Whether `project` has a researcher its lead can hand a message to; a roster that can't be read
-/// has none.
+/// Whether `project` has a researcher its lead can hand a message to, not one reserved for one
+/// person; a roster that can't be read has none.
 pub(super) fn has_researcher(b: &KitchenBridge, project: &Project) -> bool {
-    b.status(project)
+    crate::reserved::others(b, project)
         .is_ok_and(|roster| roster.agents.iter().any(|a| a.role == RESEARCHER))
 }
 
@@ -608,7 +608,15 @@ impl Threads {
         let Ok(request) = serde_json::from_str::<Request>(requested.trim()) else {
             return Ok(invalid());
         };
-        let roster = b.status(project)?;
+        let mut roster = b.status(project)?;
+        // One kept for one person takes no one else's message; nor does any while that can't be read.
+        match crate::reserved::Reserved::read(b, &project.kitchen.host) {
+            Ok(kept) => (roster.agents).retain(|a| !kept.has(&roster.kitchen_id, &a.name)),
+            Err(e) => {
+                crate::applog::write(&format!("Handing off msg-{id}: {e}"));
+                roster.agents.clear();
+            }
+        }
         let helper = if lead {
             // The lead names a researcher, or lets Yoke choose one.
             let chosen = if request.helper == RESEARCHER {
@@ -1978,6 +1986,51 @@ mod tests {
             [format!("{RECEIPT}No researcher could take this, and Yoke couldn't reach the project lead. Your request is still open.")]
         );
         assert!(tickets_to(&r, "researcher-1").is_empty());
+    }
+
+    #[test]
+    fn a_researcher_reserved_for_one_person_is_handed_no_one_elses_question() {
+        for (unreadable, said, given) in [
+            (false, "Dragon passed this to @researcher-2.", 1),
+            (
+                true,
+                "No researcher could take this, so the project lead will answer it.",
+                0,
+            ),
+        ] {
+            let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+            let p = r.project("box", "chef", "/work/chef");
+            r.bridge.store().set_chief(&p.id, "Dragon").unwrap();
+            let t = Threads::new(r.bridge.store().dir());
+            let Event::Sent { id, .. } = t
+                .send(&r.bridge, &p.id, &p, "Why did the build fail?")
+                .unwrap()
+            else {
+                panic!("expected a recorded human ask");
+            };
+            // researcher-1 is the idle one, so it would be chosen.
+            let dir = r.dir.path().join(".yoke/reserved");
+            if unreadable {
+                fs::create_dir_all(dir.parent().unwrap()).unwrap();
+                fs::write(&dir, "").unwrap();
+                assert!(!has_researcher(&r.bridge, &p));
+            } else {
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("i1.researcher-1"), "m1").unwrap();
+                assert!(has_researcher(&r.bridge, &p));
+                fs::write(dir.join("i1.researcher-2"), "m1").unwrap();
+                assert!(!has_researcher(&r.bridge, &p));
+                fs::remove_file(dir.join("i1.researcher-2")).unwrap();
+            }
+            lead_hand_off(&r, &id);
+            t.poll(&r.bridge, &p.id).unwrap();
+            assert_eq!(
+                reply_text(&t, &p.id, &id, false),
+                [format!("{RECEIPT}{said}")]
+            );
+            assert!(tickets_to(&r, "researcher-1").is_empty());
+            assert_eq!(tickets_to(&r, "researcher-2").len(), given);
+        }
     }
 
     #[test]

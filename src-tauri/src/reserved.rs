@@ -8,7 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result};
+use crate::store::Project;
 
 /// Prints the `SWARM.AGENT` of each reserved agent on this Mac, nothing when there is no such
 /// folder, and fails when they can't be listed. The slash makes a file in the folder's place fail.
@@ -34,4 +35,14 @@ impl Reserved {
     pub(crate) fn has(&self, swarm: &str, agent: &str) -> bool {
         self.0.contains(&format!("{swarm}.{agent}"))
     }
+}
+
+/// The project's swarm without its reserved agents: who shared work can go to.
+pub(crate) fn others(b: &KitchenBridge, project: &Project) -> Result<KitchenStatus> {
+    let mut swarm = b.status(project)?;
+    let kept = Reserved::read(b, &project.kitchen.host)?;
+    swarm
+        .agents
+        .retain(|a| !kept.has(&swarm.kitchen_id, &a.name));
+    Ok(swarm)
 }

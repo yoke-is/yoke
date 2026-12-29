@@ -249,7 +249,9 @@ const HANDOFF_INSTRUCTIONS: &str = "
 After checking blockers, read the authoritative ready list and live swarm status. Use the
 preamble's work order and Mac capacity check. Give work only to existing
 implementation agents that are idle with no active ticket, queue, pause or block. Leave
-reviewers, the Concierge and the improver on their existing duties. Exclude epics, tasks with an
+reviewers, the Concierge and the improver on their existing duties. Give none to an agent
+reserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>. No such folder
+means nobody is; if it can't be read, hand out nothing. Exclude epics, tasks with an
 open child, assigned work, retros, explicit blockers, needs-you, human-only, one-reading (on the task or any bead above it), discussion,
 yoke:idea and risk:very-high. Skip an item with an active PR or worktree. Recheck the agent before each handoff. Claim atomically for that
 agent with bd --actor <cook> update <id> --claim.
@@ -861,13 +863,11 @@ impl Port for LivePort<'_> {
     }
     fn can_assign_work(&self, p: &Project) -> Result<bool> {
         let bridge = &self.live.bridge;
-        let kept = crate::reserved::Reserved::read(bridge, &p.kitchen.host)?;
-        let swarm = bridge.status(p)?;
-        if !swarm.agents.iter().any(|a| {
-            a.name != "improver"
-                && crate::autoscale::free(a)
-                && !kept.has(&swarm.kitchen_id, &a.name)
-        }) {
+        if !crate::reserved::others(bridge, p)?
+            .agents
+            .iter()
+            .any(|a| a.name != "improver" && crate::autoscale::free(a))
+        {
             return Ok(false);
         }
         let ready = beads::ready_work(bridge, p)?;
@@ -1444,6 +1444,9 @@ Ship it?","by_concierge":true}),
             live: &reviews.live,
             generation: 0,
         };
+        // One shared agent is enough for a sweep, whose message says how to tell who isn't.
+        let handoff = full_prompt(&[], &Asks::default(), true, true);
+        assert!(handoff.contains("Give none to an agent\nreserved for one person: ls ~/.yoke/reserved names each as <kitchen_id>.<agent>."));
         assert!(port.can_assign_work(&p).unwrap());
         std::fs::write(reserved.join("i1.birch"), "m1").unwrap();
         assert!(!port.can_assign_work(&p).unwrap());
