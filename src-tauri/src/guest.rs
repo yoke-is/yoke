@@ -15525,7 +15525,8 @@ pub(crate) mod tests {
             assert_eq!(t.h.room.held.len(), 1);
             std::fs::write(&file, kept).unwrap();
             let (out, let_in) = t.h.admit("m1", &sous, &sam());
-            let_in.unwrap();
+            assert_eq!(let_in.is_ok(), goes, "{turns:?}: {let_in:?}");
+            assert!(t.h.room.members[0].admitted, "let in either way");
             t.give(out);
             assert_eq!(sous.sent.borrow().len(), usize::from(goes), "{turns:?}");
             let outbox = &t.guests[0].1.j.outbox;
@@ -16459,9 +16460,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_an_older_yoke_held_in_private_is_its_peoples_or_nobodys() {
+    fn a_message_an_older_yoke_held_in_private_is_its_peoples_or_doesnt_go() {
         // Whether this Yoke read the room before the channel was for others.
-        for (read_before, reads) in [(true, vec!["m1".to_string()]), (false, vec![])] {
+        for read_before in [true, false] {
             let d = tempfile::tempdir().unwrap();
             let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
             let host_dir = d.path().join("host");
@@ -16488,12 +16489,19 @@ pub(crate) mod tests {
                 h = HostRoom::new(&host_dir, h.room.clone()).unwrap();
             }
             set(None);
-            h.approve("m1", &id, &sous).1.unwrap();
+            let sent = h.approve("m1", &id, &sous).1;
+            assert_eq!(sent.is_ok(), read_before, "{sent:?}");
+            assert_eq!(sous.sent.borrow().len(), usize::from(read_before));
+            if !read_before {
+                // Which time it is of can't be told, so nobody could read it: its writer is told.
+                assert!(sent.unwrap_err().contains(crate::room::WRITTEN_PRIVATE));
+                continue;
+            }
             let view = crate::channels::view(&host_dir, "P").unwrap();
             let written = crate::channels::written(&host_dir, "P").unwrap();
             let line = said(view.placed.keys().next().unwrap(), "wait");
             let spell = crate::channels::private_at(&view, &written, 0, &line).unwrap();
-            assert_eq!(spell.people, reads);
+            assert_eq!(spell.people, ["m1"]);
         }
     }
 

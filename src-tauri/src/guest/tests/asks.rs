@@ -975,6 +975,49 @@ fn a_message_written_in_private_reaches_an_owners_agent_only_as_that_times_peopl
 }
 
 #[test]
+fn a_private_message_to_an_owners_agent_stays_with_someone_taken_out_after_it_came() {
+    let mut t = Two::new();
+    let host = t.d.path().join("host");
+    let both = vec!["m1".to_string(), "m2".into()];
+    let (c, _) =
+        crate::channels::add(&host, "P", "Plans", None, Some(both.clone()), "Dan").unwrap();
+    let body = serde_json::json!({
+        "text": "just us", "to": crate::room::to_people(None), "channel": c.id,
+        "agent": {"member": "m1", "name": "scout"},
+    });
+    let key = t.g.lock().unwrap().key.clone();
+    let f = Frame {
+        v: 1,
+        kind: "send".into(),
+        body: Some(key.seal(
+            Sender::Guest,
+            "send",
+            ROOM,
+            "k1",
+            body.to_string().as_bytes(),
+        )),
+        ..Default::default()
+    };
+    let f = relayed(vec![f], "m2", &mut t.seq).remove(0);
+    t.h.on_frame(f, &t.sous, &t.relay);
+    let line = t.sous.events.borrow()[0].clone();
+    crate::chat::Threads::new(&host)
+        .add_from_server("P", std::slice::from_ref(&line))
+        .unwrap();
+    for people in [Some(vec!["m2".to_string()]), None] {
+        crate::channels::set_people(&host, "P", &c.id, people, "Dan").unwrap();
+    }
+    let view = crate::channels::view(&host, "P").unwrap();
+    let written = crate::channels::written(&host, "P").unwrap();
+    let spell = crate::channels::private_at(&view, &written, 0, &line).unwrap();
+    assert_eq!(spell.people, ["m2"]);
+    assert!(spell
+        .readers()
+        .into_iter()
+        .eq(both.iter().map(String::as_str)));
+}
+
+#[test]
 fn a_private_message_isnt_sent_again_to_an_agent_whose_person_was_taken_out_since() {
     let mut t = Two::new();
     let host = t.d.path().join("host");
