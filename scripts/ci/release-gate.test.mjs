@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { messageLinkPage } from "../../relay/src/messageLinkPage";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readDeployed, readHandled, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
+import { canWrite, checkChangelogPage, compiledRelay, readChangelog, docsRelease, evaluate, inSite, missingRelayRoutes, neededWith, parseWaivers, readDeployed, readHandled, readPulls, readRange, readRelease, readSiteCommits, readSiteMain, readSwitchCommits, relayRoutes, releaseNeeds } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -346,5 +346,90 @@ describe("readSiteCommits", () => {
       "repos/yoke-is/yoke-website/commits?sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee&since=2026-12-21T00%3A00%3A00Z&path=public%2Fdocs&per_page=100",
       "repos/yoke-is/yoke-website/commits?sha=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee&since=2026-12-21T00%3A00%3A00Z&path=public%2Ffeatures.html&per_page=100",
     ]);
+  });
+});
+
+describe("pull requests a release needs", () => {
+  const line = "Release needs this with yoke-is/yoke#3096";
+  const app = "yoke-is/yoke", site = "yoke-is/yoke-website", key = "needs:yoke-is/yoke#3221";
+  // As GitHub gave them on 2026-12-29, with the line added to the two that wait.
+  const usage = { repo: app, number: 3096, open: false, mergedAt: "2026-12-29T08:20:25Z", sha: "8666b00631ce137cf454e1855a0e9aa60a2c3804", author: "drodio", text: "" };
+  const off = { repo: app, number: 3221, open: true, mergedAt: null, sha: "e".repeat(40), author: "drodio", text: `Turning it off can fail to save.\r\n\r\n${line}\r\n` };
+  const privacy = { ...off, repo: site, number: 85, sha: "f".repeat(40) };
+  const merged = { open: false, mergedAt: "2026-12-30T00:00:00Z" };
+  const needs = (pulls, { head = "2026-12-29T08:22:00Z", inside = [usage.sha], live = [] } = {}) => releaseNeeds({
+    pulls, head, released: (sha) => inside.includes(sha), live: async (sha) => live.includes(sha), writes: (repo, who) => who === "drodio" });
+  const gate = async (...args) => evaluate({ ...base, needs: await needs(...args) });
+
+  it("blocks v0.1.53 on #3221 and yoke-website#85, a release of chores too, until each is waived", async () => {
+    const r = await gate([usage, off, privacy]);
+    expect(keys(r, "blocking")).toEqual([key, "needs:yoke-is/yoke-website#85"]);
+    expect(r.report).toContain(`BLOCKING ${key}: yoke-is/yoke#3096 is in the release and must ship with yoke-is/yoke#3221; it is still open. Ship yoke-is/yoke#3221 first`);
+    const chores = { since: "v0.1.6", commits: [chore], needs: await needs([usage, off]) };
+    expect(evaluate(chores).blocked).toBe(true);
+    expect(evaluate({ ...chores, waivers: parseWaivers([`${key}=the build has no address to send to`]) }).blocked).toBe(false);
+  });
+
+  it("passes while the named one isn't in the release, and blocks on after it shipped, by date when its commit was rewritten", async () => {
+    // The merge queue makes a commit before it merges it.
+    expect(await needs([usage, off], { head: "2026-12-29T08:00:00Z" })).toHaveLength(1);
+    expect(await needs([{ ...usage, open: true, mergedAt: null }, off])).toEqual([]);
+    expect(await needs([usage, off], { head: "2026-12-29T08:00:00Z", inside: [] })).toEqual([]);
+    expect(await needs([usage, off], { head: "2027-02-01T00:00:00Z", inside: [] })).toHaveLength(1);
+  });
+
+  it("passes once the waiting one is in the commit being released, or live on yoke.is, and not merely merged", async () => {
+    const pulls = [usage, { ...off, ...merged }, { ...privacy, ...merged }];
+    const r = await gate(pulls);
+    expect(keys(r, "blocking")).toHaveLength(2);
+    expect(r.report).toMatch(/merged, but not in the commit being released\.[^]*merged, but not live on yoke\.is\./);
+    expect(await needs(pulls, { inside: [usage.sha, off.sha], live: [privacy.sha] })).toEqual([]);
+  });
+
+  it("reports one closed without merging, and one whose author can't write to the repository, without blocking", async () => {
+    const closed = await gate([usage, { ...off, open: false }]);
+    expect([closed.blocked, keys(closed, "warning")]).toEqual([false, [key]]);
+    expect(closed.report).toContain("closed without merging");
+    const stranger = await gate([usage, { ...off, author: "someone" }]);
+    expect([stranger.blocked, keys(stranger, "warning")]).toEqual([false, [key]]);
+    expect(await needs([usage, { ...off, author: "someone", open: false }])).toEqual([]);
+  });
+
+  it("blocks on a line naming itself, an unknown number or another repository, without repeating its text", async () => {
+    for (const bad of ["yoke-is/yoke#3221", "yoke-is/yoke#999999", "yoke-is/yoke-website#3096", "\u001b[2J$(id)"]) {
+      const r = await gate([usage, { ...off, text: `Release needs this with ${bad}` }]);
+      expect(keys(r, "blocking")).toEqual([key]);
+      expect(r.report).toContain("names no other pull request of yoke-is/yoke; it is still open");
+      expect(r.report).not.toContain("$(id)");
+    }
+    // The same number in the other repository is another pull request, and one good line isn't hidden by a bad one.
+    expect((await needs([usage, { ...privacy, number: 3096 }]))[0].what).not.toContain("names no other");
+    expect((await needs([usage, { ...off, text: `${line}\n${line}9999` }]))[0].what).toMatch(/#3096 is in the release.*names no other/);
+  });
+
+  it("reads each line of its own, and none in a quote, a code block or a comment", () => {
+    expect(neededWith(`${line}\ntext\n  release needs this with yoke-is/yoke#12  \n- Release needs this with #7`)).toEqual([3096, 12, null]);
+    for (const text of [`> ${line}`, `    ${line}`, `\`${line}\``, `Say: ${line}`, `\`\`\`sh\n~~~\n${line}\n\`\`\``, `~~~\n${line}\n~~~`, `\`\`\`\n\`\`\`js\n${line}\n\`\`\``, `<!-- ${line} -->`, `<!--\n\n${line}\n-->`, `a <!-- b\n${line}\n-->`]) expect(neededWith(text), text).toEqual([]);
+    // What only looks like a code block or a comment doesn't hide the line below it.
+    for (const text of ["```\nx\n```", "- ```sh\n  x\n  ```", "```a``` b", "Hides `<!--` marks", "a <!-- b\n", "<!-- a -->"]) expect(neededWith(`${text}\n${line}`), text).toEqual([3096]);
+    // Anyone can write a text that is slow to read or, as a pattern, too long.
+    expect(neededWith(`${"~".repeat(32000)}\n${"~".repeat(32000)}\n${"`".repeat(65000)}x\`\n${line}`)).toEqual([3096]);
+  });
+
+  it("reads every page of each repository, and refuses a list it can't read or an empty one", () => {
+    let asked;
+    const row = { number: 85, open: true, mergedAt: null, sha: "f", author: "drodio", text: "a\nb" };
+    expect(readPulls((args) => { asked = args; return `${JSON.stringify(row)}\n${JSON.stringify({ ...row, number: 84 })}\n`; }, site).map((p) => `${p.repo}#${p.number}`)).toEqual([`${site}#85`, `${site}#84`]);
+    expect(asked.slice(0, 3)).toEqual(["api", "--paginate", "repos/yoke-is/yoke-website/pulls?state=all&per_page=100"]);
+    expect(() => readPulls(() => { throw new Error("HTTP 502"); }, app)).toThrow("HTTP 502");
+    expect(() => readPulls(() => "", app)).toThrow("yoke-is/yoke: GitHub listed no pull requests");
+  });
+
+  it("asks GitHub who can write, and whether yoke.is has a commit", () => {
+    const fails = (stderr) => () => { throw Object.assign(new Error("failed"), { stderr }); };
+    expect(["admin\n", "write\n", "read\n", "none\n"].map((said) => canWrite(() => said, app, "x"))).toEqual([true, true, false, false]);
+    expect([canWrite(fails("HTTP 404"), app, "gone"), canWrite(fails("unused"), app, null)]).toEqual([false, false]);
+    expect(() => canWrite(fails("HTTP 403"), app, "x")).toThrow("could not check who can write to yoke-is/yoke: HTTP 403");
+    expect(["ahead\n", "identical\n", "behind\n", "diverged\n"].map((said) => inSite(() => said, "a", "b"))).toEqual([true, true, false, false]);
   });
 });
