@@ -149,7 +149,7 @@ export class ServerProject {
       this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
       for (const q of r.requests) this.requests[q.id] = { state: q.state, reason: q.reason };
       this.host = m.host;
-      this.takePeople(m);
+      this.takePeople(m.members, m.former);
       await this.takeChannels(c.channels);
       this.seq = from; this.loaded = true;
     })().finally(() => { this.reading = undefined; }));
@@ -168,8 +168,8 @@ export class ServerProject {
     this.leases = new Map(leases.map(l => [l.task, l])); this.leasesAt = seq;
     return seq;
   }
-  /** From a server that doesn't say who has left, the names heard while this was open stay. */
-  private takePeople({ members, former }: People) {
+  /** Without `former`, as from a server that doesn't say who has left, the names heard while this was open stay. */
+  private takePeople(members: Person[], former?: People['former']) {
     const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
     this.people = new Map(named.map(p => [p.id, p]));
     if (former) this.names = new Map(former.map(p => [p.id, p.name]));
@@ -278,12 +278,14 @@ export class ServerProject {
         return;
       case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
       case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
-      case 'member':
+      case 'member': {
         if (e.data.name) this.names.set(e.ref, e.data.name);
-        this.takePeople(await this.call('GET', '/members'));
+        const { members, former } = await this.call<People>('GET', '/members');
+        this.takePeople(members, former);
         // Someone who leaves takes their Macs with them, which can change a lease without an event of its own.
         if (e.seq > this.leasesAt) await this.readLeases();
         return;
+      }
       case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
       case 'lease.taken': case 'lease.takeover': case 'lease.ended': case 'lease.done': case 'stop': case 'stop.lifted':
         if (e.kind === 'lease.done') this.finished.set(e.ref, { user: e.by, agent: e.data.agent, late: false });
@@ -427,7 +429,7 @@ export class ServerProject {
   async invites() { return (await this.call('GET', '/invites')).invites; }
   async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
   async admit(member: string) { await this.write('POST', `/members/${member}/admit`, {}); await this.readPeople(); }
-  private async readPeople() { this.takePeople(await this.call('GET', '/members')); this.env.changed(); }
+  private async readPeople() { this.takePeople((await this.call('GET', '/members')).members); this.env.changed(); }
   members(): Person[] { return [...this.people.values()]; }
 
   view(): GuestView {
