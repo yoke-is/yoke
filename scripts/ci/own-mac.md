@@ -8,7 +8,7 @@ GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. O
 
 - the event is `merge_group`;
 - the repository variable `YOKE_OWN_MAC` is `on`, or `on` and a time;
-- no job there has run out of time since that time, or in the last 100 cancelled queue runs when there is none;
+- no job there ran out of time in the last 100 cancelled queue runs, counting only those since that time if there is one;
 - the entry is first in the queue, so there is one job at a time and it holds one pull request;
 - that pull request comes from a branch of this repository, not a fork;
 - it changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
@@ -38,7 +38,7 @@ A job doesn't start when its environment can't be made or the last one can't be 
 
 `gh variable delete YOKE_OWN_MAC`. New entries go to GitHub's Macs. An entry already waiting for our Mac keeps waiting: take it out of the queue and put it back. Do this whenever that Mac is off or offline, because there is no fallback.
 
-A job there gets 30 minutes; a healthy one takes about 9. After one runs out of time, new entries go to GitHub's Macs by themselves. GitHub shows that job as cancelled. Once the Mac is fixed, turn it on again with the time, so the old job no longer counts: `gh variable set YOKE_OWN_MAC --body "on $(date -u +%Y-%m-%dT%H:%MZ)"`.
+A job there gets 30 minutes; a healthy one takes about 9. After one runs out of time, new entries go to GitHub's Macs by themselves, until 100 later queue runs have been cancelled (hours, on a busy day). So turn it off or fix the Mac before then. GitHub shows that job as cancelled. Once the Mac is fixed, turn it on again with the time, so the old job no longer counts: `gh variable set YOKE_OWN_MAC --body "on $(date -u +%Y-%m-%dT%H:%MZ)"`.
 
 After a restart, a Mac with FileVault stays offline until someone unlocks it and signs in as the runner's user.
 
