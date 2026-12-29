@@ -906,6 +906,16 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// What this Mac's node says of its agents, as `agent.list` gives them: None when the node isn't
+/// running or doesn't answer, so nothing is said of how its agents stand without its word. It
+/// isn't started to say so, and has at most `limit` to answer.
+pub fn read_node_agents(home: &Path, limit: Duration) -> Option<Value> {
+    match ask_within(&contract::dir(home), "agent.list", json!({}), Some(limit)) {
+        Ok(mut body) => Some(body.remove("agents").unwrap_or(Value::Null)),
+        Err(_) => None,
+    }
+}
+
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
 /// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
 pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
@@ -958,23 +968,38 @@ fn first_id(a: &Value) -> Option<String> {
     Some(id.as_str()?.into())
 }
 
-/// The first id of this Mac's own agent `name`, if one may still run. An error when more than one
-/// does: which of them its person means can't be told by name.
-pub fn own_agent_id(home: &Path, name: &str) -> Result<Option<String>, String> {
+/// One of this Mac's own agents, as its node lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Own {
+    /// Its first id, which finds it however often a message wakes it.
+    pub id: String,
+    pub here: Option<crate::owner_status::Here>,
+}
+
+/// This Mac's own agent `name`, if one may still run. An error when more than one does: which of
+/// them its person means can't be told by name.
+pub fn own_agent(home: &Path, name: &str) -> Result<Option<Own>, String> {
     match ask(&contract::dir(home), "agent.list", json!({})) {
-        Ok(body) => own_id_of(&body["agents"], name),
+        Ok(body) => own_named(&body["agents"], name),
         Err(_) => Ok(None),
     }
 }
 
-fn own_id_of(agents: &Value, name: &str) -> Result<Option<String>, String> {
+pub fn own_named(agents: &Value, name: &str) -> Result<Option<Own>, String> {
     let named = |a: &&Value| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
     let mut found = own_live(agents).into_iter().filter(named);
     match (found.next(), found.next()) {
         (_, Some(_)) => Err(format!(
             "This Mac runs more than one agent named {name}. Stop the others, then add it."
         )),
-        (one, None) => Ok(one.and_then(first_id)),
+        (one, None) => Ok(one.and_then(|a| {
+            let of = |k: &str| a[k].as_str().map(String::from);
+            Some(Own {
+                id: first_id(a)?,
+                here: (of("runtime").zip(of("project")))
+                    .map(|(runtime, project)| crate::owner_status::Here { runtime, project }),
+            })
+        })),
     }
 }
 
@@ -1078,7 +1103,7 @@ fn own_live(agents: &Value) -> Vec<&Value> {
         .collect()
 }
 
-fn own_of(agents: &Value) -> Vec<(String, String)> {
+pub fn own_of(agents: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for a in own_live(agents) {
         let (Some(name), Some(runtime)) = (a["name"].as_str(), a["runtime"].as_str()) else {
@@ -1950,6 +1975,28 @@ mod tests {
     }
 
     #[test]
+    fn the_nodes_agents_are_read_only_from_a_node_that_answers() {
+        let agents = json!([{"name": "scout", "runtime": "claude", "life": "unconfirmed"}]);
+        let mac = Mac::running(VERSION, agents.clone());
+        let read = |home: &Path| read_node_agents(home, ASK_TIMEOUT);
+        assert_eq!(read(mac.home.path()), Some(agents));
+        // No node: nothing is known of its agents, not that none runs.
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(read(none.path()), None);
+    }
+
+    #[test]
+    fn a_node_that_takes_the_connection_and_never_answers_is_waited_for_only_so_long() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+        let _hung =
+            UnixListener::bind(contract::dir(d.path()).join(contract::CALL_SOCKET)).unwrap();
+        let began = Instant::now();
+        assert_eq!(read_node_agents(d.path(), Duration::from_millis(200)), None);
+        assert!(began.elapsed() < Duration::from_secs(20), "not a minute");
+    }
+
+    #[test]
     fn a_message_finds_the_agent_its_person_added_and_never_another_of_its_name() {
         let agents = json!([
             {"id": "b", "was": ["a", "a2"], "name": "scout", "runtime": "claude", "life": "exited", "project": "one"},
@@ -1977,10 +2024,11 @@ mod tests {
             {"id": "d", "name": "probe", "life": "running", "project": "one"},
             {"id": "e", "name": "Probe", "life": "running", "project": "two"}
         ]);
-        assert_eq!(own_id_of(&agents, "SCOUT"), Ok(Some("a".into())));
-        assert_eq!(own_id_of(&agents, "gone"), Ok(None));
+        let id = |name: &str| own_named(&agents, name).map(|one| one.map(|o| o.id));
+        assert_eq!(id("SCOUT"), Ok(Some("a".into())));
+        assert_eq!(id("gone"), Ok(None));
         assert_eq!(
-            own_id_of(&agents, "probe").unwrap_err(),
+            id("probe").unwrap_err(),
             "This Mac runs more than one agent named probe. Stop the others, then add it."
         );
     }

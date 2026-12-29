@@ -198,6 +198,49 @@ it.each([['viewer', true], ['collaborator', true], ['owner', false]] as const)(
   },
 );
 
+it('shows an Owner’s word on their own listed agents only, in memory, and drops presence parts it doesn’t know', async () => {
+  const f = await rosterBridge('viewer', true);
+  const bytes = (data: unknown) => new TextEncoder().encode(JSON.stringify(data));
+  const report = (agents: unknown, id = 'owner-agents') => seal(f.key, 'guest', 'presence', f.room, id, bytes({ v: 1, agents }));
+  const status = () => f.bridge.invoke('kitchen_status', { id: f.room }) as Promise<Record<string, unknown>>;
+  try {
+    f.frame({ type: 'agents', from: f.host, seq: 1, body: seal(f.key, 'host', 'agents', f.room, 'agents', bytes({ kitchen_id: 'k', agents: [], owner_agents: [
+      { member: 'm1', owner: 'Sam', name: 'scout', runtime: 'claude' },
+      { member: 'm2', owner: 'Kim', name: 'wren', runtime: 'codex' },
+    ] })) });
+    await vi.waitFor(async () => expect((await status()).owner_agents).toHaveLength(2));
+    // Neither someone the host lists no agent for, nor Kim about Sam's agent, says anything.
+    f.frame({ type: 'presence', from: 'm3', body: report([{ name: 'scout', state: 'ended' }]) });
+    f.frame({ type: 'presence', from: 'm2', body: report([{ name: 'scout', state: 'ended' }]) });
+    // Sam's own word counts, for the agent the host lists, not one it doesn't.
+    f.frame({ type: 'presence', from: 'm1', body: report([{ name: 'scout', state: 'running' }, { name: 'ghost', state: 'running' }]) });
+    await vi.waitFor(async () => expect((await status()).owner_heard).toEqual([
+      { member: 'm1', agents: [{ name: 'scout', state: 'running', at: 1000 }] },
+    ]));
+    // Four within five seconds are opened, as from several of Sam's Macs; a fifth isn't.
+    for (const _ of [2, 3, 4]) f.frame({ type: 'presence', from: 'm1', body: report([{ name: 'scout', state: 'running' }]) });
+    f.frame({ type: 'presence', from: 'm1', body: report([{ name: 'scout', state: 'ended' }]) });
+    // Parts this browser doesn't know, from the host or someone else, change nothing and break nothing.
+    f.frame({ type: 'presence', from: 'm1', body: report([], 'mystery') });
+    f.frame({ type: 'presence', from: f.host, body: seal(f.key, 'host', 'presence', f.room, 'later-part', bytes({ v: 9 })) });
+    f.frame({ type: 'presence', from: 'm2', body: 'owner-agents.v2.not-sealed' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await status()).owner_heard).toEqual([{ member: 'm1', agents: [{ name: 'scout', state: 'running', at: 1000 }] }]);
+    expect(f.send).not.toHaveBeenCalled();
+    // The host takes scout out, then lists a new one: the old word isn't about that one.
+    const list = (seq: number, owner_agents: unknown[]) => f.frame({ type: 'agents', from: f.host, seq, body: seal(f.key, 'host', 'agents', f.room, 'agents', bytes({ kitchen_id: 'k', agents: [], owner_agents })) });
+    list(2, []);
+    await vi.waitFor(async () => expect((await status()).owner_agents).toEqual([]));
+    list(3, [{ member: 'm1', owner: 'Sam', name: 'scout', runtime: 'claude' }]);
+    await vi.waitFor(async () => expect((await status()).owner_agents).toHaveLength(1));
+    expect((await status()).owner_heard).toBeUndefined();
+    // None of it is kept in the browser's storage.
+    const saved = JSON.stringify(await f.store.rooms(f.person));
+    expect(saved).not.toContain('owner_heard');
+    expect(saved).not.toContain('"running"');
+  } finally { f.bridge.dispose(); f.store.db.close(); }
+});
+
 it('returns shared UI command shapes and hides rooms after an account switch', async () => {
   const store = await BrowserStore.open(new IDBFactory()); let sub = 'A';
   await store.signIn({ sub, name: sub, signedIn: true });

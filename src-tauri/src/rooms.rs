@@ -282,6 +282,8 @@ pub struct RoomView {
     /// Owners' own agents, each under its person: those the host approved, and those waiting
     /// for Approve.
     pub owner_agents: Vec<room::SharedOwnerAgent>,
+    /// What each Owner's Yoke last said of those agents, as this app heard it (never saved).
+    pub owner_heard: Vec<crate::owner_status::Heard>,
     /// People a domain let in whom the relay took out when their mailbox there lapsed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_domain: Vec<room::LeftDomain>,
@@ -1151,6 +1153,7 @@ impl Rooms {
             held: h.room.held.iter().map(Held::for_window).collect(),
             added: h.added_hires(),
             owner_agents: h.shared_owner_agents(true),
+            owner_heard: h.owner_heard(),
             left_domain: h.room.left_domain.clone(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
