@@ -191,19 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn a_person_reacts_to_a_reply_and_takes_it_back() {
-        let (_d, t) = thread();
-        t.react("P", "reply|m1|m1.md", "👍", true, Author::default())
-            .unwrap();
-        t.react("P", "reply|m1|m1.md", "👍", false, Author::default())
-            .unwrap();
-        let r = reactions(&t);
-        assert_eq!(r.len(), 2);
-        assert!(r[0].2 && !r[1].2);
-        assert_eq!(r[0].0, "reply|m1|m1.md");
-    }
-
-    #[test]
     fn the_hosts_reaction_to_an_invited_persons_message_is_there_after_a_restart() {
         let (d, t) = thread();
         let mut events = t.load("P").unwrap();
@@ -216,6 +203,19 @@ mod tests {
             .unwrap();
         let r = reactions(&Threads::new(d.path()));
         assert_eq!((r.len(), r[0].0.as_str(), r[0].2), (1, "message|m2", true));
+    }
+
+    #[test]
+    fn a_person_reacts_to_a_reply_and_takes_it_back() {
+        let (_d, t) = thread();
+        t.react("P", "reply|m1|m1.md", "👍", true, Author::default())
+            .unwrap();
+        t.react("P", "reply|m1|m1.md", "👍", false, Author::default())
+            .unwrap();
+        let r = reactions(&t);
+        assert_eq!(r.len(), 2);
+        assert!(r[0].2 && !r[1].2);
+        assert_eq!(r[0].0, "reply|m1|m1.md");
     }
 
     #[test]
