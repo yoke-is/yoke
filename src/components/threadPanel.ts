@@ -14,11 +14,12 @@ import { SHOWN_MS, threadMessages, threadSecretLink, watchMentions } from "./cha
 import { composer } from "./composer";
 import { redrawListen } from "./listenButton";
 import { sidePanel } from "./sidePanel";
+import { threadName, type ThreadName } from "./threadName";
 
 /** `known`: the messages of the last draw, by id; null before the first. `unseen`: those that came since below what the
  *  person has scrolled to, which `more` offers to go to. `callOff` drops a
  *  move to the end that waits for the person's scroll to be over. */
-interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; list: HTMLElement; line: HTMLElement; box: HTMLElement; pin: HTMLElement; link: HTMLElement | null; beside: string }
+interface Drawn { callOff?: () => void; known: Set<string> | null; unseen: string[]; more: HTMLButtonElement; reading: () => boolean; key: string; panel: HTMLElement; kicker: HTMLElement; name: ThreadName; list: HTMLElement; line: HTMLElement; box: HTMLElement; pin: HTMLElement; link: HTMLElement | null; beside: string }
 let drawn: Drawn | null = null;
 /** Within this of the end, the list follows what comes in. */
 const NEAR_END_PX = 24;
@@ -110,7 +111,7 @@ function close() {
   (line || root && document.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(`pin:${root}`)}"]`) || document.querySelector<HTMLElement>('.threads-picks [aria-pressed="true"]'))?.focus({ preventScroll: true });
 }
 
-function make(key: string, beside: string): Drawn {
+function make(project: string, root: string, beside: string): Drawn {
   const line = h("div", { class: "thread-count" });
   const list = h("div", { class: "thread-list", role: "log", "aria-label": "Thread messages", tabindex: "0" });
   const reading = scrollingOf(list);
@@ -120,7 +121,8 @@ function make(key: string, beside: string): Drawn {
   more.hidden = true;
   const panel = sidePanel({ name: "thread", label: "Thread", kicker: " ", icon: ThreadIcon, title: "Thread", onClose: close }, list, h("div", { class: "thread-new-slot" }, more), box);
   panel.classList.add("thread-panel");
-  const [project, root] = key.split("|");
+  const name = threadName(project, root);
+  panel.querySelector(".side-panel-titles h3")!.replaceWith(name.el);
   const pin = button([icon(Pin, 14)], () => {
     pinThread(project, root, !pinnedThreads(project).includes(root));
     render();
@@ -134,7 +136,7 @@ function make(key: string, beside: string): Drawn {
     e.preventDefault();
     close();
   });
-  const made: Drawn = { key, panel, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, pin, link: null, beside, known: null, unseen: [], more, reading };
+  const made: Drawn = { key: `${project}|${root}`, panel, name, kicker: panel.querySelector<HTMLElement>(".side-panel-kicker")!, list, line, box, pin, link: null, beside, known: null, unseen: [], more, reading };
   list.addEventListener("scroll", () => offerNew(made), { passive: true });
   return made;
 }
@@ -149,7 +151,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
     return null;
   }
   const key = `${p.id}|${open.root}`;
-  if (drawn?.key !== key) drawn = make(key, beside);
+  if (drawn?.key !== key) drawn = make(p.id, open.root, beside);
   const d = drawn;
   if (beside && beside !== d.beside) {
     drawn = null;
@@ -166,6 +168,7 @@ export function threadPanel(p: Project, beside: string): HTMLElement | null {
   const end = height - d.list.clientHeight;
   const atEnd = end - d.list.scrollTop <= NEAR_END_PX;
   d.kicker.textContent = channelName(p.id, currentChannel(p.id));
+  d.name.show(p);
   d.line.textContent = sum?.count ? repliesLabel(sum.count) : "";
   d.line.hidden = !sum?.count;
   const pinned = pinnedThreads(p.id).includes(open.root);

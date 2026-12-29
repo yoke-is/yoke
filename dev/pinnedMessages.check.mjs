@@ -1,6 +1,6 @@
 // python3 scripts/check-ui.py -- node dev/pinnedMessages.check.mjs [OUT_DIR]
 // A thread's pin button, left of its Secret link, and the Pinned list it fills below Threads: the newest
-// pin first, from every channel, opened with a press, kept over a reload, in reach when there are many.
+// pin first, from every channel, under its thread's name, opened with a press, kept over a reload, in reach when there are many.
 // For the host, an invited person and a narrow window, in Chromium and WebKit.
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -19,7 +19,7 @@ async function run(engine, who) {
     const errors = [];
     page.on('pageerror', (e) => { if (!/access control/.test(e.message)) errors.push(e.message); });
     const events = Array.from({ length: 30 }, (_, i) => ['sent', 'reply'].map((type) => ({ type, id: `m${i}`, at: Date.now() - (60 - i) * 60_000 + (type === 'reply' ? 1000 : 0),
-      ...(type === 'sent' ? { to: ID, label: 'AD', text: `Is step ${i} of the pricing page ready?`, ...(guest ? { author: { id: 'user_sam', name: 'Sam', role: 'guest' } } : {}) } : { file: `m${i}.md`, seq: null, is_final: true, text: `Step ${i} is ready.` }) }))).flat();
+      ...(type === 'sent' ? { to: ID, label: 'AD', text: `Is step ${i} of the pricing page ready?`, ...(guest ? { author: { id: 'user_sam', name: 'Sam', role: 'guest' } } : {}) } : { file: `m${i}.md`, seq: null, is_final: true, text: `Step ${i} is ready.${i === 29 ? '\n\n<!-- yoke:thread-name Pricing page launch -->' : ''}` }) }))).flat();
     await page.addInitScript(([id, events]) => { if (!localStorage.getItem(`yoke-mock-thread-${id}`)) localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events)); }, [ID, events]);
     const open = async () => {
       await page.goto(`${process.env.YOKE_MOCK_URL}?demochannels&calm&silent&update=none&relay=up&${guest ? 'mode=guest' : 'members=3'}`);
@@ -41,14 +41,29 @@ async function run(engine, who) {
     await rows.first().waitFor();
     assert.equal(await pin.getAttribute('aria-pressed'), 'true');
     assert.ok(await pin.evaluate((el) => el === document.activeElement), 'the keyboard stays on the button');
-    if (!guest) assert.ok(await panel.locator('.side-panel-head').evaluate((head) => head.querySelector('.thread-pin').getBoundingClientRect().right <= head.querySelector('.secret-link-button').getBoundingClientRect().left), 'left of the Secret link');
+    assert.equal(await rows.first().innerText(), 'Pricing page launch', "listed by its thread's name");
+    if (!guest) {
+      const rename = async (to) => { await panel.getByRole('button', { name: 'Rename thread' }).click(); await panel.getByRole('textbox', { name: 'Thread name' }).fill(to); await page.keyboard.press('Enter'); };
+      const inOrder = () => panel.locator('.side-panel-head').evaluate((head) => {
+        const at = ['.thread-name', '.thread-pin', '.secret-link-button', '.side-panel-close'].map((s) => head.querySelector(s).getBoundingClientRect());
+        return at.every((r, i) => r.width > 0 && (!i || at[i - 1].right <= r.left)) && at[3].right <= head.getBoundingClientRect().right;
+      });
+      assert.ok(await inOrder(), 'the name, the pin, the Secret link and the X, left to right');
+      const long = 'What the new pricing page still needs before the big launch';
+      await rename(long);
+      await rows.filter({ hasText: long }).waitFor();
+      assert.ok(await inOrder(), 'with a long name too');
+      if (out) await page.screenshot({ path: `${out}/named-${name}.png` });
+      await panel.getByRole('button', { name: 'Undo', exact: true }).click();
+      await rows.filter({ hasText: 'Pricing page launch' }).waitFor();
+    }
     await close();
     await page.locator('.channel-row[data-channel]', { hasText: 'launch' }).click();
     await bar(launch).click();
     await pin.click();
     await page.waitForFunction(() => document.querySelectorAll('.pin-row').length === 2);
     const listed = await rows.allInnerTexts();
-    assert.match(listed[1], /step 29/, 'the newest pin first');
+    assert.match(listed[1], /Pricing page launch/, 'the newest pin first');
     assert.ok(await page.evaluate(() => document.querySelector('.threads-row').compareDocumentPosition(document.querySelector('.pin-list')) & Node.DOCUMENT_POSITION_FOLLOWING), 'below Threads');
     if (out) await page.screenshot({ path: `${out}/pinned-${name}.png` });
     await close();
