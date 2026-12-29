@@ -5704,11 +5704,13 @@ impl HostRoom {
         self.answers += 1;
         self.requests.retain(|r| !(r.back && r.member == member));
         if self.member(member).is_none() {
-            // A failed read fails `admit` too, which says so.
-            let _ = self.refresh(members);
+            if let Err(e) = self.refresh(members) {
+                eprintln!("yoke: reading who {member:?}, who asked to join, is: {e}");
+            }
         }
-        let now_above = (self.member(member)).is_some_and(|m| m.role != RoomRole::Viewer);
-        if above_viewer || now_above {
+        // One whose role isn't known waits too.
+        let viewer = (self.member(member)).is_some_and(|m| m.role == RoomRole::Viewer);
+        if above_viewer || !viewer {
             return frames;
         }
         let (more, done) = self.admit(member, sous, members);
@@ -16586,10 +16588,15 @@ pub(crate) mod tests {
         pub named: RefCell<Vec<String>>,
         /// Set: it refuses for good to keep a name.
         pub refuse_names: bool,
+        /// Set: its next member list fails, and the ones after don't.
+        pub fail_list: std::cell::Cell<bool>,
     }
 
     impl Members for Asking {
         fn list(&self) -> Result<Vec<Member>, String> {
+            if self.fail_list.take() {
+                return Err("no answer".into());
+            }
             Ok(self.members.clone())
         }
         fn admit(&self, _: &str) -> Result<(), String> {
@@ -16848,21 +16855,23 @@ pub(crate) mod tests {
 
     #[test]
     fn a_relay_that_calls_a_new_requester_an_admin_doesnt_get_them_let_in() {
-        // Told in a frame before their ask, or only when the host's app reads the members.
-        for told in [true, false] {
+        // Told in a frame before their ask, or only when the host's app reads the members, the
+        // first time or after a read that failed.
+        for (told, fails) in [(true, false), (false, false), (false, true)] {
             let d = tempfile::tempdir().unwrap();
             let sous = FakeSous::default();
             let mut relay = asking(&["m1"]);
             relay.members[0].role = RoomRole::Owner;
             let mut h = linked_room(d.path());
             let link = admit_request(&mut h, &relay);
+            relay.fail_list.set(fails);
             if told {
                 h.on_frame(now_as(1, "owner"), &sous, &relay);
             }
             let token = crate::guest::parse_link(&link, "").unwrap().token.unwrap();
             let (_, ask) = key_ask(&h, 2, "m1", &token);
-            assert!(h.on_frame(ask, &sous, &relay).is_empty(), "{told}");
-            assert!(!h.member("m1").unwrap().admitted, "{told}");
+            assert!(h.on_frame(ask, &sous, &relay).is_empty(), "{told} {fails}");
+            assert!(!h.member("m1").is_some_and(|m| m.admitted));
         }
     }
 
