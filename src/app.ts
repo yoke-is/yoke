@@ -277,13 +277,15 @@ function covered(main: HTMLElement, line: Element): boolean {
 }
 
 /** Say `msg` where the chat and the Board show it, and in a toast when that is covered. `lines`: task
- *  news, one task to a line, which a toast says on the pages with no such place too. */
+ *  news, one task to a line, which a toast says on the pages with no such place too. Screen readers
+ *  aren't given the toast when they read the words from the chat's own status, covered or not. */
 export function showNotice(msg: string, lines = false) {
   state.notice = msg;
   render();
   const main = document.querySelector("main");
   const line = main?.querySelector(":scope > .notice");
-  if (main && line ? covered(main, line) : lines) toast(msg, { lines, plain: lines });
+  const heard = !main?.inert && !!line?.querySelector('[role="status"]');
+  if (main && line ? covered(main, line) : lines) toast(msg, { silent: heard, lines, plain: lines });
 }
 
 interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }

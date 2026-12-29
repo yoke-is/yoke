@@ -85,6 +85,7 @@ try {
   await page.locator('.thread-panel').waitFor();
   await page.evaluate(async () => (await import('/src/app.ts')).showNotice('Under the thread'));
   await page.locator('.toast', { hasText: 'Under the thread' }).waitFor();
+  assert.equal(await page.getByRole('status').filter({ hasText: 'Under the thread' }).count(), 1, 'read out once');
   await page.screenshot({ path: `${out}/chat-notice-thread-${tag}.png` });
   await page.close();
 
