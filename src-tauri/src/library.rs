@@ -484,12 +484,10 @@ impl Library {
         let title = format!("Photo from iPhone.{ext}");
         let mut item = Item::new(Kind::File, &title, by, now, false);
         item.mime = mime.into();
-        item.size = bytes.len() as u64;
-        let name = format!("{}.{ext}", item.id);
-        let path = library.files().join(&name);
-        fs::create_dir_all(library.files())?;
-        fs::write(&path, bytes)?;
-        item.file = Some(name);
+        library.write_item_file(&mut item, bytes, ext)?;
+        let path = library
+            .files()
+            .join(item.file.as_deref().unwrap_or_default());
         index
             .phone_photos
             .insert(photo.to_string(), item.id.clone());

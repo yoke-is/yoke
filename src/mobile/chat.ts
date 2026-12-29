@@ -101,10 +101,10 @@ export function createChat(deps: ChatDeps): Chat {
   const speakButton = button("Speak", () => talk.toggleSpeak(), "chat-talk");
   const heard = h("div", { class: "chat-heard", role: "status" });
   const el = h("div", { class: "phone chat" }, head, page, h("div", { class: "chat-composer" }, heard, box, h("div", { class: "chat-buttons" }, sendButton, holdButton, speakButton)));
-  box.before(photoView, photoInput);
-  sendButton.before(photoButton);
 
   const talk = createTalk({ voice: deps.voice, place: () => s?.project.id ?? "", send: sendSpoken, keep: keepSpoken, changed: drawTalk });
+  box.before(photoView, photoInput);
+  sendButton.before(photoButton);
   /** Agents' messages already here, or already read, while this chat is open. */
   let known = new Set<string>();
 

@@ -857,7 +857,11 @@ impl Control {
                 let message = match self.message_id(id) {
                     Ok(message) => message,
                     Err(e) => {
-                        return done(Err(format!("Not sent: Yoke couldn't save its place: {e}")))
+                        eprintln!("yoke: saving a phone message's id: {e}");
+                        return done(Err(
+                            "Your Mac couldn't save it. Check its free space, then try again."
+                                .into(),
+                        ));
                     }
                 };
                 done(host.send(&project, text.trim(), &message))
@@ -3569,6 +3573,23 @@ mod tests {
         let project = crate::store::new_id();
         assert!(crate::shared_item_link::message_url(&project, &ids[0]).is_some());
         assert!(again.rec.sending.is_empty(), "forgotten once answered");
+    }
+
+    #[test]
+    fn a_send_whose_id_cant_be_saved_goes_nowhere_and_the_phone_is_told_plainly() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // A folder where the record's temporary file goes fails every save.
+        std::fs::create_dir(path(d.path()).with_extension("tmp")).unwrap();
+        let op = serde_json::json!({"op": "send", "project": "P", "text": "hi"});
+        let out = c.on_frame(cmd(&c, 1, "c1", op), &h);
+        assert_eq!(
+            acks(&c, &out),
+            [
+                serde_json::json!({"status": "failed", "error": "Your Mac couldn't save it. Check its free space, then try again."})
+            ]
+        );
+        assert!(h.calls().is_empty());
     }
 
     #[test]
