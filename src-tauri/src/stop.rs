@@ -1676,6 +1676,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_switch_at",
     "set_tool_path",
     "setup_status",
+    "share_hint",
     "share_image",
     "update_restart",
     "update_schedule",

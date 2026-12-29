@@ -4071,6 +4071,7 @@ mockIPC(async (cmd, args) => {
     }
     case "selection_capture":
       return mockThumb();
+    case "share_hint":
     case "share_image":
       return null;
     // Blogs, as a connected blog's MCP server would answer: `?blogs` starts with one connected.

@@ -54,7 +54,11 @@ Generated attachment pairs are retained so earlier messages can still open their
 
 ## Share a screenshot
 
-Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. Type a caption before opening the X or LinkedIn composer. X's link takes only words, so **Open X composer** also puts the picture on your clipboard: paste it into your post (⌘V). If X asked you to sign in first, press **Open X composer** again afterwards. For Facebook, choose **Copy caption**, then **Open Facebook** and start a post from the feed. **Copy image** puts the picture on your clipboard for you to paste into your post. Use **Copy caption** if your browser opens an empty post.
+Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture, and your caption if you typed one, to a service you pick. **Open X composer**, **Open LinkedIn composer** and **Open Facebook** copy the picture, open a new post in your browser and float a small Yoke panel over it that says what to do, since the sites take no picture from a link. On X and Facebook, press ⌘V in the post. On LinkedIn, click the picture icon under the post, press ⌘V in the window it opens, then click **Open**. X and LinkedIn get your caption from the link; for Facebook, use the panel's **Copy caption**. If you had to sign in or sign up and the post isn't there afterwards, press **Open post again**. The panel closes after 15 minutes, or when you close it.
+
+To have Yoke paste for you on X and Facebook, press **Paste for me…** on the panel. System Settings opens at the right page: drag Yoke's icon from the panel into the list and choose your browser. Yoke then opens the post again and pastes. It never presses Post. This lets Yoke control that browser until you take Yoke off the list.
+
+**Copy image** puts the picture on your clipboard for you to paste into your post.
 
 ## Repeat the browser check
 
