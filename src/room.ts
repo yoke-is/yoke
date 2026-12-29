@@ -524,8 +524,11 @@ const copiedTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** The id of the link the clipboard refused, per project: its row shows the link to select. */
 const uncopied = new Map<string, string>();
 const COPY_FAILED = "Couldn't copy. Select the link in Invite history and copy it.";
+const INVITE_COPIED = "Invite link copied.";
 function showCopied(p: Project, link: string) {
-  if (notes.get(p.id)?.endsWith(COPY_FAILED)) notes.delete(p.id);
+  const note = notes.get(p.id);
+  // The clipboard holds this link now, not the invite the note is about.
+  if (note?.endsWith(COPY_FAILED) || note?.startsWith(INVITE_COPIED)) notes.delete(p.id);
   uncopied.delete(p.id);
   copied.set(p.id, link);
   lastCopied.set(p.id, link);
@@ -776,7 +779,7 @@ function copyUnsent(p: Project, x: Unsent) {
       lastCopied.delete(p.id);
       emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: given ? "copied" : "made", invite: made.id }]);
       // The invite works once, so a refused copy shows it rather than losing it.
-      say(p.id, given ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
+      say(p.id, given ? `${INVITE_COPIED} Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
     }),
   );
 }
