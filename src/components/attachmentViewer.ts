@@ -319,7 +319,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   };
 
   /** No site takes a picture from a link, so it goes on the clipboard, and a panel over the browser
-   *  says to paste it. `prefill`: the site takes the caption from its link. */
+   *  says how to add it. `prefill`: the site takes the caption from its link. */
   const open = (label: string, site: "X" | "LinkedIn" | "Facebook", base: string, prefill: boolean) => button(label, () => void run(async (picture) => {
     const text = caption.value;
     const hasCaption = !!text.trim();
@@ -340,13 +340,13 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     } catch {
       return `Picture copied, but ${site} couldn't be opened. Try again.`;
     }
-    const linked = prefill && hasCaption && fits;
-    const shown = await call("share_hint", { site, picture, caption: text, url, linked }).then(() => true, () => false);
+    // What the link carries is in the post already, so the panel gets only a caption still to add.
+    const left = prefill && fits ? "" : text;
+    const shown = await call("share_hint", { site, picture, caption: left, url }).then(() => true, () => false);
+    if (shown) return "Picture copied. The small Yoke panel over your browser says what's next.";
     // LinkedIn takes no pasted picture, and only the panel puts it on the clipboard as a file.
-    if (site === "LinkedIn") return shown
-      ? "Picture copied. On LinkedIn, click the picture icon, press ⌘V, then click Open."
-      : "LinkedIn is open. Download the picture here, then add it with the picture icon there.";
-    return `Picture copied. Press ⌘V in your post on ${site}.${hasCaption && !linked ? " Then use Copy caption for your caption." : ""}`;
+    if (site === "LinkedIn") return "LinkedIn is open. Download the picture here, then add it with the picture icon there.";
+    return `Picture copied. Press ⌘V in your post on ${site}.${left.trim() ? " Then use Copy caption for your caption." : ""}`;
   }, `Couldn't open ${site}. Try again.`));
 
   const native = button("Share via macOS", () => void run(async (picture) => {

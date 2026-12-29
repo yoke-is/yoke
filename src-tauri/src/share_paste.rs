@@ -5,12 +5,18 @@
 
 use crate::share_hint::Site;
 
-/// Whether a focused element of `role` on the page at `host` and `path` is `site`'s new post.
-/// LinkedIn's takes no pasted picture.
-pub(crate) fn is_post_box(site: Site, host: &str, path: &str, role: &str) -> bool {
+/// Whether a focused element of `role` on the page at `host`, `path` and `query` is `site`'s new
+/// post. X writes a reply at the same path: only the address Share opens says `intent=post`, and a
+/// reply opened from a link says `in_reply_to` too. LinkedIn's takes no pasted picture.
+pub(crate) fn is_post_box(site: Site, host: &str, path: &str, query: &str, role: &str) -> bool {
     role == "AXTextArea"
         && match site {
-            Site::X => host == "x.com" && path == "/compose/post",
+            Site::X => {
+                host == "x.com"
+                    && path == "/compose/post"
+                    && query.split('&').any(|q| q == "intent=post")
+                    && !query.contains("in_reply_to")
+            }
             Site::Facebook => host == "www.facebook.com" && path == "/post/create",
             Site::LinkedIn => false,
         }
@@ -134,6 +140,7 @@ mod mac {
                 site,
                 &url.host()?.to_string(),
                 &url.path()?.to_string(),
+                &url.query().map(|q| q.to_string()).unwrap_or_default(),
                 &role,
             )
             .then_some(app)
@@ -143,8 +150,9 @@ mod mac {
             self.at_post(site).is_some()
         }
 
-        /// Press Edit > Paste, whatever language the menu is in. False when the cursor has left the post.
-        pub(crate) fn paste(&mut self, site: Site) -> bool {
+        /// Press Edit > Paste, whatever language the menu is in, if `still` says so just before.
+        /// False when the cursor has left the post, or the browser didn't confirm the press.
+        pub(crate) fn paste(&mut self, site: Site, still: impl FnOnce() -> bool) -> bool {
             let Some(bar) = self.at_post(site).and_then(|app| attr(&app, "AXMenuBar")) else {
                 return false;
             };
@@ -160,7 +168,9 @@ mod mac {
                 });
             let press = NSString::from_str("AXPress");
             // SAFETY: `item` is an AXUIElement and NSString is a CFString.
-            paste.is_some_and(|item| unsafe { AXUIElementPerformAction(&*item, &*press) == 0 })
+            paste.is_some_and(|item| {
+                still() && unsafe { AXUIElementPerformAction(&*item, &*press) == 0 }
+            })
         }
     }
 
@@ -191,52 +201,34 @@ mod tests {
 
     #[test]
     fn only_the_sites_own_new_post_takes_a_paste() {
-        for (site, host, path, role, yes) in [
-            (Site::X, "x.com", "/compose/post", "AXTextArea", true),
-            (Site::X, "x.com", "/messages/1", "AXTextArea", false),
-            (Site::X, "x.com", "/home", "AXTextArea", false),
-            (Site::X, "x.com", "/compose/post", "AXTextField", false),
-            (
-                Site::X,
-                "x.com.example",
-                "/compose/post",
-                "AXTextArea",
-                false,
-            ),
-            (
-                Site::X,
-                "www.facebook.com",
-                "/post/create",
-                "AXTextArea",
-                false,
-            ),
-            (
-                Site::Facebook,
-                "www.facebook.com",
-                "/post/create",
-                "AXTextArea",
-                true,
-            ),
-            (
-                Site::Facebook,
-                "www.facebook.com",
-                "/messages/t/1",
-                "AXTextArea",
-                false,
-            ),
-            (Site::Facebook, "www.facebook.com", "/", "AXTextArea", false),
+        const BOX: &str = "AXTextArea";
+        const POST: &str = "/compose/post";
+        let (x, facebook) = ("x.com", "www.facebook.com");
+        for (site, host, path, query, role, yes) in [
+            (Site::X, x, POST, "intent=post&text=Look", BOX, true),
+            (Site::X, x, POST, "", BOX, false),
+            (Site::X, x, POST, "in_reply_to=20&intent=post", BOX, false),
+            (Site::X, x, POST, "text=intent=post", BOX, false),
+            (Site::X, x, "/messages/1", "intent=post", BOX, false),
+            (Site::X, x, POST, "intent=post", "AXTextField", false),
+            (Site::X, "x.com.example", POST, "intent=post", BOX, false),
+            (Site::X, facebook, "/post/create", "", BOX, false),
+            (Site::Facebook, facebook, "/post/create", "", BOX, true),
+            (Site::Facebook, facebook, "/messages/t/1", "", BOX, false),
+            (Site::Facebook, facebook, "/", "", BOX, false),
             (
                 Site::LinkedIn,
                 "www.linkedin.com",
                 "/sharing/compose",
-                "AXTextArea",
+                "",
+                BOX,
                 false,
             ),
         ] {
             assert_eq!(
-                is_post_box(site, host, path, role),
+                is_post_box(site, host, path, query, role),
                 yes,
-                "{site:?} {host}{path} {role}"
+                "{site:?} {host}{path}?{query} {role}"
             );
         }
     }

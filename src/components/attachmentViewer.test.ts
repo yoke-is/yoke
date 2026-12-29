@@ -249,13 +249,9 @@ describe("the attachment viewer", () => {
     expect(done).toEqual([
       "page1",
       ["open_url", { url: filled }],
-      ["share_hint", { site, picture: page(1), caption: "Look", url: filled, linked: site !== "Facebook" }],
+      ["share_hint", { site, picture: page(1), caption: site === "Facebook" ? "Look" : "", url: filled }],
     ]);
-    expect(noteOf(viewer)).toBe({
-      X: "Picture copied. Press ⌘V in your post on X.",
-      LinkedIn: "Picture copied. On LinkedIn, click the picture icon, press ⌘V, then click Open.",
-      Facebook: "Picture copied. Press ⌘V in your post on Facebook. Then use Copy caption for your caption.",
-    }[site]);
+    expect(noteOf(viewer)).toBe("Picture copied. The small Yoke panel over your browser says what's next.");
   });
 
   it.each(SITES)("opens $site without a caption, and still says what to do when the panel can't show", async ({ label, site, base }) => {
@@ -267,7 +263,7 @@ describe("the attachment viewer", () => {
     await flush();
     expect(call.mock.calls).toEqual([
       ["open_url", { url: base }],
-      ["share_hint", { site, picture: page(0), caption: "", url: base, linked: false }],
+      ["share_hint", { site, picture: page(0), caption: "", url: base }],
     ]);
     expect(noteOf(viewer)).toBe(site === "LinkedIn"
       ? "LinkedIn is open. Download the picture here, then add it with the picture icon there."
@@ -333,7 +329,7 @@ describe("the attachment viewer", () => {
   });
 
   it("opens an unfilled post for a caption too long for the link, and keeps it to copy", async () => {
-    call.mockResolvedValue(undefined);
+    call.mockImplementation(async (cmd: string) => { if (cmd === "share_hint") throw new Error("no panel"); });
     vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
@@ -349,7 +345,7 @@ describe("the attachment viewer", () => {
     const base = "https://x.com/intent/tweet";
     expect(call.mock.calls).toEqual([
       ["open_url", { url: base }],
-      ["share_hint", { site: "X", picture: page(0), caption: text, url: base, linked: false }],
+      ["share_hint", { site: "X", picture: page(0), caption: text, url: base }],
     ]);
     expect(noteOf(viewer)).toBe("Picture copied. Press ⌘V in your post on X. Then use Copy caption for your caption.");
     share.click();

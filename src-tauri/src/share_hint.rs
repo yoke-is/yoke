@@ -14,8 +14,8 @@ pub(crate) enum Site {
     Facebook,
 }
 
-/// The panel's heading, and the one line under it when there is a second step. `typed`: the site's
-/// link couldn't carry the caption. LinkedIn takes no pasted picture, but the file picker its
+/// The panel's heading, and the one line under it when there is a second step. `typed`: there is a
+/// caption the site's link couldn't carry. LinkedIn takes no pasted picture, but the file picker its
 /// picture icon opens does.
 #[cfg(any(target_os = "macos", test))]
 fn words(site: Site, typed: bool) -> (&'static str, &'static str) {
@@ -33,6 +33,46 @@ fn words(site: Site, typed: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// What the watcher does next about the post it is waiting for.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq)]
+enum Turn {
+    Idle,
+    /// Yoke may not paste (any more), or the person has copied something: they finish it.
+    HandOver,
+    Look,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn turn(waiting: bool, may_paste: bool, clipboard_ours: bool) -> Turn {
+    match (waiting, may_paste && clipboard_ours) {
+        (false, _) => Turn::Idle,
+        (true, false) => Turn::HandOver,
+        (true, true) => Turn::Look,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Act {
+    Caption,
+    Picture,
+    Press,
+    /// The site reads the clipboard a moment after the press.
+    Rest,
+}
+
+/// The caption, if it has to be pasted, then the picture. Ends at the first act that fails, and
+/// none is tried again: a press that reports a failure may still have pasted.
+#[cfg(any(target_os = "macos", test))]
+fn paste_in(typed: bool, mut act: impl FnMut(Act) -> bool) -> bool {
+    let caption = !typed
+        || [Act::Caption, Act::Press, Act::Rest]
+            .into_iter()
+            .all(&mut act);
+    caption && act(Act::Picture) && act(Act::Press)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use mac::show;
 
@@ -44,7 +84,6 @@ pub(crate) async fn show(
     _picture: Vec<u8>,
     _caption: String,
     _url: String,
-    _linked: bool,
 ) -> Result<(), BridgeError> {
     Err(BridgeError::Failed(
         "The paste reminder is unavailable on this platform.".into(),
@@ -108,11 +147,13 @@ mod mac {
         png: Retained<NSData>,
         /// The picture as a file, for a site whose file picker it is pasted in.
         file: Option<Retained<NSString>>,
-        /// The clipboard's count when the picture was last put there: another count means the
-        /// person has copied something since, which Yoke must not paste.
+        /// The clipboard's count when Yoke last put something there: another count means the person
+        /// has copied something since, which Yoke must neither paste nor replace.
         ours: Cell<isize>,
-        /// A post was opened and Yoke hasn't pasted in it yet.
+        /// A post was opened that Yoke will paste in, and it hasn't tried to yet.
         waiting: Cell<bool>,
+        site: Site,
+        typed: bool,
         caption: Retained<NSString>,
         url: String,
     }
@@ -127,8 +168,12 @@ mod mac {
         impl Hint {
             #[unsafe(method(copyPicture:))]
             fn copy_picture(&self, _sender: Option<&AnyObject>) {
+                let next = match self.ivars().site {
+                    Site::LinkedIn => "Click the picture icon, press ⌘V, then click Open.",
+                    _ => "Press ⌘V in your post.",
+                };
                 let copied = self.put_picture();
-                self.say(copied, "Picture copied. Press ⌘V in your post.");
+                self.copied(copied, "Picture copied", next);
             }
 
             #[unsafe(method(openAgain:))]
@@ -139,15 +184,19 @@ mod mac {
             #[unsafe(method(copyCaption:))]
             fn copy_caption(&self, _sender: Option<&AnyObject>) {
                 let copied = self.put_caption();
-                self.say(copied, "Caption copied. Press ⌘V in your post.");
+                self.copied(copied, "Caption copied", "Press ⌘V in your post.");
             }
 
             #[unsafe(method(pasteForMe:))]
             fn paste_for_me(&self, _sender: Option<&AnyObject>) {
+                if share_paste::allowed() {
+                    return self.reopen();
+                }
+                self.ivars().waiting.set(false);
                 self.ivars().allowing.set(true);
                 self.show_step(
                     "Drag Yoke into the list",
-                    "Then choose your browser. Yoke uses this only to paste in the post you open.",
+                    "If macOS asks, choose your browser. Yoke only pastes in the post you open.",
                 );
                 // one-shot: `open` can take a moment, and this is the main thread.
                 std::thread::spawn(|| {
@@ -155,6 +204,11 @@ mod mac {
                         crate::applog::write(&format!("Opening System Settings: {e}"));
                     }
                 });
+            }
+
+            #[unsafe(method(back:))]
+            fn back(&self, _sender: Option<&AnyObject>) {
+                self.hand_over();
             }
 
             #[unsafe(method(expire:))]
@@ -225,25 +279,53 @@ mod mac {
     }
 
     impl Hint {
-        /// Back to the post, which Yoke now pastes in by itself.
-        fn allowed(&self) {
-            self.ivars().allowing.set(false);
-            let (title, line) = self.ivars().steps;
-            self.show_step(title, line);
-            self.reopen();
-        }
-
+        /// The post again, with the picture on the clipboard.
         fn reopen(&self) {
-            let copied = self.put_picture();
+            self.put_picture();
+            self.begin();
             let url = self.ivars().url.clone();
-            self.ivars().waiting.set(true);
             // one-shot: `open` can take a moment, and this is the main thread.
             std::thread::spawn(move || {
                 if let Err(e) = crate::links::open(&url) {
                     crate::applog::write(&format!("Opening the post again: {e}"));
                 }
             });
-            self.say(copied, "Picture copied. Press ⌘V in your post.");
+        }
+
+        /// A post was just opened: Yoke pastes in it when it may, else the person does.
+        fn begin(&self) {
+            let ivars = self.ivars();
+            if ivars.site == Site::LinkedIn || !share_paste::allowed() {
+                return self.hand_over();
+            }
+            ivars.allowing.set(false);
+            ivars.waiting.set(true);
+            self.show_step(
+                "Click in your post",
+                if ivars.typed {
+                    "Yoke adds your caption and picture."
+                } else {
+                    "Yoke adds your picture."
+                },
+            );
+        }
+
+        /// The person does the rest, by the site's own steps.
+        fn hand_over(&self) {
+            self.ivars().waiting.set(false);
+            self.ivars().allowing.set(false);
+            let (title, line) = self.ivars().steps;
+            self.show_step(title, line);
+        }
+
+        /// Copying by hand means pasting by hand.
+        fn copied(&self, copied: bool, title: &str, next: &str) {
+            self.ivars().waiting.set(false);
+            if copied {
+                self.show_step(title, next);
+            } else {
+                self.show_step("Couldn’t copy it", "Try again.");
+            }
         }
 
         fn show_step(&self, title: &str, line: &str) {
@@ -278,21 +360,15 @@ mod mac {
         fn put_caption(&self) -> bool {
             let board = NSPasteboard::generalPasteboard();
             board.clearContents();
-            board.setString_forType(&self.ivars().caption, unsafe { NSPasteboardTypeString })
+            let copied =
+                board.setString_forType(&self.ivars().caption, unsafe { NSPasteboardTypeString });
+            self.ivars().ours.set(board.changeCount());
+            copied
         }
 
-        fn say(&self, copied: bool, done: &str) {
-            let text = if copied {
-                done
-            } else {
-                "Couldn’t copy it. Try again."
-            };
-            self.ivars().title.setStringValue(&NSString::from_str(text));
+        fn clipboard_ours(&self) -> bool {
+            NSPasteboard::generalPasteboard().changeCount() == self.ivars().ours.get()
         }
-    }
-
-    fn caption_given(caption: &str) -> bool {
-        !caption.trim().is_empty()
     }
 
     /// The picture as PNG, which every browser pastes.
@@ -317,24 +393,21 @@ mod mac {
         picture: Vec<u8>,
         caption: String,
         url: String,
-        linked: bool,
     ) -> Result<(), BridgeError> {
         let unavailable = || BridgeError::Failed("Couldn’t show the paste reminder.".into());
         // one-shot: a second's wait.
         let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(BROWSER_OPENS)).await;
         let (reply, mut result) = tauri::async_runtime::channel(1);
-        let types_caption = !linked && caption_given(&caption);
+        let typed = !caption.trim().is_empty();
         app.run_on_main_thread(move || {
             let shown = MainThreadMarker::new()
-                .and_then(|main| present(site, &picture, &caption, url, linked, main));
+                .and_then(|main| present(site, &picture, &caption, url, typed, main));
             let _ = reply.try_send(shown);
         })
         .map_err(|_| unavailable())?;
         let id = result.recv().await.flatten().ok_or_else(unavailable)?;
         if site != Site::LinkedIn {
-            crate::stop::spawn("share-paste", move || {
-                watch(&app, &stop, site, id, types_caption)
-            });
+            crate::stop::spawn("share-paste", move || watch(&app, &stop, site, id, typed));
         }
         Ok(())
     }
@@ -356,56 +429,73 @@ mod mac {
         answer.recv().ok().flatten()
     }
 
-    /// While the panel is open and Yoke is allowed to, pastes once in each post opened, however
-    /// long signing in to the site takes first. Ends with the panel, or when everything is stopped.
-    fn watch(
-        app: &tauri::AppHandle,
-        stop: &crate::stop::Stop,
-        site: Site,
-        id: isize,
-        types_caption: bool,
-    ) {
+    /// While the panel is open, pastes once in each post opened, however long signing in to the site
+    /// takes first. Stop hands a post still waiting to the person; one opened after Resume is
+    /// pasted in again.
+    fn watch(app: &tauri::AppHandle, stop: &crate::stop::Stop, site: Site, id: isize, typed: bool) {
         let mut browser = share_paste::Browser::default();
         let mut settled = false;
         loop {
             std::thread::sleep(LOOK_EVERY);
-            let allowed = share_paste::allowed();
-            let Some(waiting) = with_panel(app, id, move |hint| {
-                if allowed && hint.ivars().allowing.get() {
-                    hint.allowed();
-                    return false;
+            let may_paste = share_paste::allowed() && !stop.is_stopped();
+            let Some(now) = with_panel(app, id, move |hint| {
+                if may_paste && hint.ivars().allowing.get() {
+                    hint.reopen();
                 }
-                hint.ivars().waiting.get()
-                    && NSPasteboard::generalPasteboard().changeCount() == hint.ivars().ours.get()
+                let now = turn(hint.ivars().waiting.get(), may_paste, hint.clipboard_ours());
+                if now == Turn::HandOver {
+                    hint.hand_over();
+                }
+                now
             }) else {
                 return;
             };
-            if stop.is_stopped() {
-                return;
-            }
-            // Two looks in a row, so the page has settled and the cursor is there to stay.
-            let there = waiting && allowed && browser.is_at_post(site);
-            if !there || !std::mem::replace(&mut settled, there) {
-                settled = there;
+            if now != Turn::Look {
+                // Dropped, so the browser stops describing its pages.
+                browser = share_paste::Browser::default();
+                settled = false;
                 continue;
             }
-            settled = false;
-            if types_caption {
-                if with_panel(app, id, Hint::put_caption) != Some(true) || !browser.paste(site) {
-                    with_panel(app, id, Hint::put_picture);
-                    continue;
-                }
-                // The site reads the clipboard a moment after the press.
-                std::thread::sleep(SITE_READS);
-                with_panel(app, id, Hint::put_picture);
+            // Two looks in a row, so the page has settled and the cursor is there to stay.
+            let there = browser.is_at_post(site);
+            if !std::mem::replace(&mut settled, there) || !there {
+                continue;
             }
-            let pasted = !stop.is_stopped() && browser.paste(site);
-            // Never tried twice: a caption or picture could land a second time.
-            with_panel(app, id, move |hint| {
-                hint.ivars().waiting.set(false);
-                if pasted {
-                    hint.say(true, "Pasted. Check it, then post it yourself.");
+            // From here this post is never tried again.
+            if with_panel(app, id, |hint| hint.ivars().waiting.replace(false)) != Some(true) {
+                continue;
+            }
+            let pasted = paste_in(typed, |act| match act {
+                Act::Caption => {
+                    with_panel(app, id, |h| h.clipboard_ours() && h.put_caption()) == Some(true)
                 }
+                Act::Picture => {
+                    with_panel(app, id, |h| h.clipboard_ours() && h.put_picture()) == Some(true)
+                }
+                Act::Press => browser.paste(site, || {
+                    !stop.is_stopped() && with_panel(app, id, Hint::clipboard_ours) == Some(true)
+                }),
+                Act::Rest => {
+                    std::thread::sleep(SITE_READS);
+                    true
+                }
+            });
+            crate::applog::write(if pasted {
+                "Share: pasted in the new post"
+            } else {
+                "Share: couldn't confirm the paste in the new post"
+            });
+            with_panel(app, id, move |hint| {
+                if pasted {
+                    return hint.show_step("Pasted", "Check it, then post it yourself.");
+                }
+                if hint.clipboard_ours() {
+                    hint.put_picture();
+                }
+                hint.show_step(
+                    "Check your post",
+                    "If something is missing, copy it here and press ⌘V.",
+                );
             });
         }
     }
@@ -415,7 +505,7 @@ mod mac {
         picture: &[u8],
         caption: &str,
         url: String,
-        linked: bool,
+        typed: bool,
         main: MainThreadMarker,
     ) -> Option<isize> {
         let png = png(picture)?;
@@ -427,7 +517,6 @@ mod mac {
             }
             _ => None,
         };
-        let typed = !linked && caption_given(caption);
         let steps = words(site, typed);
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
@@ -477,7 +566,9 @@ mod mac {
             png,
             file,
             ours: Cell::new(0),
-            waiting: Cell::new(true),
+            waiting: Cell::new(false),
+            site,
+            typed,
             caption: NSString::from_str(caption),
             url,
         });
@@ -494,7 +585,7 @@ mod mac {
         if typed {
             buttons.addArrangedSubview(&button("Copy caption", sel!(copyCaption:)));
         }
-        let again = button("Open post again", sel!(openAgain:));
+        let again = button("Open again", sel!(openAgain:));
         again.setToolTip(Some(&NSString::from_str(
             "If you had to sign in or sign up first",
         )));
@@ -503,6 +594,7 @@ mod mac {
             buttons.addArrangedSubview(&button("Paste for me…", sel!(pasteForMe:)));
         }
         allow.addArrangedSubview(&button("Open Settings again", sel!(pasteForMe:)));
+        allow.addArrangedSubview(&button("Back", sel!(back:)));
 
         let content = NSStackView::stackViewWithViews(
             &NSArray::from_slice(&[
@@ -523,7 +615,7 @@ mod mac {
             right: 18.0,
         });
         panel.setContentView(Some(&content));
-        hint.show_step(steps.0, steps.1);
+        hint.begin();
 
         // Low on the screen, clear of the post boxes, which open at the top or in the middle.
         let screen = NSScreen::mainScreen(main)?.visibleFrame();
@@ -578,5 +670,46 @@ mod tests {
         ] {
             assert_eq!(words(site, typed), (title, line), "{site:?}");
         }
+    }
+
+    #[test]
+    fn yoke_looks_only_while_it_may_and_the_clipboard_is_still_its_own() {
+        assert_eq!(turn(true, true, true), Turn::Look);
+        assert_eq!(
+            turn(true, false, true),
+            Turn::HandOver,
+            "stopped or not allowed"
+        );
+        assert_eq!(
+            turn(true, true, false),
+            Turn::HandOver,
+            "copied something else"
+        );
+        assert_eq!(turn(false, true, true), Turn::Idle, "already tried");
+        assert_eq!(turn(false, false, false), Turn::Idle);
+    }
+
+    #[test]
+    fn a_paste_ends_at_the_first_failure_and_tries_nothing_twice() {
+        use Act::*;
+        let run = |typed, fails_at: Option<usize>| {
+            let mut done = Vec::new();
+            let pasted = paste_in(typed, |act| {
+                done.push(act);
+                Some(done.len()) != fails_at
+            });
+            (pasted, done)
+        };
+        assert_eq!(run(false, None), (true, vec![Picture, Press]));
+        assert_eq!(
+            run(true, None),
+            (true, vec![Caption, Press, Rest, Picture, Press])
+        );
+        assert_eq!(run(true, Some(2)), (false, vec![Caption, Press]));
+        assert_eq!(
+            run(true, Some(4)),
+            (false, vec![Caption, Press, Rest, Picture])
+        );
+        assert_eq!(run(false, Some(1)), (false, vec![Picture]));
     }
 }

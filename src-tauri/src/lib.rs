@@ -10246,10 +10246,9 @@ async fn share_hint(
     picture: String,
     caption: String,
     url: String,
-    linked: bool,
 ) -> R<()> {
     let (_, picture) = share_image::image_parts(&picture)?;
-    Ok(share_hint::show(app, s.inner().clone(), site, picture, caption, url, linked).await?)
+    Ok(share_hint::show(app, s.inner().clone(), site, picture, caption, url).await?)
 }
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
