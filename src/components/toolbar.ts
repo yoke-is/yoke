@@ -2,6 +2,7 @@ import { availabilityControl } from "./availability";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
+import { backToCatchUp, catchUpShown } from "./catchUpView";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName } from "../agentLogic";
@@ -162,6 +163,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
+  if (state.view === "catchup" && catchUpShown(p)) return of(p, "Catch up", () => setView("catchup"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
@@ -216,14 +218,15 @@ export const canTalk = (project: string): boolean => liveOffered(project) && !gu
 function projectView(): "chat" | "live" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "live" || view === "board") return view;
-  if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
+  const p = selectedProject();
+  if (view === "library" || (view === "catchup" && p && catchUpShown(p)) || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }
 
 /** The bar under the app bar: Chat | Sketch | Live on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
-  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
+  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
   // The web app can't either: sketches are kept by Yoke for Mac.
   const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
@@ -235,7 +238,7 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
-  return h("div", { class: "sub-bar build-bar" },
+  return h("div", { class: "sub-bar build-bar" }, live ? null : backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !live && !sketching, () => showChat(p)), "chat"),
       canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null,
