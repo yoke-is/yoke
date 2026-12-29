@@ -411,6 +411,9 @@ pub struct Pending {
     /// The channel it is sent in; none for General.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// The question it answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<crate::question_routes::Question>,
     /// That channel was private when it was written: what the host is told of that
     /// (`room::to_people`), so it stays its people's though the channel is opened, or is for others,
     /// before the host's app gets it. Empty when it was open; none from a Yoke that didn't note it.
@@ -1201,10 +1204,21 @@ impl GuestRoom {
         cook: Option<&str>,
         channel: Option<&str>,
     ) -> Result<(), String> {
-        self.queue_to(text, context, canvas, cook, None, channel)
+        self.queue_to(text, context, canvas, cook, None, channel, None)
+    }
+
+    /// `question`, when the host's app has said whom it waits on: an older one refuses a message
+    /// that says what it answers.
+    fn routed(
+        &self,
+        question: crate::question_routes::Question,
+    ) -> Option<crate::question_routes::Question> {
+        let known = |e: &Event| matches!(e, Event::Route(r) if r.question == question);
+        self.j.events.values().any(known).then_some(question)
     }
 
     /// `queue_for`, or with `agent`, to that Owner's own agent.
+    #[allow(clippy::too_many_arguments)]
     fn queue_to(
         &mut self,
         text: &str,
@@ -1213,6 +1227,7 @@ impl GuestRoom {
         cook: Option<&str>,
         agent: Option<&crate::room::OwnerAgentRef>,
         channel: Option<&str>,
+        answers: Option<crate::question_routes::Question>,
     ) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("Say something first.".into());
@@ -1243,6 +1258,7 @@ impl GuestRoom {
             agent: agent.cloned(),
             channel,
             to,
+            answers: answers.and_then(|q| self.routed(q)),
             at: now_ms(),
             ack: None,
         });
@@ -1896,6 +1912,9 @@ impl GuestRoom {
             if let Some(to) = to.filter(|to| !to.is_empty()) {
                 body["to"] = to.into();
             }
+        }
+        if let Some(q) = &p.answers {
+            body["answers"] = serde_json::json!(q);
         }
         let sealed = self.key.seal(
             Sender::Guest,
@@ -4130,7 +4149,22 @@ impl Guest {
         cook: Option<&str>,
         channel: Option<&str>,
     ) -> Result<(), String> {
-        self.with(id, |r| r.queue_for(text, context, None, cook, channel))??;
+        self.answer(id, text, context, cook, channel, None)
+    }
+
+    /// `send`, as an answer to `question` when it names one.
+    pub fn answer(
+        &self,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        cook: Option<&str>,
+        channel: Option<&str>,
+        question: Option<crate::question_routes::Question>,
+    ) -> Result<(), String> {
+        self.with(id, |r| {
+            r.queue_to(text, context, None, cook, None, channel, question)
+        })??;
         self.wake(id);
         Ok(())
     }
@@ -4144,7 +4178,7 @@ impl Guest {
         channel: Option<&str>,
     ) -> Result<(), String> {
         self.with(id, |r| {
-            r.queue_to(text, None, None, None, Some(to), channel)?;
+            r.queue_to(text, None, None, None, Some(to), channel, None)?;
             r.note_own_ask(to, text);
             Ok::<(), String>(())
         })??;
@@ -14246,6 +14280,342 @@ pub(crate) mod tests {
                 .filter(|e| matches!(e, Event::Posted { answers: Some(to), .. } if to == "s1"));
             assert_eq!(posts.count(), read, "{people:?}");
         }
+    }
+
+    /// Sam asks in the private channel `plans` and the agent asks back, so its question is his.
+    fn question_for_sam(d: &Path) -> (HostRoom, GuestRoom, String, FakeSous, u64) {
+        let (mut h, mut g, plans) = private_channel(d, &["m1"]);
+        h.room.auto_approve = false;
+        h.room.members[0].role = RoomRole::Collaborator;
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        for f in delivered_to(h.tick(&sous, false), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        crate::channels::place(&d.join("host"), "P", "s1", &plans).unwrap();
+        let mut asked = said("s1", "plan it");
+        if let Event::Sent { author, .. } = &mut asked {
+            *author = crate::chat::Author {
+                role: crate::chat::Role::Guest,
+                id: "m1".into(),
+                name: "Sam".into(),
+            };
+        }
+        let question = replied("s1", "<!-- yoke:needs-answer -->\nWhich?");
+        sous.events.borrow_mut().extend([asked, question]);
+        let out = h.tick(&sous, false);
+        let kinds: Vec<_> = (out.iter().map(|f| f.kind.as_str()))
+            .filter(|k| *k == "event" || *k == crate::room::CHANNEL)
+            .collect();
+        assert_eq!(
+            kinds,
+            [crate::room::CHANNEL; 3],
+            "whom it waits on is sealed as the question is"
+        );
+        for f in delivered_to(out, "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        (h, g, plans, sous, seq)
+    }
+
+    /// Whom the only question in `events` waits on, or how it ended.
+    fn waits(events: &[Event]) -> String {
+        let all = crate::question_routes::latest(events);
+        let r = all.values().next().expect("a route");
+        match &r.ended {
+            Some(e) => format!("{} by {}", e.how, e.by),
+            None => (r.waiting_on.iter().map(|p| p.id.as_str()))
+                .collect::<Vec<_>>()
+                .join("+"),
+        }
+    }
+
+    #[test]
+    fn a_question_in_a_private_channel_waits_on_its_person_until_their_approved_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans, sous, _) = question_for_sam(d.path());
+        assert_eq!(waits(&g.thread()), "m1");
+        let question = crate::question_routes::latest(&g.thread())
+            .into_keys()
+            .next()
+            .unwrap()
+            .clone();
+        let mut sent = 0;
+        let mut say = |h: &mut HostRoom, g: &mut GuestRoom, answers| {
+            g.queue_to("The first", None, None, None, None, Some(&plans), answers)
+                .unwrap();
+            let (id, f) = g.unacked().pop().unwrap();
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            h.tick(&sous, false);
+            id
+        };
+        // Not a reply to it: approved, it settles nothing.
+        let id = say(&mut h, &mut g, None);
+        h.approve("m1", &id, &sous).1.unwrap();
+        h.tick(&sous, false);
+        assert_eq!(waits(&sous.events.borrow()), "m1");
+
+        // His answer waits for approval, and settles it once approved and with the agent.
+        let id = say(&mut h, &mut g, Some(question));
+        let held = |sous: &FakeSous| {
+            let events = sous.events.borrow();
+            let all = crate::question_routes::latest(&events);
+            all.values().next().unwrap().approval.is_some()
+        };
+        assert!(held(&sous));
+        assert_eq!(waits(&sous.events.borrow()), "m1");
+        let (out, ok) = h.approve("m1", &id, &sous);
+        ok.unwrap();
+        let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+        let opened = g
+            .key
+            .open(Sender::Host, "ack", ROOM, ack.body.as_deref().unwrap());
+        let ack: serde_json::Value = serde_json::from_slice(&opened.unwrap().1).unwrap();
+        let message = ack["ack"]["message"].as_str().expect("sent").to_string();
+        sous.events.borrow_mut().push(Event::Delivery {
+            id: message,
+            at: 3,
+            attempt: 1,
+            state: crate::chat::Delivered::Queued,
+            ticket: None,
+            lead: None,
+        });
+        h.tick(&sous, false);
+        assert_eq!(waits(&sous.events.borrow()), "answered by m1");
+    }
+
+    /// A message's context that quotes the reply `file` to message `s1`, as the window writes one.
+    fn quoting(file: &str) -> String {
+        let quote =
+            serde_json::json!({"id": "s1", "source": format!("reply|s1|{file}"), "text": "Which?"});
+        format!("[Replying to]\n{quote}\n")
+    }
+
+    #[test]
+    fn who_couldnt_read_a_question_cant_read_the_owners_approval_once_its_channel_is_opened() {
+        let d = tempfile::tempdir().unwrap();
+        // Bo's channel, which Sam isn't in.
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let question = crate::question_routes::Question {
+            id: "s1".into(),
+            file: Some("Which?.md".into()),
+        };
+        let route = |rev: u32, ended: serde_json::Value| -> Event {
+            serde_json::from_value(
+                serde_json::json!({"type": "route", "id": "s1", "file": "Which?.md", "at": 3, "rev": rev,
+                "waiting_on": [{"id": "m2", "name": "Bo"}], "why": {"rule": "asked"}, "since": 3, "ended": ended}),
+            )
+            .unwrap()
+        };
+        let mut seq = 0;
+        let mut say = |new: &[Event]| round(&host_dir, &mut h, &mut g, &mut seq, new);
+        let open = route(1, serde_json::Value::Null);
+        say(&[said("s1", "plan it"), replied("s1", "Which?"), open]);
+        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+
+        // The Owner approves it: with the question's id, then from its quote alone, once settled.
+        let mut approve = |answers: Option<&crate::question_routes::Question>, words: &str| {
+            let events = crate::chat::Threads::new(&host_dir).load("P").unwrap();
+            let quote = quoting("Which?.md");
+            let asked = crate::question_routes::asked_in_private(
+                &host_dir,
+                "P",
+                &events,
+                answers,
+                Some(&quote),
+            );
+            let message = match asked.unwrap() {
+                Some(asked) => asked.place(&host_dir, "P", None).unwrap(),
+                None => crate::channels::place_new(&host_dir, "P", Some(&plans))
+                    .unwrap()
+                    .unwrap(),
+            };
+            say(&[said(&message, words), replied(&message, "On it")])
+        };
+        let sealed = [crate::room::CHANNEL; 2];
+        assert_eq!(approve(Some(&question), "Approved: Which?"), sealed);
+        let ended = serde_json::json!({"by": "m2", "how": "answered"});
+        crate::chat::Threads::new(&host_dir)
+            .add_from_server("P", &[route(2, ended)])
+            .unwrap();
+        let settled = approve(None, "Approved again: Which?");
+        assert!(settled.iter().all(|k| k == crate::room::CHANNEL));
+
+        // What is said there now is everyone's.
+        crate::channels::place(&host_dir, "P", "s9", &plans).unwrap();
+        let hello = [said("s9", "hello all")];
+        assert_eq!(
+            round(&host_dir, &mut h, &mut g, &mut seq, &hello),
+            ["event"]
+        );
+        assert_eq!(lines(&g), ["hello all"]);
+    }
+
+    #[test]
+    fn an_invited_persons_approval_stays_with_who_could_read_the_question() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans, sous, _) = question_for_sam(d.path());
+        let host_dir = d.path().join("host");
+        let question = (crate::question_routes::latest(&g.thread()).into_keys())
+            .next()
+            .unwrap()
+            .clone();
+        let quote = quoting(question.file.as_deref().unwrap());
+        let mut sent = 0;
+        // Approve in the Inbox names no channel, whether the question's is still private or not.
+        for opened in [false, true] {
+            if opened {
+                crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+            }
+            let placed = |dir: &Path| crate::channels::view(dir, "P").unwrap().placed;
+            let before = placed(&host_dir);
+            let answers = Some(question.clone());
+            g.queue_to("Approved.", Some(&quote), None, None, None, None, answers)
+                .unwrap();
+            let (id, f) = g.unacked().pop().unwrap();
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            h.approve("m1", &id, &sous).1.unwrap();
+            let view = crate::channels::view(&host_dir, "P").unwrap();
+            let message = (view.placed.keys()).find(|m| !before.contains_key(*m));
+            let message = message.expect("placed in the question's channel");
+            let line = said(message, "Approved.");
+            let written = crate::channels::written(&host_dir, "P").unwrap();
+            let spell = crate::channels::private_at(&view, &written, usize::MAX, &line);
+            assert_eq!(spell.expect("private").people, ["m1"], "opened: {opened}");
+        }
+    }
+
+    #[test]
+    fn an_answer_stays_with_who_could_read_the_question_though_written_once_others_can() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans, sous, mut seq) = question_for_sam(d.path());
+        let host_dir = d.path().join("host");
+        let question = (crate::question_routes::latest(&g.thread()).into_keys())
+            .next()
+            .cloned();
+        // Opened, then private again with Bo in it, all of which Sam's Yoke has heard.
+        for people in [None, Some(vec!["m1".into(), "m2".into()])] {
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            for f in delivered_to(h.tick(&sous, false), "m1", &mut seq) {
+                g.on_frame(f, Instant::now());
+            }
+        }
+        let mut sent = 0;
+        for (answers, readers) in [(None, vec!["m1", "m2"]), (question, vec!["m1"])] {
+            let placed = || crate::channels::view(&host_dir, "P").unwrap().placed;
+            let before = placed();
+            g.queue_to("The first", None, None, None, None, Some(&plans), answers)
+                .unwrap();
+            assert!(g.j.outbox.last().unwrap().to.is_some(), "says when");
+            let (id, f) = g.unacked().pop().unwrap();
+            h.on_frame(relayed(vec![f], "m1", &mut sent).remove(0), &sous, &sam());
+            h.approve("m1", &id, &sous).1.unwrap();
+            let after = placed();
+            let message = after.keys().find(|m| !before.contains_key(*m)).unwrap();
+            let line = said(message, "The first");
+            let view = crate::channels::view(&host_dir, "P").unwrap();
+            let written = crate::channels::written(&host_dir, "P").unwrap();
+            let spell = crate::channels::private_at(&view, &written, usize::MAX, &line);
+            assert_eq!(spell.expect("private").people, readers);
+        }
+    }
+
+    #[test]
+    fn an_approval_from_someone_no_longer_in_the_questions_channel_is_refused() {
+        for auto_approve in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans, sous, _) = question_for_sam(d.path());
+            h.room.auto_approve = auto_approve;
+            let host_dir = d.path().join("host");
+            let question = (crate::question_routes::latest(&g.thread()).into_keys())
+                .next()
+                .unwrap()
+                .clone();
+            let quote = quoting(question.file.as_deref().unwrap());
+            // Approved in the Inbox, which names no channel, while Sam is offline.
+            g.queue_to(
+                "Approved.",
+                Some(&quote),
+                None,
+                None,
+                None,
+                None,
+                Some(question),
+            )
+            .unwrap();
+            let people = Some(vec!["m2".into()]);
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            let placed = || crate::channels::view(&host_dir, "P").unwrap().placed;
+            let (before, thread) = (placed(), sous.events.borrow().len());
+
+            let (_, f) = g.unacked().pop().unwrap();
+            let out = h.on_frame(relayed(vec![f], "m1", &mut 0).remove(0), &sous, &sam());
+            let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+            let opened = (g.key).open(Sender::Host, "ack", ROOM, ack.body.as_deref().unwrap());
+            let ack: serde_json::Value = serde_json::from_slice(&opened.unwrap().1).unwrap();
+            assert_eq!(
+                ack["ack"]["error"],
+                "That channel is gone. Choose another one."
+            );
+            assert!(h.room.held.is_empty(), "nothing waits for the Owner");
+            assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
+            assert_eq!(placed(), before);
+            assert_eq!(sous.events.borrow().len(), thread);
+        }
+    }
+
+    #[test]
+    fn a_denied_or_withdrawn_answer_brings_the_question_back_to_the_owner() {
+        for deny in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans, sous, _) = question_for_sam(d.path());
+            let question = crate::question_routes::latest(&g.thread())
+                .into_keys()
+                .next()
+                .cloned();
+            g.queue_to("The first", None, None, None, None, Some(&plans), question)
+                .unwrap();
+            let (id, f) = g.unacked().remove(0);
+            h.on_frame(relayed(vec![f], "m1", &mut 0).remove(0), &sous, &sam());
+            h.tick(&sous, false);
+            match deny {
+                true => h.discard("m1", &id, &sous).1.unwrap(),
+                false => drop(h.cancel_send("m1", &id, &sous).1.unwrap()),
+            }
+            h.tick(&sous, false);
+            assert_eq!(waits(&sous.events.borrow()), "host");
+        }
+    }
+
+    #[test]
+    fn someone_taken_out_of_the_channel_loses_its_question_and_hears_no_more_of_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans, sous, mut seq) = question_for_sam(d.path());
+        let people = Some(vec!["m2".into()]);
+        crate::channels::set_people(&d.path().join("host"), "P", &plans, people, "Dan").unwrap();
+        let out = h.tick(&sous, false);
+        assert!(!out.iter().any(|f| f.kind == "event"));
+        for f in delivered_to(out, "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(waits(&sous.events.borrow()), "host");
+        assert!(!g.thread().iter().any(|e| matches!(e, Event::Route(_))));
+    }
+
+    #[test]
+    fn a_guests_reply_names_the_question_only_to_a_host_that_said_whom_it_waits_on() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        let question = crate::question_routes::Question {
+            id: "s1".into(),
+            file: Some("a.md".into()),
+        };
+        g.queue_to("The first", None, None, None, None, None, Some(question))
+            .unwrap();
+        assert_eq!(g.j.outbox[0].answers, None, "an older host would refuse it");
     }
 
     /// The names of the channels `g`'s window lists.

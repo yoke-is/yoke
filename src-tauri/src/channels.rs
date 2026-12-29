@@ -493,7 +493,7 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
 }
 
 /// What of each of a project's channels was written in private.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Written(BTreeMap<String, Private>);
 
 /// One time a channel was private.
@@ -1533,7 +1533,8 @@ fn says(e: &crate::chat::Event) -> Option<&str> {
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
         | Event::Delivery { .. }
-        | Event::Model { .. } => None,
+        | Event::Model { .. }
+        | Event::Route(_) => None,
         _ => message_of(e),
     }
 }
@@ -1560,6 +1561,7 @@ pub fn message_of(e: &crate::chat::Event) -> Option<&str> {
         | Event::Model { id, .. }
         | Event::AgentChat { id, .. }
         | Event::Posted { id, .. } => Some(id),
+        Event::Route(r) => Some(&r.question.id),
     }
 }
 
@@ -1610,6 +1612,23 @@ pub fn place_held(
         }
     }
     Ok(message)
+}
+
+/// `place`, with `message` counted as written the `nth` time `channel` was private, whatever the
+/// channel is now.
+pub fn place_private(
+    dir: &Path,
+    project: &str,
+    message: &str,
+    channel: &str,
+    nth: Option<usize>,
+) -> Result<()> {
+    place(dir, project, message, channel)?;
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let p = saved.private.entry(channel.into()).or_default();
+    p.note(nth.or(p.only()).unwrap_or(UNKNOWN), message.into());
+    save(dir, project, &saved)
 }
 
 /// The one time `channel` was private, if there was only one and that can be read. `keyed` when it

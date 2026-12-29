@@ -1596,6 +1596,12 @@ fn look(room: &Mutex<HostRoom>, sous: &dyn Sous, snapshots: bool, stop: &AtomicB
     let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = crate::room::gather(sous, snapshots, &|beads| lock().due(beads));
     let deadline = Instant::now() + SHRINK_FOR;
+    let seen = lock().routes_seen();
+    let tasks = found.tasks(seen, sous);
+    // What a read finds once everything is stopped moves nothing.
+    if !stop.load(Ordering::Relaxed) {
+        lock().route(&mut found, &tasks, sous);
+    }
     // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
     let from = lock().shown();
     found.shrink(from, &|| {
@@ -1620,6 +1626,10 @@ fn keep_connected(
     let mut out = Outgoing::default();
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
+        // Its clocks run while the server can't be reached.
+        room.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .route_saved(sous, false);
         let (greeted, r) = session(
             room, sous, reads, members, token, url, outbox, stop, online, changed, &mut out,
         );

@@ -2220,6 +2220,11 @@ impl KitchenBridge {
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
         scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
+        if author.role == Role::Guest {
+            // A nicety, like the lines above: a thread that can't be read leaves it out.
+            let events = threads.load(thread).unwrap_or_default();
+            scope.answers = crate::question_routes::answer_line(&events, &author.id, context);
+        }
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
@@ -3634,6 +3639,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         _ => Vec::new(),
     };
     preamble::Scope {
+        answers: None,
         id: me.id.clone(),
         name: me.name.clone(),
         folder: me.folder.clone(),
@@ -8922,6 +8928,34 @@ esac
         })
         .unwrap();
         assert!(cfg.is_dir());
+    }
+
+    #[test]
+    fn a_bridge_opened_only_to_read_changes_no_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let support = dir.path().join("support");
+        fs::create_dir_all(&support).unwrap();
+        let stub = dir.path().join("tool");
+        fs::write(&stub, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let kept = || {
+            let mut files: Vec<_> = (fs::read_dir(&support).unwrap())
+                .map(|f| f.unwrap().path())
+                .map(|f| (f.clone(), fs::read_to_string(&f).unwrap()))
+                .collect();
+            files.sort();
+            files
+        };
+        // No user name yet, which the app looks up and saves.
+        let config =
+            serde_json::json!({"tools": {"kitchen": stub, "bd": stub, "plow": stub, "ssh": stub}});
+        for (text, opens) in [(config.to_string(), true), ("{ not json".into(), false)] {
+            fs::write(support.join("config.json"), &text).unwrap();
+            let opened = KitchenBridge::open_read_only(Store::new(support.clone()));
+            assert_eq!(opened.is_ok(), opens);
+            assert_eq!(kept(), [(support.join("config.json"), text)]);
+        }
     }
 
     #[test]

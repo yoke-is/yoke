@@ -92,7 +92,7 @@ pub fn read_local(store: Store, project: &Project) -> Result<Local> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Rule {
+pub(crate) enum Rule {
     NeedsOwner,
     Picked,
     Default,
@@ -100,13 +100,26 @@ enum Rule {
     Else,
 }
 
-/// Where one question would go. `to` is a member's id, or none for the Owner.
-#[derive(Debug, PartialEq, Eq)]
-struct Route<'a> {
-    rule: Rule,
-    to: Option<&'a str>,
+/// Where one question goes. `to` is a member's id, or none for the Owner.
+pub(crate) struct Found<'a, 'b> {
+    pub(crate) rule: Rule,
+    pub(crate) to: Option<&'a str>,
     /// The rule found someone other than the Owner who can't be asked there.
-    barred: bool,
+    pub(crate) barred: bool,
+    /// The task it is about, or the epic above it whose pick decided.
+    pub(crate) on: Option<&'b Bead>,
+}
+
+impl Found<'_, '_> {
+    /// No rule found anyone, so it goes to the Owner.
+    pub(crate) fn owner() -> Self {
+        Found {
+            rule: Rule::Else,
+            to: None,
+            barred: false,
+            on: None,
+        }
+    }
 }
 
 /// Questions one rule decided, by whom they would go to.
@@ -138,13 +151,13 @@ pub struct Counts {
 }
 
 /// One question, as the chat draws it (`waitingAsks` in src/thread.ts).
-struct Question<'a> {
+pub(crate) struct Question<'a> {
     /// The message it stands at.
-    at: usize,
+    pub(crate) at: usize,
     /// A reviewer's edit drawn in its place.
     edit: Option<usize>,
     /// Its words, after that edit.
-    text: &'a str,
+    pub(crate) text: &'a str,
 }
 
 /// The questions in the last `days` before `now`, counted.
@@ -178,11 +191,7 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
         c.name_a_task += usize::from(accountable::names_a_bead(q.text));
         // What answers the Owner's own iMessages is never shared.
         let route = if crate::chat::host_only(e, &private) {
-            Route {
-                rule: Rule::Else,
-                to: None,
-                barred: false,
-            }
+            Found::owner()
         } else {
             look.route(q.at, q.text, &by_id)
         };
@@ -211,7 +220,7 @@ pub fn count(look: &Look, now: u64, days: u32) -> Counts {
 
 /// The marked questions agents asked, oldest first. A reviewer's edit stands for the words it
 /// corrects, so the two are one question, and none when the edit no longer asks.
-fn questions(events: &[Event]) -> Vec<Question<'_>> {
+pub(crate) fn questions(events: &[Event]) -> Vec<Question<'_>> {
     // Yoke's own notes are posts too, told from the lead's only since posts say who wrote them.
     let signed_from = (events.iter())
         .position(|e| {
@@ -290,6 +299,19 @@ fn questions(events: &[Event]) -> Vec<Question<'_>> {
         .filter(|(i, (q, gone))| !folded.contains(i) && !gone && asks(q.text))
         .map(|(_, (q, _))| q)
         .collect()
+}
+
+/// Whether `e` can add a question to a thread, or change or take back one in it.
+pub(crate) fn may_ask(e: &Event) -> bool {
+    match e {
+        Event::Cancelled { deleted, .. } => *deleted,
+        Event::Reply { text, .. } | Event::Posted { text, .. } => {
+            text.contains(NEEDS_ANSWER_MARKER)
+                || crate::sparkle::superseded(e).is_some()
+                || shown_before_review(text)
+        }
+        _ => false,
+    }
 }
 
 /// The messages the chat no longer shows. One to several agents goes only once every send of it is
@@ -408,7 +430,57 @@ fn final_word_by<'a>(e: &'a Event, recipients: &Recipients<'a>) -> Option<Voice<
     (!has_marker(text, ROOM_MARKER)).then_some(voice)
 }
 
+/// Tells whether a later message is the word of the agent that asked the question at `at`, or at
+/// the edit drawn in its place, that it is settled.
+fn settles<'a>(
+    events: &'a [Event],
+    at: usize,
+    edit: Option<usize>,
+    recipients: &'a Recipients<'a>,
+) -> impl Fn(&Event) -> bool + 'a {
+    let marks: Vec<String> = [Some(at), edit]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| message_of(&events[i]))
+        .map(|id| format!("<!-- yoke:resolved msg-{id} -->"))
+        .collect();
+    let asker = final_word_by(&events[at], recipients);
+    move |later| {
+        let (Event::Reply { text, .. }
+        | Event::Posted { text, .. }
+        | Event::Bot { text, .. }
+        | Event::AgentChat { text, .. }) = later
+        else {
+            return false;
+        };
+        (marks.iter()).any(|mark| text.contains(mark.as_str()) && has_marker(text, mark))
+            && asker.is_some()
+            && final_word_by(later, recipients) == asker
+    }
+}
+
+/// Whether the agent that asked the question at `at`, a reply or a post, later said it is settled.
+pub(crate) fn settled(events: &[Event], at: usize) -> bool {
+    let (key, text) = match &events[at] {
+        Event::Reply { id, file, text, .. } => (format!("reply-{id}-{file}"), text),
+        Event::Posted { id, text, .. } => (format!("posted-{id}"), text),
+        _ => return false,
+    };
+    let edit = shown_before_review(text)
+        .then(|| (events.iter()).position(|e| crate::sparkle::superseded(e).as_ref() == Some(&key)))
+        .flatten();
+    let recipients = recipients(events);
+    let settles = settles(events, at, edit, &recipients);
+    events[at + 1..].iter().any(settles)
+}
+
 impl Question<'_> {
+    /// Whether a reply's or a post's question has stopped waiting. Any person's next message
+    /// answers one, so which agents can still be written to doesn't matter.
+    pub(crate) fn over(&self, events: &[Event]) -> bool {
+        (self.waited(events, &HashSet::new(), &recipients(events)).1).is_some()
+    }
+
     /// When it began to wait, and when it stopped: at a person's next message, or its own agent's
     /// later word that it is settled, whichever came first. It begins at the reviewer's edit when
     /// that is what made it a question, or asked it again after a person had answered.
@@ -431,25 +503,7 @@ impl Question<'_> {
             last
         };
 
-        let marks: Vec<String> = [Some(self.at), self.edit]
-            .into_iter()
-            .flatten()
-            .filter_map(|i| message_of(&events[i]))
-            .map(|id| format!("<!-- yoke:resolved msg-{id} -->"))
-            .collect();
-        let asker = final_word_by(e, recipients);
-        let settles = |later: &Event| {
-            let (Event::Reply { text, .. }
-            | Event::Posted { text, .. }
-            | Event::Bot { text, .. }
-            | Event::AgentChat { text, .. }) = later
-            else {
-                return false;
-            };
-            (marks.iter()).any(|mark| text.contains(mark.as_str()) && has_marker(text, mark))
-                && asker.is_some()
-                && final_word_by(later, recipients) == asker
-        };
+        let settles = settles(events, self.at, self.edit, recipients);
         let ended = (events.iter().enumerate().skip(self.at + 1))
             .find(|(i, later)| (*i > last && answers(later)) || settles(later))
             .map(|(i, later)| (i, later.at()));
@@ -493,37 +547,55 @@ fn answers(e: &Event, later: &Event, reachable: &HashSet<String>) -> bool {
 
 impl<'a> Look<'a> {
     /// Where the question at line `at` of the thread, worded `text`, would go.
-    fn route(&self, at: usize, text: &str, by_id: &HashMap<&str, &Bead>) -> Route<'a> {
-        let e = &self.events[at];
-        let author = |id: &str| crate::task_changes::message_author(self.events, id);
-        if let Some(bead) = accountable::first_named(text, self.beads) {
-            if bead.labels.iter().any(|l| l == "needs-you") {
-                return Route {
-                    rule: Rule::NeedsOwner,
-                    to: None,
-                    barred: false,
-                };
-            }
-            if let Some(pick) = self.pick_above(bead, by_id) {
-                let who = self.key(pick.name(), pick.id());
-                return self.checked(at, Rule::Picked, &who);
-            }
-            let (found, _) = accountable::default_for(
-                bead,
-                by_id,
-                self.chosen,
-                self.host,
-                self.members,
-                self.member_names,
-                author,
-            );
-            // A pick for the whole project is found by its name when it has no id.
-            let who = match (found.from, self.chosen.get(accountable::PROJECT)) {
-                (accountable::Source::Project, Some(pick)) => self.key(pick.name(), pick.id()),
-                _ => found.key,
-            };
-            return self.checked(at, Rule::Default, &who);
+    fn route<'b>(&self, at: usize, text: &str, by_id: &HashMap<&str, &'b Bead>) -> Found<'a, 'b>
+    where
+        'a: 'b,
+    {
+        match accountable::first_named(text, self.beads) {
+            Some(bead) => self.for_task(at, bead, by_id),
+            None if accountable::names_a_bead(text) => Found::owner(),
+            None => self.for_reply(at),
         }
+    }
+
+    /// Whom the question at line `at` about `bead` goes to: rules 1 to 3.
+    pub(crate) fn for_task<'b>(
+        &self,
+        at: usize,
+        bead: &'b Bead,
+        by_id: &HashMap<&str, &'b Bead>,
+    ) -> Found<'a, 'b> {
+        if bead.labels.iter().any(|l| l == "needs-you") {
+            return Found {
+                rule: Rule::NeedsOwner,
+                on: Some(bead),
+                ..Found::owner()
+            };
+        }
+        if let Some((on, pick)) = self.pick_above(bead, by_id) {
+            let who = self.key(pick.name(), pick.id());
+            return self.checked(at, Rule::Picked, &who, Some(on));
+        }
+        let (found, _) = accountable::default_for(
+            bead,
+            by_id,
+            self.chosen,
+            self.host,
+            self.members,
+            self.member_names,
+            |id| crate::task_changes::message_author(self.events, id),
+        );
+        // A pick for the whole project is found by its name when it has no id.
+        let who = match (found.from, self.chosen.get(accountable::PROJECT)) {
+            (accountable::Source::Project, Some(pick)) => self.key(pick.name(), pick.id()),
+            _ => found.key,
+        };
+        self.checked(at, Rule::Default, &who, Some(bead))
+    }
+
+    /// Whom the question at line `at` that names no task goes to: rules 4 and 5.
+    pub(crate) fn for_reply<'b>(&self, at: usize) -> Found<'a, 'b> {
+        let author = |id: &str| crate::task_changes::message_author(self.events, id);
         let to_bot = |id: &str| {
             self.events.iter().find_map(|e| match e {
                 Event::Bot {
@@ -535,8 +607,7 @@ impl<'a> Look<'a> {
                 _ => None,
             })
         };
-        let asked = match e {
-            _ if accountable::names_a_bead(text) => None,
+        let asked = match &self.events[at] {
             Event::Reply { id, .. } => author(id),
             Event::Bot { id, .. } => to_bot(id),
             // A post can answer either kind of message.
@@ -546,16 +617,14 @@ impl<'a> Look<'a> {
             _ => None,
         };
         match asked {
-            Some(by) if by.role == Role::Host => self.checked(at, Rule::Asked, &PersonKey::Host),
+            Some(by) if by.role == Role::Host => {
+                self.checked(at, Rule::Asked, &PersonKey::Host, None)
+            }
             Some(by) if by.role == Role::Guest => {
                 let who = self.key(&by.name, Some(&by.id));
-                self.checked(at, Rule::Asked, &who)
+                self.checked(at, Rule::Asked, &who, None)
             }
-            _ => Route {
-                rule: Rule::Else,
-                to: None,
-                barred: false,
-            },
+            _ => Found::owner(),
         }
     }
 
@@ -568,12 +637,16 @@ impl<'a> Look<'a> {
     }
 
     /// The pick on `bead`, or on the nearest epic above it that has one.
-    fn pick_above(&self, bead: &Bead, by_id: &HashMap<&str, &Bead>) -> Option<&'a Entry> {
+    fn pick_above<'b>(
+        &self,
+        bead: &'b Bead,
+        by_id: &HashMap<&str, &'b Bead>,
+    ) -> Option<(&'b Bead, &'a Entry)> {
         let mut seen = HashSet::new();
         let mut at = bead;
         while seen.insert(at.id.as_str()) {
             if let Some(pick) = self.chosen.get(&at.id) {
-                return Some(pick);
+                return Some((at, pick));
             }
             at = by_id.get(at.parent.as_deref()?)?;
         }
@@ -581,23 +654,32 @@ impl<'a> Look<'a> {
     }
 
     /// `who`, when they can be asked the question at line `at` of the thread; else the Owner.
-    fn checked(&self, at: usize, rule: Rule, who: &PersonKey) -> Route<'a> {
-        let e = &self.events[at];
+    fn checked<'b>(
+        &self,
+        at: usize,
+        rule: Rule,
+        who: &PersonKey,
+        on: Option<&'b Bead>,
+    ) -> Found<'a, 'b> {
         let to = match who {
             PersonKey::Member(id) => (self.members.iter())
                 .find(|m| m.id == *id && m.admitted && m.role != RoomRole::Viewer)
-                .filter(|m| {
-                    private_at(self.view, self.written, at, e)
-                        .is_none_or(|s| s.people.contains(&m.id))
-                })
+                .filter(|m| self.can_read(at, &m.id))
                 .map(|m| m.id.as_str()),
             PersonKey::Host | PersonKey::Name(_) => None,
         };
-        Route {
+        Found {
             rule,
             to,
             barred: to.is_none() && *who != PersonKey::Host,
+            on,
         }
+    }
+
+    /// Whether `member` can read line `at` of the thread.
+    pub(crate) fn can_read(&self, at: usize, member: &str) -> bool {
+        private_at(self.view, self.written, at, &self.events[at])
+            .is_none_or(|s| s.people.iter().any(|p| p == member))
     }
 }
 

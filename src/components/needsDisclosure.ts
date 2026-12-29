@@ -3,6 +3,8 @@ import { h, type Child } from "../dom";
 /** Both start open: each row waits on the person. */
 export const NEEDS_YOU_TITLE = "Needs you";
 export const ONLY_YOU_TITLE = "Only you can do";
+/** Questions that wait on someone else: nothing here is the person's to do, so it starts closed. */
+export const WITH_OTHERS_TITLE = "With others";
 /** A task's Needs you ? explains the section. */
 export const NEEDS_YOU_HELP = "This task waits on something only you can do. Below are what blocks it, the fix the agent proposes and what you can do. It stays in Blocked until then.";
 const STORE_KEY = "yoke.needs.open";
@@ -46,7 +48,7 @@ export function needsDisclosure(place: string, title: string, attrs: Record<stri
   const toggle = h("button", { type: "button", class: "needs-toggle", "data-focus-key": `needs-toggle ${key}` }, ...parts);
   heading.replaceChildren(toggle);
   const section = h("section", { "aria-label": title, ...attrs, class: `${attrs.class ?? ""} needs-disclosure`.trim(), "data-needs-key": key }, heading, ...content);
-  show(section, choices().get(key) ?? true);
+  show(section, choices().get(key) ?? title !== WITH_OTHERS_TITLE);
   toggle.addEventListener("click", () => {
     const open = section.classList.contains("collapsed");
     if (section.classList.contains("search-opened")) {

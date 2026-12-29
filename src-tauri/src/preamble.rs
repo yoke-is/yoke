@@ -39,6 +39,9 @@ pub struct Scope {
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
+    /// That the message answers a question of this agent's that waited on its author
+    /// ([`crate::question_routes::answer_line`]).
+    pub answers: Option<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
     /// The message is a person's, so its answer goes in a thread, which the answer names.
@@ -822,6 +825,7 @@ fn scope(id: &str) -> Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        answers: None,
         waiting: None,
         names_thread: false,
         hand_off: false,
@@ -985,7 +989,12 @@ pub fn render_with_risks(
             agents.push('\n');
         }
     }
-    // A guest's message goes without it, as it goes without the Library items it names.
+    // Only an invited person's answer to a question has this line.
+    let answers = (project.answers.as_deref())
+        .map(|line| format!("- {}\n", inline(line)))
+        .unwrap_or_default();
+    let asked = answers + &asked_brief(&project.asked);
+    // A guest's message goes without this list, as it goes without the Library items it names.
     let library = match (&project.library, author.role == Role::Guest) {
         (Some(items), false) => fill(LIBRARY, &[("items", items)]),
         _ => String::new(),
@@ -1114,7 +1123,7 @@ pub fn render_with_risks(
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
-            ("asked", &asked_brief(&project.asked)),
+            ("asked", &asked),
             (
                 "name_thread",
                 if project.names_thread {
