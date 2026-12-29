@@ -77,10 +77,10 @@ const link = (name: string) => [...document.querySelectorAll<HTMLAnchorElement>(
 const status = () => document.querySelector('[role="status"]')!.textContent;
 
 /** Finish sign-in in the "other tab": its session token comes back over the page's channel. */
-function signIn(through: HTMLAnchorElement, name?: string) {
+function signIn(through: HTMLAnchorElement, name?: string, token = "member-session") {
   const channel = /^\/s\/auth\/([0-9a-f]{32})$/.exec(through.getAttribute("href")!)![1];
   const tab = new BroadcastChannel("yoke-item-share:" + channel);
-  tab.postMessage({ token: "member-session", name });
+  tab.postMessage({ token, name });
   tab.close();
 }
 
@@ -336,6 +336,7 @@ const nameBox = () => dialog().querySelector<HTMLInputElement>('input[name="name
 const nameError = () => dialog().querySelector('[role="alert"]')!.textContent;
 const NAME_FIRST = "Add your name on the shared item page to send the request.";
 const REQUESTED = "Requested: the owner and Admins will see it in Yoke.";
+const NOT_SENT = "The request wasn't sent: this account has no name yet. Request to join again to add one.";
 
 /** A reader with no name has pressed Request to join, and the prompt now asks for one. */
 async function askedForName(...after: typeof answers) {
@@ -352,6 +353,8 @@ function saveAs(name: string) {
 it("asks a reader whose account has no name for one, saves it, then sends the same request", async () => {
   await askedForName(json({ name: "Nora Quill", photo: null }), json({ status: "requested" }, 201));
   expect(dialog().querySelector("h2")!.textContent).toBe("Add your name to ask to join");
+  expect(dialog().querySelector("p")!.textContent).toBe(
+    "The owner and Admins see it with your request, and so does everyone in the projects you are in, now or later. It is saved to your Yoke account.");
   expect(status()).toBe(NAME_FIRST);
   saveAs("  ");
   expect(nameError()).toBe("Enter a name.");
@@ -629,6 +632,20 @@ describe("while a name is being saved", () => {
     expect(dialog().open).toBe(false);
   });
 
+  it.each([
+    ["the relay refuses the name", [held], json({ error: "bad_name" }, 400)],
+    ["the request still finds no name", [saved, held], nameless],
+  ])("the name can't be edited, and closing the prompt before %s says the request wasn't sent", async (_when, onTheWay, end) => {
+    await askedForName(...onTheWay);
+    saveAs("Nora");
+    await vi.waitFor(() => expect(accountCalls().length + joinPosts().length).toBe(1 + onTheWay.length));
+    expect(nameBox()!.readOnly).toBe(true);
+    closeButton()!.click();
+    answer(end());
+    await vi.waitFor(() => expect(status()).toBe(NOT_SENT));
+    expect(dialog().open).toBe(false);
+  });
+
   it.each([["saves", saved, 2], ["fails", failed, 1]] as const)("a second Enter saves nothing more when it %s", async (_how, end, posts) => {
     await askedForName(held, json({ status: "requested" }, 201));
     saveAs("Nora");
@@ -684,7 +701,24 @@ it("says why a name wasn't saved, keeps what was typed, and lets the reader try 
     await vi.waitFor(() => expect(nameError()).toBe(said));
     expect(nameBox()!.value).toBe("nora@example.com");
     expect(button("Save and request")!.disabled).toBe(false);
+    expect(nameBox()!.readOnly).toBe(false);
   }
+});
+
+it.each([["the same account finds", "user_1", "Nora"], ["another account doesn't find", "user_2", ""]])("%s the name typed before a new sign-in", async (_who, next, offered) => {
+  const expired = json({ error: "unauthorized" }, 401);
+  await askedForName(expired);
+  for (const sub of ["user_1", next]) {
+    saveAs("Nora");
+    await vi.waitFor(() => expect(again()).toHaveLength(1));
+    answers = [notMember, json({ status: "none" }), nameless, nameless, expired];
+    signIn(again()[0], undefined, sessionToken(60, sub));
+    await vi.waitFor(() => expect(status()).toBe(NOT_SENT));
+    pressPost();
+    button("Request to join")!.click();
+    await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  }
+  expect(nameBox()!.value).toBe(offered);
 });
 
 it("asks for a sign-in again when it ran out before the name was saved, then for the name at the next press, with what was typed", async () => {
@@ -695,8 +729,7 @@ it("asks for a sign-in again when it ran out before the name was saved, then for
   expect(again()[0].closest("dialog")).toBe(dialog());
   signIn(again()[0]);
   // Sent by itself, so it opens nothing over what the reader may be typing by then.
-  const note = "The request wasn't sent: this account has no name yet. Request to join again to add one.";
-  await vi.waitFor(() => expect(status()).toBe(note));
+  await vi.waitFor(() => expect(status()).toBe(NOT_SENT));
   expect(joinPosts()).toHaveLength(2);
   expect(dialog().open).toBe(false);
   answers = [nameless];
