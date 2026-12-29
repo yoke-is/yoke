@@ -1,5 +1,6 @@
 import "../deploy.css";
 import { call, render, setView, swarmPreparing } from "../app";
+import { used } from "../called";
 import { sendMessage, threadTurns } from "../chat";
 import { keepSettingsDraft, projectBox, settingsDraft } from "../settingsDrafts";
 import { stop } from "../stop";
@@ -312,6 +313,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     void sendMessage(p, REQUEST).then(ok => {
       state.sent = ok;
       if (ok) {
+        used("message_sent");
         watchNote(p, state);
         setView("chat");
       }

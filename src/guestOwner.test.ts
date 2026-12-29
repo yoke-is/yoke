@@ -232,6 +232,22 @@ describe("an Owner guest's people", () => {
       expect(ownerLinks(yoke).textContent).toContain("Admin link copied.");
     });
 
+    it("counts a link made for it, and not one that was there already", async () => {
+      vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
+      const count = vi.fn();
+      (await import("./called")).onUsed(count);
+      await listed([]);
+      // Someone else made it since.
+      app.call.mockResolvedValueOnce([{ ...owner, joined: null, created: Date.now() - 3_600_000 }]);
+      click(ownerLinks(yoke), "Create Admin link");
+      await settle();
+      expect(count).not.toHaveBeenCalled();
+      app.call.mockResolvedValueOnce([owner, { ...viewer, joined: null, created: Date.now() }]);
+      click(ownerLinks(yoke), "Create Viewer link");
+      await settle();
+      expect(count.mock.calls).toEqual([["person_invited"]]);
+    });
+
     it("revokes through the host's app, and says why when it couldn't", async () => {
       await listed([viewer, owner]);
       app.call.mockRejectedValueOnce({ kind: "failed", message: "That isn't one of this project's secret links." });
