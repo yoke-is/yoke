@@ -46,6 +46,16 @@ it("takes release pictures with a made-up name for the sample data's other Mac",
   expect(() => madeUpMac("no sample Mac here")).toThrow(/could show in a picture/);
 });
 
+it("finds task ids, the sample Macs' computer names and internal tool names in a release picture's text", async () => {
+  const { internalWords, sampleHosts } = await import("./screenshots/release-features.mjs");
+  const hosts = sampleHosts(readFileSync(join(fileURLToPath(new URL("../", import.meta.url)), "dev/mock.ts"), "utf8"));
+  expect(hosts).toEqual(expect.arrayContaining(["studio-mini", "den-imac", "imac", "offline.local"]));
+  const shown = "Unblocked task-7k2.6 and srch-52\nOne login on studio-mini. No limits from imac yet\nKnightwatch reviews\nPlow\nThe Kitchen there is too old";
+  expect(internalWords(shown, hosts)).toEqual(["task-7k2.6", "srch-52", "Knightwatch", "Plow", "Kitchen", "studio-mini", "imac"]);
+  expect(internalWords(shown, hosts, true)).toEqual(["Knightwatch", "Plow", "Kitchen", "studio-mini", "imac"]);
+  expect(internalWords("Sunroom iMac, task-based, yoke-app, a design studio, plowed, GPT-5, SHA-256, offlineXlocal", hosts)).toEqual([]);
+});
+
 it("points each step at the middle of what shows of its control, in percent of the picture", async () => {
   const { pointIn } = await import("./screenshots/release-features.mjs");
   const clip = { x: 100, y: 50, width: 800, height: 450 };

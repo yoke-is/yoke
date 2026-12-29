@@ -63,6 +63,58 @@ export function madeUpMac(code) {
   });
 }
 
+/** The computer names the sample data gives its Macs, such as studio-mini. One plain word (studio) can be anything; imac can't, since the Mac is an iMac. */
+export const sampleHosts = (code) => [...new Set([...code.matchAll(/\bhost:\s*"([a-z0-9]+(?:[-.][a-z0-9]+)+|imac)"/g)].map((m) => m[1]))];
+
+/**
+ * What in `text` a release picture can't show: a task or epic id, one of `hosts` or an internal
+ * tool's name. The release email and the changelog publish these pictures. `idsShow` is for a
+ * scene whose `taskIds` says why its ids have to show, as on Board cards.
+ */
+export function internalWords(text, hosts, idsShow = false) {
+  const found = [
+    // srch, launch, dro and blog are the sample projects' own prefixes.
+    ...(idsShow ? [] : text.matchAll(/\b(?:task|epic|yoke|srch|launch|dro|blog)-(?=[a-z]*\d)[a-z0-9]+(?:\.\d+)*\b/gi)),
+    ...text.matchAll(/\b(?:knightwatch|plow|kitchens?|roborev|dolt)\b/gi),
+    ...(hosts.length ? text.matchAll(RegExp(`(?<![\\w-])(?:${hosts.map((host) => host.replaceAll('.', '\\.')).join('|')})(?![\\w-])`, 'g')) : []),
+  ];
+  return [...new Set(found.map((m) => m[0]))];
+}
+
+/** Each text on the page that shows inside `clip`, what a field holds or suggests included. */
+export function drawnText(page, clip) {
+  return page.evaluate((clip) => {
+    /** Whether part of `box`, of `el`'s content, is left inside the picture and every box that cuts `el` off. */
+    const shows = (box, el) => {
+      let [l, t, r, b] = [Math.max(box.left, clip.x), Math.max(box.top, clip.y), Math.min(box.right, clip.x + clip.width), Math.min(box.bottom, clip.y + clip.height)];
+      for (let e = el; e && e !== document.body; e = e.parentElement) {
+        const style = getComputedStyle(e);
+        if (style.overflow !== 'visible') {
+          const by = e.getBoundingClientRect();
+          [l, t, r, b] = [Math.max(l, by.left), Math.max(t, by.top), Math.min(r, by.right), Math.min(b, by.bottom)];
+        }
+        if (style.position === 'fixed') break;
+      }
+      return r - l > 1 && b - t > 1;
+    };
+    const seen = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const out = [];
+    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      const node = texts.currentNode, el = node.parentElement;
+      if (!node.data.trim() || !seen(el)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      if ([...range.getClientRects()].some((box) => shows(box, el))) out.push(node.data.trim());
+    }
+    for (const el of document.querySelectorAll('input:not([type=password]), textarea')) {
+      const text = el.value || el.placeholder;
+      if (text && seen(el) && shows(el.getBoundingClientRect(), el)) out.push(text);
+    }
+    return out;
+  }, clip);
+}
+
 /**
  * A page on dev/mock.html in a new context of `browser`, so what one scene turns on (the mock keeps
  * its state in localStorage) never shows in the next. `throttle` slows its CPU that many times.
@@ -270,6 +322,7 @@ async function main() {
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('Set YOKE_MOCK_URL to the local dev/mock.html');
   const csp = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).app.security.csp;
 
+  const hosts = sampleHosts(await readFile(join(root, 'dev/mock.ts'), 'utf8')), internalShown = [];
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
   let images;
   try {
@@ -279,6 +332,12 @@ async function main() {
     const shootInto = (dir) => async (page, id, selector, pad, steps) => {
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
       const { clip, steps: measuredSteps } = await framed(page, id, selector, pad, steps);
+      const internal = internalWords((await drawnText(page, clip)).join('\n'), hosts, !!SCENES[id].taskIds);
+      if (internal.length) {
+        const why = `the picture shows ${internal.join(', ')}: a release picture has no task ids, computer names or internal tool names. Give the scene other sample data, or frame less of the window. Only where ids are part of what it shows, such as Board cards, give the scene taskIds: 'why'`;
+        if (!check) throw Error(why);
+        internalShown.push(`${id}: ${internal.join(', ')}`);
+      }
       const file = `${id}.png`;
       await page.screenshot({ path: join(dir, file), clip });
       return { id, file, alt: SCENES[id].alt, steps: measuredSteps };
@@ -294,6 +353,7 @@ async function main() {
     await browser.close();
   }
   await writeFile(join(out, 'captures.json'), JSON.stringify({ version, source: git('rev-parse', 'HEAD'), images }, null, 2) + '\n');
+  if (internalShown.length) console.log(`A release can't take these pictures as they are (${internalShown.length}):\n${internalShown.map((l) => `  ${l}`).join('\n')}`);
   console.log(`Captured ${images.length} ${check ? 'scenes' : `features for v${version}`} in ${out}`);
 }
 
