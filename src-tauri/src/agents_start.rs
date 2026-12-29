@@ -16,6 +16,9 @@
 //! Agents that come back are handed no waiting work until `kitchen start-delivery` names their
 //! attempt. `start` leaves that to its caller; `press`, the Start agents button, sends it. When it
 //! never arrived, the kitchen's status still names the attempt, and `hand_out` releases it.
+//!
+//! Resume after a Stop, and the reopen after a Mac restart (`kitchen_revive`), come through
+//! `bring_back`: the same start and release, for the kitchen that was suspended or ended.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
 use crate::stop::{Outcome, Stop};
@@ -44,6 +47,13 @@ const START_DELIVERY: &str = "start-delivery";
 /// What a start needs free on the disk that holds the home folder there, in KiB: 1 GiB. An agent
 /// that can't write its conversation loses it.
 const MIN_FREE_KIB: u64 = 1024 * 1024;
+
+/// Kitchen's words when it leaves a restart, or a change of an agent's model or account, for
+/// `open --resume` to finish. It has no code of its own for that.
+const LEFT_TO_OPEN: &str = "kitchen open --resume finishes";
+
+/// The wait before `bring_back` asks again.
+const BUSY_AGAIN: Duration = Duration::from_secs(2);
 
 /// Why Yoke itself refused a start, beside Kitchen's own codes.
 const DISK_FULL: &str = "disk_full";
@@ -95,6 +105,35 @@ type Key = (PathBuf, String, String);
 /// answer.
 static UNDER_WAY: Mutex<Option<HashMap<Key, Arc<OnceLock<Started>>>>> = Mutex::new(None);
 
+/// How many `bring_back`s of each kitchen go on, the waits between their attempts included.
+static COMING_BACK: Mutex<Option<HashMap<Key, usize>>> = Mutex::new(None);
+
+/// Counts one of them until it is dropped, panic or not.
+struct ComingBack(Key);
+
+impl ComingBack {
+    fn begin(key: Key) -> ComingBack {
+        let mut all = COMING_BACK.lock().unwrap_or_else(|e| e.into_inner());
+        *all.get_or_insert_with(HashMap::new)
+            .entry(key.clone())
+            .or_default() += 1;
+        ComingBack(key)
+    }
+}
+
+impl Drop for ComingBack {
+    fn drop(&mut self) {
+        let mut all = COMING_BACK.lock().unwrap_or_else(|e| e.into_inner());
+        let all = all.get_or_insert_with(HashMap::new);
+        if let Some(n) = all.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// When the answer of a kitchen's last attempt was lost.
 static LOST: Mutex<Option<HashMap<Key, Instant>>> = Mutex::new(None);
 
@@ -117,7 +156,96 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
             }
         }
     };
-    let key = key(b, &project.kitchen);
+    let k = &project.kitchen;
+    joined(b, k, |key| run(b, stop, k, key, || find(b, &project)))
+}
+
+/// Whether the Kitchen on `host` can bring agents back without replacing any, and then hand them
+/// their work. Starts nothing.
+pub fn can_bring_back(b: &KitchenBridge, host: &str) -> crate::bridge::Result<bool> {
+    let listed = list(b, host)?;
+    Ok([RESUME_ONLY, START_DELIVERY]
+        .iter()
+        .all(|needed| listed.operations.iter().any(|o| o == needed)))
+}
+
+/// Bring back kitchen `k`, which Yoke suspended or a Mac restart ended, by its `id` when known, and
+/// hand out the work that waited. When only the handing out fails, the kitchen's status says it
+/// still waits. `Busy`, `Unknown` and `Unreachable` only after `START_TIMEOUT` of asking. Call it
+/// outside Stop's kitchen turn: a start takes up to a minute, and a Stop pressed meanwhile must not
+/// wait for it.
+pub fn bring_back(
+    b: &KitchenBridge,
+    stop: &Arc<Stop>,
+    k: &KitchenRef,
+    id: Option<&str>,
+) -> Started {
+    let id = id.map_or_else(|| recorded(b, k), str::to_string);
+    let _coming_back = ComingBack::begin(key(b, k));
+    let found = std::cell::RefCell::new(id.clone());
+    let find = || {
+        let target = named(b, k, &id)?;
+        found.replace(target.kitchen.id.clone());
+        Ok(target)
+    };
+    let until = Instant::now() + START_TIMEOUT;
+    let mut opened = false;
+    // Someone else's start, or a Mac that dropped the connection: `run` asks how an attempt whose
+    // answer was lost stands before it tries another.
+    let again = |s: &Started| {
+        matches!(
+            s,
+            Started::Busy { .. } | Started::Unknown { .. } | Started::Unreachable { .. }
+        )
+    };
+    let mut unstopped;
+    let started = loop {
+        unstopped = stop.unstopped_since();
+        let started = joined(b, k, |key| run(b, stop, k, key, find));
+        let left = matches!(&started, Started::Refused { text, .. } if text.contains(LEFT_TO_OPEN));
+        if left && !opened {
+            let id = found.borrow().clone();
+            match stop.unless_stopped_in_turn(k, || b.reopen_kitchen(k, Some(&id))) {
+                None => break Started::Stopped,
+                Some(Err(e)) => {
+                    break Started::Failed {
+                        problem: e.to_string(),
+                    }
+                }
+                // Asked again, Kitchen names any work that still waits from an earlier start.
+                Some(Ok(())) => opened = true,
+            }
+        } else if !again(&started) || Instant::now() >= until {
+            break started;
+        }
+        std::thread::sleep(BUSY_AGAIN);
+    };
+    let id = found.borrow();
+    match &started {
+        Started::Up { attempt: Some(a) } if release(b, stop, k, &id, a).is_none() => {
+            Started::Stopped
+        }
+        // Up no more: a Stop since then suspended them, and a Resume may be starting them again.
+        Started::Up { .. } if !unstopped() => Started::Stopped,
+        _ => started,
+    }
+}
+
+/// Whether this Yoke is starting kitchen `k` now.
+pub fn under_way(b: &KitchenBridge, k: &KitchenRef) -> bool {
+    let key = key(b, k);
+    let under_way = UNDER_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    if (under_way.as_ref()).is_some_and(|all| all.contains_key(&key)) {
+        return true;
+    }
+    drop(under_way);
+    let coming_back = COMING_BACK.lock().unwrap_or_else(|e| e.into_inner());
+    (coming_back.as_ref()).is_some_and(|all| all.contains_key(&key))
+}
+
+/// Run `attempt` on `k`, or join the one already under way in this Yoke.
+fn joined(b: &KitchenBridge, k: &KitchenRef, attempt: impl FnOnce(&Key) -> Started) -> Started {
+    let key = key(b, k);
     let slot = {
         let mut under_way = UNDER_WAY.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(
@@ -129,10 +257,10 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
     };
     let started = slot
         .get_or_init(|| {
-            let started = run(b, stop, &project, &key);
+            let started = attempt(&key);
             eprintln!(
                 "yoke: starting the agents of kitchen {} on {}: {started:?}",
-                project.kitchen.name, project.kitchen.host
+                k.name, k.host
             );
             started
         })
@@ -147,14 +275,9 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
     started
 }
 
-/// Whether Start agents can be offered for project `id`: the Kitchen on its Mac can bring agents
-/// back without replacing any, and then hand them their work. Starts nothing.
+/// Whether Start agents can be offered for project `id`. Starts nothing.
 pub fn offered(b: &KitchenBridge, id: &str) -> crate::bridge::Result<bool> {
-    let host = b.store().get_project(id)?.kitchen.host;
-    let listed = list(b, &host)?;
-    Ok([RESUME_ONLY, START_DELIVERY]
-        .iter()
-        .all(|needed| listed.operations.iter().any(|o| o == needed)))
+    can_bring_back(b, &b.store().get_project(id)?.kitchen.host)
 }
 
 /// A person's press of Start agents for project `id`: checks that its Mac has room, starts them,
@@ -181,7 +304,7 @@ pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
         "start_agents",
         "Started this project's agents again with their conversations; Stop everything stops them",
     );
-    match attempt.as_ref().map(|a| release(b, stop, k, a)) {
+    match (attempt.as_ref()).map(|a| release(b, stop, k, &recorded(b, k), a)) {
         Some(None) => Started::Stopped,
         _ => started,
     }
@@ -197,7 +320,8 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
     let Some(attempt) = b.status(&project)?.awaiting_release else {
         return Ok(true);
     };
-    let released = release(b, stop, &project.kitchen, &attempt) == Some(true);
+    let k = &project.kitchen;
+    let released = release(b, stop, k, &recorded(b, k), &attempt) == Some(true);
     if released {
         log(
             b,
@@ -209,14 +333,24 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
     Ok(released)
 }
 
-/// Hand out the work that waited for `attempt`, and whether that is done; None once everything is
-/// stopped. Asking again for the same attempt changes nothing.
-fn release(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, attempt: &str) -> Option<bool> {
-    let id = crate::kitchen_revive::last_id(b.store().dir(), k).unwrap_or_else(|| k.name.clone());
-    let args = [START_DELIVERY, attempt, "--kitchen-id", &id];
+/// Hand out the work of kitchen `id` that waited for `attempt`, and whether that is done; None once
+/// everything is stopped. Asking again for the same attempt changes nothing. It takes no kitchen
+/// turn, which a Resume can hold for minutes: one still on its way when Stop is pressed reaches
+/// agents that are about to be suspended, or a suspended kitchen, which hands nothing out.
+fn release(
+    b: &KitchenBridge,
+    stop: &Stop,
+    k: &KitchenRef,
+    id: &str,
+    attempt: &str,
+) -> Option<bool> {
+    let args = [START_DELIVERY, attempt, "--kitchen-id", id];
     let mut waits = RELEASE_AGAIN.iter();
     loop {
-        match stop.unless_stopped_in_turn(k, || b.kitchen_call(&k.host, "", &args))? {
+        if stop.is_stopped() || stop.suspended(k) {
+            return None;
+        }
+        match b.kitchen_call(&k.host, "", &args) {
             Ok(answer) => {
                 let v: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
                 match v["code"].as_str() {
@@ -274,8 +408,13 @@ pub fn progress(b: &KitchenBridge, id: &str) -> Result<Progress, Started> {
     ask(b, &project.kitchen.host, &target.kitchen).map_err(unanswered)
 }
 
-fn run(b: &KitchenBridge, stop: &Arc<Stop>, project: &Project, key: &Key) -> Started {
-    let k = &project.kitchen;
+fn run(
+    b: &KitchenBridge,
+    stop: &Arc<Stop>,
+    k: &KitchenRef,
+    key: &Key,
+    find: impl FnOnce() -> Result<Target, Started>,
+) -> Started {
     let unstopped = stop.unstopped_since();
     if stop.is_stopped() || stop.suspended(k) {
         return Started::Stopped;
@@ -286,7 +425,7 @@ fn run(b: &KitchenBridge, stop: &Arc<Stop>, project: &Project, key: &Key) -> Sta
         Started::Unreachable { problem } if lost.is_some() => Started::Unknown { problem },
         other => other,
     };
-    let target = match find(b, project) {
+    let target = match find() {
         Ok(target) => target,
         Err(why) => return unknown(why),
     };
@@ -309,7 +448,11 @@ fn run(b: &KitchenBridge, stop: &Arc<Stop>, project: &Project, key: &Key) -> Sta
     if !unstopped() {
         return Started::Stopped;
     }
-    let started = resume_only(b, &k.host, &target.kitchen.id);
+    let started = match resume_only(b, &k.host, &target.kitchen.id) {
+        // Kitchen refuses a start that a Stop suspended while it was under way.
+        Started::Refused { .. } | Started::Failed { .. } if !unstopped() => Started::Stopped,
+        started => started,
+    };
     ended(stop, k, &target.kitchen.id, key, started)
 }
 
@@ -387,6 +530,30 @@ fn find(b: &KitchenBridge, project: &Project) -> Result<Target, Started> {
     let id = crate::kitchen_revive::last_id(b.store().dir(), k);
     let kitchen = choose(listed.kitchens, project, id.as_deref())
         .map_err(|problem| Started::Mismatch { problem })?;
+    Ok(Target {
+        kitchen,
+        can_resume: listed.operations.iter().any(|o| o == RESUME_ONLY),
+    })
+}
+
+/// The id Yoke has for `k`, else the name its project has for it.
+fn recorded(b: &KitchenBridge, k: &KitchenRef) -> String {
+    crate::kitchen_revive::last_id(b.store().dir(), k).unwrap_or_else(|| k.name.clone())
+}
+
+/// Kitchen `id` as `k`'s Mac lists it now, or the one of that name when `id` is only a name. A name
+/// that two share is neither.
+fn named(b: &KitchenBridge, k: &KitchenRef, id: &str) -> Result<Target, Started> {
+    let listed = list(b, &k.host).map_err(unanswered)?;
+    let mut these = listed
+        .kitchens
+        .into_iter()
+        .filter(|i| i.id == id || (id == k.name && i.name == id));
+    let (Some(kitchen), None) = (these.next(), these.next()) else {
+        return Err(Started::Mismatch {
+            problem: "Yoke couldn't tell which agents on that Mac are this project's.".into(),
+        });
+    };
     Ok(Target {
         kitchen,
         can_resume: listed.operations.iter().any(|o| o == RESUME_ONLY),
@@ -531,25 +698,33 @@ mod tests {
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
   status)
     root=$(dirname "$0"); alive=false; waits=null
+    state=exited; [ -e "$root/up" ] && state=idle
     if [ -e "$root/up" ]; then alive=true; [ -e "$root/releases" ] || waits='"a1"'
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
-    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"agent\":{\"name\":\"sous\",\"ready\":true},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
+    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"agent\":{\"name\":\"sous\",\"ready\":true},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
-    if [ -e "$root/says" ]; then echo "{\"code\":\"$(cat "$root/says")\",\"text\":\"Kitchen's words.\"}"; exit 0; fi
+    if [ -e "$root/elsewhere" ]; then rm "$root/elsewhere"; : > "$root/up"; echo '{"code":"busy","text":"t"}'; exit 0; fi
+    if [ -e "$root/says" ]; then text="Kitchen's words."; [ -e "$root/words" ] && text=$(cat "$root/words"); echo "{\"code\":\"$(cat "$root/says")\",\"text\":\"$text\"}"; exit 0; fi
     if ! mkdir "$root/lock" 2>/dev/null; then echo '{"code":"starting","text":"t","attempt":"a1"}'; exit 0; fi
     if [ -e "$root/up" ]; then rmdir "$root/lock"; echo '{"code":"already_running","text":"t","attempt":"a1"}'; exit 0; fi
     echo lead >> "$root/leads"
     while [ -e "$root/block" ]; do sleep 0.05; done
+    if [ -e "$root/paused" ]; then rm "$root/paused"; rmdir "$root/lock"; echo '{"code":"suspended","text":"Suspended."}'; exit 0; fi
     if [ -e "$root/fails" ]; then rmdir "$root/lock"; echo '{"code":"start_timed_out","text":"No check-in."}'; exit 0; fi
     : > "$root/up"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
+  open) root=$(dirname "$0"); rm -f "$root/says"; : > "$root/up"; exit 0 ;;
   start-delivery)
     root=$(dirname "$0"); [ -e "$root/no-release" ] && exit 1
+    while [ -e "$root/slow-release" ]; do : > "$root/releasing"; sleep 0.05; done
     echo "$*" >> "$root/releases"; echo '{"released":true,"code":"released"}'; exit 0 ;;
   suspend)
     root=$(dirname "$0"); echo "$*" >> "$root/suspends"
     case "$*" in *i1*) rm -f "$root/up" ;; esac; exit 0 ;;"#;
+    // `slow-release` keeps `start-delivery` from ending; `releasing` says it has begun.
+    // `elsewhere` is a start of someone else's, which has them up right after one caller is told so.
+    // `words` holds the text that goes with `says`. `paused` makes one start end as one that a suspend ended.
     // `slow-ls` keeps the first listing from ending; `listing` says it has begun.
 
     /// ssh that loses the connection once a start sent while `cut` exists is under way there (the
@@ -844,10 +1019,11 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 f.stop.stop("button");
                 until("Stop's pass ends", || f.stop.state().settled);
                 assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap());
-                f.stop.resume(&[]).unwrap();
-                // As `kitchen open --resume` leaves it: up, its work still waiting.
-                f.set("up");
                 assert_eq!(f.asked("start-delivery"), 0);
+                f.set("no-release");
+                f.stop.resume(&[]).unwrap();
+                f.stop.wait_for_reopens();
+                f.unset("no-release");
             }
             assert_eq!(waits().as_deref(), Some("a1"), "{left_by}");
             let before = f.asked("start-delivery");
@@ -855,8 +1031,293 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 assert!(hand_out(&f.b, &f.stop, &f.id).unwrap(), "{left_by}");
             }
             assert_eq!(f.asked("start-delivery"), before + 1, "{left_by}");
-            assert_eq!((waits(), f.leads()), (None, 1), "{left_by}");
+            let leads = if left_by == "stop" { 2 } else { 1 };
+            assert_eq!((waits(), f.leads()), (None, leads), "{left_by}");
         }
+    }
+
+    /// Stop everything, and wait until the agents are suspended.
+    fn stopped(f: &Fake) {
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        assert!(!f.has("up"));
+    }
+
+    #[test]
+    fn resume_brings_the_same_agents_back_and_hands_out_their_work() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            f.set("up");
+            stopped(&f);
+            f.stop.resume(&[]).unwrap();
+            // What waits for a Resume's reopens waits for these too.
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{host}");
+            assert_eq!(
+                f.calls()[f.calls().len() - 2..],
+                [
+                    "resume-only --kitchen-id i1",
+                    "start-delivery a1 --kitchen-id i1"
+                ],
+                "{host}"
+            );
+            assert_eq!((f.leads(), f.asked("open")), (1, 0), "{host}");
+            assert!(f.stop.state().not_reopened.is_empty(), "{host}");
+        }
+    }
+
+    #[test]
+    fn resume_opens_agents_whose_kitchen_is_too_old_for_a_safe_start() {
+        for host in ["local", "box"] {
+            let f = Fake::on(host);
+            f.set("old-kitchen");
+            f.set("up");
+            stopped(&f);
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{host}");
+            assert_eq!(f.asked("open"), 1, "{host}");
+            assert_eq!(f.asked("resume-only"), 0, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_stop_during_a_resumes_start_does_not_wait_for_it_and_the_next_resume_brings_them_back() {
+        let f = Fake::on("local");
+        f.set("up");
+        stopped(&f);
+        f.set("block");
+        f.stop.resume(&[]).unwrap();
+        until("a lead starts", || f.leads() > 0);
+        // The start goes on until `block` goes, and Stop is over before that.
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        assert!(f.has("lock"), "the start is still under way");
+        f.unset("block");
+        f.stop.wait_for_reopens();
+        assert!(!f.has("up"), "it came up after Stop, and was suspended");
+        assert_eq!(f.asked("start-delivery"), 0);
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert!(f.has("up"));
+        assert_eq!(f.asked("start-delivery"), 1);
+        assert!(f.stop.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn a_start_and_its_work_dont_wait_for_whoever_has_the_kitchen_turn() {
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        std::thread::scope(|s| {
+            // As a Resume has it while it tries a Mac that is away.
+            let turn = f.stop.hold_kitchen_turn();
+            let start = s.spawn(|| bring_back(&f.b, &f.stop, &k, Some("i1")));
+            until("the work is handed out", || f.has("releases"));
+            until("the start is over", || start.is_finished());
+            drop(turn);
+            assert_eq!(start.join().unwrap(), up());
+        });
+    }
+
+    #[test]
+    fn a_resume_that_joins_a_start_the_stop_ended_starts_them_again() {
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        f.set("slow-ls");
+        std::thread::scope(|s| {
+            let press = s.spawn(|| f.press());
+            until("the listing begins", || f.has("listing"));
+            f.stop.stop("button");
+            until("Stop settles", || f.stop.state().settled);
+            f.stop.resume(std::slice::from_ref(&k)).unwrap();
+            until("the Resume has joined the press", || {
+                let under_way = UNDER_WAY.lock().unwrap();
+                let slot = under_way.as_ref().unwrap().get(&key(&f.b, &k));
+                slot.map(Arc::strong_count) == Some(3)
+            });
+            f.unset("slow-ls");
+            assert_eq!(press.join().unwrap(), Started::Stopped);
+        });
+        f.stop.wait_for_reopens();
+        assert!(f.has("up"));
+        assert_eq!((f.leads(), f.asked("start-delivery")), (1, 1));
+        assert!(f.stop.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn a_resume_that_joins_a_start_kitchen_ended_for_the_stop_starts_them_again() {
+        let f = Fake::on("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        f.set("up");
+        stopped(&f);
+        f.set("block");
+        f.set("paused");
+        f.stop.resume(&[]).unwrap();
+        until("a lead starts", || f.leads() > 0);
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        f.stop.resume(&[]).unwrap();
+        until("the second Resume has joined the start", || {
+            let under_way = UNDER_WAY.lock().unwrap();
+            let slot = under_way.as_ref().unwrap().get(&key(&f.b, &k));
+            slot.map(Arc::strong_count) == Some(3)
+        });
+        f.unset("block");
+        f.stop.wait_for_reopens();
+        assert!(f.has("up"));
+        assert_eq!((f.leads(), f.has("paused")), (2, false));
+        assert!(f.stop.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn retry_brings_back_agents_whose_start_failed() {
+        let f = Fake::on("local");
+        f.set("up");
+        stopped(&f);
+        f.set("fails");
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert_eq!(f.stop.state().not_reopened.len(), 1);
+        f.unset("fails");
+        f.stop.retry_reopen().unwrap();
+        until("Retry brings them back", || f.has("releases"));
+        f.stop.wait_for_reopens();
+        assert!(f.has("up"));
+        assert!(f.stop.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn a_model_change_left_unfinished_is_finished_by_the_command_kitchen_names() {
+        for (code, words) in [
+            ("binding_unknown", "sous's change of model wasn't finished. kitchen open --resume finishes it."),
+            ("still_exiting", "Kitchen was restarting sous, and its old Claude is still running. kitchen open --resume finishes the restart."),
+        ] {
+            let f = Fake::on("local");
+            f.set("up");
+            stopped(&f);
+            fs::write(f.dir.path().join("says"), code).unwrap();
+            fs::write(f.dir.path().join("words"), words).unwrap();
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.has("up"), "{code}");
+            // Work can still wait from an earlier start, which an open doesn't hand out.
+            assert_eq!((f.asked("open"), f.asked("start-delivery")), (1, 1), "{code}");
+            assert!(f.stop.state().not_reopened.is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_resume_follows_a_start_from_elsewhere_and_hands_out_its_work() {
+        let f = Fake::on("local");
+        f.set("up");
+        stopped(&f);
+        f.set("elsewhere");
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert!(!f.has("elsewhere"));
+        assert_eq!((f.leads(), f.asked("start-delivery")), (0, 1));
+        assert!(f.stop.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn an_earlier_resumes_start_doesnt_hide_that_a_later_ones_failed() {
+        let f = Fake::on("local");
+        f.set("up");
+        stopped(&f);
+        f.set("slow-release");
+        f.stop.resume(&[]).unwrap();
+        until("its work is being handed out", || f.has("releasing"));
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        f.set("fails");
+        f.stop.resume(&[]).unwrap();
+        until("the second start fails", || {
+            !f.stop.state().not_reopened.is_empty()
+        });
+        f.unset("slow-release");
+        f.stop.wait_for_reopens();
+        assert_eq!(f.stop.state().not_reopened.len(), 1);
+    }
+
+    #[test]
+    fn a_resume_whose_answer_is_lost_follows_that_start_and_hands_out_its_work() {
+        let f = Fake::on("box");
+        f.set("up");
+        stopped(&f);
+        f.set("block");
+        f.set("cut");
+        f.stop.resume(&[]).unwrap();
+        until("a lead starts", || f.leads() > 0);
+        let asked = f.asked("status");
+        until("Resume asks how that start stands", || {
+            f.asked("status") > asked
+        });
+        // Between two of its questions too, which are `BUSY_AGAIN` apart.
+        let project = f.b.store().get_project(&f.id).unwrap();
+        let end = Instant::now() + BUSY_AGAIN + Duration::from_secs(1);
+        while Instant::now() < end {
+            let read = crate::kitchen_revive::status(&f.b, &f.stop, &project);
+            assert!(
+                matches!(read, Err(crate::kitchen_revive::Down::Starting)),
+                "{read:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        f.unset("block");
+        f.stop.wait_for_reopens();
+        assert_eq!((f.leads(), f.asked("start-delivery")), (1, 1));
+        assert!(f.stop.state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn agents_yoke_has_no_id_for_are_handed_their_work_by_the_id_their_mac_lists() {
+        let f = Fake::never_seen("local");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        assert_eq!(bring_back(&f.b, &f.stop, &k, None), up());
+        let calls = f.calls();
+        assert_eq!(calls.last().unwrap(), "start-delivery a1 --kitchen-id i1");
+    }
+
+    #[test]
+    fn a_resume_kitchen_refuses_says_where_the_reason_is_and_opens_nothing() {
+        let f = Fake::on("local");
+        f.set("up");
+        stopped(&f);
+        fs::write(f.dir.path().join("says"), "not_signed_in").unwrap();
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert_eq!(
+            f.stop.state().not_reopened,
+            ["chef on local: its agents couldn't start (Start agents, in the project, says why)"]
+        );
+        assert_eq!(f.asked("open") + f.asked("start-delivery"), 0);
+    }
+
+    #[test]
+    fn agents_read_as_starting_until_their_concierge_is_up() {
+        use crate::kitchen_revive::{status, Down};
+        let f = Fake::on("local");
+        let project = f.b.store().get_project(&f.id).unwrap();
+        let read = || status(&f.b, &f.stop, &project);
+        f.set("slow-ls");
+        std::thread::scope(|s| {
+            let press = s.spawn(|| f.press());
+            // Before Kitchen is even asked to start them, and once its supervisor answers alone.
+            until("the listing begins", || f.has("listing"));
+            assert!(matches!(read(), Err(Down::Starting)));
+            f.set("block");
+            f.unset("slow-ls");
+            until("a lead starts", || f.leads() > 0);
+            assert!(f.b.status(&project).is_ok(), "the supervisor answers");
+            assert!(matches!(read(), Err(Down::Starting)));
+            f.unset("block");
+            assert_eq!(press.join().unwrap(), up());
+        });
+        assert_eq!(read().unwrap().sous().unwrap().state, "idle");
+        // With no start under way, a Concierge that is gone shows as it is.
+        f.unset("up");
+        fs::create_dir(f.dir.path().join("lock")).unwrap();
+        assert_eq!(read().unwrap().sous().unwrap().state, "exited");
     }
 
     #[test]

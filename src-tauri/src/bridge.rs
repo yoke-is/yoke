@@ -1696,7 +1696,9 @@ impl KitchenBridge {
     }
 
     /// Bring back a kitchen `suspend_kitchen` stopped, with its sous in the kitchen's own host
-    /// rather than a terminal.
+    /// rather than a terminal. An older Kitchen can replace the sous here, so where that Mac's can
+    /// do it safely (`agents_start::can_bring_back`) this isn't used, except to finish a restart
+    /// or a change of an agent's model or account, which `resume-only` leaves to it.
     pub fn reopen_kitchen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
         let (flag, which) = match id {
             Some(id) => ("--kitchen-id", id),
@@ -1706,8 +1708,9 @@ impl KitchenBridge {
             &k.host,
             "",
             &["open", flag, which, "--resume", "--detach", "--no-wait"],
-        )
-        .map(drop)
+        )?;
+        crate::kitchen_revive::opened(self.store().dir(), k);
+        Ok(())
     }
 
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
@@ -3500,6 +3503,35 @@ impl crate::stop::Kitchens for KitchenBridge {
 
     fn reopen(&self, k: &KitchenRef, id: Option<&str>) -> Result<()> {
         self.reopen_kitchen(k, id)
+    }
+
+    fn brings_back(&self, host: &str) -> Result<bool> {
+        crate::agents_start::can_bring_back(self, host)
+    }
+
+    fn bring_back(
+        &self,
+        stop: &std::sync::Arc<crate::stop::Stop>,
+        k: &KitchenRef,
+        id: Option<&str>,
+    ) -> Option<std::result::Result<(), String>> {
+        use crate::agents_start::Started;
+        Some(match crate::agents_start::bring_back(self, stop, k, id) {
+            Started::Up { .. } => Ok(()),
+            Started::Busy { .. } => {
+                Err("something else is still starting its agents, or using them".into())
+            }
+            Started::Stopped => return None,
+            // The reason goes by Kitchen's code, and that button has the words for each.
+            Started::Refused { .. } => {
+                Err("its agents couldn't start (Start agents, in the project, says why)".into())
+            }
+            Started::Mismatch { problem }
+            | Started::Unreachable { problem }
+            | Started::Unknown { problem }
+            | Started::Failed { problem } => Err(problem),
+            Started::Unsupported => Err("its agents can't be started safely there".into()),
+        })
     }
 }
 

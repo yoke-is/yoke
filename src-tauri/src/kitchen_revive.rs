@@ -7,14 +7,15 @@
 //! plain `kitchen open`). So Yoke goes by restarts: it remembers, in `kitchens-seen.json`, each
 //! kitchen it saw running and when the Mac running it last booted (`kern.boottime`), and reopens
 //! a remembered kitchen it finds "not open" only when that Mac has booted since. It reopens it
-//! once, with `kitchen open --resume` (`KitchenBridge::reopen_kitchen`, the path Resume takes),
-//! on whichever Mac runs it. A kitchen that went down with no restart (a `kitchen suspend` in
+//! once, on whichever Mac runs it, the way Resume does: with `agents_start::bring_back`, which
+//! brings the same agents back or changes nothing, and `kitchen open --resume`
+//! (`KitchenBridge::reopen_kitchen`) only where that Mac's Kitchen is too old for it. A kitchen that went down with no restart (a `kitchen suspend` in
 //! Terminal, a crash) stays down and is forgotten, so a later restart doesn't bring it back
 //! either; so does one when the boot time can't be read. A boot time that moved by less than
 //! `RESTART_GAP` is a clock change, not a restart. Yoke forgets a kitchen when it suspends one
 //! itself (Stop), so Stop, a restart, then a Resume that leaves that project unticked keeps it
-//! down. A failed reopen stays failed until it is seen running: nothing offers another try,
-//! because `open --resume` can replace a saved agent. The file is read once per run and kept in memory after, so an edit to it while Yoke runs is
+//! down. A failed reopen stays failed until it is seen running, and is not tried again by itself:
+//! Start agents is offered where that Kitchen can do it safely. The file is read once per run and kept in memory after, so an edit to it while Yoke runs is
 //! overwritten.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo};
@@ -29,6 +30,9 @@ pub const FILE: &str = "kitchens-seen.json";
 
 /// How long a reopened kitchen may still read "not open" before Yoke says it didn't come back.
 const STARTING_FOR: Duration = Duration::from_secs(180);
+
+/// How long a restart's reopen goes on asking a Mac that doesn't answer what its Kitchen can do.
+const ASK_FOR: Duration = Duration::from_secs(60);
 
 /// Every read and write of the file, so two status reads at once start one reopen, not two.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -358,6 +362,10 @@ pub fn on_down(
     // Read outside the lock (on another Mac it takes a while), and only for an outage that may be
     // one to reopen.
     let remembered = load(&dir).into_iter().find(|s| s.is(k));
+    if !held && crate::agents_start::under_way(b, k) {
+        // Resume's own start, or a person's, before its supervisor answers.
+        return Down::Starting;
+    }
     let booted_now = match &remembered {
         Some(s) if saved && !held && s.phase == Phase::Running => read_boot(b, &k.host),
         _ => None,
@@ -442,6 +450,9 @@ pub fn status(
         .map_or_else(|_| project.kitchen.clone(), |p| p.kitchen);
     match read {
         Ok(st) => {
+            if starting(b, stop, &kitchen, &st) {
+                return Err(Down::Starting);
+            }
             // A read that answers while the stop holds this swarm (one begun before its
             // suspend) doesn't make it Yoke's to reopen.
             if !stop.suspended(&kitchen) {
@@ -458,7 +469,8 @@ pub fn status(
 /// back to `before` and `boot_before`, so the restart still counts after Resume), and a Stop
 /// pressed while it opens waits for it, then suspends what it
 /// opened. That pass waits at most the open's call timeout (30 s) and, when the open fails, one
-/// listing's, as it does for Resume's own reopens.
+/// listing's, as it does for Resume's own reopens. Where that Mac's Kitchen can, it is
+/// `agents_start::bring_back` instead, which takes no turn: a Stop ends it.
 fn reopen_later(
     b: &Arc<KitchenBridge>,
     stop: &Arc<crate::stop::Stop>,
@@ -469,12 +481,30 @@ fn reopen_later(
     let (b, stop, s) = (Arc::clone(b), Arc::clone(stop), s.clone());
     crate::stop::spawn("kitchen-revive", move || {
         let k = s.kitchen();
-        let answer = stop.unless_stopped_in_turn(&k, || {
-            eprintln!(
-                "yoke: kitchen {} on {} is not open; starting it again",
-                k.name, k.host
-            );
-            match b.reopen_kitchen(&k, s.id.as_deref()) {
+        eprintln!(
+            "yoke: kitchen {} on {} is not open; starting it again",
+            k.name, k.host
+        );
+        // A Mac that has just booted can be slow to answer, and asking starts nothing.
+        let until = Instant::now() + ASK_FOR;
+        let can = loop {
+            match crate::agents_start::can_bring_back(&b, &k.host) {
+                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_))
+                    if Instant::now() < until && !stop.is_stopped() =>
+                {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                can => break can,
+            }
+        };
+        let safely = match can {
+            Err(_) if stop.is_stopped() => Some(None),
+            Ok(true) => Some(brought_back(&b, &stop, &k, s.id.as_deref())),
+            Ok(false) => None,
+            Err(e) => Some(Some(Err(e))),
+        };
+        let open = || {
+            stop.unless_stopped_in_turn(&k, || match b.reopen_kitchen(&k, s.id.as_deref()) {
                 // Opened meanwhile by someone else (kitchen refuses a second open): that's the
                 // outcome wanted, not a failure.
                 Err(e) if running(&b.list_kitchens(&k.host), &s) => {
@@ -482,8 +512,13 @@ fn reopen_later(
                     Ok(())
                 }
                 r => r,
-            }
-        });
+            })
+        };
+        let answer = safely.unwrap_or_else(open);
+        if answer.is_none() {
+            // A status read while stopped forgets a kitchen the stop found down.
+            stop.owes(&k);
+        }
         let dir = b.store().dir().to_path_buf();
         let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut seen = load(&dir);
@@ -515,6 +550,86 @@ fn reopen_later(
             }
         }
     });
+}
+
+/// When Yoke last ran `open --resume` on each kitchen that hasn't been seen up since, by (app
+/// folder, host, name): the open returns before the Concierge is back.
+type Opened = HashMap<(PathBuf, String, String), Instant>;
+static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
+
+fn with_opened<T>(
+    dir: &Path,
+    k: &KitchenRef,
+    f: impl FnOnce(&mut Opened, (PathBuf, String, String)) -> T,
+) -> T {
+    let mut all = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (dir.to_path_buf(), k.host.clone(), k.name.clone());
+    f(all.get_or_insert_with(HashMap::new), key)
+}
+
+/// `open --resume` brought `k`'s supervisor up, and its Concierge is still to come.
+pub fn opened(dir: &Path, k: &KitchenRef) {
+    with_opened(dir, k, |all, key| all.insert(key, Instant::now()));
+}
+
+/// Whether `k`, whose supervisor answered `st`, is still being started: a supervisor answers before
+/// its Concierge is back. Once a start has taken too long, the status itself says how it stands.
+fn starting(
+    b: &KitchenBridge,
+    stop: &crate::stop::Stop,
+    k: &KitchenRef,
+    st: &crate::bridge::KitchenStatus,
+) -> bool {
+    let up = st
+        .sous()
+        .is_some_and(|a| !matches!(a.state.as_str(), "exited" | "starting"));
+    let dir = b.store().dir();
+    if up || stop.is_stopped() {
+        with_opened(dir, k, |all, key| all.remove(&key));
+        return false;
+    }
+    crate::agents_start::under_way(b, k)
+        || with_opened(dir, k, |all, key| {
+            all.get(&key).is_some_and(|at| at.elapsed() < STARTING_FOR)
+        })
+        || load(dir).iter().any(|s| {
+            s.is(k)
+                && matches!(s.phase, Phase::Reopening { since }
+                    if now_ms().saturating_sub(since) < STARTING_FOR.as_millis() as u64)
+        })
+}
+
+/// `agents_start::bring_back`'s answer as a reopen's; None when a Stop ended it. One whose answer was
+/// lost may still come up, so it goes on reading as starting until `STARTING_FOR` is over.
+fn brought_back(
+    b: &KitchenBridge,
+    stop: &Arc<crate::stop::Stop>,
+    k: &KitchenRef,
+    id: Option<&str>,
+) -> Option<Result<(), BridgeError>> {
+    use crate::agents_start::Started;
+    let started = loop {
+        match crate::agents_start::bring_back(b, stop, k, id) {
+            // Ended by a stop that was resumed since, and that Resume may not know of this one.
+            Started::Stopped if !stop.is_stopped() => {}
+            started => break started,
+        }
+    };
+    Some(match started {
+        Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. } => Ok(()),
+        Started::Stopped => return None,
+        Started::Refused { code, text } => Err(BridgeError::Failed(if text.is_empty() {
+            code
+        } else {
+            text
+        })),
+        Started::Mismatch { problem }
+        | Started::Unreachable { problem }
+        | Started::Failed { problem } => Err(BridgeError::Failed(problem)),
+        Started::Unsupported => Err(BridgeError::Failed(
+            "its agents can't be started safely there".into(),
+        )),
+    })
 }
 
 fn running(listed: &Result<Vec<KitchenInfo>, BridgeError>, s: &Seen) -> bool {
@@ -741,6 +856,211 @@ mod tests {
         until("the kitchen is reopened", || f.path("up").exists());
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(f.opens(), 1, "{:?}", f.calls());
+    }
+
+    /// `fake`'s kitchen on a Kitchen that has `resume-only`, unless `old` exists. Its supervisor
+    /// answers while a start is held by `block`, or its lead is `slow`; `refuses` fails a start, `paused` one start only, and
+    /// `slow-ls` keeps the first listing from ending. `away` fails one as a Mac that can't be
+    /// reached, with `DROPS` for its ssh.
+    const NEW: &str = r#"root=$(dirname "$0"); up=false; [ -e "$root/up" ] && up=true
+case "$1" in
+  status)
+    if { [ -e "$root/slow" ] && $up; } || { [ -e "$root/block" ] && [ -e "$root/starting" ]; }; then state=starting
+    elif $up; then state=idle
+    else echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
+    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\"}]}"; exit 0 ;;
+  resume-only)
+    : > "$root/starting"
+    while [ -e "$root/block" ]; do sleep 0.05; done
+    if [ -e "$root/paused" ]; then rm "$root/paused"; echo '{"code":"suspended","text":"t"}'; exit 0; fi
+    if [ -e "$root/refuses" ]; then echo '{"code":"not_signed_in","text":"Claude is signed out."}'; exit 0; fi
+    : > "$root/up"; echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
+  open) : > "$root/up"; exit 0 ;;
+  suspend) rm -f "$root/up"; exit 0 ;;
+  start-delivery) echo '{"code":"released"}'; exit 0 ;;
+  ls)
+    if [ -e "$root/away" ]; then mv "$root/away" "$root/dropped"; exit 1; fi
+    if [ -e "$root/slow-ls" ] && [ ! -e "$root/listing" ]; then : > "$root/listing"; while [ -e "$root/slow-ls" ]; do sleep 0.05; done; fi
+    ops='"resume-only","start-delivery"'; [ -e "$root/old" ] && ops='"open"'
+    echo "{\"operations\":[$ops],\"kitchens\":[{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$up}]}"; exit 0 ;;
+  *) exit 99 ;;
+esac
+"#;
+
+    /// A kitchen that ran before its Mac restarted, on `NEW`.
+    fn restarted_on_new(host: &str) -> (Fake, KitchenRef) {
+        let f = fake();
+        let k = kitchen(host);
+        f.project(host);
+        fs::write(f.path("kitchen-hook"), NEW).unwrap();
+        fs::write(f.path("up"), "").unwrap();
+        // Not a Mac, so a start over ssh needs no desktop session here.
+        fs::write(f.path("uname"), "#!/bin/sh\necho Linux\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(f.path("uname"), fs::Permissions::from_mode(0o755)).unwrap();
+        read(&f, &k).unwrap();
+        f.restart();
+        (f, k)
+    }
+
+    #[test]
+    fn a_restart_brings_the_same_agents_back_where_kitchen_can_and_says_so_once_they_are_up() {
+        for host in ["local", "box"] {
+            let (f, k) = restarted_on_new(host);
+            fs::write(f.path("block"), "").unwrap();
+            assert!(matches!(read(&f, &k), Err(Down::Starting)));
+            until("the start is under way", || f.path("starting").exists());
+            // The supervisor answers, and its Concierge isn't up.
+            assert!(matches!(read(&f, &k), Err(Down::Starting)), "{host}");
+            assert!(matches!(phase(&f.b, &k), Some(Phase::Reopening { .. })));
+            fs::remove_file(f.path("block")).unwrap();
+            until("the work is handed out", || {
+                f.calls().iter().any(|c| c[0] == "start-delivery")
+            });
+            read(&f, &k).unwrap();
+            assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+            let starts = f.calls().into_iter().filter(|c| c[0] == "resume-only");
+            assert_eq!(starts.count(), 1, "{host}");
+            assert_eq!(f.opens(), 0, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_reopened_kitchen_reads_as_starting_until_its_concierge_is_up_or_takes_too_long() {
+        let (f, k) = restarted_on_new("local");
+        fs::write(f.path("old"), "").unwrap();
+        fs::write(f.path("slow"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the kitchen is open", || f.path("up").exists());
+        f.stop.wait_for_reopens();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        // Too long: its own status says how it stands.
+        let mut seen = load(f.b.store().dir());
+        seen[0].phase = Phase::Reopening {
+            since: now_ms() - STARTING_FOR.as_millis() as u64,
+        };
+        save(f.b.store().dir(), &seen);
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        with_opened(f.b.store().dir(), &k, |all, key| {
+            all.insert(key, Instant::now().checked_sub(STARTING_FOR).unwrap())
+        });
+        read(&f, &k).unwrap();
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+    }
+
+    #[test]
+    fn a_stop_before_a_restarts_start_reaches_kitchen_leaves_it_to_resume() {
+        let (f, k) = restarted_on_new("local");
+        fs::write(f.path("slow-ls"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the first listing begins", || f.path("listing").exists());
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        assert!(matches!(read(&f, &k), Err(Down::NotRunning(_))));
+        fs::remove_file(f.path("slow-ls")).unwrap();
+        until("Resume is to bring it back", || {
+            f.stop.state().kitchens[0].reopens()
+        });
+        assert!(
+            !f.path("starting").exists(),
+            "nothing started while stopped"
+        );
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert!(f.path("up").exists());
+        read(&f, &k).unwrap();
+    }
+
+    /// ssh that loses the connection of the call that left `dropped`.
+    const DROPS: &str = r#"#!/bin/sh
+root=$(dirname "$0"); "$root/ssh-real" "$@"; rc=$?
+if [ -e "$root/dropped" ]; then rm "$root/dropped"; echo "ssh: connect to host box port 22: Operation timed out" >&2; exit 255; fi
+exit $rc
+"#;
+
+    #[test]
+    fn a_restart_asks_again_a_mac_that_is_slow_to_come_up() {
+        let (f, k) = restarted_on_new("box");
+        fs::rename(f.path("ssh"), f.path("ssh-real")).unwrap();
+        fs::write(f.path("ssh"), DROPS).unwrap();
+        let mode = fs::metadata(f.path("ssh-real")).unwrap().permissions();
+        fs::set_permissions(f.path("ssh"), mode).unwrap();
+        fs::write(f.path("away"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("they are up", || f.path("up").exists());
+        assert!(!f.path("away").exists());
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+    }
+
+    #[test]
+    fn a_restarts_start_that_a_stop_ended_goes_on_after_resume() {
+        let (f, k) = restarted_on_new("local");
+        fs::write(f.path("block"), "").unwrap();
+        fs::write(f.path("paused"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the start is under way", || f.path("starting").exists());
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        fs::remove_file(f.path("block")).unwrap();
+        until("they are up", || f.path("up").exists());
+    }
+
+    #[test]
+    fn a_kitchen_resume_opened_reads_as_starting_until_its_concierge_is_up() {
+        for host in ["local", "box"] {
+            let (f, k) = restarted_on_new(host);
+            fs::write(f.path("old"), "").unwrap();
+            fs::write(f.path("up"), "").unwrap();
+            f.stop.stop_and_wait("key", Duration::from_secs(20));
+            assert!(!f.path("up").exists(), "{host}: the stop suspended it");
+            fs::write(f.path("slow"), "").unwrap();
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert!(f.path("up").exists(), "{host}");
+            assert!(matches!(read(&f, &k), Err(Down::Starting)), "{host}");
+            fs::remove_file(f.path("slow")).unwrap();
+            read(&f, &k).unwrap();
+            // Seen up once, a Concierge that goes later shows as it is.
+            fs::write(f.path("slow"), "").unwrap();
+            read(&f, &k).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_restart_whose_start_is_refused_says_why_and_opens_nothing() {
+        let (f, k) = restarted_on_new("local");
+        fs::write(f.path("refuses"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("it is refused", || {
+            matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
+        });
+        let Err(Down::Failed(why)) = read(&f, &k) else {
+            panic!("it failed");
+        };
+        assert!(why.contains("Claude is signed out."), "{why}");
+        assert_eq!(f.opens(), 0);
+    }
+
+    #[test]
+    fn a_stop_during_a_restarts_start_ends_it_suspended_and_resume_brings_it_back() {
+        let (f, k) = restarted_on_new("local");
+        fs::write(f.path("block"), "").unwrap();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        until("the start is under way", || f.path("starting").exists());
+        f.stop.stop("button");
+        until("Stop settles", || f.stop.state().settled);
+        fs::remove_file(f.path("block")).unwrap();
+        until("it is suspended", || {
+            f.calls().iter().any(|c| c[0] == "suspend") && !f.path("up").exists()
+        });
+        until("the start is over", || {
+            !crate::agents_start::under_way(&f.b, &k)
+        });
+        assert!(!f.calls().iter().any(|c| c[0] == "start-delivery"));
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert!(f.path("up").exists());
+        assert_eq!(f.opens(), 0);
     }
 
     #[test]
@@ -1130,13 +1450,16 @@ mod tests {
         assert_eq!(f.opens(), 0, "{:?}", f.calls());
         assert!(!f.path("up").exists());
         // It goes back to what it was, so nothing shows it starting while stopped, with its boot
-        // time from before the restart, so once resumed the restart still counts and the swarm is
-        // started again.
+        // time from before the restart, and it is Resume's to open.
+        until("Resume is to open it", || {
+            f.stop.state().kitchens[0].reopens()
+        });
         assert_eq!(phase(&f.b, &k), Some(Phase::Running));
         assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
         f.stop.resume(&[]).unwrap();
         f.stop.wait_for_reopens();
-        assert!(matches!(read(&f, &k), Err(Down::Starting)));
+        assert_eq!(f.opens(), 1, "{:?}", f.calls());
+        read(&f, &k).unwrap();
     }
 
     #[test]
