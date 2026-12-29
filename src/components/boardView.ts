@@ -1,4 +1,5 @@
 import { call, render, setView, showNotice, state } from "../app";
+import { used } from "../called";
 import { cardFiles, cardFilesKey, cardTiles } from "./cardFiles";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
@@ -26,7 +27,7 @@ import { epicDeployFor } from "./epicDeploy";
 import { beadChip } from "./beadChip";
 import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
-import "./projectRegistry.css";
+import "./projectDialog.css";
 import { taskAsksVersion } from "../taskAsks";
 import { lastSyncLine, loadLastSync, saveLastSync, syncDoneWords, type LastSync, type SyncOutcome } from "./syncOutcomeLogic";
 
@@ -89,7 +90,9 @@ function content(p: Project, presentation?: DetailPresentation) {
       const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic, holder);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
-      return (await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId())) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+      if (!(await sendMessage(p, message, undefined, false, recipient, [], false, newMessageId()))) return chat.sendError.get(p.id) ?? "Not sent.";
+      used("message_sent");
+      return null;
     },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
@@ -135,10 +138,10 @@ export function syncButton(p: Project) {
   };
   const start = () => {
     if (tracker !== "beads") return void sync();
-    const dialog = h("dialog", { class: "project-registry", "aria-label": label },
+    const dialog = h("dialog", { class: "project-dialog", "aria-label": label },
       h("h2", {}, "Sync with GitHub Issues?"),
       h("p", {}, `Beads will import GitHub issues and publish local tasks from ${p.name} to its configured GitHub repository. Anyone with access to that repository can read those issues.`),
-      h("div", { class:"registry-actions" },
+      h("div", { class:"project-dialog-actions" },
         button("Cancel", () => dialog.close()),
         button("Sync with GitHub", () => { dialog.close(); void sync(); }, "primary")));
     dialog.addEventListener("close", () => dialog.remove());
