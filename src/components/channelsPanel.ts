@@ -9,8 +9,9 @@ import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, joinedIn, readChannels, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn, joinedIn as joinedProject } from "../role";
 import type { ChatEvent } from "../thread";
-import { Settings, Lock, Hash, SquarePen, Users } from "lucide";
-import { closeThreadList, dropThread, heldAt, listThreads, setThread, threadsListed } from "../threadOpen";
+import { HOST_ONLY } from "../imessageLogic";
+import { Settings, Lock, Hash, Pin, SquarePen, Users } from "lucide";
+import { closeThreadList, dropThread, heldAt, listThreads, openThread, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
@@ -619,14 +620,17 @@ function leaveButton(project: string, c: Channel): HTMLElement {
   return b;
 }
 
+/** A pinned message: its words, the channel it is in and how its thread draws it (`show`). */
+export interface PinnedMessage { id: string; channel: string; about: string; show: string; hostOnly: boolean }
+
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
  *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
  *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
  *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
  *  can be for. `unreadThreads` counts the threads they are in with new replies. An invited person
  *  joins and leaves the public ones: adding a channel or group and changing one are the host's.
- *  `newChat` opens New chat, for someone who can start one. */
-export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0, newChat?: () => void): HTMLElement {
+ *  `newChat` opens New chat, for someone who can start one. `pins` are the messages they pinned. */
+export function channelsPanel(p: Project, turns: readonly { id: string }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set(), unreadThreads = 0, newChat?: () => void, pins: readonly PinnedMessage[] = []): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
@@ -696,6 +700,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string }[], wait
   const nav = h("nav", { class: "channels", "aria-label": "Channels" },
     compose,
     threadsRow(p.id, listed, unreadThreads),
+    pinSection(p.id, pins),
     invited && !groups.length ? null : h("section", { class: "group-list", "aria-label": "Groups" }, ...section(true)),
     dmSection(p.id),
     ...section(false),
@@ -740,6 +745,26 @@ function threadsRow(project: string, listed: boolean, unread: number): HTMLEleme
   ), `threads:${project}`);
   if (listed) row.setAttribute("aria-current", "true");
   return row;
+}
+
+/** The messages the person pinned, in every channel; each opens its thread. */
+function pinSection(project: string, pins: readonly PinnedMessage[]): HTMLElement | null {
+  // Until the channels are read, every message looks to be in General and would open there.
+  if (!pins.length || (!known(project) && loading.has(project))) return null;
+  return h("section", { class: "dm-list pin-list", "aria-label": "Pinned" },
+    h("div", { class: "channels-head" }, h("span", {}, "Pinned")),
+    h("ul", {}, ...pins.map((m) => {
+      const current = openThread(project)?.root === m.id;
+      const row = focusKeyed(button(
+        [h("span", { class: "channel-hash", "aria-hidden": "true" }, icon(Pin, 13)), h("span", { class: "threads-name" }, m.about)],
+        () => openListed(project, m.channel, m.id, m.show),
+        current ? "channel-row pin-row current" : "channel-row pin-row",
+      ), `pin:${project}|${m.id}`);
+      row.title = `${m.about}\n#${channelName(project, m.channel)}`;
+      if (m.hostOnly) row.setAttribute(HOST_ONLY, "");
+      if (current) row.setAttribute("aria-current", "true");
+      return h("li", {}, row);
+    })));
 }
 
 /** This project's direct-message conversations, above its channels; each opens beside the chat. */
