@@ -246,7 +246,7 @@ async function keepRecordings(p: Project, sounds: { file: File; mime: string }[]
   }
   say([]);
   // A message gives an agent the file of an item it names only from the host, to an agent on this Mac.
-  const unread = isGuestIn(p.id) ? " The agents can open it once the project's host names it in a message."
+  const unread = isGuestIn(p.id) ? " Naming it in your message doesn't give the agents the file, so they may not be able to open it."
     : p.kitchen.host !== "local" ? ` This project's agents are on ${p.kitchen.host} and can't open it there: use Attach a file to send it to them.` : "";
   const problems: string[] = [];
   for (const { file, mime } of sounds) {
@@ -265,15 +265,17 @@ async function keepRecordings(p: Project, sounds: { file: File; mime: string }[]
       problems.push(`Couldn't add ${file.name}: ${why(e)}`);
     }
   }
-  if (state.projects.some(({ id }) => id === p.id)) say(problems);
+  // With nothing to say, a reason another drop gave meanwhile stays.
+  if (problems.length && state.projects.some(({ id }) => id === p.id)) say(problems);
 }
 
 export async function attachFile(p: Project) {
   const to = here(p);
+  const told = soundNotes.delete(p.id);
   if (notes.get(p.id)?.kind === "error") {
     notes.delete(p.id);
     render();
-  }
+  } else if (told) render();
   const picked = await open({ multiple: true, directory: false });
   const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
   for (const path of paths) await add(p, path, to);

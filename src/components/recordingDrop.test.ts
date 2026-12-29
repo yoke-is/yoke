@@ -21,7 +21,7 @@ const app = {
   state: { role: "host", joined: [] as unknown[], projects: [p], selected: "p", view: "chat", status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 const flush = async () => {
@@ -166,6 +166,26 @@ describe("a recording dropped on the chat", () => {
     }
   });
 
+  it("keeps the reason another was refused meanwhile, until a file is attached instead", async () => {
+    let done = () => {};
+    const usual = add;
+    add = async (item) => (await new Promise<void>((r) => (done = r)), usual(item));
+    const { chat, channels } = await open();
+    drop(chat, sound());
+    await vi.waitFor(() => expect(adds()).toHaveLength(1));
+    channels.showChannel("p", "c1");
+    app.render();
+    drop(chat, sound("Second.m4a"));
+    expect(note()).toContain("private channel");
+    done();
+    await vi.waitFor(() => expect(document.querySelector(".toast")!.textContent).toContain("Added Call.m4a"));
+    await flush();
+    expect(note()).toContain("private channel");
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    expect(note()).toBe("");
+  });
+
   it("says why one couldn't be added and still adds the next", async () => {
     const usual = add;
     add = async (item) => {
@@ -188,5 +208,6 @@ describe("a recording dropped on the chat", () => {
     drop(chat, sound());
     await flush();
     expect(adds()).toHaveLength(count);
+    if (count) expect(document.querySelector(".toast")!.textContent).toContain("they may not be able to open it");
   });
 });
