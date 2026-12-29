@@ -1447,6 +1447,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_show",
     "bead_write",
     "beads_list",
+    "calendar_open",
     "canvas_load",
     "canvas_picture",
     "canvas_save",

@@ -3,6 +3,8 @@ import { agentRequestControls } from "./agentRequestControls";
 import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
+import { meetingsIn } from "../meetingLogic";
+import { meetingCard, meetingsVersion } from "./meetingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { AGENT_LINE } from "../epicDiscussionLogic";
@@ -1199,6 +1201,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
+    meetingsVersion(),
     canShareSecretItem(p.id),
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
@@ -1918,6 +1921,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
       h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey), sourceOfPart(r))),
+      ...(r.isFinal && !t.bot ? meetingsIn(r.text).map((m) => meetingCard(m, t.id, r.at)) : []),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
