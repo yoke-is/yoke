@@ -167,6 +167,10 @@ pub struct Handoff {
     pub slot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// Who was last reminded of it. A move off a usage limit can have given it to another agent
+    /// than `to`, and the reminder's ticket, which `ticket` then is, has no route to say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded: Option<String>,
     /// Saved before the take command is typed into the lead's session, and never typed again for
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

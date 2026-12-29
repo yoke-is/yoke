@@ -570,7 +570,9 @@ impl Threads {
         let project = bridge.store().get_project(to)?;
         let moved = (a.ticket.as_deref())
             .and_then(|t| crate::limit_move::ticket_route(bridge.store(), to, t));
-        let agent = moved.map_or_else(|| a.to.name.clone(), |route| route.cook);
+        let agent = (moved.map(|route| route.cook))
+            .or_else(|| a.reminded.clone())
+            .unwrap_or_else(|| a.to.name.clone());
         let ticket = match &a.slot {
             Some(slot) => {
                 let words = format!(
@@ -591,6 +593,7 @@ impl Threads {
         if let Some(mut r) = locked.read()? {
             if let Some(now) = r.handoff.as_mut().filter(|now| now.n == a.n) {
                 now.ticket.clone_from(&ticket);
+                now.reminded = Some(agent);
                 if now.to.words {
                     r.attention = false;
                     r.asked_at = Some(now_ms());
@@ -986,13 +989,17 @@ impl<'a> Reach<'a> {
     }
 
     /// The current attempt's ticket, as moves off a usage limit have left it, and who has it.
-    fn ticket(&self) -> Option<(String, Option<String>)> {
-        let ticket = self.last.as_ref()?.handoff.as_ref()?.ticket.clone()?;
-        let route = crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, &ticket);
-        Some(match route {
-            Some(route) => (route.ticket, Some(route.cook)),
-            None => (ticket, None),
-        })
+    fn ticket(&self) -> (Option<String>, Option<String>) {
+        let Some(a) = self.last.as_ref().and_then(|r| r.handoff.as_ref()) else {
+            return (None, None);
+        };
+        let route = (a.ticket.as_deref()).and_then(|t| {
+            crate::limit_move::ticket_route(self.bridge.store(), &self.project.id, t)
+        });
+        match route {
+            Some(route) => (Some(route.ticket), Some(route.cook)),
+            None => (a.ticket.clone(), a.reminded.clone()),
+        }
     }
 
     /// How a ticket that Yoke itself wrote went.
@@ -1225,8 +1232,8 @@ impl Hands for Reach<'_> {
         if self.stopped() || self.interrupted() {
             return Turn::Unknown;
         }
-        let (ticket, moved) = self.ticket().unzip();
-        let agent = moved.flatten().unwrap_or_else(|| to.into());
+        let (ticket, moved) = self.ticket();
+        let agent = moved.unwrap_or_else(|| to.into());
         let mut turn = pickup::turn_of(self.bridge, self.project, &agent, ticket.as_deref());
         // A steered lead can have the message while its ticket still waits, so that ticket doesn't
         // say how the turn goes. The lead's own state does.
@@ -1254,7 +1261,7 @@ impl Hands for Reach<'_> {
     }
 
     fn seat(&mut self, to: &str) -> Seat {
-        let moved = self.ticket().and_then(|(_, cook)| cook);
+        let (_, moved) = self.ticket();
         let researcher = (self.last.as_ref())
             .and_then(|r| r.handoff.as_ref())
             .is_some_and(|a| a.to.researcher);
@@ -1403,7 +1410,7 @@ impl Hands for Reach<'_> {
             slot.as_deref().unwrap_or(self.id)
         );
         let agent = passed
-            .or_else(|| self.ticket().and_then(|(_, cook)| cook))
+            .or_else(|| self.ticket().1)
             .unwrap_or_else(|| a.to.name.clone());
         let typing = crate::agents::Typing::Unseen;
         match crate::agents::type_line(self.bridge, self.project, &agent, &line, typing) {
@@ -2057,6 +2064,38 @@ mod tests {
             Some("t2"),
             "its turn is the one that counts"
         );
+    }
+
+    #[test]
+    fn asking_again_twice_after_a_move_reaches_the_agent_that_has_it_now() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        w.later(LOOK_MS);
+        let route = crate::limit_move::TicketRoute {
+            ticket: "m1".into(),
+            cook: "eng1-moved".into(),
+            at: now_ms(),
+        };
+        let store = w.rig.bridge.store();
+        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        let on_it = |ticket| {
+            w.says(
+                &["sous", "eng1-moved"],
+                &[(ticket, "eng1-moved", "delivered")],
+            )
+        };
+        on_it("m1");
+        w.ask_again().unwrap();
+        on_it("t2");
+        w.ask_again().unwrap();
+        on_it("t3");
+        let to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+        assert_eq!(to, ["eng1", "eng1-moved", "eng1-moved"]);
+        w.later(2 * MINUTE);
+        let a = w.record().unwrap().handoff.unwrap();
+        assert_eq!((a.state, a.n), (State::Taken, 1), "its new agent is on it");
+        assert_eq!(w.tickets().len(), 3);
     }
 
     #[test]
