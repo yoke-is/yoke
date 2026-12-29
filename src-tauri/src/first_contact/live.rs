@@ -1634,6 +1634,25 @@ mod tests {
         port
     }
 
+    /// Whether this Mac's sshd offers a key of the type of `name` unless told otherwise, and its ssh
+    /// knows the type. sshd is asked with the key `ed`, which every version takes.
+    fn used_here(dir: &Path, name: &str) -> bool {
+        let key = std::fs::read_to_string(dir.join(format!("{name}.pub"))).unwrap();
+        let kind = key.split(' ').next().unwrap();
+        let file = dir.join("only_config");
+        let line = format!("HostKey \"{}\"\n", dir.join("ed").display());
+        std::fs::write(&file, line).unwrap();
+        let args = ["-T".into(), "-f".into(), path_arg(&file)];
+        let sshd = run("/usr/sbin/sshd", &args, None).unwrap().stdout;
+        let known = ["-Q", "HostKeyAlgorithms"].map(String::from);
+        let ssh = run("/usr/bin/ssh", &known, None).unwrap().stdout;
+        // Some versions print the setting's name with capitals.
+        let mut set = sshd.lines().filter_map(|l| l.split_once(' '));
+        let offers = set.find(|(name, _)| name.eq_ignore_ascii_case("HostKeyAlgorithms"));
+        offers.is_some_and(|(_, kinds)| kinds.split(',').any(|k| k == kind))
+            && ssh.lines().any(|k| k == kind)
+    }
+
     #[test]
     fn a_key_the_scan_leaves_out_is_read_by_ssh_or_known_to_be_missing() {
         use std::os::unix::fs::PermissionsExt;
@@ -1651,8 +1670,9 @@ mod tests {
         assert!(make("p256", &["-t", "ecdsa", "-b", "256"]));
         assert!(make("p384", &["-t", "ecdsa", "-b", "384"]));
         let mut names = vec!["ed", "p256", "p384"];
-        // Newer Macs make a key of this type too, which keyscan reads only when it is asked for.
-        if make("pq", &["-t", "mldsa44-ed25519"]) {
+        // Newer Macs use a key of this type too, which keyscan reads only when it is asked for.
+        // Some can make one that their sshd doesn't offer.
+        if make("pq", &["-t", "mldsa44-ed25519"]) && used_here(dir.path(), "pq") {
             names.push("pq");
         }
         let mut made: Vec<String> = names
