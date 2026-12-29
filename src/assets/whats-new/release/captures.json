@@ -1,31 +1,55 @@
 {
-  "version": "0.1.43",
-  "source": "6c3d67072d2ed87f1b5d4fad843f43174e42096c",
+  "version": "0.1.52",
+  "source": "24dbe227224522a06cd17b313bfe235a11d8143b",
   "images": [
     {
-      "id": "chat-voices",
-      "file": "chat-voices.png",
-      "alt": "The main chat with other people’s words larger, a line where the next conversation starts, and a thread with a gray routine answer above one that needs you, in the normal colour",
+      "id": "preview-admins",
+      "file": "preview-admins.png",
+      "alt": "A project’s live preview in the Ship tab, with its access set to Admins only",
       "steps": [
         {
-          "text": "What other people write is a size larger.",
-          "x": 72.2,
-          "y": 25.1
+          "text": "Pick Admins only, beside Permissioned and Public.",
+          "x": 18.5,
+          "y": 26.4
         },
         {
-          "text": "A line marks where another person starts the next conversation.",
-          "x": 46.8,
-          "y": 64.5
+          "text": "This line says who can open the preview now.",
+          "x": 49.5,
+          "y": 19
+        }
+      ]
+    },
+    {
+      "id": "board-add",
+      "file": "board-add.png",
+      "alt": "The Board’s filter row, with + Epic and + Task at its end and the form for a new task open",
+      "steps": [
+        {
+          "text": "Press + Task, or + Epic beside it.",
+          "x": 95.7,
+          "y": 10.3
         },
         {
-          "text": "An agent’s routine answer is gray.",
-          "x": 76.1,
-          "y": 42.1
+          "text": "Type its name and press Return. It’s on the Board, and opens.",
+          "x": 85.7,
+          "y": 16.8
+        }
+      ]
+    },
+    {
+      "id": "codex-limits",
+      "file": "codex-limits.png",
+      "alt": "Settings → Accounts, where the Agents list shows how much of its limit a Codex agent on another Mac has used",
+      "steps": [
+        {
+          "text": "A Codex agent on another of your Macs, with how much of its limit is used and when it resets.",
+          "x": 68,
+          "y": 57.7
         },
         {
-          "text": "One marked as needing you keeps its normal colour.",
-          "x": 64.3,
-          "y": 54.2
+          "text": "A Claude agent there shows its limits as of its last reply.",
+          "x": 68,
+          "y": 50.1
         }
       ]
     }
