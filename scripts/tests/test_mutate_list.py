@@ -170,6 +170,7 @@ class MutateList(unittest.TestCase):
             ([("alpha", "alpha")], {}, "mutation 1 changes nothing"),
             ([], {}, "at least one mutation"),
             ([("alpha", "x")], {"command": inside}, "which is never mutated"),
+            ([("alpha", "x")], {"command": ("no-such-command",)}, "cannot run no-such-command: No such file"),
         ]:
             status, out, err = self.run_list(mutations, **more)
             self.assertEqual((status, out), (2, ""), why)

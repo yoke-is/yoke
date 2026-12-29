@@ -24,6 +24,7 @@ cat > "$stub" <<'EOF'
 #!/usr/bin/env bash
 echo "args: $*"
 echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
+[ -z "${STUB_POOL:-}" ] || echo "pool: $YOKE_SLOT_DIR $YOKE_SLOTS held by $YOKE_SLOT_HELD"
 [ -z "${STUB_GIT:-}" ] || echo "git config: ${GIT_CONFIG_GLOBAL:-default}"
 if [ -n "${STUB_DIR:-}" ]; then
   touch "$STUB_DIR/in.$$"
@@ -65,6 +66,10 @@ for _ in $(seq 100); do grep -q held "$tmp/hold-out" && break; sleep 0.1; done
 expect "a held slot is a cargo slot, also for a caller with a general one" "a list" "$(sed -n 3p "$YOKE_CARGO_SLOT_DIR/0/owner" 2>/dev/null)"
 out=$(YOKE_CARGO_SLOT_HELD=$holder YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>&1)
 expect "a build shares its caller's slot" "args: test one|jobs: 4 threads: 4" "$(echo "$out" | paste -sd '|' -)"
+# cargo-prune.py goes by these: whose slot is this build's own, and which others to wait for.
+expect "a build that shares a slot sees the cargo pool and its holder" \
+  "pool: $YOKE_CARGO_SLOT_DIR 1 held by $(head -1 "$YOKE_CARGO_SLOT_DIR/0/owner")" \
+  "$(STUB_POOL=1 YOKE_SLOT_DIR=/elsewhere YOKE_CARGO_SLOT_HELD=$holder bash "$script" test one 2>/dev/null | grep '^pool')"
 YOKE_CARGO_SLOT_HELD=$holder YOKE_CARGO_FREE_KIB=0 bash "$script" test one > /dev/null 2>&1
 expect "a build that shares a slot still checks the disk" 28 "$?"
 out=$(YOKE_CARGO_SLOT_HELD=999999 YOKE_SLOT_TIMEOUT=0 bash "$script" test one 2>&1)

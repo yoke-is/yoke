@@ -174,8 +174,11 @@ def main(argv):
         # A .pyc is matched to its source by size and whole-second mtime, so runs that shared a cache could mix code.
         pycache = tempfile.mkdtemp(prefix="pycache.", dir=scratch)
         with open(log, "wb") as out:
-            child = subprocess.Popen(command, cwd=tree / here, env={**env, "PYTHONPYCACHEPREFIX": pycache},
-                                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                child = subprocess.Popen(command, cwd=tree / here, env={**env, "PYTHONPYCACHEPREFIX": pycache},
+                                         stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as e:
+                refuse(f"cannot run {command[0]}: {e.strerror}")
             try:
                 status = child.wait(args.timeout)
             except subprocess.TimeoutExpired:

@@ -56,7 +56,7 @@ cargo="${YOKE_CARGO:-cargo}"
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
 # As for a build below, a general slot the caller holds doesn't stand in for a cargo one.
-if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="" pool bash "$here/slot.sh" "$@"; exit; fi
+if [ "${1:-}" = --hold ]; then YOKE_SLOT_HELD="" pool exec bash "$here/slot.sh" "$@"; fi
 
 # A non-login shell may not have rustup's ~/.cargo/bin on PATH. With no cargo anywhere, say so
 # now rather than after the slot wait.
@@ -170,7 +170,7 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
 
 if [ -n "${YOKE_CARGO_SLOT_HELD:-}" ] && kill -0 "$YOKE_CARGO_SLOT_HELD" 2>/dev/null; then
-  exec bash "$here/cargo-slot.sh" --holding-slot "$@"
+  YOKE_SLOT_HELD="$YOKE_CARGO_SLOT_HELD" pool exec bash "$here/cargo-slot.sh" --holding-slot "$@"
 fi
 
 # The 1-minute load average, as a whole number.
