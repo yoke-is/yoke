@@ -482,6 +482,47 @@ fn the_post_is_in_the_private_channel_its_message_is_in() {
 }
 
 #[test]
+fn the_post_is_for_who_could_read_the_message_whoever_the_channel_is_for_by_then() {
+    // Opened to everyone since, or opened and then private for someone else.
+    for next in [None, Some(vec!["m2".to_string()])] {
+        let room = Room::new();
+        let (dir, id) = (room.dir(), &room.project.id);
+        let people = Some(vec!["m1".to_string()]);
+        let (plans, _) = crate::channels::add(dir, id, "Plans", None, people, "DROdio").unwrap();
+        crate::channels::place(dir, id, "01PRIVATE", &plans.id).unwrap();
+        let ana = json!({"id": "m1", "name": "Ana", "role": "guest"});
+        room.says("01PRIVATE", ana, "Export as CSV?");
+        // Who each message about it is for, besides the host; none for everyone.
+        let readers = || {
+            let view = crate::channels::view(dir, id).unwrap();
+            let events = room.threads.load(id).unwrap();
+            let written = crate::channels::written(dir, id).unwrap();
+            let written = written.through(&view, &events);
+            let about = |e: &Event| match e {
+                Event::Sent { id, .. } => id == "01PRIVATE",
+                e => matches!(e, Event::Posted { .. }),
+            };
+            (events.iter().enumerate())
+                .filter(|(_, e)| about(e))
+                .map(|(at, e)| {
+                    crate::channels::private_at(&view, &written, at, e).map(|s| s.people.to_vec())
+                })
+                .collect::<Vec<_>>()
+        };
+        let ana = Some(vec!["m1".to_string()]);
+        assert_eq!(readers(), std::slice::from_ref(&ana));
+        crate::channels::set_people(dir, id, &plans.id, None, "DROdio").unwrap();
+        if next.is_some() {
+            crate::channels::set_people(dir, id, &plans.id, next, "DROdio").unwrap();
+        }
+        let tasks = [task("p-1", "Export", "msg-01PRIVATE", "#12")];
+        let github = GitHub::new(release("v1"), &[12]);
+        room.look_at(&tasks, &github, &mut began(), at(CLOSED));
+        assert_eq!(readers(), [ana.clone(), ana]);
+    }
+}
+
+#[test]
 fn the_post_about_the_hosts_imessage_stays_with_the_host() {
     let room = Room::new();
     let from = crate::chat::FromImessage {

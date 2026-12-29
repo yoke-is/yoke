@@ -41,10 +41,10 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
-pub(crate) use people::to_people;
 mod reaction;
 mod reply_model;
 mod secret_link;
+pub(crate) use people::to_people;
 pub use reaction::EMOJI as REACTIONS;
 pub use secret_link::{LinkAsk, LinkMade, LinkRefusal, Links};
 
@@ -2297,7 +2297,8 @@ impl Threads {
 
     /// Yoke's post in the thread of `message`, which asked for the tasks `beads`, that they are
     /// out. It is in the message's channel, which it is placed in before it is in the thread, as
-    /// `send_placed` does.
+    /// `send_placed` does. One that answers what was written in private is for the same people,
+    /// though the channel is open, or for others, by now.
     pub(crate) fn post_shipped(
         &self,
         app_dir: &Path,
@@ -2306,13 +2307,22 @@ impl Threads {
         beads: &[&str],
         text: String,
     ) -> Result<()> {
-        let view = crate::channels::view(app_dir, thread)?;
-        let id = crate::store::new_id();
-        if let Some(channel) = view.placed.get(message) {
-            if view.channels.iter().any(|c| &c.id == channel) {
-                crate::channels::place(app_dir, thread, &id, channel)?;
-            }
-        }
+        use crate::channels;
+        let events = self.load(thread)?;
+        let view = channels::view(app_dir, thread)?;
+        let written = channels::written(app_dir, thread)?.through(&view, &events);
+        let mut lines = events.iter().enumerate();
+        let ask = lines.find(|(_, e)| channels::message_of(e) == Some(message));
+        let channel = ask.and_then(|(_, e)| channels::added_of(&view, e));
+        let spell = ask.and_then(|(at, e)| channels::private_at(&view, &written, at, e));
+        let id = channels::place_held(
+            app_dir,
+            thread,
+            channel.map(|c| c.id.as_str()),
+            spell.is_some(),
+            spell.map(|s| s.nth),
+        )?
+        .unwrap_or_else(crate::store::new_id);
         let event = Event::Posted {
             id,
             at: now_ms(),
