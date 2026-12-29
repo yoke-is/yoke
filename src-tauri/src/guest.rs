@@ -797,6 +797,10 @@ pub const OFFERS_STOPPED: &str = "Everything is stopped. Resume, then try again.
 /// Why an Add doesn't go for an agent this Mac's node doesn't have.
 const NOT_RUNNING_HERE: &str = "That agent isn't running on this Mac.";
 
+/// The same for one already in the project, which was added from somewhere else.
+const NOT_ON_THIS_MAC: &str =
+    "This Mac doesn't have that agent. Add it in Yoke on the Mac it runs on, or withdraw it.";
+
 /// Why an Add or Offer again doesn't go from anyone else.
 const ONLY_OWNERS_OFFER: &str = "Only an Admin who has been let in can bring their own agents.";
 
@@ -1422,7 +1426,7 @@ impl GuestRoom {
             } else if there && !o.added() {
                 // Nothing came of this Add, so it can't look as if it had.
                 return Err(match self.may_offer() {
-                    true => NOT_RUNNING_HERE,
+                    true => NOT_ON_THIS_MAC,
                     false => ONLY_OWNERS_OFFER,
                 }
                 .into());
@@ -4324,12 +4328,12 @@ impl Guest {
         self.offer_from(
             room,
             name,
-            || crate::node_local::own_agents(&home),
+            || crate::node_local::own_to_add(&home, name),
             || crate::node_local::own_agent_id(&home, name),
         )
     }
 
-    /// [`Guest::offer_agent`], with what reads this Mac's own agents, and that one's id, passed in.
+    /// [`Guest::offer_agent`], with what reads that agent of this Mac's own, and its id, passed in.
     fn offer_from(
         &self,
         room: &str,
@@ -4339,17 +4343,20 @@ impl Guest {
     ) -> Result<Vec<OfferView>, String> {
         // Read before the room is held: the node can take a while to answer.
         let added = |r: &mut GuestRoom| r.offer_at(name).is_ok_and(|at| r.j.offers[at].added());
-        let mine = if self.with(room, added)? {
-            Vec::new()
-        } else {
-            own()
+        let added = self.with(room, added)?;
+        // Its id first, which starts a node that isn't running. One added before keeps the id it has
+        // when its name no longer tells which it is.
+        let node = match id() {
+            Err(_) if added => None,
+            read => read?,
         };
-        let node = id()?;
+        let mine = if added { Vec::new() } else { own() };
         self.with(room, |r| {
             let pinned = (r.offer_at(name)).is_ok_and(|at| r.j.offers[at].node.is_some());
             // No message could reach it.
             if node.is_none() && !pinned {
                 return Err(match r.may_offer() {
+                    true if r.offer_at(name).is_ok() => NOT_ON_THIS_MAC,
                     true => NOT_RUNNING_HERE,
                     false => ONLY_OWNERS_OFFER,
                 }
@@ -11017,7 +11024,7 @@ pub(crate) mod tests {
         let said = |o: &[OfferView]| serde_json::to_value(o).unwrap()[0]["chosen"].clone();
         assert_eq!(said(&g.view(Instant::now()).offers), false);
         let none = g.offer("scout", &[]).unwrap_err();
-        assert_eq!(none, "That agent isn't running on this Mac.");
+        assert_eq!(none, NOT_ON_THIS_MAC);
         assert_eq!(said(&g.view(Instant::now()).offers), false);
         let mine = [("scout".to_string(), "claude".to_string())];
         g.offer("scout", &mine).unwrap();
