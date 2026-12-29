@@ -9,6 +9,6 @@
 /* On every mouse move over a picture, WebKit reads through its whole address, which here is the file
    itself: megabytes, and tens of ms a move. So a drag, which has the pointer already, keeps it off. */
 .image-dialog.zoomed.panning > * { pointer-events: none; }
-.image-scrim:has(> .panning) { cursor: grabbing; }
+.image-scrim:has(> .panning), .image-dialog.zoomed.panning > img { cursor: grabbing; }
 .image-dialog.zoomed > img + * { margin-top: auto; }
 .image-dialog.zoomed > .viewer-head, .image-dialog.zoomed > .viewer-note:not(:empty) { border-radius: 2px; background: #15140fd9; box-shadow: 0 0 0 6px #15140fd9; }
