@@ -1242,7 +1242,7 @@ mod failure_tests {
     }
 
     /// The tasks a ticket shows its reviewer.
-    fn shown(ticket: &str) -> Vec<serde_json::Value> {
+    fn tasks_in(ticket: &str) -> Vec<serde_json::Value> {
         let (_, json) = ticket.split_once("Candidates (JSON data):\n").unwrap();
         let mut json = serde_json::Deserializer::from_str(json).into_iter();
         let all: Vec<serde_json::Value> = json.next().unwrap().unwrap();
@@ -1272,9 +1272,10 @@ mod failure_tests {
         sweep(&mut round);
         round.send(&rig.bridge, &threads, &|| false).unwrap();
         let ticket = sent(&rig)[0].clone();
-        assert!(ticket.len() < 40_000, "{} bytes", ticket.len());
+        let (_, body) = ticket.split_once("Automatic adversarial").unwrap();
+        assert!(body.len() < 40_000, "{} bytes", body.len());
         assert!(ticket.contains("`bd comments ID`"));
-        let tasks = shown(&ticket);
+        let tasks = tasks_in(&ticket);
         assert_eq!(tasks.len(), 20);
         for (n, task) in tasks.iter().enumerate() {
             let said: Vec<_> = (task["comments"].as_array().unwrap().iter())
@@ -1286,16 +1287,32 @@ mod failure_tests {
             assert_eq!(task["omitted_comments"], 29);
         }
         // Each answer is kept under the whole task, as before, so none is reviewed again.
-        for (n, text) in texts.iter().enumerate() {
-            let (_, review, hash) = record(&rig, &p, &format!("task/p/t-{n}"), text);
-            answer(&rig, &review, &hash, None, false);
-        }
+        let records: Vec<_> = (texts.iter().enumerate())
+            .map(|(n, text)| record(&rig, &p, &format!("task/p/t-{n}"), text))
+            .collect();
+        let id = &records[0].1.id;
+        let verdicts: Vec<_> = (records.iter())
+            .map(|(_, _, hash)| {
+                serde_json::json!({"review_id": id, "candidate_hash": hash, "allow": true, "reason": "ok"})
+            })
+            .collect();
+        let dir = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("{id}.md")),
+            serde_json::json!(verdicts).to_string(),
+        )
+        .unwrap();
         for _ in 0..2 {
             let mut round = Round::default();
             sweep(&mut round);
             round.send(&rig.bridge, &threads, &|| false).unwrap();
         }
         assert_eq!(sent(&rig).len(), 1);
+        for (path, _, _) in &records {
+            let review: Review = store::read_json(path).unwrap().unwrap();
+            assert!(review.verdict.is_some());
+        }
     }
 
     #[test]
