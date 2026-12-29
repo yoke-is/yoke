@@ -68,6 +68,19 @@ describe("the thread panel", () => {
     document.body.replaceChildren();
   });
 
+  it("puts the keyboard in the thread of a message asked for that way, once", async () => {
+    await start();
+    const { showInChat } = await import("./chatView");
+    showInChat("p", "a", undefined, true, true);
+    app.render();
+    await flush();
+    expect(document.activeElement).toBe(document.querySelector(".thread-panel .thread-list"));
+    box().focus();
+    app.render();
+    await flush();
+    expect(document.activeElement).not.toBe(document.querySelector(".thread-panel .thread-list"));
+  });
+
   it("marks the rows of a message only the host sees, as the channel does", async () => {
     const { chat, to } = await start();
     const quote = encodeReply({ id: "i", source: "reply|i|i.md", from: "AD", text: "Booked." });

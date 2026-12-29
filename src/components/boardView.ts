@@ -19,7 +19,8 @@ import { newMessageId } from "../messageIdLogic";
 import { listedOwnerAgents } from "./ownerAgents";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
-import { memoryChip, showInChat } from "./chatView";
+import { memoryChip } from "./chatView";
+import { showTaskMessage } from "./taskMessage";
 import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -100,7 +101,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
-    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
+    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showTaskMessage(p, key)),
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
