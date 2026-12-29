@@ -356,7 +356,7 @@ describe("a card's Canvas button", () => {
 });
 
 describe("a card's added canvases", () => {
-  it("show as pictures under its discussion, one per canvas, and none on a card without any", async () => {
+  it("show as pictures above its chat, one per canvas, and none on a card without any", async () => {
     added("t-1", "c1", "scene one");
     added("t-1", "c2", "scene two");
     const el = await openCard("t-1");
@@ -366,7 +366,7 @@ describe("a card's added canvases", () => {
     const canvases = el.querySelector(".drawer .canvases")!;
     const discussion = el.querySelector('.drawer [data-task-section="discussion"]')!;
     expect(discussion).not.toBeNull();
-    expect(discussion.compareDocumentPosition(canvases) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(canvases.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     stopBoard();
     const plain = await openCard("e-1");
     expect(plain.querySelector(".drawer .canvases")).toBeNull();
@@ -893,6 +893,20 @@ describe("Share and Export on a canvas", () => {
     // Escape with nothing focused in the panel.
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(menu().hidden).toBe(true);
+  });
+
+  it("the Export menu takes focus as it opens, and Escape gives it back to the button", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    if (!el.isConnected) document.body.append(el);
+    const opens = el.querySelector<HTMLButtonElement>(".export-canvas")!;
+    opens.click();
+    expect(opens.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement?.textContent).toBe("Picture (.png)");
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.activeElement).toBe(opens);
+    expect(opens.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("a guest invited from a card's second canvas lands on that canvas; one the host doesn't list opens the first", async () => {

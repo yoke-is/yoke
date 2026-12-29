@@ -4,7 +4,8 @@
 import type { AgentChat } from "./agentChatLogic";
 import { beadLabel, type Comment } from "./boardLogic";
 import { afterPrefix } from "./markdown";
-import { authorName, beadMentions, leadingMention, namesBead, stripMarkers, type Author, type Turn } from "./thread";
+import { spelled } from "./spelledName";
+import { authorName, beadMentions, isMine, leadingMention, namesBead, stripMarkers, withoutStatusLine, type Author, type Turn } from "./thread";
 
 export interface DiscussionLine {
   /** The turn's id for the message sent, `turn#n` for its nth reply: what a msg pill opens. */
@@ -15,6 +16,8 @@ export interface DiscussionLine {
   at: number;
   text: string;
   reply: boolean;
+  /** The person looking wrote it. */
+  mine?: true;
   /** An agent's line to another agent, kept in the agent-to-agent chat log rather than the chat. */
   agent?: true;
   /** A comment on the card in bd: no chat message to open. */
@@ -31,13 +34,13 @@ export const AGENT_LINE = "agent_chat|";
  * its final replies, and every agent line in `agentLines` that names it, placed by time between
  * whole turns. Progress notes and status lines are left out, as the chat folds them away.
  */
-export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = []): DiscussionLine[] {
+export function discussionOf(turns: Turn[], id: string, agentLines: readonly AgentChat[] = [], viewer?: Author): DiscussionLine[] {
   const about = new Set(beadMentions(turns, id).map((m) => m.key.split("#")[0]));
   const names = [id, beadLabel(id, true), beadLabel(id, false)].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
   const ownRef = new RegExp(`^(?:(@\\S+) )?re: (?:${names})([ \\n])`);
   const agents = agentLines
     .filter((e) => namesBead(stripMarkers(e.text), id))
-    .map((e): DiscussionLine => ({ key: `${AGENT_LINE}${e.id}`, turn: e.id, who: e.from.name, at: e.at, text: stripMarkers(e.text), reply: false, agent: true }))
+    .map((e): DiscussionLine => ({ key: `${AGENT_LINE}${e.id}`, turn: e.id, who: e.from.name, at: e.at, text: withoutStatusLine(stripMarkers(e.text)), reply: false, agent: true }))
     .sort((a, b) => a.at - b.at);
   let next = 0;
   const out: DiscussionLine[] = [];
@@ -46,10 +49,10 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
     while (next < agents.length && agents[next].at < t.at) out.push(agents[next++]);
     // Inside the card, the "re: <card>" a post carries to the chat says nothing new.
     const text = t.text.replace(ownRef, (_, lead?: string, gap = "") => (lead ? lead + gap : ""));
-    if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false });
+    if (!t.posted && text.trim()) out.push({ key: t.id, turn: t.id, who: authorName(t.author), at: t.at, text, reply: false, ...(viewer && isMine(t, viewer) ? { mine: true as const } : {}) });
     t.replies.forEach((r, n) => {
       if (r.note || !r.isFinal) return;
-      out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), reply: true });
+      out.push({ key: `${t.id}#${n}`, turn: t.id, who: r.from || t.label, at: r.at, text: withoutStatusLine(stripMarkers(r.text)), reply: true });
     });
   }
   // Turns come oldest first with their replies in order: a late reply stays under its message.
@@ -59,7 +62,7 @@ export function discussionOf(turns: Turn[], id: string, agentLines: readonly Age
 /** The messages on their way that name card `id`, as its discussion shows each until the thread has it. */
 export function sendingLines(messages: readonly { id: string; at: number; text: string }[], id: string, author: Author): DiscussionLine[] {
   const turns = messages.map((m): Turn => ({ ...m, to: "", label: "", replies: [], answered: false, author }));
-  return discussionOf(turns, id).map((l) => ({ ...l, sending: true }));
+  return discussionOf(turns, id, [], author).map((l) => ({ ...l, sending: true }));
 }
 
 /**
@@ -70,7 +73,7 @@ export function sendingLines(messages: readonly { id: string; at: number; text: 
 export function withComments(lines: readonly DiscussionLine[], comments: readonly Comment[]): DiscussionLine[] {
   const timed = comments.map((c, n): DiscussionLine => {
     const at = Date.parse(c.created_at ?? "");
-    return { key: `comment|${n}`, turn: `comment|${n}`, who: c.author || "someone", at: Number.isFinite(at) ? at : Number.POSITIVE_INFINITY, text: c.text, reply: false, comment: true };
+    return { key: `comment|${n}`, turn: `comment|${n}`, who: spelled(c.author) || "someone", at: Number.isFinite(at) ? at : Number.POSITIVE_INFINITY, text: withoutStatusLine(c.text), reply: false, comment: true };
   }).sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? -1 : 1));
   let next = 0;
   const out: DiscussionLine[] = [];

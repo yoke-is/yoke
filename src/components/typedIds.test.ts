@@ -2,7 +2,7 @@
 import { memoryId } from "../memoryIdLogic";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: [] as unknown[], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
@@ -50,13 +50,14 @@ it("draws a reference alone in backticks as its pill, in prose, bold, lists, quo
  const { chatTask } = await import("./chatTaskPanel");
  noteBeads("p", [bead("yoke-7o4cy", "epic"), bead("yoke-7o4cy.23")]);
  const want = "task-7o4cy.23 P1 S";
- for (const text of ["Claimed `task-7o4cy.23`, next.", "Claimed `yoke-7o4cy.23`.", "**`yoke-7o4cy.23`**", "**Claimed `task-7o4cy.23` now**", "- one\n- ` task-7o4cy.23 `", "> `task-7o4cy.23`", "| Task |\n|---|\n| `task-7o4cy.23` |"]) {
+ for (const text of ["Claimed `task-7o4cy.23`, next.", "Claimed `yoke-7o4cy.23`.", "**`yoke-7o4cy.23`**", "**Claimed `task-7o4cy.23` now**", "- one\n- ` task-7o4cy.23 `", "> `task-7o4cy.23`", "## Next: `task-7o4cy.23`", "| Task |\n|---|\n| `task-7o4cy.23` |"]) {
   const el = await reply(text);
   expect(pillsIn(el), text).toEqual([want]);
   expect(el.querySelector("code, .code-copy"), text).toBeNull();
  }
  expect((await reply("**Filed (`task-7o4cy.23`) now**")).textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S now$/);
  expect(pillsIn(await reply("Under `yoke-7o4cy`"))).toEqual(["epic-7o4cy P1 S"]);
+ expect(pillsIn((await reply("## Filed (`task-7o4cy.23`)")).querySelector("h4.md-heading")!)).toEqual([want]);
  const el = await reply("Filed (`task-7o4cy.23`), see (`npm test`).");
  expect(el.textContent).toMatch(/^Filed task-7o4cy\.23 ?P1 ?S, see \(npm test\)\.$/);
  el.querySelector<HTMLButtonElement>(".bead-pill .pill-open")!.click();

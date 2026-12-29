@@ -4,7 +4,7 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
 import { defaultHide, hideSensitiveControl, hideSensitiveShown, rememberHide } from "./hideSensitive";
 import { icon, type Icon } from "./icons";
-import { streamEnds } from "../liveStreamLogic";
+import { FORGOTTEN, streamEnds } from "../liveStreamLogic";
 import "./secretShare.css";
 
 export type SecretLinkVisibility = "anyone" | "members";
@@ -26,6 +26,8 @@ export type SecretShareLink = Readonly<{
   /** A live stream its server holds paused: while everything is stopped, or `held` by something a
    *  Resume here doesn't undo. */
   paused?: boolean | "held";
+  /** A live stream on a server this Yoke doesn't use: it can only be forgotten on this Mac. */
+  other_server?: boolean;
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -53,7 +55,17 @@ export type SecretShareActions = {
   setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, hide: boolean, signal: AbortSignal): Promise<SecretShareLink>;
   emailLink?(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
   revokeLink(link: SecretShareLink, signal: AbortSignal): Promise<void>;
+  /** A live stream something else holds paused: set it live again. */
+  setLive?(link: SecretShareLink, signal: AbortSignal): Promise<SecretShareLink>;
 };
+
+/** A change that failed, with the link as the Mac knows it since: the change may have been refused
+ *  outright rather than left unconfirmed, or the link may be gone. */
+export class KnownLink extends Error {
+  constructor(readonly reason: unknown, readonly link: SecretShareLink | undefined) {
+    super("The link is known.");
+  }
+}
 
 // Not the older key, whose "anyone" could be the old default rather than a person's choice.
 const itemChoice = { key: "yoke.secret-share.visibility.chosen", version: 0 };
@@ -186,19 +198,45 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
   const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : item.thread ? "Holds the messages in the thread when the link was made. To include later ones, revoke it and make a new link. Changing who can view it can include them too." : "Opens at this section");
+  const setLiveAction = item.stream ? actions.setLive?.bind(actions) : undefined;
+  const setLive = setLiveAction ? button("Set live", () => {
+    const current = link;
+    if (!current) return;
+    void run("setting the live stream live", "Live stream is live again.", "Couldn't set the live stream live.", async () => {
+      try {
+        link = await setLiveAction(current, lifetime.signal);
+      } catch (error) {
+        if (!(error instanceof KnownLink)) throw error;
+        link = error.link;
+        if (!link) {
+          visibility = defaultVisibility(item.stream);
+          hide = newHide();
+        }
+        throw error.reason;
+      }
+    }, true);
+  }, "btn secret-share-set-live") : null;
   const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
+    const forgets = !!link.other_server;
+    confirmHeading.textContent = forgets ? "Forget this live stream?" : confirmTitle;
+    confirmation.setAttribute("aria-label", confirmHeading.textContent);
+    confirmText.textContent = forgets
+      ? "Yoke can't stop it on its server. It is only forgotten on this Mac, and its link may work until the stream ends by itself."
+      : confirmWords;
+    confirmRevoke.textContent = forgets ? "Forget" : confirmLabel;
     confirmation.showModal();
     cancelRevoke.focus();
   }, "btn danger");
   const cancelRevoke = button("Cancel", closeConfirmation, "btn");
-  const confirmRevoke = button(item.stream ? "Stop" : "Revoke", () => {
+  const confirmLabel = item.stream ? "Stop" : "Revoke";
+  const confirmRevoke = button(confirmLabel, () => {
     if (!confirmation.open) return;
     const current = link;
     closeConfirmation();
     if (!current) return;
     const [verb, done, failed] = item.stream
-      ? ["stopping the live stream", "Live stream stopped.", "Couldn't stop the live stream."]
+      ? ["stopping the live stream", current.other_server ? FORGOTTEN : "Live stream stopped.", "Couldn't stop the live stream."]
       : ["revoking the link", "Link revoked.", "Couldn't revoke the link."];
     void run(verb, done, failed, async () => {
       try {
@@ -213,10 +251,13 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     });
   }, "btn danger");
   const confirmTitle = item.stream ? "Stop this live stream?" : "Revoke this link?";
+  const confirmWords = item.stream
+    ? "Everyone watching loses it, and its link never opens again."
+    : "Anyone who has it loses access.";
+  const confirmHeading = h("h2", {}, confirmTitle);
+  const confirmText = h("p", { class: "secret-share-muted" }, confirmWords);
   const confirmation = h("dialog", { class: "secret-share-dialog", "aria-label": confirmTitle },
-    h("header", {}, h("h2", {}, confirmTitle), h("p", { class: "secret-share-muted" }, item.stream
-      ? "Everyone watching loses it, and its link never opens again."
-      : "Anyone who has it loses access.")),
+    h("header", {}, confirmHeading, confirmText),
     h("footer", {}, h("div", {}, cancelRevoke, confirmRevoke)));
   const close = button("Close", () => finish(), "btn");
   const heading = item.stream ? "Live stream this project" : "Share a secret link";
@@ -232,7 +273,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        opens),
+        opens,
+        setLive),
       copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
@@ -313,7 +355,11 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     hiding.input.checked = hide;
     hiding.input.disabled = busy || !!link?.pending || !!link?.sending || hideLocked() || (!!item.stream && !!link);
     const pending = link?.pending;
-    description.textContent = pending === "revoke"
+    const elsewhere = !!link?.other_server;
+    if (item.stream) revoke.textContent = elsewhere ? "Forget live stream" : "Stop live stream";
+    description.textContent = elsewhere
+      ? "This live stream is on a server Yoke doesn't use, so Yoke can't change or stop it there."
+      : pending === "revoke"
       ? item.stream
         ? "Stopping… The server hasn't confirmed yet, and Yoke keeps trying. Press Stop live stream to try now."
         : "Revocation is unconfirmed. Try Revoke link again."
@@ -337,8 +383,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     // A stream ends by itself 7 days after it starts, so a forgotten link can't show the project for good.
     if (item.stream) {
       const ends = link && pending !== "revoke" && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
-      opens.textContent = link?.paused && pending !== "revoke"
-        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "To set it live again, stop everything, then resume" : "Yoke sets it live again once everything is resumed"}${ends}`
+      opens.textContent = elsewhere
+        ? `Opens a read-only view of the whole project${ends}`
+        : link?.paused && pending !== "revoke"
+        ? `Paused: viewers get nothing new. ${link.paused === "held" ? "Press Set live to set it live again" : "Yoke sets it live again once everything is resumed"}${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";
@@ -356,11 +404,17 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     }
     // An address already given out can be copied while its item is on its way.
     const sending = !!link?.sending;
-    select.disabled = busy || pending === "revoke" || sending;
+    select.disabled = busy || pending === "revoke" || sending || elsewhere;
     linkButton.disabled = (busy && !sending) || !!pending;
     for (const o of options) o.control.disabled = busy || o.empty;
     email.disabled = send.disabled = busy || !link || !!pending;
     revoke.disabled = busy || !link;
+    if (setLive) {
+      // Who can watch being unconfirmed doesn't change whether it can go live; a server that is
+      // asked nothing does.
+      setLive.hidden = link?.paused !== "held" || pending === "revoke" || elsewhere;
+      setLive.disabled = busy;
+    }
   }
 
   async function run(verb: string, success: string, failure: string, action: () => Promise<void>, connects = false) {
@@ -407,10 +461,13 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       visibility = nextVisibility;
       hide = nextHide;
       if (picked) rememberVisibility(nextVisibility, version, item.stream);
-      if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
+      // A stream's Hide is locked, not picked, so it never changes the one picked for items.
+      if (!item.stream && hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
     }
+    // Kept even if this is refused or never confirmed: the next stream mustn't start wider than was last asked.
+    if (item.stream && nextVisibility === "members") rememberVisibility("members", version, true);
     const success = nextVisibility === visibility ? "Link updated." : "Visibility updated.";
     void run("changing link visibility", success, "Couldn't change link visibility.", async () => {
       making = "Updating the link…";
@@ -418,13 +475,19 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       try {
         link = await actions.setVisibility(current, nextVisibility, nextHide, lifetime.signal);
       } catch (error) {
-        link = { ...current, url: "", pending: "visibility" };
-        throw error;
+        if (!(error instanceof KnownLink)) {
+          link = { ...current, url: "", pending: "visibility" };
+          throw error;
+        }
+        link = error.link;
+        visibility = link?.visibility ?? defaultVisibility(item.stream);
+        hide = link ? link.hide ?? hide : newHide();
+        throw error.reason;
       }
       visibility = link.visibility;
       hide = link.hide ?? nextHide;
       if (picked) rememberVisibility(visibility, version, item.stream);
-      if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
+      if (!item.stream && hideSensitiveShown(visibility)) rememberHide(visibility, hide);
       // A stream keeps its link, which an unconfirmed one was only shown without.
       if (!item.stream && link.url !== current.url && dialog.open) {
         status.textContent = "Made a new link for this. The old one no longer opens.";

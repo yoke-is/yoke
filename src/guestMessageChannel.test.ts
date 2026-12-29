@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 // An invited person's new message on the host's Mac shows in the channel it was sent in, and never
-// in General first, whichever read brings it to the window.
+// in General first, whichever read brings it to the window. So does a message to an Owner's own
+// agent, the host's own too.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { turns, type ChatEvent } from "./thread";
+import { turns, type Author, type ChatEvent } from "./thread";
 
 const app = vi.hoisted(() => ({
   call: vi.fn(), render: vi.fn(), refreshProject: vi.fn(),
-  state: { projects: [{ id: "p" }], loaded: true, setup: false, role: "host", joined: null, mode: { kind: "view" }, view: "chat", notice: "", status: new Map() },
+  state: { projects: [{ id: "p" }], loaded: true, setup: false, role: "host", joined: [], mode: { kind: "view" }, view: "chat", notice: "", status: new Map() },
 }));
 const events = vi.hoisted(() => ({ listen: vi.fn(async (_name: string, _f: unknown) => () => undefined) }));
 vi.mock("./app", () => app);
@@ -60,8 +61,8 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-const arrives = (id: string, channel?: string) => {
-  thread = [...thread, said(id)];
+const arrives = (id: string, channel?: string, line = said(id)) => {
+  thread = [...thread, line];
   if (channel) placed = { ...placed, [id]: channel };
 };
 
@@ -130,4 +131,38 @@ it("a message still shows, in General, while the channels can't be read", async 
   app.call.mockImplementation(answer);
   await changed({ payload: "p" });
   expect(drawn.at(-1)).toEqual({ general: ["old"], launch: ["new"] });
+});
+
+/** A message to an Owner's own agent, as the thread keeps it. */
+const toAgent = (id: string, author?: Author): ChatEvent => ({ type: "bot", id, at, alias: "finch", role: "me", from: "me", text: "@finch check the page", ...(author ? { author } : {}) });
+
+for (const [whose, author] of [["the host's", undefined], ["an invited person's", { id: "sam", name: "Sam", role: "guest" }]] as const) {
+  it(`${whose} message to an Owner's own agent, and what comes of it, show only in its channel`, async () => {
+    // Looks for the older message, so that isn't what reads the channels again below.
+    await changed({ payload: "p" });
+    arrives("new", "c-launch", toAgent("new", author));
+    await changed({ payload: "p" });
+    thread = [...thread, { type: "bot", id: "new", at, alias: "finch", role: "bot", from: "finch (Dana's agent)", text: "It works." }];
+    await changed({ payload: "p" });
+    expect(drawn.at(-1)).toEqual({ general: ["old"], launch: ["new"] });
+    expect(drawn.filter((d) => d.general.includes("new"))).toEqual([]);
+  });
+
+  it(`${whose} message to an Owner's own agent that a poll brings first shows only in its channel`, async () => {
+    chat.startPolling();
+    await vi.advanceTimersByTimeAsync(4000);
+    arrives("new", "c-launch", toAgent("new", author));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(drawn.at(-1)).toEqual({ general: ["old"], launch: ["new"] });
+    expect(drawn.filter((d) => d.general.includes("new"))).toEqual([]);
+  });
+}
+
+it("a message to an Owner's own agent in General shows there, and is looked up once", async () => {
+  arrives("new", undefined, toAgent("new"));
+  await changed({ payload: "p" });
+  expect(drawn.at(-1)).toEqual({ general: ["old", "new"], launch: [] });
+  const before = reads();
+  await changed({ payload: "p" });
+  expect(reads()).toBe(before);
 });

@@ -15,12 +15,15 @@ const HEARTBEAT_WAIT = 12_000;
 /** How long the host may be quiet before an ask is given up. Each part of the answer starts it again. */
 const QUIET = 30_000;
 
-export const LIBRARY_OFFLINE = "The host's Yoke has to be open and online to show its Library; try again.";
-const NO_ANSWER = "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
-const HOST_UPDATE = 'Ask the host to update Yoke: their Library needs a newer version before you can use it.';
-const OTHER_REPLY = "The host's Yoke answered with something else; try again.";
+export const LIBRARY_OFFLINE = "The owner's Yoke has to be open and online to show its Library; try again.";
+const PICTURES_OFFLINE = "The owner's Yoke has to be open and online to share the agents' pictures.";
+const PICTURES_UPDATE = "The owner's Yoke needs an update before it can share the agents' pictures.";
+const NO_ANSWER = "The owner's Yoke didn't answer. It has to be open, online and up to date; try again.";
+const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer version before you can use it.';
+const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
-export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string };
+export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string }
+  | { op: 'pictures'; have: Record<string, string> };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
 interface Waiting { got: (string | undefined)[]; left: number; heard: () => void; finish: (result: string | Error) => void }
@@ -134,4 +137,22 @@ export function itemContent({ header, bytes }: LibraryReply) {
   let text = '';
   for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return { mime: header.mime, data: btoa(text) };
+}
+
+const JPEG = /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/;
+
+/** The agents' latest pictures from a `pictures` answer. Only a JPEG sent with it is shown, so the page loads nothing else. */
+export function latestPictures({ header, bytes }: LibraryReply) {
+  let all: unknown;
+  try { all = header.op === 'pictures' && JSON.parse(new TextDecoder().decode(bytes)); } catch { /* refused below */ }
+  if (!Array.isArray(all)) throw new Error(OTHER_REPLY);
+  return all.filter(p => p && typeof p.agent === 'string' && typeof p.stamp === 'string' && Number.isFinite(p.at)
+    && (p.new === null || (typeof p.new?.words === 'string' && typeof p.new.image === 'string' && JPEG.test(p.new.image))));
+}
+
+/** Why the agents' pictures can't be shown, where the Library's words for it would name the wrong thing. */
+export function picturesProblem(error: unknown): Error {
+  const said = error instanceof Error ? error.message : String(error);
+  if (said === LIBRARY_OFFLINE) return new Error(PICTURES_OFFLINE);
+  return /^not a library ask/i.test(said) || said === HOST_UPDATE ? new Error(PICTURES_UPDATE) : new Error(said);
 }

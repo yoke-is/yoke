@@ -635,7 +635,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/) });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
@@ -1263,6 +1263,28 @@ describe("a link's full copy for members", () => {
     expect((await read(r, admitted.token)).status).toBe(403);
   });
 
+  it("isn't given to someone removed, or gone from the team, while Clerk is asked about them", async () => {
+    for (const how of ["removed", "gone"]) {
+      const r = await createRoom();
+      const admitted = await guest(r);
+      expect((await publish(r)).status).toBe(201);
+      expect((await put(r)).status).toBe(204);
+      expect((await read(r, admitted.token)).status).toBe(200);
+      await ageCache(r.room, admitted.member);
+      const release = holdClerk(admitted.member);
+      const checking = lookupOf(admitted.member);
+      const reading = read(r, admitted.token);
+      try {
+        await checking;
+        if (how === "gone") clerk.orgs.get(r.org)!.delete(admitted.member);
+        else expect((await call(`/api/rooms/${r.room}/members/${admitted.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+      } finally {
+        release();
+      }
+      expect((await reading).status, how).toBe(403);
+    }
+  });
+
   it("is written by the host alone, keeps one half per link, and goes with a revoke", async () => {
     const r = await createRoom();
     const admitted = await guest(r);
@@ -1323,8 +1345,9 @@ describe("item share card previews", () => {
     expect((await publish(r)).status).toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     const shown = await head(r);
-    expect(shown).toContain('<meta property="og:title" content="Message from Dragon">');
-    expect(shown).toContain(`<meta property="og:description" content="${preview.text}">`);
+    // Both in the title, the only words iMessage draws.
+    expect(shown).toContain('<meta property="og:title" content="Dragon: Ship the release notes before the demo, and keep [hidden] out of them.">');
+    expect(shown).toContain('<meta property="og:description" content="A message shared from Yoke.">');
     expect(shown).not.toContain("encrypted");
     // The item itself stays sealed, and the preview is read nowhere else.
     expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
@@ -1363,8 +1386,7 @@ describe("item share card previews", () => {
     expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
-    expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
-    expect(shown).toContain('content="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
+    expect(shown).toContain('content="Al &quot;x&quot; &lt;b&gt;: &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
   });
 
   it("gives a room made before previews its column, keeping its links", async () => {
@@ -1739,6 +1761,23 @@ describe("sockets", () => {
     const c = await connect(room);
     c.send({ type: "auth", token: "nope" });
     expect(await c.closed).toBe(4001);
+  });
+
+  it("takes a sign-in of up to 16 KB, and closes on a longer one", async () => {
+    const { room, hostToken } = await createRoom();
+    const auth = (length: number) => {
+      const m = { type: "auth", token: hostToken, pad: "" };
+      return { ...m, pad: "x".repeat(length - JSON.stringify(m).length) };
+    };
+    const fits = await connect(room);
+    fits.send(auth(16_384));
+    expect((await fits.next()).type).toBe("hello");
+    const long = await connect(room);
+    long.send(auth(16_385));
+    expect(await long.closed).toBe(1009);
+    // Signed in, a frame may be longer.
+    fits.send({ type: "event", body: "x".repeat(20_000) });
+    await stored(room, 1);
   });
 
   it("a frame before auth closes the socket", async () => {
@@ -3586,7 +3625,7 @@ describe("invite email", () => {
     expect(res.status).toBe(409);
   });
 
-  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+  it("says Resend failed without saying why, so the app can offer a link", async () => {
     resend.status = 500;
     const r = await createRoom();
     const res = await send(r, { to: "ada@example.com", link: await link(r) });
@@ -3806,6 +3845,42 @@ describe("room keys and epochs", () => {
     expect(((await list.json()) as Msg).epochs).toEqual([{ epoch: 0, announcement: "A0" }, { epoch: 1, announcement: "A1" }]);
   });
 
+  it("refuses key-data reads and writes after the room owner deletes their account", async () => {
+    const r = await createRoom();
+    const ada = await guest(r);
+    expect((await put(r, r.hostToken, [row(1, ada.member, device(1))])).status).toBe(204);
+    await env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)).markDeleted();
+    await stub(r.room).closeItemShares(r.host);
+    for (const tok of [r.hostToken, ada.token, undefined]) {
+      for (const [path, method, body] of [
+        ["/keys", "GET", undefined], ["/keys", "PUT", { rows: [row(1, ada.member, device(2))] }],
+        ["/epochs", "GET", undefined], ["/epochs/2", "PUT", { announcement: "A2" }],
+        ["/chain", "GET", undefined], ["/chain", "PUT", { rows: [] }],
+        ["/chain", "DELETE", {}],
+      ] as const) {
+        const res = await call(`/api/rooms/${r.room}${path}`, { method, token: tok, body });
+        expect(res.status, `${method} ${path}`).toBe(404);
+        expect(await res.json()).toEqual({ error: "not_found" });
+      }
+    }
+  });
+
+  it("does not recreate an epoch when owner deletion lands while Clerk checks the write", async () => {
+    const r = await createRoom();
+    await ageCache(r.room, r.host);
+    const release = holdClerk(r.host);
+    const asked = lookupOf(r.host);
+    const writing = call(`/api/rooms/${r.room}/epochs/2`, { method: "PUT", token: r.hostToken, body: { announcement: "A2" } });
+    try {
+      await asked;
+      await env.DIRECTORY.get(env.DIRECTORY.idFromName(r.host)).markDeleted();
+      await stub(r.room).closeItemShares(r.host);
+    } finally { release(); }
+    const res = await writing;
+    expect(res.status).toBe(404);
+    expect(await runInDurableObject(stub(r.room), (_, state) => state.storage.sql.exec("SELECT count(*) AS n FROM epochs").one().n)).toBe(0);
+  });
+
   it("isn't in a control room", async () => {
     const control = await createControlRoom();
     expect((await call(`/api/rooms/${control.room}/keys`, { method: "GET", token: control.hostToken })).status).toBe(404);
@@ -3824,6 +3899,32 @@ describe("room keys and epochs", () => {
     expect((await call(`/api/rooms/${r.room}/epochs`, { method: "GET", token: r.hostToken })).status).toBe(200);
     expect((await call(`/api/rooms/${r.room}/chain`, { method: "GET", token: r.hostToken })).status).toBe(200);
   });
+
+  for (const [path, body] of [["/epochs/2", { announcement: "A2" }], ["/keys", null], ["/chain", { rows: [{ member: "HOST", device: device(1), statement: "s", signature: "g", signer: "h", revoked: null }] }]] as const) it("refuses a streamed write completed after the room closes: " + path, async () => {
+    const r = await createRoom();
+    const text = JSON.stringify(body ?? { rows: [row(0, r.host, device(1))] }).replace("HOST", r.host);
+    const send = (close: boolean) => runInDurableObject(stub(r.room), async (room: Room) => {
+      let go!: ReadableStreamDefaultController<Uint8Array>;
+      let consumed!: () => void;
+      const reading = new Promise<void>((resolve) => { consumed = resolve; });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) { go = c; c.enqueue(new TextEncoder().encode(text.slice(0, 5))); },
+        pull() { consumed(); },
+      });
+      const res = room.fetch(new Request("https://relay.test" + path, { method: "PUT", body: stream, headers: { authorization: `Bearer ${r.hostToken}`, "content-type": "application/json" } }));
+      await reading;
+      if (close) await room.closeItemShares(r.host);
+      go.enqueue(new TextEncoder().encode(text.slice(5))); go.close();
+      const out = await res;
+      await out.text();
+      return out.status;
+    });
+    expect(await send(false), "the open room accepts this streamed body").toBe(path.startsWith("/epochs") ? 201 : 204);
+    expect(await send(true)).toBe(404);
+    const left = await runInDurableObject(stub(r.room), (_, state) => ["room_keys", "epochs", "device_chain", "chain_revocations"].map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM ${table}`).one().n));
+    expect(left).toEqual([0, 0, 0, 0]);
+  });
+
 });
 
 describe("device chains", () => {
