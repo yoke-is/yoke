@@ -2181,6 +2181,8 @@ class Board {
     const typing = inside && active instanceof HTMLInputElement && active.name ? { name: active.name, value: active.value } : null;
     const caret = typing && active instanceof HTMLInputElement && active.type === "text" ? [active.selectionStart, active.selectionEnd] as const : null;
     this.filtersEl.replaceChildren(...(this.presentation ? [] : [...this.filterButtons(), ...(this.addable ? [this.addButtons()] : [])]));
+    // The app's own redraw then moves this row, which blurs the control just focused: its key lets keepingFocus find it.
+    for (const el of this.filtersEl.querySelectorAll<HTMLElement>("[data-filter-key]")) focusKeyed(el, `board-${el.dataset.filterKey}`);
     if (typing) {
       const again = this.filtersEl.querySelector<HTMLInputElement>(`input[name="${typing.name}"]`);
       if (again) {
