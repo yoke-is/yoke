@@ -3302,10 +3302,12 @@ impl HostRoom {
         let (dir, project) = (&self.store_dir, &self.room.project);
         let channel = h.channel.as_deref();
         let (nth, list) = (h.spell, h.private_list);
-        crate::channels::place_held(dir, project, channel, h.in_private, nth, list).map_err(|e| {
-            eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
-            CHANNELS_UNREAD.into()
-        })
+        crate::channels::place_held_under(dir, project, channel, h.in_private, nth, list).map_err(
+            |e| {
+                eprintln!("yoke: a room message couldn't be recorded in its channel: {e}");
+                CHANNELS_UNREAD.into()
+            },
+        )
     }
 
     /// What of when it was written is kept with a message that comes now (`Held::in_private`,
@@ -3319,23 +3321,14 @@ impl HostRoom {
             return (false, None, None);
         };
         if let Some(nth) = self.written_in(to, channel) {
-            return (true, Some(nth), self.list_now(id, nth));
+            let list = crate::channels::list_now(&self.store_dir, &self.room.project, id, nth);
+            return (true, Some(nth), list);
         }
         match crate::channels::private_list(&self.store_dir, &self.room.project, id) {
             Ok(Some((nth, list))) => (true, Some(nth), Some(list)),
             Ok(None) => (false, None, None),
             Err(_) => (true, None, None),
         }
-    }
-
-    /// How many lists of people came before the one `channel` is for now, for a message written the
-    /// `nth` time it was private: none unless that time still goes on, as who it was for when the
-    /// message was written isn't known then. Whoever is on the list now or later could read it.
-    fn list_now(&self, channel: &str, nth: usize) -> Option<usize> {
-        crate::channels::private_list(&self.store_dir, &self.room.project, channel)
-            .ok()
-            .flatten()
-            .and_then(|(now, list)| (now == nth).then_some(list))
     }
 
     /// Which time `channel` was private when a message in it was written, whose `to` says it was

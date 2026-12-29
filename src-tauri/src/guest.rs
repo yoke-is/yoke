@@ -14758,8 +14758,14 @@ pub(crate) mod tests {
         /// A message held `under` that goes now, and reaches the thread: its id, which it says.
         fn held_goes(&mut self, (nth, list): (usize, usize)) -> String {
             let plans = Some(&*self.plans);
-            let id =
-                crate::channels::place_held(&self.dir(), "P", plans, true, Some(nth), Some(list));
+            let id = crate::channels::place_held_under(
+                &self.dir(),
+                "P",
+                plans,
+                true,
+                Some(nth),
+                Some(list),
+            );
             let id = id.unwrap().unwrap();
             self.arrives(&id);
             self.round();

@@ -1750,11 +1750,23 @@ pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Opt
 }
 
 /// `place_new`, for a message that waited since it was written; `private` when `channel` was
-/// private then, the `nth` time and under the list that `list` others came before (`private_list`),
-/// so it stays its people's though the channel is open, or for others, by now. With no `list`, which
-/// one isn't known, and it is for those that time is for last. When the time isn't known, and there
-/// was more than one, it is nobody's; one never private is everyone's.
+/// private then, the `nth` time, so it stays its people's though the channel is open, or for
+/// others, by now. When that isn't known, and there was more than one, it is nobody's; one never
+/// private is everyone's. Of that time's lists of people it is under the one `list_now` gives.
 pub fn place_held(
+    dir: &Path,
+    project: &str,
+    channel: Option<&str>,
+    private: bool,
+    nth: Option<usize>,
+) -> Result<Option<String>> {
+    let list = (channel.zip(nth)).and_then(|(c, nth)| list_now(dir, project, c, nth));
+    place_held_under(dir, project, channel, private, nth, list)
+}
+
+/// `place_held`, under the list that `list` others came before (`private_list`). With none, which
+/// one isn't known, and it is for those that time is for last.
+pub fn place_held_under(
     dir: &Path,
     project: &str,
     channel: Option<&str>,
@@ -1777,12 +1789,21 @@ pub fn place_held(
 }
 
 /// The time `channel` is private now, and how many lists of people it had in it before the one it is
-/// for; none when it is open to everyone, or gone. What `place_held` takes for a message that waits.
+/// for; none when it is open to everyone, or gone. What `place_held_under` takes for a message that
+/// waits.
 pub fn private_list(dir: &Path, project: &str, channel: &str) -> Result<Option<(usize, usize)>> {
     let saved = load(dir, project)?;
     let private = (saved.channels.iter()).any(|c| c.id == channel && c.people.is_some());
     let now = |p: &Private| (p.ended.len(), p.earlier.before.len());
     Ok(private.then(|| saved.private.get(channel).map_or((0, 0), now)))
+}
+
+/// How many lists of people came before the one `channel` is for now, for a message written the
+/// `nth` time it was private: none unless that time still goes on, as who it was for when the
+/// message was written isn't known then. Whoever is on the list now or later could read it.
+pub fn list_now(dir: &Path, project: &str, channel: &str, nth: usize) -> Option<usize> {
+    let (now, list) = private_list(dir, project, channel).ok().flatten()?;
+    (now == nth).then_some(list)
 }
 
 /// The one time `channel` was private, if there was only one and that can be read. `keyed` when it
@@ -1881,7 +1902,7 @@ mod tests {
         assert_eq!(list(), Some((1, 0)));
 
         // Held in private, no one knows which time, and in the thread as the people change.
-        let held = place_held(d.path(), "p1", Some(&c.id), true, None, None).unwrap();
+        let held = place_held(d.path(), "p1", Some(&c.id), true, None).unwrap();
         let line = crate::chat::Event::Cancelled {
             id: held.unwrap(),
             at: 0,

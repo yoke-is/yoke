@@ -118,8 +118,7 @@ impl HostRoom {
         }
         // Placed first, as `channels::send_placed` says: the room must never find it unplaced.
         let (dir, project) = (&self.store_dir, &self.room.project);
-        let list = (channel.zip(spell)).and_then(|(c, nth)| self.list_now(c, nth));
-        let id = crate::channels::place_held(dir, project, channel, spell.is_some(), spell, list)
+        let id = crate::channels::place_held(dir, project, channel, spell.is_some(), spell)
             .map_err(|e| {
                 eprintln!("yoke: a message to an Owner's agent couldn't be placed: {e}");
                 CHANNELS_UNREAD
