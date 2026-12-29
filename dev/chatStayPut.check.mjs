@@ -99,10 +99,12 @@ async function run(engine) {
       const reading = await place();
       await pill.click();
       await page.waitForTimeout(400);
-      const end = await place();
+      // After a slow redraw the view moves only once the page is still: over a second later on a busy Mac.
+      let end = await place();
+      for (const until = Date.now() + 5000; end.fromEnd > 1 && Date.now() < until; end = await place()) await page.waitForTimeout(50);
       const dot = page.locator('.rail .rail-back');
       console.log(`${name}: pressed New messages from ${JSON.stringify(reading)}: now ${end.fromEnd}px from the end; dot ${await dot.count()}`);
-      if (end.fromEnd > 1) failures.push(`${name}: New messages left the view ${end.fromEnd}px above the end`);
+      assert.ok(end.fromEnd <= 1, `${name}: New messages left the view ${end.fromEnd}px above the end`);
       if (await pill.isVisible()) failures.push(`${name}: the pill stayed after going to the end`);
       await dot.waitFor();
       const y = await dot.evaluate((d) => d.getBoundingClientRect().top + d.offsetHeight / 2 - d.closest('.rail').getBoundingClientRect().top);
