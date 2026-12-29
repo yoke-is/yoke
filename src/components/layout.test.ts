@@ -1444,13 +1444,18 @@ describe("toolbar", () => {
       // The answer lands while the button is down: the list waits for the click.
       codex().click();
       const summary = others().querySelector("summary")!;
+      // A press holds redraws for PRESS_HOLD_MS of real time, which a slow Mac can outlast: that clock and its timer stand still.
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const tick = () => vi.advanceTimersByTimeAsync(0);
       down(summary);
       const stale = codex();
-      await flush();
-      await flush();
+      await tick();
+      await tick();
       expect([summary.isConnected, d.querySelectorAll(".aliases > li").length]).toEqual([true, 1]);
       up(summary);
       summary.click();
+      await tick();
+      vi.useRealTimers();
       await vi.waitFor(() => expect(d.querySelectorAll(".aliases > li").length).toBe(2));
       expect([summary.isConnected, others().open]).toEqual([false, true]);
 
@@ -1464,6 +1469,7 @@ describe("toolbar", () => {
       await flush();
       expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "codex-bot", chat: "cht_c" }]]);
     } finally {
+      vi.useRealTimers();
       document.removeEventListener("toggle", late, true);
       resetPressHold();
       d.remove();
