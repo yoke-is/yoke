@@ -95,6 +95,11 @@ impl KitchenRef {
     }
 }
 
+/// The project whose lead is the Concierge of all of them: the first that has agents.
+pub fn concierge_of(projects: &[Project]) -> Option<&Project> {
+    projects.iter().find(|p| !p.without_agents())
+}
+
 impl Project {
     /// Whether its people use it without a swarm of its own (`KitchenRef::no_swarm`).
     pub fn without_agents(&self) -> bool {

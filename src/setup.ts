@@ -2,6 +2,7 @@ import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
 import { call, loadProjects, render, select, setMode, state } from "./app";
+import { noteLatest } from "./components/team";
 import { button, h } from "./dom";
 import { withoutAgents, type Project, type UiError } from "./logic";
 
@@ -85,6 +86,8 @@ async function startAgents(p: Project) {
   render();
   try {
     await call("give_own_team", { id: p.id });
+    // Its chat may be on screen already: the start shows there with its Undo.
+    void noteLatest(p.id);
     // Skip may have closed setup meanwhile; it then stays closed, and what they opened stays open.
     if (state.setup) {
       leave();

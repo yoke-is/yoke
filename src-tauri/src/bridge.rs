@@ -2824,7 +2824,7 @@ impl KitchenBridge {
         };
         let mut scope = scope_of(project, &projects);
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
-        let concierge = projects.first().is_some_and(|c| c.id == scope.id);
+        let concierge = crate::store::concierge_of(&projects).is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
             scope.plow = crate::bots::for_sous(self);
         }
@@ -3502,7 +3502,7 @@ impl crate::stop::Kitchens for KitchenBridge {
     }
 }
 
-/// The preamble's view of `project` among `projects`. The first project is the
+/// The preamble's view of `project` among `projects`. The first project with agents is the
 /// concierge: its sous also learns the other projects that have their own kitchen on
 /// its machine, so it can hand their work on.
 pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
@@ -3511,7 +3511,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         .iter()
         .find(|p| p.id == project.id)
         .unwrap_or(project);
-    let peers = match projects.first() {
+    let peers = match crate::store::concierge_of(projects) {
         Some(c) if c.id == me.id => projects
             .iter()
             .filter(|p| {
@@ -8062,6 +8062,13 @@ esac
             assert!(s.peers.is_empty(), "{}", p.id);
             assert_eq!(s.name, p.id.to_uppercase());
         }
+        // One made without agents ahead of them has no lead to be it, and isn't a swarm to hand to.
+        let mut bare = proj("garden", LOCAL, "", "/g");
+        bare.kitchen = KitchenRef::no_swarm("garden");
+        let with_bare = [vec![bare], all.to_vec()].concat();
+        assert_eq!(scope_of(&all[0], &with_bare).peers, s.peers);
+        assert!(scope_of(&with_bare[0], &with_bare).peers.is_empty());
+        assert!(scope_of(&all[1], &with_bare).peers.is_empty());
         // A copy loaded before its folder was discovered gets the stored folder.
         let stale = proj("site", LOCAL, "site", "");
         assert_eq!(scope_of(&stale, &all).folder, "/s");

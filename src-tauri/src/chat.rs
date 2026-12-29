@@ -2544,9 +2544,7 @@ impl Threads {
         // Read once: an unreadable project list holds back only Plow handoffs, which stay in
         // the outbox for the next poll, never the ordinary posts beside them.
         let concierge = bridge.store().load_projects().map(|ps| {
-            ps.unwrap_or_default()
-                .first()
-                .is_some_and(|p| p.id == project.id)
+            crate::store::concierge_of(&ps.unwrap_or_default()).is_some_and(|p| p.id == project.id)
         });
         let mut held_back = false;
         for post in bridge.poll_outbox(project)? {
@@ -6091,6 +6089,19 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
+        // With the first project made without agents, the next one's lead is the Concierge.
+        let mut projects = rig.bridge.store().load_projects().unwrap().unwrap();
+        projects[0].kitchen = crate::store::KitchenRef::no_swarm(&projects[0].id);
+        rig.bridge.store().save_projects(&projects).unwrap();
+        fs::write(outbox.join("later.md"), "<!-- yoke:plow cedar -->\nmore").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let events = t.load(&p.id).unwrap();
+        let refused = |e: &&Event| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"));
+        assert_eq!(events.iter().filter(refused).count(), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Bot { text, .. } if text == "@cedar more")));
     }
 
     /// A project with channels Product (open) and Plans (private), its thread and its outbox.

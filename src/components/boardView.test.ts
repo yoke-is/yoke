@@ -8,6 +8,7 @@ vi.mock("../app", () => ({ call: vi.fn(async () => null), render: vi.fn(), setVi
 vi.mock("../board", async (real) => ({ ...(await real<typeof import("../board")>()), boardView: board }));
 vi.mock("../chat", async (real) => ({ ...(await real<typeof import("../chat")>()), sendMessage }));
 import { onUsed } from "../called";
+import { state } from "../app";
 import { taskDetailsView } from "./boardView";
 
 it("counts what is said in a task's discussion once, and not one that didn't go", async () => {
@@ -20,4 +21,16 @@ it("counts what is said in a task's discussion once, and not one that didn't go"
   sendMessage.mockResolvedValueOnce(false);
   expect(await discuss("yoke-1", "Why now?", false)).toBe("Not sent.");
   expect(counted).toHaveLength(1);
+});
+
+it("a task's start hint names a Concierge only in a project that has one", () => {
+  const none = { kitchen_id: "", agents: [] };
+  const hint = (project: typeof p) => {
+    state.status.set(project.id, none as never);
+    taskDetailsView(project, () => {}, () => {});
+    return (board.mock.lastCall![7] as () => string | null)();
+  };
+  expect(hint({ ...p, id: "g", kitchen: { host: "local", name: "no-swarm:g" } })).toBe("This project has no agents yet.");
+  expect(hint(p)).toBe("This project has no agents yet. Ask the Concierge to add an agent.");
+  state.status.clear();
 });

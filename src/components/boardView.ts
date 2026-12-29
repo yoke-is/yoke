@@ -104,7 +104,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (joinedIn(p.id)?.omitted_open_beads ?? joinedIn(p.id)?.omitted_beads ?? 0) : 0),
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
+  }, () => workers(p), () => (noAgents() ? "This project has no agents yet." : taskStartReason(state.status.get(p.id))), presentation, () => roster(p), () => informedAgents(p));
 }
 
 const syncing = new Set<string>();

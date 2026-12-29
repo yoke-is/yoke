@@ -441,6 +441,12 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, byId, [], true, { card: false })).toMatchObject({
       proposal: "The agent's question couldn't be read.", how: "Ask the Concierge to post both asks and its proposed reading again.",
     });
+    // Where there are no agents, nobody posts a card or can be asked for one.
+    for (const [reading, how] of [[undefined, "Agree on one reading in the project's chat."], [{ card: false }, "Agree on one reading in the project's chat."], [{ card: true }, "Answer the card in the chat."]] as const) {
+      const plan = unblockPlan(t, byId, [], true, reading, true)!;
+      expect(plan).toMatchObject({ approve: false, how, blocker: "Two people asked for different things here, so it is held until one reading is agreed." });
+      expect(JSON.stringify(plan)).not.toMatch(/Concierge|agent/);
+    }
   });
   it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
     const t = bead("t", { status: "in_progress", assignee: "eng1" });

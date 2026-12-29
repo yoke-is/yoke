@@ -118,9 +118,27 @@ describe("host setup", () => {
     app.call.mockClear();
     press("Start agents in Shed");
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledOnce());
-    expect(app.call.mock.calls).toEqual([["give_own_team", { id: "s" }]]);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "give_own_team")).toEqual([["give_own_team", { id: "s" }]]);
     expect(app.state.setup).toBe(false);
     Object.assign(app.state, { projects: [] });
+  });
+
+  it("shows the start with its Undo at once in a chat already on screen", async () => {
+    Object.assign(app.state, { projects: [garden], role: "host" });
+    let log: object = { id: "A1", at: 1, project: "g", kind: "added", summary: "Added Garden", before: garden.kitchen, after: garden.kitchen, undone: false };
+    app.call.mockReset().mockImplementation(async (cmd: string) => {
+      if (cmd === "give_own_team") log = { ...log, id: "A2", kind: "own_team", summary: "Prepared Garden's own swarm.", after: { host: "local", name: "garden" } };
+      return cmd === "setup_status" ? ready() : cmd === "last_project_action" ? log : null;
+    });
+    const { teamLine } = await import("./components/team");
+    teamLine(garden as never);
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("last_project_action", { id: "g" }));
+    await startSetup();
+    expect(teamLine(garden as never)).toBeNull();
+    press("Start agents in Garden");
+    await vi.waitFor(() => expect(teamLine(garden as never)?.textContent).toContain("Prepared Garden's own swarm."));
+    expect([...teamLine(garden as never)!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Undo");
+    Object.assign(app.state, { projects: [], setup: false });
   });
 
   it("says why agents didn't start, on the screen they were asked from or after Skip closed it", async () => {

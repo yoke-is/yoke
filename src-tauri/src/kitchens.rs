@@ -35,7 +35,7 @@ pub struct KitchenCard {
     pub folder: Option<String>,
     /// The projects this kitchen serves; empty: it serves none in Yoke.
     pub projects: Vec<CardProject>,
-    /// The concierge's kitchen (the first project's).
+    /// The concierge's kitchen (that of the first project with agents).
     pub concierge: bool,
     pub reach: Reach,
     /// What went wrong, when `reach` isn't `ok`.
@@ -70,7 +70,7 @@ pub type HostRead = std::result::Result<Vec<(KitchenInfo, Option<Result<Status>>
 /// a card, as do running kitchens no project uses. The concierge's comes first, then by
 /// project name, then those without a project, by name.
 pub fn cards(projects: &[Project], hosts: &BTreeMap<String, HostRead>) -> Vec<KitchenCard> {
-    let concierge = projects.first().map(|p| &p.kitchen);
+    let concierge = crate::store::concierge_of(projects).map(|p| &p.kitchen);
     let mut out: Vec<KitchenCard> = Vec::new();
     let card_for = |host: &str, name: &str, out: &mut Vec<KitchenCard>| -> usize {
         if let Some(i) = out.iter().position(|c| c.host == host && c.name == name) {
@@ -374,7 +374,13 @@ mod tests {
         let mut bare = proj("g", "Garden", LOCAL, "");
         bare.kitchen = crate::store::KitchenRef::no_swarm("g");
         let hosts = BTreeMap::from([(LOCAL.to_string(), Ok(Vec::new()))]);
-        assert!(cards(&[bare], &hosts).is_empty());
+        assert!(cards(std::slice::from_ref(&bare), &hosts).is_empty());
+        // The next project's lead is the Concierge.
+        let cs = cards(&[bare, proj("s", "Shed", LOCAL, "shed")], &hosts);
+        assert_eq!(
+            (cs.len(), cs[0].name.as_str(), cs[0].concierge),
+            (1, "shed", true)
+        );
     }
 
     #[test]
