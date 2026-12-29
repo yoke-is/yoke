@@ -5,7 +5,7 @@
 
 import { call, render } from "./app";
 import type { Project } from "./logic";
-import { NO_NAME, personMentions, type Person, type PersonMention } from "./peopleMentionLogic";
+import { NO_NAME, personMentions, wholeNameMentions, type Person, type PersonMention } from "./peopleMentionLogic";
 import { isGuestIn, joinedIn } from "./role";
 import { admittedMembers } from "./room";
 import { signedInPerson } from "./signin";
@@ -76,13 +76,17 @@ export function projectPeople(p: Project): Person[] {
   return members.length ? [{ name: ownName(), self: true }, ...members] : [];
 }
 
-/** The project's people as @-mention handles, clear of the handles in `taken`. In a project no
- *  one else has joined, the person at this Mac alone, to leave themself reminders. */
-export function peopleMentions(p: Project, taken: Iterable<string>): PersonMention[] {
+/** Who can be mentioned: in a project no one else has joined, the person at this Mac alone, to leave themself reminders. */
+function mentionable(p: Project): Person[] {
   const people = projectPeople(p);
-  if (people.length || isGuestIn(p.id) || !ownName()) return personMentions(p.id, people, taken);
-  return personMentions(p.id, [{ name: ownName(), self: true }], taken);
+  return people.length || isGuestIn(p.id) || !ownName() ? people : [{ name: ownName(), self: true }];
 }
+
+/** The project's people as @-mention handles, clear of the handles in `taken`. */
+export const peopleMentions = (p: Project, taken: Iterable<string>): PersonMention[] => personMentions(p.id, mentionable(p), taken);
+
+/** The project's people by their whole names (see `wholeNameMentions`). */
+export const wholeNames = (p: Project): PersonMention[] => wholeNameMentions(p.id, mentionable(p));
 
 /** The host's handles by their Mac's account name, while they go by another: a member's window knows
  *  them by it until their agents arrive, so a mention by it is of them too. Clear of `taken`, and of

@@ -93,6 +93,17 @@ export function personMentions(project: string, people: readonly Person[], taken
   return out;
 }
 
+let whole: { project: string; people: readonly Person[]; names: PersonMention[] } | undefined;
+
+/** `people` by their whole names, whoever else has them: an agent of the same name may get the message,
+ *  but the chat shows the person. The same list again until one of them changes. */
+export function wholeNameMentions(project: string, people: readonly Person[]): PersonMention[] {
+  const same = (a: Person, b?: Person) => a.id === b?.id && a.name === b?.name && a.photo === b.photo && a.self === b.self;
+  if (whole?.project !== project || whole.people.length !== people.length || !people.every((x, i) => same(x, whole!.people[i])))
+    whole = { project, people, names: personMentions(project, people, []).filter((m) => mentionKey(m.handle) === mentionKey(fullHandle(m.label))) };
+  return whole.names;
+}
+
 /** Whether `text` @-mentions one of `handles` outside code and quotes. */
 export function mentionsAny(text: string, handles: readonly string[]): boolean {
   if (!handles.length) return false;
@@ -100,12 +111,12 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
   return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
 }
 
-/** `text` split around @-mentions of people by their whole name written with spaces, the way an
- *  agent writes it ("@Mark Ku"), longest name first, in any case. Only names of two or more words;
- *  a one-word name is an ordinary handle. A mention must start the text or follow a space or
- *  punctuation that isn't part of an address ("me@x.com" is none). `bare`: also the name without
- *  its @, anywhere but inside a word, and over a line break. */
-export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[], bare = false): (string | { text: string; mention: T })[] {
+/** What finds the names of a list of people, and whose each of its groups is. Null when it has none to find. */
+type Names<T> = { pattern: RegExp; whose: T[] } | null;
+/** Kept for each list, `bare` or not, as long as the list is: a long message asks at every run of its text. */
+const kept = [new WeakMap<object, Names<unknown>>(), new WeakMap<object, Names<unknown>>()];
+
+function namesOf<T extends { person: Person }>(people: readonly T[], bare: boolean): Names<T> {
   const words = (name: string) => name.trim().split(/\s+/);
   const key = (name: string) => words(name).join(" ").toLowerCase();
   // A whole name two people share is left to their handles, which tell them apart.
@@ -119,16 +130,29 @@ export function spacedNameRuns<T extends { person: Person }>(text: string, peopl
   // Typed without its accents, a name is still theirs, unless it is someone else's as written.
   for (const m of [...byName.values()]) if (m && !byName.has(mentionKey(key(m.person.name)))) byName.set(mentionKey(key(m.person.name)), m);
   const named = [...byName].filter((e): e is [string, T] => e[1] !== null).sort((a, b) => b[0].length - a[0].length);
-  if (!named.length || !(bare || text.includes("@"))) return [text];
+  if (!named.length) return null;
   const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "['’]");
   // One group per name, so a match names its person without folding case again.
   const groups = named.map(([n]) => `(${words(n).map(escape).join(bare ? String.raw`\s+` : String.raw`[^\S\r\n]+`)})`);
   const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_${bare ? "" : "@/.-"}])@${bare ? "?" : ""}(?:${groups.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
+  return { pattern, whose: named.map(([, m]) => m) };
+}
+
+/** `text` split around @-mentions of people by their whole name written with spaces, the way an
+ *  agent writes it ("@Mark Ku"), longest name first, in any case. Only names of two or more words;
+ *  a one-word name is an ordinary handle. A mention must start the text or follow a space or
+ *  punctuation that isn't part of an address ("me@x.com" is none). `bare`: also the name without
+ *  its @, anywhere but inside a word, and over a line break. */
+export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[], bare = false): (string | { text: string; mention: T })[] {
+  if (!(bare || text.includes("@"))) return [text];
+  let names = kept[+bare].get(people) as Names<T> | undefined;
+  if (names === undefined) kept[+bare].set(people, (names = namesOf(people, bare)));
+  if (!names) return [text];
   const out: (string | { text: string; mention: T })[] = [];
   let at = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(names.pattern)) {
     if (match.index! > at) out.push(text.slice(at, match.index));
-    out.push({ text: match[0], mention: named[match.slice(1).findIndex((g) => g !== undefined)][1] });
+    out.push({ text: match[0], mention: names.whose[match.slice(1).findIndex((g) => g !== undefined)] });
     at = match.index! + match[0].length;
   }
   if (at < text.length) out.push(text.slice(at));
