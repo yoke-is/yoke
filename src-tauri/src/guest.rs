@@ -3713,11 +3713,17 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
             }
             let (offers, asks) = o.with_offers(&r.offers_for(&o.j.room));
             let had = std::mem::replace(&mut o.j.offers, offers);
+            let scope = o.j.mac_scope.clone();
+            // The carried agents keep this Mac's id when the two local copies become one.
+            if r.j.offers.iter().any(Offer::added) {
+                o.j.mac_scope.clone_from(&r.j.mac_scope);
+            }
             let asked = o.take_asks(&r);
             if let Err(e) = o.save() {
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
                 o.j.outbox = was;
                 o.j.offers = had;
+                o.j.mac_scope = scope;
                 o.put_asks_back(asked);
                 return Beside::NotYet;
             }
@@ -11239,6 +11245,80 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn agent_mac_scope_follows_added_agents_when_two_joined_copies_fold() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut old) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let mut seq = 0;
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        old.hello(true, None, Some(Owner));
+        let f = h
+            .snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+        for f in relayed(vec![f], HOST, &mut seq) {
+            old.on_frame(f, Instant::now());
+        }
+        let mac = crate::agent_mac::Mac::for_project("zqxv-device-one", &old.j.mac_scope, "Studio");
+        old.offer_on(
+            "builder",
+            &[("builder".into(), "claude".into())],
+            Some(mac.clone()),
+        )
+        .unwrap();
+        old.pin_offer("builder", Some("node-builder".into()));
+        trade(&mut h, &mut old, &relay, &mut seq, &sous);
+        let mut joined = old.j.clone();
+        joined.room = NEW_ROOM.into();
+        joined.mac_scope = NEW_ROOM.into();
+        joined.last_seq = 0;
+        joined.offers.clear();
+        joined.agents = None;
+        let path = d.path().join("guest/new-room.json");
+        let new = GuestRoom::open(&d.path().join("guest"), path.clone(), joined).unwrap();
+        let all = opened(&d.path().join("guest"));
+        all.put(old);
+        all.put(new);
+        let old = all
+            .rooms
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == ROOM)
+            .unwrap()
+            .room
+            .clone();
+        assert_eq!(fold(&all.rooms, &old, NEW_ROOM), Beside::Folded);
+        let mut kept = GuestRoom::load(&d.path().join("guest"), &path)
+            .unwrap()
+            .unwrap();
+        kept.hello(true, None, Some(Owner));
+        let renamed = crate::agent_mac::Mac::for_project(
+            "zqxv-device-one",
+            &kept.j.mac_scope,
+            "Renamed Studio",
+        );
+        assert_eq!(renamed.id, mac.id);
+        kept.note_local_mac(renamed.clone());
+        let moved = h
+            .room
+            .moved_to("https://yoke.is", NEW_ROOM, "org_1", HOST, 1);
+        let mut h = HostRoom::new(&d.path().join("host"), moved).unwrap();
+        h.on_frame(host_hello(Some(0)), &sous, &relay);
+        let f = h
+            .snapshot("agents", &serde_json::json!({"agents": []}))
+            .unwrap();
+        let mut seq = 0;
+        for f in relayed(vec![f], HOST, &mut seq) {
+            kept.on_frame(f, Instant::now());
+        }
+        trade(&mut h, &mut kept, &relay, &mut seq, &sous);
+        assert_eq!(h.shared_owner_agents(false)[0].mac, Some(renamed));
+    }
+
+    #[test]
     fn legacy_agent_mac_records_remain_readable() {
         let record = serde_json::json!({
             "member": "m1", "owner": "Sam", "name": "builder", "runtime": "claude",
@@ -14027,6 +14107,18 @@ pub(crate) mod tests {
     fn a_moved_project_stays_as_it_was_until_the_joined_room_has_saved_what_was_unsent() {
         let d = tempfile::tempdir().unwrap();
         let g = moving_beside(d.path(), None);
+        g.with(ROOM, |r| {
+            r.j.offers.push(Offer {
+                mac: None,
+                name: "builder".into(),
+                runtime: "claude".into(),
+                state: OfferState::Approved,
+                chosen: true,
+                node: Some("node-builder".into()),
+                ask: None,
+            })
+        })
+        .unwrap();
         let (old, _) = g.dms(ROOM).unwrap();
         let path = g.with(NEW_ROOM, |r| r.path.clone()).unwrap();
         // A folder in the way of the file it saves through.
@@ -14036,6 +14128,10 @@ pub(crate) mod tests {
         assert_eq!(rooms_of(&g), [ROOM, NEW_ROOM]);
         assert_eq!(outbox(&g, ROOM), ["not gone yet"]);
         assert!(outbox(&g, NEW_ROOM).is_empty());
+        assert_eq!(
+            g.with(NEW_ROOM, |r| r.j.mac_scope.clone()).unwrap(),
+            NEW_ROOM
+        );
         let texts = |id: &str| -> Vec<String> {
             let c = g.dms(id).unwrap().0.conversation("m1", "host-me").unwrap();
             c.into_iter().map(|s| s.message.text).collect()
@@ -14044,6 +14140,7 @@ pub(crate) mod tests {
         std::fs::remove_dir(&tmp).unwrap();
         assert!(follow_first(&g, &MoveRelay::default()).is_none());
         assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        assert_eq!(g.with(NEW_ROOM, |r| r.j.mac_scope.clone()).unwrap(), ROOM);
         assert_eq!(outbox(&g, NEW_ROOM), ["not gone yet"]);
         assert_eq!(texts(NEW_ROOM), ["before the move"]);
         assert!(!old.exists());
