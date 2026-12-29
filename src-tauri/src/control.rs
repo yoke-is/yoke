@@ -3668,24 +3668,36 @@ mod tests {
         assert!(c.asks().is_empty());
     }
 
-    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
-    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
-    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
-        use crate::bridge::tests::Rig;
-        let rig = Rig::with_status(&format!(
+    /// A roster of `others`, then willow at a permission prompt.
+    fn with_willow(others: &str) -> String {
+        format!(
             r#"{{"kitchen_id":"i1","agents":[{others}{{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{{"reason":"permission prompt"}}}}]}}"#
-        ));
+        )
+    }
+
+    /// The app over `rig`, whose agents' screens show `PROMPT`, with its folder and its store's.
+    fn prompt_host(
+        rig: crate::bridge::tests::Rig,
+    ) -> (tempfile::TempDir, AppHost, std::path::PathBuf) {
         rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let lines: Vec<&str> = PROMPT.lines().collect();
         let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
         std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
         let store = rig.bridge.store().dir().to_path_buf();
-        let Rig { dir, bridge } = rig;
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
         let host = AppHost {
             bridge: Arc::new(bridge),
             threads: Arc::new(Threads::new(&store)),
             stop: Arc::new(crate::stop::Stop::load(&store)),
         };
+        (dir, host, store)
+    }
+
+    /// What the phone is sent of a permission prompt on willow's screen, look by look: the roster
+    /// `others` run beside it, and `then` changes what Yoke kept of the prompt after the first look.
+    fn prompt_looks(others: &str, then: impl Fn(&mut serde_json::Value)) -> [Vec<Wire>; 2] {
+        use crate::bridge::tests::Rig;
+        let (dir, host, store) = prompt_host(Rig::with_status(&with_willow(others)));
         let mut c = control(dir.path());
         let first = c.tick(&host);
         let kept = store.join("prompt-routes.json");
@@ -3717,18 +3729,11 @@ mod tests {
 
     fn stays_until_a_lead_has_it(between: bool) {
         use crate::bridge::tests::Rig;
-        let willow = r#"{"name":"willow","role":"eng","state":"busy","active":null,"blocked":{"reason":"permission prompt"}}"#;
-        let roster = |lead: &str| format!(r#"{{"kitchen_id":"i1","agents":[{lead}{willow}]}}"#);
-        let rig = Rig::with_status(&roster(""));
-        rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let lines: Vec<&str> = PROMPT.lines().collect();
-        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
-        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
-        let store = rig.bridge.store().dir().to_path_buf();
+        let rig = Rig::with_status(&with_willow(""));
         // Each look reads the agents, then the lead. In the look named `unread` only the first
         // status read works; in the one named `led` a lead runs.
         let dir = rig.dir.path().to_path_buf();
-        let led = roster(r#"{"name":"sous","role":"sous","state":"idle","active":null},"#);
+        let led = with_willow(r#"{"name":"sous","role":"sous","state":"idle","active":null},"#);
         rig.kitchen_cases(&format!(
             "  status) case \"$(cat {d}/look)\" in\n\
              unread) [ ! -e {d}/agents-read ] || {{ echo broken >&2; exit 1; }}; : > {d}/agents-read ;;\n\
@@ -3736,12 +3741,7 @@ mod tests {
              esac; exit 99 ;;",
             d = dir.display()
         ));
-        let Rig { dir: _dir, bridge } = rig;
-        let host = AppHost {
-            bridge: Arc::new(bridge),
-            threads: Arc::new(Threads::new(&store)),
-            stop: Arc::new(crate::stop::Stop::load(&store)),
-        };
+        let (_dir, host, store) = prompt_host(rig);
         let mut c = control(&dir);
         let mut look = |named: &str| -> Vec<(String, serde_json::Value)> {
             std::fs::write(dir.join("look"), named).unwrap();
