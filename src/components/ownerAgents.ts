@@ -5,7 +5,7 @@
 import { call, render, showNotice, state } from "../app";
 import { kindOf } from "../agentLogic";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { offerActions, offerLine, ownerAgentGroups, ownerAgentLine, removeOwnerAgentQuestion, sortedOffers, type OwnerOffer, type SharedOwnerAgent } from "../ownerAgentsLogic";
 import { avatar } from "../photos";
@@ -14,6 +14,11 @@ import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
+import { ChevronRight } from "lucide";
+import { icon } from "./icons";
+
+/** The Owner's agent whose row is open, showing the host's Stop and Remove; one at a time. */
+let opened: string | null = null;
 
 /** The list: the host's own from the room, an invited person's from what the host shared. */
 export function listedOwnerAgents(p: Project): SharedOwnerAgent[] {
@@ -82,11 +87,23 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
       withContext(ask, controlContext(`Remove ${a.name}, ${spelled(a.owner ?? "") || "an Admin"}'s agent, from ${p.name}`, p)),
     );
   }
+  const key = `owner-agent:${p.id}:${a.member}:${a.name}`;
+  const open = opened === key;
+  const mark = kind ? kindIcon(kind) : null;
+  const name = h("span", { class: "name" }, a.name);
+  // Only a row with something inside opens.
+  const caret = actions && focusKeyed(button([mark, icon(ChevronRight, 14), name], () => {
+    opened = open ? null : key;
+    render();
+  }, "caret"), key);
+  caret?.setAttribute("aria-expanded", String(open));
+  caret?.setAttribute("aria-label", `Details for ${a.name}`);
   return h(
     "li",
     { class: `owner-agent${a.waiting ? " waiting" : ""}` },
-    h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, a.name), actions),
+    h("span", { class: "owner-agent-who" }, ...(caret ? [caret] : [mark, name])),
     h("span", { class: "note" }, ownerAgentLine(a)),
+    open && actions,
   );
 }
 
