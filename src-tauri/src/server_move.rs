@@ -451,10 +451,24 @@ pub fn unsettled(dir: &Path, project: &str) -> Option<&'static str> {
     (OFFERED && cut_off && !MOVING.load(Ordering::SeqCst)).then_some(UNSETTLED)
 }
 
-/// What the Board says of a project with no move of its own, whose bd is shut for `room`: a move of
-/// another project that uses the same bd did it, which is named when it is one of `projects`. Nothing
-/// while a move is under way.
-pub fn shut_by_another(dir: &Path, room: &str, projects: &[Project]) -> Option<String> {
+/// What the Board says of `project`, which has no record of a move, when its bd is shut for `room`.
+/// `own` is the project's own room. For any other, another project's move did it, which is named when
+/// it is one of `projects`; `home` says where a project's bd is, since the line that shuts bd can also
+/// be in a settings file two projects share or have copies of. Nothing while a move is under way.
+pub fn shut_by(
+    dir: &Path,
+    project: &Project,
+    room: &str,
+    own: Option<&str>,
+    projects: &[Project],
+    home: &dyn Fn(&Project) -> Result<Option<project_tasks::Home>, String>,
+) -> Option<String> {
+    if MOVING.load(Ordering::SeqCst) {
+        return None;
+    }
+    if OFFERED && own == Some(room) {
+        return Some(UNSETTLED.into());
+    }
     let files = std::fs::read_dir(dir.join(DIR)).into_iter().flatten();
     let by = files.flatten().find_map(|file| {
         let name = file.file_name().to_string_lossy().to_string();
@@ -465,15 +479,23 @@ pub fn shut_by_another(dir: &Path, room: &str, projects: &[Project]) -> Option<S
     let Some((id, moved)) = by else {
         return Some("bd in this project's folder is read-only: a move to a project server made it so, and Yoke can't find a record of which project moved.".into());
     };
-    let name = projects.iter().find(|p| p.id == id).map(|p| &p.name);
-    if !moved && MOVING.load(Ordering::SeqCst) {
-        return None;
-    }
-    Some(match (moved, name) {
-        (true, Some(name)) => format!("This project uses the same bd as {name}, which moved to its project server. bd here is a read-only copy of the tasks of {name}, so change them in {name}."),
-        (true, None) => "This project uses the same bd as another project, which moved to its project server and isn't in Yoke on this Mac any more. bd here is a read-only copy of that project's tasks, so they can't be changed here.".into(),
-        (false, Some(name)) => format!("This project uses the same bd as {name}, whose move to its project server isn't settled, so bd here is read-only. Press Finish the move in Project details of {name}."),
-        (false, None) => "This project uses the same bd as another project, whose move to its project server isn't settled and which isn't in Yoke on this Mac any more, so bd here is read-only.".into(),
+    let Some(by) = projects.iter().find(|p| p.id == id) else {
+        let settled = match moved {
+            true => "",
+            false => ", and that move isn't settled",
+        };
+        return Some(format!("bd in this project's folder is read-only: the move of another project to its project server made it so{settled}. That project isn't in Yoke on this Mac any more."));
+    };
+    let name = &by.name;
+    let same = match (home(project), home(by)) {
+        (Ok(Some(a)), Ok(Some(b))) => Some(a.folder == b.folder),
+        _ => None,
+    };
+    Some(match (same, moved) {
+        (Some(true), true) => format!("This project uses the same bd as {name}, which moved to its project server. bd here is a read-only copy of the tasks of {name}, so change them in {name}."),
+        (Some(true), false) => format!("This project uses the same bd as {name}, whose move to its project server isn't settled, so bd here is read-only. Press Finish the move in Project details of {name}."),
+        (Some(false), _) => format!("bd in this project's folder is read-only: its settings file has the line that the move of {name} to its project server put in the settings of {name}. The tasks here are this project's own. Give its bd a config.yaml of its own, without the readonly line, to change them."),
+        (None, _) => format!("bd in this project's folder is read-only: the move of {name} to its project server made it so."),
     })
 }
 

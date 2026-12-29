@@ -9439,22 +9439,25 @@ async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Valu
     .await
 }
 
-/// What the Board of `project`, which has no move of its own, says when another project's move shut
-/// the bd they share. Nothing when its tasks aren't in bd on this Mac, or bd can't say: the Board
+/// What the Board of `project`, which has no record of a move, says when a move shut its bd: `own` is
+/// the project's own room. Nothing when its tasks aren't in bd on this Mac, or bd can't say: the Board
 /// shows that by itself.
-fn bd_shut_by_another(b: &KitchenBridge, project: &Project) -> Option<String> {
+fn bd_shut_by(b: &KitchenBridge, project: &Project, own: Option<&str>) -> Option<String> {
     let plan = b.store().storage(&project.id).ok()?;
     if !project.is_local() || plan.tasks != storage::Tasks::Beads {
         return None;
     }
-    let bd = project_tasks::Bd {
-        folder: project.folder.clone().into(),
-        path: b.local_search_path().ok()?,
+    let path = b.local_search_path().ok()?;
+    let bd = |p: &Project| project_tasks::Bd {
+        folder: p.folder.clone().into(),
+        path: path.clone(),
         room: String::new(),
     };
-    let room = bd.shut_for().ok()??;
-    let projects = b.store().load_projects().ok()?.unwrap_or_default();
-    server_move::shut_by_another(b.store().dir(), &room, &projects)
+    let room = bd(project).shut_for().ok()??;
+    let mut projects = b.store().load_projects().ok()?.unwrap_or_default();
+    projects.retain(Project::is_local);
+    let home = |p: &Project| bd(p).home();
+    server_move::shut_by(b.store().dir(), project, &room, own, &projects, &home)
 }
 
 /// What a moved project's bd copy found, for the Board: the loop's last pass when it is recent,
@@ -9464,6 +9467,7 @@ fn bd_shut_by_another(b: &KitchenBridge, project: &Project) -> Option<String> {
 #[tauri::command]
 async fn bd_mirror_now(
     b: State<'_, Bridge>,
+    r: RoomsState<'_>,
     g: GuestState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
@@ -9471,7 +9475,7 @@ async fn bd_mirror_now(
     if !g.hosts(&id) {
         return Ok(None);
     }
-    let s = Arc::clone(s.inner());
+    let (r, s) = (Arc::clone(r.inner()), Arc::clone(s.inner()));
     blocking(&b, move |b| {
         let project = b.store().get_project(&id).map_err(BridgeError::from)?;
         let dir = b.store().dir();
@@ -9487,7 +9491,11 @@ async fn bd_mirror_now(
             )
         };
         Ok(bd_mirror::on_board(dir, &project, copy, || {
-            bd_shut_by_another(b, &project)
+            bd_shut_by(
+                b,
+                &project,
+                r.as_server(&id).as_ref().map(|r| r.room.as_str()),
+            )
         })?)
     })
     .await
@@ -13336,7 +13344,7 @@ mod tests {
         let store = rig.bridge.store();
         let board = |p: &crate::store::Project| {
             let copy = || Ok(crate::bd_mirror::Copy::default());
-            let another = || super::bd_shut_by_another(&rig.bridge, p);
+            let another = || super::bd_shut_by(&rig.bridge, p, Some("its own"));
             let said = crate::bd_mirror::on_board(store.dir(), p, copy, another).unwrap();
             said.map(|c| c.unread)
         };
@@ -13353,6 +13361,25 @@ mod tests {
 
         crate::server_move::keep_unsettled(store.dir(), &moved.id);
         assert_eq!(board(&blue).flatten().unwrap(), "This project uses the same bd as Site, whose move to its project server isn't settled, so bd here is read-only. Press Finish the move in Project details of Site.");
+
+        // A move of its own that left no record.
+        let own = super::bd_shut_by(&rig.bridge, &blue, Some("room")).unwrap();
+        assert!(
+            own.starts_with("A move of this project to its project server isn't settled"),
+            "{own}"
+        );
+
+        // One whose settings file is a link to the moved one's, or a copy, has tasks of its own.
+        let Some((green, _)) = tracker() else { return };
+        let config = |at: &std::path::Path| at.join(".beads/config.yaml");
+        let green_at = green.path().to_str().unwrap();
+        let green_project = rig.project(crate::store::LOCAL, "saucier", green_at);
+        let theirs = "bd in this project's folder is read-only: its settings file has the line that the move of Site to its project server put in the settings of Site. The tasks here are this project's own. Give its bd a config.yaml of its own, without the readonly line, to change them.";
+        std::fs::copy(config(site.path()), config(green.path())).unwrap();
+        assert_eq!(board(&green_project).flatten().as_deref(), Some(theirs));
+        std::fs::remove_file(config(green.path())).unwrap();
+        std::os::unix::fs::symlink(config(site.path()), config(green.path())).unwrap();
+        assert_eq!(board(&green_project).flatten().as_deref(), Some(theirs));
 
         // One whose tasks were taken out of bd shows none of bd's.
         use crate::storage::{Memories, Plan, Tasks};

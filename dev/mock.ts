@@ -37,9 +37,9 @@
 //   busylead            the Concierge is mid-turn: busy, with each message sent to it waiting as a ticket
 //                       behind that turn (with silent, so no reply takes them)
 //   capacity-unavailable  no Mac's agent capacity could be read
-//   bdcopy              the first project moved to its server, and its bd copy put a task back;
-//                       bdcopy=shared: it uses the bd of another project that moved
+//   bdcopy              the first project moved to its server, and its bd copy put a task back
 //   blogs               one blog is connected for Share's Draft on
+//   bdcopy=shared       the first project uses the bd of another project that moved
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
 //   ci=none             Starter CI has no plan: the origin isn't on GitHub.com

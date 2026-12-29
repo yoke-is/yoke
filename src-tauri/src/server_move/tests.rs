@@ -1267,29 +1267,38 @@ fn the_board_says_a_move_was_cut_off_but_not_while_one_is_under_way() {
 }
 
 #[test]
-fn the_board_says_another_projects_move_shut_bd_even_when_yoke_no_longer_has_that_project() {
+fn the_board_says_a_move_shut_bd_when_yoke_cant_say_whose_or_where_it_is() {
     let _alone = MOVES.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
-    let said = || shut_by_another(dir.path(), "r1", &[]);
+    let project = |id: &str, name: &str| -> Project {
+        serde_json::from_value(json!({ "id": id, "name": name, "folder": "/nowhere",
+            "kitchen": { "host": "local", "name": "k" } }))
+        .unwrap()
+    };
+    let (blue, site) = (project("p9", "Blue"), project(ID, "Site"));
+    let away = |_: &Project| Err("its folder is away".to_string());
+    let said = |all: &[Project]| shut_by(dir.path(), &blue, "r1", None, all, &away);
     let unknown = "bd in this project's folder is read-only: a move to a project server made it so, and Yoke can't find a record of which project moved.";
-    assert_eq!(said().as_deref(), Some(unknown));
+    assert_eq!(said(&[]).as_deref(), Some(unknown));
     // Nor is it a project that moved to another room, or a record that can't be read.
     keep_moved(dir.path(), "p2");
     std::fs::write(path(dir.path(), "p3"), "{").unwrap();
-    assert_eq!(said().as_deref(), Some(unknown));
+    assert_eq!(said(&[]).as_deref(), Some(unknown));
 
     write(dir.path(), ID, &started()).unwrap();
-    assert_eq!(said().as_deref(), Some("This project uses the same bd as another project, whose move to its project server isn't settled and which isn't in Yoke on this Mac any more, so bd here is read-only."));
+    assert_eq!(said(&[]).as_deref(), Some("bd in this project's folder is read-only: the move of another project to its project server made it so, and that move isn't settled. That project isn't in Yoke on this Mac any more."));
     {
         let _moving = Moving::now();
-        assert_eq!(said(), None);
+        assert_eq!(said(&[]), None);
     }
     let moved = Binding {
         moved: Some(2),
         ..started()
     };
     write(dir.path(), ID, &moved).unwrap();
-    assert_eq!(said().as_deref(), Some("This project uses the same bd as another project, which moved to its project server and isn't in Yoke on this Mac any more. bd here is a read-only copy of that project's tasks, so they can't be changed here."));
+    assert_eq!(said(&[]).as_deref(), Some("bd in this project's folder is read-only: the move of another project to its project server made it so. That project isn't in Yoke on this Mac any more."));
+    // In Yoke, with its folder away: whether the two share a bd isn't known.
+    assert_eq!(said(&[site]).as_deref(), Some("bd in this project's folder is read-only: the move of Site to its project server made it so."));
 }
 
 #[test]
