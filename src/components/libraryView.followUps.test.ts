@@ -146,6 +146,34 @@ describe("a note that follows up an earlier item", () => {
     expect((action("o1") as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("gives focus back to its button, unless the person moved it during the save", async () => {
+    await open([moment]);
+    app.render.mockImplementation(() => void show());
+    try {
+      action("m1")!.click();
+      const cancel = [...document.querySelectorAll<HTMLElement>(".lib-follow-panel button")].find((b) => b.textContent === "Cancel")!;
+      cancel.focus();
+      cancel.click();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Write a follow-up to The moment");
+
+      (document.activeElement as HTMLElement).click();
+      document.querySelector<HTMLTextAreaElement>(".lib-paste")!.value = "It still holds";
+      let saved = (_: LibraryItem) => {};
+      answer = () => new Promise((r) => (saved = r));
+      [...document.querySelectorAll<HTMLElement>(".lib-follow-panel button")].find((b) => b.textContent === "Add follow-up")!.click();
+      await flush();
+      const search = document.querySelector<HTMLInputElement>(".lib-search")!;
+      app.render.mockImplementation(() => { show(); search.focus(); });
+      search.focus();
+      saved(note("n1", "It still holds", day(2), "m1"));
+      await flush();
+      expect(document.querySelector(".lib-follow-panel")).toBeNull();
+      expect(document.activeElement).toBe(search);
+    } finally {
+      app.render.mockReset();
+    }
+  });
+
   it("shows a Viewer the links without offering to write one", async () => {
     role = "guest";
     await open([note("n1", "Next day", day(2), "m1"), moment]);

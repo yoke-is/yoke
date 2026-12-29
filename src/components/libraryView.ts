@@ -962,6 +962,8 @@ function endFollowUp(p: Project) {
   const to = shelf(p.id).follow?.to;
   shelf(p.id).follow = undefined;
   render();
+  // Focus the person moved elsewhere during a save stays where they put it.
+  if (document.activeElement && document.activeElement !== document.body) return;
   if (to) document.querySelector<HTMLElement>(`.lib-item[data-item="${CSS.escape(to.id)}"] .lib-follow`)?.focus();
 }
 
