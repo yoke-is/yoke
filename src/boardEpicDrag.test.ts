@@ -128,6 +128,15 @@ describe("dragging an epic card between lanes", () => {
     expect(tell).toHaveBeenCalledTimes(1);
   });
 
+  it("back to Backlog with no Concierge: the question names none", async () => {
+    const { el } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "Pat" })], undefined, undefined, undefined, { mentions: () => [], noAgents: () => true });
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    expect(el.querySelector(".board-prompt p")!.textContent).toBe("Move epic-e1 back to Backlog? This stops work on 1 task: task-e1.1 “Task yoke-e1.1” (Pat). It goes back to Backlog.");
+    await press(el, "Cancel");
+  });
+
   it("back to Backlog: asks first, naming what stops, and Cancel stops nothing", async () => {
     const { el, writes, tell } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "eng1" }), kid("yoke-e1.2")]);
     await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));

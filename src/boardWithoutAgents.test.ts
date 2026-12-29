@@ -92,3 +92,13 @@ it("an empty Board and a task's Approve name no Concierge", async () => {
   });
   expect(approve.title).toBe('Posts "Approved. Go ahead." here');
 });
+
+it.each([[true, "No unblock instructions yet."], [false, "No unblock instructions yet. Ask the Concierge in Comments."]])("a blocked task nobody explained asks for a Concierge only where there is one (no agents: %s)", async (noAgents, words) => {
+  const b: Bead = { ...beads[0], id: "garden-1", title: "Dig the beds", status: "open", labels: ["needs-you"], dependencies: [] };
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? [b] : cmd === "bead_show" ? { bead: b, comments: [] } : null));
+  const el = show(garden(), call, noAgents);
+  await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
+  await openBead("garden-1");
+  await vi.waitFor(() => expect(el.textContent).toContain("No unblock instructions yet."));
+  expect(el.textContent!.match(/No unblock instructions yet\.( Ask the Concierge in Comments\.)?/)![0]).toBe(words);
+});

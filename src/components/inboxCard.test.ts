@@ -1075,3 +1075,24 @@ it("says on the one message of a card that may not have reached the lead, as a d
   closeInboxCard();
   chat.chat.threads.clear();
 });
+
+it("a task held for one reading names a Concierge only where there is one", async () => {
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const held = { bead: { ...detail.bead, status: "blocked", labels: ["one-reading"] }, comments: [] };
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? held : null));
+  const kitchen = app.state.projects[0].kitchen as { host: string; name?: string };
+  const says = async () => {
+    openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+    await vi.waitFor(() => expect(inboxCardOverlay()!.textContent).toContain("held"));
+    const words = inboxCardOverlay()!.textContent!;
+    closeInboxCard();
+    return words;
+  };
+  expect(await says()).toContain("Concierge");
+  kitchen.name = "no-swarm:p";
+  try {
+    expect(await says()).not.toContain("Concierge");
+  } finally {
+    delete kitchen.name;
+  }
+});
