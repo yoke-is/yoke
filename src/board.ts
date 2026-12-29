@@ -1218,6 +1218,7 @@ class Board {
               .then(() => this.goLive(id, name))
               .catch(() => {}),
           onDiscard: () => void this.closeCanvas(true),
+          noAgents: () => !!this.links.noAgents?.(),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,

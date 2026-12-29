@@ -12,7 +12,7 @@ import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../
 import { openLinear } from "./dialogs";
 import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
-import { withoutAgents, type Project, type UiError } from "../logic";
+import { peopleOnly, type Project, type UiError } from "../logic";
 import { callOwner, accessIn, isGuestIn, joinedIn, onServer, roleIn, viewerIn } from "../role";
 import { newMessageId } from "../messageIdLogic";
 import { beadMentions } from "../thread";
@@ -70,7 +70,7 @@ export function taskDetailsView(p: Project, close: () => void, showLabel: (label
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  const noAgents = () => withoutAgents(p, state.status.get(p.id));
+  const noAgents = () => peopleOnly(p, state.status.get(p.id));
   // A project on the server has no Concierge to tell: its people and agents see the change itself.
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || (!noAgents() && tellConcierge(p, text)), (beads, read) => onBeads(p.id, beads, read), {
     noAgents,
