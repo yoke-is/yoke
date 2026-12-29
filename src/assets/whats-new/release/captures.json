@@ -1,38 +1,21 @@
 {
-  "version": "0.1.37",
-  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
   "images": [
     {
-      "id": "several-shared-projects",
-      "file": "several-shared-projects.png",
-      "alt": "The project list with two projects shared by other people, the second just joined",
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
       "steps": [
         {
-          "text": "Each project you joined is in your list, with who shared it.",
-          "x": 9.6,
-          "y": 56.7
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
         },
         {
-          "text": "Leave one here. The others stay.",
-          "x": 40.1,
-          "y": 43
-        }
-      ]
-    },
-    {
-      "id": "yoke-team-mention",
-      "file": "yoke-team-mention.png",
-      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
-      "steps": [
-        {
-          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
-          "x": 26.3,
-          "y": 78.1
-        },
-        {
-          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
         }
       ]
     }

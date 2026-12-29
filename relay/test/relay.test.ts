@@ -635,7 +635,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator", admitted: false, membership: expect.stringMatching(/^[0-9a-f]{32}$/) });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
@@ -1323,8 +1323,9 @@ describe("item share card previews", () => {
     expect((await publish(r)).status).toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     const shown = await head(r);
-    expect(shown).toContain('<meta property="og:title" content="Message from Dragon">');
-    expect(shown).toContain(`<meta property="og:description" content="${preview.text}">`);
+    // Both in the title, the only words iMessage draws.
+    expect(shown).toContain('<meta property="og:title" content="Dragon: Ship the release notes before the demo, and keep [hidden] out of them.">');
+    expect(shown).toContain('<meta property="og:description" content="A message shared from Yoke.">');
     expect(shown).not.toContain("encrypted");
     // The item itself stays sealed, and the preview is read nowhere else.
     expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
@@ -1363,8 +1364,7 @@ describe("item share card previews", () => {
     expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
-    expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
-    expect(shown).toContain('content="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
+    expect(shown).toContain('content="Al &quot;x&quot; &lt;b&gt;: &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &#39;"');
   });
 
   it("gives a room made before previews its column, keeping its links", async () => {
@@ -1739,6 +1739,23 @@ describe("sockets", () => {
     const c = await connect(room);
     c.send({ type: "auth", token: "nope" });
     expect(await c.closed).toBe(4001);
+  });
+
+  it("takes a sign-in of up to 16 KB, and closes on a longer one", async () => {
+    const { room, hostToken } = await createRoom();
+    const auth = (length: number) => {
+      const m = { type: "auth", token: hostToken, pad: "" };
+      return { ...m, pad: "x".repeat(length - JSON.stringify(m).length) };
+    };
+    const fits = await connect(room);
+    fits.send(auth(16_384));
+    expect((await fits.next()).type).toBe("hello");
+    const long = await connect(room);
+    long.send(auth(16_385));
+    expect(await long.closed).toBe(1009);
+    // Signed in, a frame may be longer.
+    fits.send({ type: "event", body: "x".repeat(20_000) });
+    await stored(room, 1);
   });
 
   it("a frame before auth closes the socket", async () => {
@@ -3586,7 +3603,7 @@ describe("invite email", () => {
     expect(res.status).toBe(409);
   });
 
-  it("says Resend failed without saying why, so the app can open the mail app", async () => {
+  it("says Resend failed without saying why, so the app can offer a link", async () => {
     resend.status = 500;
     const r = await createRoom();
     const res = await send(r, { to: "ada@example.com", link: await link(r) });
