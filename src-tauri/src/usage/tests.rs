@@ -104,7 +104,8 @@ fn written<T: serde::de::DeserializeOwned + Serialize>() -> Vec<String> {
 }
 
 /// Written out from the Mac's lists in yoke.is's src/app-events.js (yoke-is/yoke-website), which
-/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet.
+/// refuses a whole batch for one word that isn't on them. It has some the app doesn't send yet;
+/// those for the sections of Settings (`settings_…`, 32 of them) are left out here.
 #[test]
 fn every_word_the_app_can_send_is_one_yoke_is_takes() {
     let on = |sent: Vec<String>, taken: &[&str], least: usize| {
@@ -121,9 +122,7 @@ fn every_word_the_app_can_send_is_one_yoke_is_takes() {
         What::Updated {
             from: Version(0, 1, 36)
         },
-        What::Day {
-            setup: Setup::default()
-        },
+        What::Day { setup: setup() },
         What::FeatureUsed {
             feature: Feature::Chat,
             count: 1
