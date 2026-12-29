@@ -664,9 +664,7 @@ it("says an invite couldn't be emailed, and copies a new one's link for the host
   const p = project("sharing-email-failed");
   mount(p, "card-2", "c2");
   await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
-  const pick = document.querySelector<HTMLSelectElement>("select.room-role")!;
-  pick.value = "viewer";
-  pick.dispatchEvent(new Event("change"));
+  pickRole("viewer");
   document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
   sendButton().click();
   await vi.waitFor(() => expect(note()?.textContent).toBe("Yoke couldn't email the invite, so its link was turned off. You can send a new one yourself. Copy invite link"));
@@ -754,6 +752,8 @@ it("takes the invite link offer away once another error takes its note's place",
   expect(copyInvite()).toBeUndefined();
   await fail();
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  // Only a picked expiry makes the link already there worth a note.
+  choose("Secret link expiry", "86400000");
   create("owner");
   await vi.waitFor(() => expect(note()?.textContent).toContain("already"));
   expect(copyInvite()).toBeUndefined();
