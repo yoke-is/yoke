@@ -78,11 +78,11 @@ import { closeThreadList, dropThread, openThread, pickThreads, setThread, thread
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
-import { beingWritten, handoffOf } from "../frontLine";
-import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
-import { replyInThread } from "../threadLogic";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
+import { beingWritten, handoffOf } from "../frontLine";
+import { followed, handoffWords, isLate, isReceived, waitsOn, type HandoffLine } from "../handoffLogic";
+import { replyInThread, rootInThread } from "../threadLogic";
 import { folded, imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
 import { isReaction, takenBack } from "../imageFeedbackLogic";
@@ -940,8 +940,9 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
  *  latest progress on an answer is among them until the answer comes. */
 function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
   const { groups, threads } = channelThreads(p);
-  const top = groups.find(([t]) => t.id === root);
-  if (!top) return { rows: [], count: 0 };
+  const found = groups.find(([t]) => t.id === root);
+  if (!found) return { rows: [], count: 0 };
+  const top = rootInThread(found);
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
@@ -951,7 +952,7 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
     const [first] = group;
     if (group !== top && !first.posted) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
-      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && (group !== top || replyInThread(t, r))) : [];
+      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
       for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }

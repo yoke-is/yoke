@@ -90,19 +90,19 @@ describe("a thread's line", () => {
     expect(line(posted("p", 1), posted("q", 3, "p"))).toMatchObject({ count: 1, last: 3 });
   });
 
+  it("is there while an agent only says how it goes, and not under a message nobody answered", () => {
+    expect(line(sent("a", 1), said("a", 2, false))).toMatchObject({ count: 0, progress: true });
+    expect(line(sent("a", 1))).toBeNull();
+    expect(line({ type: "posted", id: "a", at: 1, file: "a.md", text: "Backup done" })).toBeNull();
+    expect([0, 1, 2].map(repliesLabel)).toEqual(["See progress", "1 reply", "2 replies"]);
+  });
+
   it("leaves out the front line's reply to the first message, which shows in the channel", () => {
     const front = (id: string, at: number, is_final: boolean) => ({ type: "reply", id, at, file: `front-${id}`, seq: null, is_final, text: "Passing it on." });
     expect(line(sent("a", 1), front("a", 2, false))).toBeNull();
     expect(line(sent("a", 1), front("a", 2, true), said("a", 3))).toMatchObject({ count: 1, last: 3 });
     // A reply in the thread has its own there.
     expect(line(sent("a", 1), said("a", 2), sent("b", 3, of("a")), front("b", 4, true))).toMatchObject({ count: 3, last: 4 });
-  });
-
-  it("is there while an agent only says how it goes, and not under a message nobody answered", () => {
-    expect(line(sent("a", 1), said("a", 2, false))).toMatchObject({ count: 0, progress: true });
-    expect(line(sent("a", 1))).toBeNull();
-    expect(line({ type: "posted", id: "a", at: 1, file: "a.md", text: "Backup done" })).toBeNull();
-    expect([0, 1, 2].map(repliesLabel)).toEqual(["See progress", "1 reply", "2 replies"]);
   });
 });
 
