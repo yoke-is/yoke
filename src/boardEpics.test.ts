@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "./called";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { type Bead } from "./boardLogic";
@@ -231,6 +232,8 @@ describe("epic rank", () => {
     const menu = el.querySelector<HTMLElement>(".rank-menu")!;
     expect([...menu.querySelectorAll("button b")].map((b) => b.textContent)).toEqual(["#1", "#2", "#3", "#4"]);
     expect(menu.querySelector("[aria-checked=true]")?.textContent).toBe("#4");
+    const counted: string[] = [];
+    onUsed((f) => counted.push(f));
     // Picking a rank must not also open the epic's panel.
     menu.querySelectorAll("button")[0].click();
     expect(el.querySelector(".rank-menu")).toBeNull();
@@ -242,6 +245,7 @@ describe("epic rank", () => {
       { bead: "e-b", rank: 3 },
     ]);
     expect(el.querySelector(".drawer")).toBeNull();
+    expect(counted).toEqual(["task_moved"]);
     // Undo puts back each rank, clearing the one that had none.
     writes.length = 0;
     el.querySelector<HTMLElement>(".board-toast button")!.click();
@@ -253,6 +257,7 @@ describe("epic rank", () => {
     ]);
     await vi.waitFor(() => expect(order(el)).toEqual(["#1 e-a", "#2 e-b", "#3 e-d", "#4 e-c"]));
     expect(store.map((b) => b.rank)).toEqual([1, 2, null, 4]);
+    expect(counted).toEqual(["task_moved", "task_moved"]);
   });
 
   /** Moves e-c to the top of three ranked epics; the toast's Undo is then on offer. */
