@@ -15,6 +15,11 @@ export function withoutAgents(p: Project, st: unknown): boolean {
   return !!st && typeof st === "object" && "agents" in st && !(st as KitchenStatus).agents.length && p.kitchen.host === "local" && !p.kitchen.name && !!p.folder;
 }
 
+/** `withoutAgents` as anyone in the project sees it: the host from their own Mac, an invited person
+ *  from what the host's Yoke says. A message that names no agent is then to the project's people. */
+export const peopleOnly = (p: Project, st: unknown): boolean =>
+  withoutAgents(p, st) || (!!st && typeof st === "object" && (st as KitchenStatus).without_agents === true);
+
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
   task_tracker?: "beads" | "linear" | "postgres";
@@ -69,6 +74,9 @@ export interface KitchenStatus {
   agents: AgentState[];
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
+  /** In an invited person's copy: the host's project has no agents of its own (`withoutAgents`).
+   *  A host whose Yoke is older says nothing. */
+  without_agents?: boolean;
 }
 
 export interface UiError {

@@ -33,7 +33,7 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, withoutAgents, type KitchenStatus, type Project, type UiError } from "../logic";
+import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
@@ -2362,7 +2362,7 @@ function startHere(p: Project): HTMLElement | null {
   return h(
     "div",
     { class: "chat-start" },
-    h("h2", {}, withoutAgents(p, state.status.get(p.id)) ? "Say something to the people here" : `Ask ${p.chief?.trim() || "the Concierge"} for something`),
+    h("h2", {}, peopleOnly(p, state.status.get(p.id)) ? "Say something to the people here" : `Ask ${p.chief?.trim() || "the Concierge"} for something`),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
       // relayUp is also false before the first check has answered, so this can't say sharing is down.
@@ -2424,7 +2424,7 @@ function facts(p: Project): HTMLElement {
       "dl",
       { class: "facts" },
       h("dt", {}, "Concierge"),
-      h("dd", {}, withoutAgents(p, state.status.get(p.id)) ? "No agents yet" : `${conciergeName(p)}, ${kitchenLabel(p)}`),
+      h("dd", {}, peopleOnly(p, state.status.get(p.id)) ? "No agents yet" : `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
       ...(isGuestIn(p.id) ? [] : [

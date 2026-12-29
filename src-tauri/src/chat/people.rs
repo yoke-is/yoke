@@ -649,6 +649,34 @@ mod tests {
         // Owner's own still go out with it.
         let shared = sous.agents(&Default::default()).unwrap();
         assert_eq!(shared["agents"], serde_json::json!([]));
+        assert_eq!(shared["without_agents"], true);
+        // One that asks for the Concierge, as the Board's do, isn't theirs: it is refused and
+        // leaves nothing in the chat, from the host and from another project alike.
+        let count = || s.threads.load(&s.project.id).unwrap().len();
+        let before = count();
+        let ask = |thread: &str, intake: bool| {
+            (s.threads).send_from_host(
+                &s.rig.bridge,
+                thread,
+                &s.project,
+                None,
+                "start it",
+                None,
+                None,
+                &[],
+                intake,
+                None,
+            )
+        };
+        for refused in [ask(&s.project.id, false), ask("another", true)] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("This project has no agents yet."), "{why}");
+        }
+        assert!(sous
+            .send_operations("b-1: work on it", &guest(), None)
+            .is_err());
+        assert_eq!(count(), before);
+        assert!(s.threads.load("another").unwrap().is_empty());
         let e = (sous.send_to_people("me too", None, &guest(), None))
             .unwrap_or_else(|_| panic!("not kept"));
         assert!(to_people(&e), "{e:?}");

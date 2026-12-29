@@ -294,12 +294,21 @@ impl Threads {
         // by the lead's autonomy, so the lead isn't offered that for it.
         let may_hand_off = intake && desk.is_none() && cook.is_none() && author.role == Role::Host;
         // With no agents in the project a person's message is for its people, who read it in the
-        // chat: nothing is handed over, and an agent that comes later isn't sent it.
-        let people_alone = matches!(author.role, Role::Host | Role::Guest)
+        // chat: nothing is handed over, and an agent that comes later isn't sent it. One meant for
+        // an agent (`intake` false names the lead) isn't theirs, so it is refused.
+        let agentless = desk.is_none() && bridge.without_agents(to);
+        let people_alone = agentless
+            && matches!(author.role, Role::Host | Role::Guest)
+            && intake
             && !unwatched
-            && desk.is_none()
             && cook.is_none()
-            && bridge.without_agents(to);
+            && thread == to.id;
+        if agentless && !people_alone {
+            return Err(BridgeError::Refused(match author.role {
+                Role::Guest => "This project has no agents yet.".into(),
+                _ => crate::bridge::NO_AGENTS_YET.into(),
+            }));
+        }
         let label = match (&desk, cook) {
             _ if people_alone => String::new(),
             (Some(_), _) => desk_label(to),

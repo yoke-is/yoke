@@ -16,8 +16,8 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { startSetup } from "../setup";
-import { noAgentsYet } from "./noAgents";
-import { agentRow, isUnreachable, orderAgents, withoutAgents, type AgentState, type Project } from "../logic";
+import { noAgentsForGuest, noAgentsYet } from "./noAgents";
+import { agentRow, isUnreachable, orderAgents, peopleOnly, withoutAgents, type AgentState, type Project } from "../logic";
 import { ownerGroups, rowOwnerLine, ownerTitle, withViewerFirst, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -35,7 +35,7 @@ import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
 import { nodeAgents } from "./nodeAgents";
-import { ownerAgentsGroup } from "./ownerAgents";
+import { listedOwnerAgents, ownerAgentsGroup } from "./ownerAgents";
 import { liveCook, openLive } from "./liveView";
 import { openPictures } from "./agentPanel";
 import { trashButton } from "./trash";
@@ -146,6 +146,7 @@ function swarmAgents(p: Project): HTMLElement {
     ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
     : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
   else if (withoutAgents(p, st)) body = noAgentsYet(p);
+  else if (peopleOnly(p, st) && !listedOwnerAgents(p).length) body = noAgentsForGuest(canAddAgents(p) ? () => addAgents(p) : null);
   else {
     readRowInputs(p, st.agents);
     const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);

@@ -1056,14 +1056,17 @@ pub struct SharingView {
     pub history: Vec<InviteView>,
 }
 
-/// What a room needs from the app: the room project's sous and its state.
 /// Why a message let through because the project had no agents didn't go: it has some now, so the
 /// next one waits for the host as usual.
 const AGENTS_CAME: &str = "This project just got its agents. Send your message again.";
 
+/// What someone who asks the agents of a project that has none is told.
+const NO_AGENTS_HERE: &str = "This project has no agents yet.";
+
 /// The audit log's words for a message that waits for nobody, since no agent gets it.
 const FOR_PEOPLE: &str = "no agents are here, so it goes only to the project's people";
 
+/// What a room needs from the app: the room project's sous and its state.
 pub trait Sous {
     /// `message` is the id to send under, chosen beforehand (`channels::place_new`); a new one
     /// when `None`. The other sends take it too.
@@ -2865,6 +2868,10 @@ impl HostRoom {
         if let Some(to) = &msg.agent {
             return self.take_owner_ask(member, &id, to, &msg, sous);
         }
+        if msg.canvas.is_some() && sous.without_agents() {
+            let error = NO_AGENTS_HERE.into();
+            return vec![self.finish(member, &id, Ack::Refused { error })];
+        }
         if let Some(c) = &msg.canvas {
             let known = crate::canvas::canvas_path(&c.bead, &c.canvas).is_ok()
                 && self.beads.as_ref().is_some_and(|b| b.contains(&c.bead));
@@ -2916,7 +2923,7 @@ impl HostRoom {
         if let Some(ack) = self.went_as(&held, sous) {
             return vec![self.finish(&m.id, &id, ack)];
         }
-        let passes = self.passes(&m.id, held.cook.as_deref(), sous);
+        let passes = self.passes_held(&held, sous);
         let (spent, capped) = match passes.as_ref().map(|_| self.cap(&held, sous, None)) {
             Some(Err(why)) => (None, Some(why)),
             Some(Ok(spent)) => (spent, None),
@@ -5575,6 +5582,10 @@ impl HostRoom {
             return Err(Undelivered::NotSent(CHAT_MOVED.into()));
         }
         if h.canvas.is_some() {
+            // Held since before the project's agents went.
+            if sous.without_agents() {
+                return Err(Undelivered::NotSent(NO_AGENTS_HERE.into()));
+            }
             if !self
                 .room
                 .asking
@@ -5895,6 +5906,19 @@ impl HostRoom {
         (frames, result)
     }
 
+    /// `passes` for the message `h`. With no agents in the project one that asks for none goes to
+    /// its people; a Send to agents is not one of those.
+    fn passes_held(&self, h: &Held, sous: &dyn Sous) -> Option<Approval> {
+        let for_people = h.cook.is_none() && h.canvas.is_none() && sous.without_agents();
+        if for_people && !self.room.auto_approve {
+            return Some(Approval::Rule {
+                by: sous.host_name(),
+                rule: FOR_PEOPLE.into(),
+            });
+        }
+        self.passes(&h.member, h.cook.as_deref(), sous)
+    }
+
     /// Why an admitted member's message to `cook` (when None, whoever `send` goes to: the Front
     /// desk agent, or the Concierge when there is none) goes to it without
     /// the host's Approve, or None when it waits: one that names no agent goes to the people in a
@@ -5908,12 +5932,6 @@ impl HostRoom {
             return Some(Approval::Rule {
                 by: host,
                 rule: "everyone's requests in this project".into(),
-            });
-        }
-        if cook.is_none() && sous.without_agents() {
-            return Some(Approval::Rule {
-                by: host,
-                rule: FOR_PEOPLE.into(),
             });
         }
         let cook = (cook.map(str::to_string))
@@ -6304,7 +6322,7 @@ impl HostRoom {
         let stale: Vec<Held> = (self.room.held.iter())
             .filter(|h| h.capped.is_some() && !self.still_capped(h, sous))
             .filter(|h| h.approved.is_none())
-            .filter(|h| self.passes(&h.member, h.cook.as_deref(), sous).is_none())
+            .filter(|h| self.passes_held(h, sous).is_none())
             .cloned()
             .collect();
         for h in &stale {
@@ -6327,8 +6345,7 @@ impl HostRoom {
             })
             .filter(|h| !self.still_capped(h, sous))
             .filter_map(|h| {
-                let approval = (h.approved.clone())
-                    .or_else(|| self.passes(&h.member, h.cook.as_deref(), sous))?;
+                let approval = (h.approved.clone()).or_else(|| self.passes_held(h, sous))?;
                 Some(((h.member.clone(), h.id.clone()), approval))
             })
             .collect();
@@ -7776,6 +7793,9 @@ impl Sous for AppSous<'_> {
             .ok()
         });
         let mut v = shared_agents(st, &p.chief, &tasks, &host);
+        if let (true, Some(o)) = (self.without_agents(), v.as_object_mut()) {
+            o.insert("without_agents".into(), true.into());
+        }
         if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
             o.insert("job_status".into(), serde_json::json!(status));
@@ -15706,6 +15726,28 @@ pub(crate) mod tests {
         // Asked again after it was answered: the same ack, nothing new.
         let again = h.on_frame(ask(&h, 3, "a1", "b-1"), &sous, &sam());
         assert!(matches!(&acks(&h, &again)[..], [Ack::Sent { .. }]));
+    }
+
+    #[test]
+    fn a_canvas_send_in_a_project_without_agents_is_refused_and_never_ticketed() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        // One held for the host while the project still had agents.
+        h.room.auto_approve = false;
+        h.on_frame(ask(&h, 1, "a1", "b-1"), &sous, &sam());
+        assert_eq!(h.room.held.len(), 1);
+        sous.agentless_for.set(usize::MAX);
+        let out = h.on_frame(ask(&h, 2, "a2", "b-1"), &sous, &sam());
+        assert!(
+            matches!(&acks(&h, &out)[..], [Ack::Refused { error }] if error == "This project has no agents yet.")
+        );
+        // No rule lets the held one through, and the host's Approve says why it can't go.
+        h.release_passing(&sous);
+        assert_eq!(h.room.held.len(), 1);
+        assert!(h.approve("m1", "a1", &sous).1.is_err());
+        assert!(h.take_canvas().asks.is_empty());
+        assert!(sous.sent.borrow().is_empty() && sous.to_people.borrow().is_empty());
     }
 
     #[test]

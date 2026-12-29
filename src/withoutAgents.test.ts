@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { withoutAgents, type Project } from "./logic";
+import { peopleOnly, withoutAgents, type Project } from "./logic";
 import { turns, type ChatEvent } from "./thread";
 
 const garden: Project = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "" } };
@@ -12,6 +12,16 @@ it("is a project on this Mac that has no swarm and whose status lists no agents"
   expect(withoutAgents({ ...garden, kitchen: { host: "local", name: "garden" } }, none)).toBe(false);
   expect(withoutAgents({ ...garden, kitchen: { host: "imac", name: "" } }, none)).toBe(false);
   expect(withoutAgents({ ...garden, folder: "" }, none)).toBe(false);
+});
+
+it("an invited person knows it from what the host's Yoke says, and not from an older one's silence", () => {
+  const joined: Project = { ...garden, folder: "", kitchen: { host: "the owner's Mac", name: "" } };
+  expect(peopleOnly(joined, { ...none, without_agents: true })).toBe(true);
+  expect(peopleOnly(joined, none)).toBe(false);
+  expect(peopleOnly(joined, "loading")).toBe(false);
+  expect(peopleOnly(garden, none)).toBe(true);
+  // What only the host's own window offers stays there.
+  expect(withoutAgents(joined, { ...none, without_agents: true })).toBe(false);
 });
 
 it("a message with no agent to go to is to the project's people, so nobody's answer is awaited", () => {

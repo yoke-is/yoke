@@ -1732,6 +1732,8 @@ impl Threads {
         // An iMessage that names an earlier one has its own mark and swarm already.
         let from_imessage = text.starts_with(IMESSAGE_MARK) && !text.starts_with(IMESSAGE_QUOTED);
         if !from_imessage && quotes_private(&self.load(thread)?, text, context) {
+            // With no agents it stays in the chat, as any message there.
+            let kept = intake && bridge.without_agents(to);
             return self.send_ticket(
                 bridge,
                 thread,
@@ -1742,7 +1744,7 @@ impl Threads {
                 &author,
                 group_id,
                 &[],
-                false,
+                kept,
                 false,
                 id,
             );

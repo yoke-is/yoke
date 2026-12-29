@@ -12,7 +12,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
-import { isRemoteAgent, withoutAgents, type Project } from "../logic";
+import { isRemoteAgent, peopleOnly, type Project } from "../logic";
 import { listedOwnerAgents } from "./ownerAgents";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
@@ -626,7 +626,7 @@ function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
-  const alone = withoutAgents(p, state.status.get(p.id));
+  const alone = peopleOnly(p, state.status.get(p.id));
   const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer && !alone ? ", ⌥↩ to steer one mid-task" : ""}`;
   // With no agent named, a message in a project on the server, or in one without agents, is to
   // its people: it has no Concierge.

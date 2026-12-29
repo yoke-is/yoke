@@ -1185,6 +1185,32 @@ mod tests {
     }
 
     #[test]
+    fn stop_reports_no_missing_swarm_for_a_project_made_without_agents() {
+        // The swarm engine is there, as a setup left half done leaves it, and nothing runs an agent.
+        let mut rig = crate::bridge::tests::Rig::new();
+        rig.take_agent_runtime();
+        let mut p = super::open_in(
+            &rig.bridge,
+            super::LOCAL,
+            "/work/quiet",
+            "Quiet",
+            Default::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(p.kitchen.name, "");
+        assert_eq!(rig.bridge.stop_targets().unwrap(), (vec![], None));
+        // A swarm that does run in its folder is stopped all the same.
+        p.folder = "/work/chef".into();
+        rig.bridge.store().save_projects(&[p]).unwrap();
+        let (targets, _) = rig.bridge.stop_targets().unwrap();
+        assert_eq!(
+            targets.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+            ["chef"]
+        );
+    }
+
+    #[test]
     fn a_swarm_that_cant_start_where_the_tools_are_still_stops_the_add() {
         let made = tempfile::tempdir().unwrap();
         let dir = made.path().join("New");

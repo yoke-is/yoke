@@ -38,7 +38,7 @@ const REMOTE_255: i32 = 254;
 /// Exit code the remote wrapper uses when the cached program path isn't executable.
 const STALE_TOOL: i32 = 96;
 /// Why a project on a Mac that can't run agents has none to ask.
-const NO_AGENTS_YET: &str = "This project has no agents yet. Invite someone who brings theirs, or set up agents on this Mac.";
+pub(crate) const NO_AGENTS_YET: &str = "This project has no agents yet. Invite someone who brings theirs, or set up agents on this Mac.";
 
 /// Least time between two on-demand lookups of a missing local tool.
 const RELOOKUP_EVERY: Duration = Duration::from_secs(60);
@@ -1774,7 +1774,12 @@ impl KitchenBridge {
                     }
                 }
                 // Preserve an unresolved target in Stop's report; never substitute an unrelated swarm.
-                if !found && p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
+                // A project made without agents never had one.
+                if !found
+                    && p.kitchen.name.is_empty()
+                    && !self.without_agents(p)
+                    && !out.contains(&p.kitchen)
+                {
                     out.push(p.kitchen.clone());
                 }
             }
@@ -6420,6 +6425,12 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             // Never found again on the Mac running the tests.
             *self.bridge.last_lookup.lock().unwrap() =
                 Some(Instant::now() + Duration::from_secs(3600));
+        }
+
+        /// This Mac has the swarm engine and still lacks what runs an agent, as a setup left
+        /// half done does.
+        pub(crate) fn take_agent_runtime(&mut self) {
+            self.bridge.runtime_here = || false;
         }
 
         /// Undo `take_agent_tools`, as Host setup does by installing them.

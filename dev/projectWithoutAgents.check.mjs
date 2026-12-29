@@ -86,6 +86,18 @@ try {
   await page.locator('aside.panel ul.agents li').first().waitFor();
   assert.equal(await none.count(), 0, 'the project has its agents');
   await shot('10-with-agents');
+
+  // An invited person there isn't told of a Concierge either.
+  const invited = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  await invited.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=owner&guestagentless=1`);
+  const theirs = invited.locator('.vc-text');
+  await theirs.waitFor();
+  await invited.waitForFunction(() => /^Message (?!Concierge)[^—@]+$/.test(document.querySelector('.vc-text').dataset.placeholder));
+  await invited.locator('.no-agents').getByText('No agents here yet. You can bring yours.').waitFor();
+  assert.equal(await invited.getByText('No agents in swarm').count(), 0);
+  await invited.screenshot({ path: `${out}/11-invited-person.png` });
+  await invited.locator('.no-agents').getByRole('button', { name: 'Add your agents' }).click();
+  await invited.getByRole('dialog').getByText('Add agents to Yoke').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS a project made, used and shared with no agents, which got them later');
 } finally {
