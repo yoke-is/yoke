@@ -48,7 +48,7 @@ it("lists no Agent conversations: they open from the agents panel", () => {
   inbox.counts = { "p:agents": 2 };
   const el = sidebar();
   expect([el.querySelector("[aria-label='Agent conversations']"), el.querySelector(".agent-talk")]).toEqual([null, null]);
-  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-head", "projects"]);
+  expect([...el.querySelector(".project-menu")!.children].map((x) => x.className || x.tagName)).toEqual(["menu-head", "projects", "menu-foot"]);
 });
 
 it("puts Inbox first, above the projects and the other rows; a guest's sidebar starts at the projects", () => {

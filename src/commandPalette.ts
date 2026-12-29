@@ -1,6 +1,9 @@
+import { catchUpShown, openCatchUp } from "./components/catchUpView";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
+import { oneKeyOn } from "./oneKey";
+import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
 import { button, focusKeyed, h } from "./dom";
@@ -80,6 +83,7 @@ function destinations(): PaletteEntry[] {
     }
     action("chat", "Open Chat", p.name, "discuss"); action("board", "Open Board", p.name, "tasks build");
     action("library", "Open Library", p.name, "files links recordings");
+    if (catchUpShown(p)) action("catchup", "Open Catch up", p.name, "waiting on you decisions updates");
     if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (roleIn(p.id) === "host") {
@@ -97,8 +101,11 @@ function destinations(): PaletteEntry[] {
   return entries;
 }
 
+/** What the app does before a result opens, however the palette was opened. */
+let beforeAny: (() => void) | undefined;
+
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
-export function openCommandPalette(beforeActivate?: () => void) {
+export function openCommandPalette(beforeActivate = beforeAny) {
   if (state.role === "fresh" || state.setup) return;
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
@@ -245,6 +252,7 @@ function activate(entry: PaletteEntry) {
   else {
     const p = selectedProject();
     if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); if (p && t.action === "chat") keepInlineSketch(p.id); }
+    else if (t.action === "catchup") openCatchUp();
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
@@ -256,6 +264,7 @@ function activate(entry: PaletteEntry) {
 }
 
 export function installCommandPalette(beforeActivate?: () => void) {
+  beforeAny = beforeActivate;
   // On the next frame, once the sidebar has taken its new width.
   window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
   document.addEventListener("keydown", (e) => {
@@ -279,8 +288,9 @@ export function installCommandPalette(beforeActivate?: () => void) {
 export function commandPaletteButton(beforeActivate?: () => void) {
   const b = button([icon(Search), h("kbd", { "aria-hidden": "true" }, "⌘K")], () => openCommandPalette(beforeActivate), "command-launch");
   b.setAttribute("aria-label", "Search");
-  b.setAttribute("aria-keyshortcuts", "Meta+K");
-  b.title = "Search (⌘K)";
+  const one = oneKeyOn() ? shortcut("find")?.key : undefined;
+  b.setAttribute("aria-keyshortcuts", one ? `${one} Meta+K` : "Meta+K");
+  b.title = one ? `Search (${one} or ⌘K)` : "Search (⌘K)";
   // In a narrow guest window it sits in the Projects drawer, which can close while a dialog it led to is up.
   return focusKeyed(b, "side-search", "guest-projects");
 }

@@ -277,6 +277,25 @@ pub enum MemoryState {
     },
 }
 
+impl MemoryState {
+    /// Without the finds that came even in part from a message in `gone`, dismissed ones included.
+    pub fn without(mut self, gone: &HashSet<String>) -> MemoryState {
+        if let MemoryState::Ready {
+            moments, feedback, ..
+        } = &mut self
+        {
+            moments.retain(|m| {
+                let keep = !gone.iter().any(|g| m.is_from(g));
+                if !keep {
+                    feedback.retain(|f| f.moment != m.id);
+                }
+                keep
+            });
+        }
+        self
+    }
+}
+
 /// One project's reading, kept in `memory/<project>.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cache {
@@ -387,7 +406,7 @@ pub(crate) fn words_said(text: &str) -> String {
 }
 
 /// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
-fn superseded(event: &Event) -> Option<String> {
+pub(crate) fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     let edit = EDIT.get_or_init(|| {
         Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
