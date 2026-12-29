@@ -166,5 +166,6 @@ describe("whose side panel a person's mention opens", () => {
     for (const names of [["Mark Ku", "Ana Lee"], ["Mark Kuo", "Ana Lee"], ["Mark Kuo", "Ana Lee", "Mark Ku"], ["Mark Kuo", "Ana Lee"]])
       expect(found(...names)).toEqual(Array(2).fill(["Mark Ku", "Ana Lee", "Mark Kuo"].filter((n) => names.includes(n)).map((n) => `@${n}`).join()));
     expect(read("Mark Ku", "Ana Lee")).not.toBe(first);
+    expect(wholeNameMentions("p", [{ name: "Mark Ku", photo: "new" }, { name: "Ana Lee" }])[0].person.photo).toBe("new");
   });
 });

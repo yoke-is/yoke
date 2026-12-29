@@ -98,8 +98,9 @@ let whole: { project: string; people: readonly Person[]; names: PersonMention[] 
 /** `people` by their whole names, whoever else has them: an agent of the same name may get the message,
  *  but the chat shows the person. The same list again until one of them changes. */
 export function wholeNameMentions(project: string, people: readonly Person[]): PersonMention[] {
-  const same = (a: Person, b?: Person) => a.id === b?.id && a.name === b?.name && a.photo === b.photo && a.self === b.self;
-  if (whole?.project !== project || whole.people.length !== people.length || !people.every((x, i) => same(x, whole!.people[i])))
+  // Every field there is, so one added to Person later is compared too.
+  const same = (a: Person, b: Person) => (Object.keys({ ...a, ...b }) as (keyof Person)[]).every((k) => a[k] === b[k]);
+  if (whole?.project !== project || whole.people.length !== people.length || people.some((x, i) => !same(x, whole!.people[i])))
     whole = { project, people, names: personMentions(project, people, []).filter((m) => mentionKey(m.handle) === mentionKey(fullHandle(m.label))) };
   return whole.names;
 }
