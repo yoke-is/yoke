@@ -11,13 +11,14 @@ import { isGuestIn, joinedIn as joinedProject } from "../role";
 import { heldIn } from "../room";
 import type { ChatEvent } from "../thread";
 import { Settings, Lock, Hash, SquarePen, Users } from "lucide";
-import { closeThreadList, dropThread, heldAt, listThreads, parked, setThread, threadsListed } from "../threadOpen";
+import { closeThreadList, dropThread, heldAt, listThreads, setThread, threadsListed } from "../threadOpen";
 import { icon, ThreadIcon } from "./icons";
 import { sidePanel } from "./sidePanel";
 import { dmLists, dmName, dmOpen, openDm } from "../dm";
 import { dmRows } from "../dmLogic";
 import { shutOut } from "../role";
 import { putSettingsBehind, putSettingsInFront, settingsInFront } from "../settingsFront";
+import { parked } from "../threadOpen";
 
 const views = new Map<string, ChannelsView>();
 /** How often each project's `views` was set: a read begun before the last time may be older. */
