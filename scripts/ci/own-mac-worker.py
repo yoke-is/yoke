@@ -29,11 +29,12 @@ import time
 
 ROOT = os.path.dirname(os.path.realpath(__file__))
 JOB = os.path.join(ROOT, "job")
+MOVED = os.path.join(ROOT, "moved")  # A folder moved out of a shared one, to delete it here.
 WORKER = os.path.join(JOB, "runner/bin/Runner.Worker")
 HOME = os.path.expanduser("~")
 SHARED_TMP = ["/private/tmp", os.path.realpath(os.confstr(65537))]  # 65537: _CS_DARWIN_USER_TEMP_DIR
 # macOS lets nothing that launchd started, as it did the runner, list or empty a folder of this name inside a folder of the
-# user's temporary one, whoever made it. Its services make them at any time. As they can't be cleared, no job reaches them.
+# user's temporary one, whoever made it. Its services make them in theirs at any time, and those stay, so no job reaches one.
 CLOSED = "TemporaryItems"
 BEFORE = os.path.join(ROOT, "shared-before.json")  # What was in them before the job. There until it is cleared away.
 # A made-up service name that only this folder's sandbox refuses, which tells its processes from all others.
@@ -141,43 +142,40 @@ def delete(path):
         raise RuntimeError(f"couldn't delete {path}")
 
 
-def clearable(folder):
-    """What a folder in a shared one holds, but for the folder macOS keeps closed."""
-    closed = CLOSED.lower() if os.path.dirname(folder) == SHARED_TMP[1] else None
-    return [entry.path for entry in os.scandir(folder) if entry.name.lower() != closed]
-
-
 def delete_new(path):
     """Deletes what appeared in a shared folder during a job. macOS's services and other users make folders there too,
-    which only they can delete: in those, whatever this user has goes. A folder macOS keeps closed stays, and what it is in."""
+    which only they can delete: in those, whatever this user has goes, but for a folder macOS keeps closed."""
     try:
         is_ = os.lstat(path)
     except FileNotFoundError:
         return
-    if is_.st_uid == os.getuid() and not is_.st_flags & stat.SF_NOUNLINK:  # Only root can set that flag.
+    mine = is_.st_uid == os.getuid()
+    if mine and not is_.st_flags & stat.SF_NOUNLINK:  # Only root can set that flag.
         try:
             return delete(path)
-        except RuntimeError:
-            if not stat.S_ISDIR(is_.st_mode) or clearable(path):
-                raise
-            return
+        except RuntimeError:  # A closed folder in it isn't closed anywhere else.
+            os.rename(path, MOVED)
+            return delete(MOVED)
     if stat.S_ISDIR(is_.st_mode):
         subprocess.run(["/bin/chmod", "u+rwx", path], stderr=subprocess.DEVNULL)
+        closed = CLOSED.lower() if os.path.dirname(path) == SHARED_TMP[1] else None
         try:
-            inside = clearable(path)
-        except PermissionError:
-            if is_.st_uid == os.getuid():
-                raise
-            return  # Another user's, closed to this one and so to its jobs.
-        for each in inside:
-            delete_new(each)
+            for entry in list(os.scandir(path)):
+                if entry.name.lower() != closed:
+                    delete_new(entry.path)
+        except FileNotFoundError:
+            return
+        except PermissionError as e:  # Another user's can be closed to this one, and so to its jobs.
+            if mine:
+                raise RuntimeError(f"couldn't empty {path}") from e
 
 
 def clear():
     """Ends what is left of a job and deletes its environment, and what it added to the shared temporary folders."""
     end_processes()
-    if os.path.lexists(JOB):
-        delete(JOB)
+    for path in (JOB, MOVED):
+        if os.path.lexists(path):
+            delete(path)
     if not os.path.exists(BEFORE):
         return
     with open(BEFORE) as f:

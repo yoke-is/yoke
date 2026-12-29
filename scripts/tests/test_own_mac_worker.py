@@ -1,12 +1,15 @@
 """own-mac-worker.py on a real Mac: what a job can't leave behind. Needs macOS's own sandbox, so it skips elsewhere."""
+import importlib.util
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 SCRIPT = os.path.join(os.path.dirname(__file__), "..", "ci", "own-mac-worker.py")
 
@@ -107,7 +110,7 @@ class OwnMacWorker(unittest.TestCase):
             f.write("[]")  # As if both had appeared during the last job.
         for _ in range(2):
             self.assertEqual(self.job("echo ran"), (0, "ran\n"))
-        self.assertEqual((os.listdir(service), os.listdir(plain)), (["TemporaryItems"], ["TemporaryItems"]))
+        self.assertEqual((os.listdir(self.shared[1]), os.listdir(service)), (["service"], ["TemporaryItems"]))
         self.assertEqual(os.listdir(f"{service}/TemporaryItems"), ["the-services"])
 
     def test_a_job_cant_use_a_folder_macos_keeps_closed(self):
@@ -118,6 +121,24 @@ class OwnMacWorker(unittest.TestCase):
             f'mv "$HOME/b" {tmp}/b; cat {tmp}/b/TemporaryItems/f 2>/dev/null || echo refused'
         )
         self.assertEqual((code, out), (0, "refused\nrefused\nhi\nrefused\n"))
+        self.assertEqual((os.listdir(tmp), self.left()), ([], self.kept))
+
+    def test_another_users_closed_or_vanished_folder_doesnt_stop_a_job(self):
+        spec = importlib.util.spec_from_file_location("own_mac_worker", SCRIPT)
+        worker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(worker)
+        folder = f"{self.shared[1]}/theirs"
+        os.makedirs(f"{folder}/d")
+        os.chflags(folder, stat.UF_HIDDEN)
+        with mock.patch.object(worker.subprocess, "run"):  # Another user's folder can't be opened up.
+            for mode in (0o444, 0o000):
+                os.chmod(folder, mode)
+                with self.assertRaises(RuntimeError), mock.patch.object(worker.stat, "SF_NOUNLINK", stat.UF_HIDDEN):
+                    worker.delete_new(folder)
+                with mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1):
+                    worker.delete_new(folder)
+            with mock.patch.object(worker.os, "getuid", return_value=os.getuid() + 1), mock.patch.object(worker.os, "scandir", side_effect=FileNotFoundError):
+                worker.delete_new(folder)
 
     def test_the_runner_can_report_a_job_that_doesnt_start(self):
         shutil.rmtree(f"{self.root}/home")
