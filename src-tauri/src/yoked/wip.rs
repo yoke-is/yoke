@@ -694,15 +694,23 @@ impl Wip {
             )?,
             "reading the project's git directory",
         )?;
-        let get = |key| self.git(folder, &[], &["config", "--local", "--get", key], LOCAL);
-        let mut out = get("remote.origin.pushurl")?;
-        if !out.success() {
-            out = get("remote.origin.url")?;
-        }
-        let remote = out.stdout.trim().to_string();
+        // Git exits with 1 for a setting that isn't there, and one that is there prints a line even
+        // when it is empty. Anything else, such as a git that was ended, says nothing of it.
+        let get = |key| -> Result<Option<String>, String> {
+            let out = self.git(folder, &[], &["config", "--local", "--get", key], LOCAL)?;
+            match out.code {
+                Some(1) => Ok(None),
+                Some(0) if !out.stdout.is_empty() => Ok(Some(out.stdout.trim().to_string())),
+                _ => Err(format!("reading {key}: {}", out.stderr.trim())),
+            }
+        };
+        let remote = match get("remote.origin.pushurl")? {
+            Some(set) => Some(set),
+            None => get("remote.origin.url")?,
+        };
         Ok((
             fs::canonicalize(dir).map_err(|e| e.to_string())?,
-            Some(remote).filter(|r| out.success() && self.takes(r)),
+            remote.filter(|r| self.takes(r)),
         ))
     }
 
@@ -1259,6 +1267,31 @@ mod tests {
             fs::remove_file(link).unwrap();
         }
         assert_eq!(r.branches(), "");
+    }
+
+    #[test]
+    fn a_remote_git_couldnt_say_isnt_read_as_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = Rig::new();
+        git(&r.at("project"), &["remote", "add", "origin", &r.remote]);
+        let bin = r.at("bin");
+        fs::create_dir(&bin).unwrap();
+        let read = |config: &str| {
+            let path = std::env::var("PATH").unwrap();
+            let git = format!(
+                "#!/bin/sh\ncase $1 in config) {config} ;; esac\nPATH='{path}' exec git \"$@\"\n"
+            );
+            fs::write(bin.join("git"), git).unwrap();
+            fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{path}", bin.display());
+            let mut wip = Wip::open(&r.at("node"), &path).unwrap();
+            wip.protocols = "file";
+            wip.project(&r.at("project")).map(|(_, remote)| remote)
+        };
+        assert_eq!(read(":"), Ok(Some(r.remote.clone())));
+        assert_eq!(read("exit 1"), Ok(None), "it has none");
+        assert!(read("exit 0").is_err(), "what it said was lost");
+        assert!(read("kill -9 $$").is_err(), "it was ended");
     }
 
     #[test]

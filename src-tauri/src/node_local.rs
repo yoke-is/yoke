@@ -2392,7 +2392,7 @@ mod tests {
     fn the_update_still_runs_while_a_stop_waits_to_go_again() {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let (tx, calls) = std::sync::mpsc::channel();
         // Retries far apart, so the Stop is waiting to go again for the whole test.
         let retry = (Duration::from_secs(30), Duration::from_secs(60));
@@ -3107,7 +3107,7 @@ mod tests {
     fn a_stop_names_a_node_that_crashed_logs_once_and_reaches_it_when_it_is_back() {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let home = tempfile::tempdir().unwrap();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
         let logged: Seen = Default::default();
@@ -3151,7 +3151,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it. It keeps a Stop it
         // took in its folder, so it comes back stopped.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let f = quick_logging(d.path(), |_| {}, |_| {});
         f.set(false);
         std::thread::sleep(Duration::from_millis(200));
@@ -3362,7 +3362,7 @@ mod tests {
     fn a_stop_reaches_a_node_that_is_back_without_waiting_out_its_backoff() {
         let d = tempfile::tempdir().unwrap();
         // A node that crashed: its socket is left, and nothing listens on it.
-        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        a_dead_socket(d.path());
         let tries: std::sync::Arc<std::sync::atomic::AtomicUsize> = Default::default();
         let t = tries.clone();
         let retry = (Duration::from_millis(20), Duration::from_secs(60));
@@ -3470,13 +3470,10 @@ mod tests {
 
     /// What a node installed in `h` leaves when it dies: its launchd agent, and its socket with
     /// nothing listening on it.
-    fn a_node_died(h: &Path) {
-        let dir = contract::dir(h);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
-        std::fs::write(plist_of(h), "plist").unwrap();
+    /// Leave in `dir` the socket of a node that crashed: nothing listens on it.
+    fn a_dead_socket(dir: &Path) {
         let socket = dir.join(contract::CALL_SOCKET);
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        drop(UnixListener::bind(&socket).unwrap());
         // A process another test is starting can hold the listener open for a moment more.
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while std::os::unix::net::UnixStream::connect(&socket).is_ok() {
@@ -3486,6 +3483,14 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn a_node_died(h: &Path) {
+        let dir = contract::dir(h);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "plist").unwrap();
+        a_dead_socket(&dir);
     }
 
     #[test]
