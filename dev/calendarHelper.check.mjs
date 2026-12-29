@@ -44,6 +44,12 @@ for (const [name, type] of Object.entries({ chromium, webkit })) {
       assert.deepEqual(eventsIn(await calendar()), [{ title: 'Talk again, about the book', from: '2026-12-30T23:00:00.000Z', to: '2026-12-30T23:30:00.000Z' }]);
       await msg.screenshot({ path: `${out}/${name}-${width}-opened.png` });
 
+      // A Mac with no calendar app: plain words, no raw error, and the button still there.
+      await page.evaluate(() => { window.__calendarFails = true; });
+      await card.getByRole('button', { name: 'Add to my calendar' }).click();
+      await card.getByRole('alert').getByText("Yoke couldn't open a calendar app.").waitFor();
+      assert.doesNotMatch(await card.innerText(), /zqxv/);
+
       assert.match(await cards.nth(1).innerText(), /its time couldn't be read/);
       assert.equal(await cards.nth(1).getByRole('button').count(), 0);
       assert.ok(await page.evaluate(() => [...document.querySelectorAll('.meeting-card')].every((c) => c.scrollWidth <= c.clientWidth)), 'the card fits');

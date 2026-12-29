@@ -2,7 +2,6 @@
 // reader's own calendar app. Each person adds it for themselves; nothing is added without that.
 import { call, render } from "../app";
 import { button, focusKeyed, h } from "../dom";
-import type { UiError } from "../logic";
 import { calendarFile, meetingWhen, type Meeting } from "../meetingLogic";
 import { browserGuest } from "../platform";
 
@@ -32,7 +31,8 @@ export function meetingCard(meeting: Meeting | null, message: string, at: number
       await call("calendar_open", { text: calendarFile(meeting, message, at) });
       say(key, browserGuest ? "Downloaded. Open the file to add it to your calendar." : "Opened in your calendar app. Confirm it there to add it.", false);
     } catch (e) {
-      say(key, `Couldn't open your calendar app: ${(e as UiError)?.message ?? e}`, true);
+      console.warn("yoke: calendar event", e);
+      say(key, browserGuest ? "The event couldn't be downloaded. Press the button to try again." : "Yoke couldn't open a calendar app. Check that this Mac has one set up, then press the button again.", true);
     }
   };
   return h("section", { class: "meeting-card", "aria-label": "Suggested calendar event" },

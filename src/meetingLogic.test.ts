@@ -27,6 +27,7 @@ describe("a time an agent suggests", () => {
       "start=2027-03-14T02:30 zone=America/Los_Angeles minutes=30 Talk",
       "start=2026-12-30T25:00 zone=America/Los_Angeles minutes=30 Talk",
       "start=2026-12-30T15:00 zone=Mars/Olympus minutes=30 Talk",
+      "start=2027-07-01T15:00 zone=EST minutes=30 Talk",
       "start=2026-12-30T15:00 minutes=30 Talk",
       "start=2026-12-30T15:00 zone=UTC minutes=0 Talk",
       "start=2026-12-30T15:00 zone=UTC minutes=30",
@@ -37,6 +38,7 @@ describe("a time an agent suggests", () => {
   it("is only a marker line outside code, and there can be several", () => {
     const line = "<!-- yoke:meet start=2026-12-30T15:00 zone=UTC minutes=30 Talk -->";
     expect(meetingsIn("Let's talk tomorrow at three")).toEqual([]);
+    expect(meetingsIn(line.replace("Talk", "Review the `yoked` plan"))[0]?.title).toBe("Review the yoked plan");
     expect(meetingsIn(`Write \`${line}\` or\n\`\`\`\n${line}\n\`\`\``)).toEqual([]);
     expect(meetingsIn(`${line}\n${line.replace("30T", "31T")}`).map((m) => m && new Date(m.start).getUTCDate())).toEqual([30, 31]);
   });

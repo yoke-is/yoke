@@ -2711,6 +2711,7 @@ mockIPC(async (cmd, args) => {
       return { prefilled: !!a.text && [...a.text].length <= max };
     }
     case "calendar_open":
+      if ((window as unknown as { __calendarFails?: boolean }).__calendarFails) throw { kind: "failed", message: "open: zqxv" };
       ((window as unknown as { __calendar?: string[] }).__calendar ??= []).push(String((args as { text: string }).text));
       return null;
     case "open_url":
