@@ -1585,8 +1585,8 @@ mod tests {
             assert!(t.contains("blocked on tooling"));
             assert!(t.contains("A risk label alone is not a reason to ask"));
             // A status answer keeps to the same five, and otherwise says what the work waits for.
-            assert!(t.contains(&format!("look up what each unfinished task waits for now ({look}its open blockers, labels and latest Unblock) and say that: another task, a review, the merge queue, or nobody.")));
-            assert!(t.contains("Say it waits on the Owner only when it needs one of those five things, and name which."));
+            assert!(t.contains(&format!("look up what each unfinished task waits for now ({look}its open blockers, labels and latest Unblock) and say that: another task, a review, the merge queue, a one-reading hold (name the people who must agree, the Owner too when they are one), or nobody.")));
+            assert!(t.contains("Otherwise say it waits on the Owner only when it needs one of those five things, and name which."));
             assert!(t.contains(
                 "Accountable for it is not one, nor is a needs-you label whose ask is settled."
             ));
