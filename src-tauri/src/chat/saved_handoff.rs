@@ -952,7 +952,8 @@ impl<'a> Reach<'a> {
         };
         let from_now = |at: u64, file: &str| match &slot {
             Some(slot) => file.starts_with(slot.as_str()),
-            None => a.n == 1 || a.at.is_none_or(|since| at >= since),
+            // Not those of an agent it was passed on to, which has a file of its own.
+            None => file.starts_with(self.id) && (a.n == 1 || a.at.is_none_or(|since| at >= since)),
         };
         self.events().ok()?.into_iter().rev().find_map(|e| match e {
             Event::Reply {
@@ -2247,6 +2248,8 @@ mod tests {
         w.later(MINUTE);
         assert_eq!(w.status_line().unwrap(), "P has this.");
         assert_eq!(w.typed_to().len(), 1);
+        w.later(6 * MINUTE);
+        assert_eq!(w.status_line().unwrap(), "P has this.", "it wrote no note");
     }
 
     #[test]
