@@ -304,6 +304,22 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "title", title: "Card det" }]));
   });
 
+  it("shows someone else's rename in a title nobody changed, and saves nothing when they leave it", async () => {
+    const { writes, call, title, field } = await halfTyped();
+    title.value = task.title;
+    const answer = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, args) => {
+      const got = await answer(cmd, args);
+      return cmd === "bead_show" ? { ...(got as object), bead: { ...task, title: "Their title" } } as never : got;
+    });
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(field().value).toBe("Their title"));
+    expect(document.activeElement).toBe(field());
+    field().blur();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writes).toEqual([]);
+  });
+
   it("holds a redraw while a word of the title is being composed", async () => {
     const { title, field, redraw } = await halfTyped();
     title.dispatchEvent(new Event("compositionstart"));

@@ -1723,7 +1723,8 @@ class Board {
     const gone = keep && again?.dataset.focusKey !== field?.dataset.focusKey;
     if (gone) field?.dispatchEvent(new Event("blur"));
     if (again && keep && !gone) {
-      again.value = keep.value;
+      // A title nobody changed takes the one drawn now: someone else may have renamed the task.
+      if (keep.name !== "title" || keep.value !== field?.defaultValue) again.value = keep.value;
       again.focus({ preventScroll: true });
       if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
       if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
@@ -3499,7 +3500,7 @@ class Board {
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */
   private titleField(b: Bead, title: string): HTMLElement {
     const t = focusKeyed(h("input", { type: "text", name: "title", class: "task-title title-edit", "aria-label": "Title", title: b.title }), `title:${b.id}`);
-    t.value = title;
+    t.defaultValue = title;
     t.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
