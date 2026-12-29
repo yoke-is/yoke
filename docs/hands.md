@@ -116,7 +116,7 @@ an audit Log alone does not repeat one.
 Rejected tasks keep their original Unblock, including while a quoted proposal waits for
 its author. Proposed steps do not replace the original action until the author posts a
 verified correction and it passes review. Old checklist items retire so the current task
-appears directly in Inbox, rather than being hidden by obsolete or handled steps. The
-original question keeps needs-answer attention; internal attention markers are removed
-from proposed tracker comments. A rejected P0 request keeps urgent attention. Closed or
-unlabelled tasks still leave the list. A checklist item that cannot be saved is retried.
+appears directly in Inbox, rather than being hidden by obsolete or handled steps.
+Internal attention markers are removed from proposed tracker comments. A rejected P0
+request keeps urgent attention. Closed or unlabelled tasks still leave the list. A
+checklist item that cannot be saved is retried.

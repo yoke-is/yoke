@@ -221,23 +221,6 @@ pub(crate) fn unblock_body(text: &str) -> Option<&str> {
         .map(|body| body.as_str())
 }
 
-fn asks_for_answer(text: &str) -> bool {
-    let task = task_data(text);
-    let ask = task
-        .as_ref()
-        .and_then(|task| {
-            task["comments"]
-                .as_array()?
-                .iter()
-                .rev()
-                .filter_map(|c| c["text"].as_str())
-                .find_map(unblock_body)
-        })
-        .or_else(|| unblock_body(text))
-        .unwrap_or(text);
-    without_attention_markers(ask).starts_with("<!-- yoke:needs-answer -->")
-}
-
 pub(crate) fn key(project: &str, source: &str, text: &str, policy: &str) -> String {
     // Audit evidence is context for a correction, not a change to what the person is asked.
     let identity = source
@@ -1113,10 +1096,7 @@ mod failure_tests {
         let (_, first, hash) = of(texts[0]);
         answer(&rig, &first, &hash, None, false);
         let shown = scan(&rig, &threads, &tasks);
-        assert_eq!(
-            shown[0].as_ref().unwrap().as_deref().unwrap(),
-            "<!-- yoke:quiet -->\nSign in."
-        );
+        assert_eq!(shown[0].as_ref().unwrap().as_deref().unwrap(), "Sign in.");
         let tickets = sent(&rig);
         assert_eq!(tickets.len(), 2);
         assert!(!tickets[1].contains("Sign in."), "it has its verdict");
@@ -2196,63 +2176,24 @@ fn with_attention(
     let Some(verdict) = review.and_then(|r| r.verdict) else {
         return Ok(Some(candidate));
     };
-    let has_action = verdict.human_only.is_some();
     let p0 = source.starts_with("task/") && task_data(text).is_some_and(|t| t["priority"] == 0);
-    let urgency = if verdict.urgent || p0 && (has_action || !verdict.allow) {
+    let urgency = if verdict.urgent || p0 && (verdict.human_only.is_some() || !verdict.allow) {
         URGENT_MARKER
     } else {
         ""
     };
-    let asks = asks_for_answer(text);
-    // An unresolved objection must retain its visible request or warning.
-    if candidate.starts_with("_Reviewer objected:") {
-        let ask = if asks {
-            "<!-- yoke:needs-answer -->\n"
-        } else {
-            ""
-        };
-        return Ok(Some(format!("{urgency}{ask}{candidate}")));
+    let objected = candidate.starts_with("_Reviewer objected:");
+    let candidate = format!("{urgency}{candidate}");
+    // A rejected task keeps its own ask, so the reviewer's steps don't go on the checklist.
+    if objected {
+        return Ok(Some(candidate));
     }
     if let Some(need) = verdict.human_only {
         if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
-            return Ok(Some(format!(
-                "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n{CHECKLIST_NOT_UPDATED}"
-            )));
+            return Ok(Some(format!("{candidate}\n\n{CHECKLIST_NOT_UPDATED}")));
         }
     }
-    if !urgency.is_empty() || !verdict.allow && asks {
-        let ask = if has_action
-            && !candidate
-                .trim_start()
-                .starts_with("<!-- yoke:needs-answer -->")
-        {
-            "<!-- yoke:needs-answer -->\n"
-        } else {
-            ""
-        };
-        return Ok(Some(format!("{urgency}{ask}{candidate}")));
-    }
-    if has_action {
-        let candidate = candidate.trim_start();
-        let candidate = candidate
-            .strip_prefix("<!-- yoke:needs-answer -->")
-            .unwrap_or(candidate)
-            .trim_start();
-        return Ok(Some(format!(
-            "<!-- yoke:quiet -->\n{candidate}\n\n_Added to your Hands list._"
-        )));
-    }
-    if candidate
-        .trim_start()
-        .starts_with("<!-- yoke:needs-answer -->")
-    {
-        return Ok(Some(candidate));
-    }
-    Ok(Some(if verdict.routine {
-        format!("<!-- yoke:quiet -->\n{candidate}")
-    } else {
-        candidate
-    }))
+    Ok(Some(candidate))
 }
 
 #[cfg(test)]
@@ -2263,10 +2204,6 @@ mod hands_review_tests {
         for (urgent, candidate) in [
             (false, "Please finish sign-in."),
             (false, "<!-- yoke:needs-answer -->\nPlease finish sign-in."),
-            (
-                false,
-                "<!-- yoke:needs-answer -->\n<!-- yoke:needs-answer -->\nPlease finish sign-in.",
-            ),
             (true, "Please finish sign-in."),
             (true, "<!-- yoke:needs-answer -->\nPlease finish sign-in."),
         ] {
@@ -2297,23 +2234,11 @@ mod hands_review_tests {
             let text = reviewed_text(&rig.bridge, &threads, &project, source, candidate)
                 .unwrap()
                 .unwrap();
-            assert!(text.starts_with(if urgent {
-                "<!-- yoke:urgent -->"
-            } else {
-                "<!-- yoke:quiet -->"
-            }));
+            assert_eq!(text.starts_with(URGENT_MARKER), urgent);
             assert!(
                 text.contains("Please finish sign-in."),
                 "the original text survives"
             );
-            if urgent {
-                assert_eq!(text.matches("<!-- yoke:needs-answer -->").count(), 1);
-            } else {
-                assert_eq!(
-                    text,
-                    "<!-- yoke:quiet -->\nPlease finish sign-in.\n\n_Added to your Hands list._"
-                );
-            }
             assert_eq!(crate::hands::read(&rig.bridge).unwrap().items.len(), 1);
             reviewed_text(&rig.bridge, &threads, &project, source, candidate).unwrap();
             assert_eq!(crate::hands::read(&rig.bridge).unwrap().items.len(), 1);
@@ -2375,32 +2300,6 @@ mod hands_review_tests {
     }
 
     #[test]
-    fn a_corrected_human_action_keeps_the_original_question_marker() {
-        for urgent in [false, true] {
-            let rig = super::failure_tests::reviewer_rig();
-            rig.review_replies();
-            let project = rig.project("box", "chef", "/");
-            let threads = Threads::new(rig.bridge.store().dir());
-            let source = "task/chef/yoke-1";
-            let text = serde_json::json!({"title":"Finish sign-in","comments":[{"text":"The migration is done.\n  uNbLoCk : <!-- yoke:needs-answer -->\nPlease finish sign-in."}]}).to_string();
-            let text = text.as_str();
-            let hash = key(&project.id, source, text, &policy(&rig.bridge).unwrap());
-            store::write_json(&review_path(&rig.bridge, &hash), &serde_json::json!({"id":"review","at":crate::chat::now_ms(),
-                "verdict":{"allow":false,"reason":"Shorter steps","replacement":"Finish the browser sign-in.","urgent":urgent,
-                    "human_only":{"title":"Finish sign-in","steps":["Finish browser sign-in."]}}})).unwrap();
-            let reviewed = reviewed_text(&rig.bridge, &threads, &project, source, text)
-                .unwrap()
-                .unwrap();
-            assert!(reviewed
-                .strip_prefix(URGENT_MARKER)
-                .unwrap_or(&reviewed)
-                .starts_with("<!-- yoke:needs-answer -->"));
-            assert!(!reviewed.contains("yoke:quiet"));
-            assert!(crate::hands::read(&rig.bridge).unwrap().items.is_empty());
-        }
-    }
-
-    #[test]
     fn incomplete_steps_do_not_become_an_approved_unfinishable_checklist_item() {
         assert!(parsed(r#"{"review_id":"id","candidate_hash":"hash","allow":true,"reason":"human","human_only":{"title":"Sign in","steps":[]}}"#).is_empty());
     }
@@ -2452,9 +2351,8 @@ mod hands_safety_tests {
         )
         .unwrap()
         .unwrap();
-        assert!(text.starts_with("<!-- yoke:needs-answer -->"));
         assert!(text.contains("Finish signing in."));
-        assert!(text.contains("couldn't be updated"));
+        assert!(text.ends_with(CHECKLIST_NOT_UPDATED));
     }
 }
 
