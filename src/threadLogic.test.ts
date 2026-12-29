@@ -90,6 +90,17 @@ describe("a thread's line", () => {
     expect(line(posted("p", 1), posted("q", 3, "p"))).toMatchObject({ count: 1, last: 3 });
   });
 
+  it("leaves out an answer that only marks its message as room conversation", () => {
+    const room = (id: string, at: number, text = "<!-- yoke:room-conversation -->", final = true) => ({ ...said(id, at, final), text });
+    expect(line(sent("a", 1), room("a", 2))).toBeNull();
+    expect(line(sent("a", 1), room("a", 2, "<!-- yoke:quiet -->\n<!-- yoke:room-conversation -->\n"))).toBeNull();
+    expect(line(sent("a", 1), room("a", 2, undefined, false))).toBeNull();
+    const sum = line(sent("a", 1), sent("b", 3, { ...of("a"), author: sam }), room("b", 9))!;
+    expect([sum.count, sum.who.length, sum.last, sum.lastOther, sum.newest!.text]).toEqual([1, 1, 3, 3, "b"]);
+    // With words of its own there is something to read.
+    expect(line(sent("a", 1), room("a", 2, "<!-- yoke:room-conversation -->\nI left that one."))).toMatchObject({ count: 1, lastOther: 2 });
+  });
+
   it("is there while an agent only says how it goes, and not under a message nobody answered", () => {
     expect(line(sent("a", 1), said("a", 2, false))).toMatchObject({ count: 0, progress: true });
     expect(line(sent("a", 1))).toBeNull();

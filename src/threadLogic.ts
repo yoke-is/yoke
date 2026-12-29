@@ -6,7 +6,7 @@ import { decodeReply } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
-import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
+import { isMine, onlyRoomMarker, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -101,7 +101,7 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
     const [first] = group;
     if (group !== root && !first.posted) said.push({ at: first.at, key: `p|${first.author.role}|${first.author.id ?? first.author.name}`, by: { person: first.author }, own: mine(first), text: first.text });
     for (const t of group) for (const r of underRoot(t, root[0].id) ? t.replies : []) {
-      if (r.note) continue;
+      if (r.note || onlyRoomMarker(r.text)) continue;
       if (!r.isFinal) {
         sum.progress = true;
         continue;

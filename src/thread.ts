@@ -966,6 +966,10 @@ export const reviewNotice = (text: string): string | undefined => REVIEW_NOTICE.
 export const stripMarkers = (text: string) => text.replace(MARKERS, "").trimStart()
   .replace(REVIEW_NOTICE, "").replace(/\n{3,}/g, "\n\n").trimStart();
 
+/** Whether an agent's reply only says its message was room conversation. It has no words, so it never
+ *  shows and isn't counted. */
+export const onlyRoomMarker = (text: string): boolean => isRoomConversation(text) && !stripMarkers(text);
+
 const STATUS_LINE = /(?:^|\n)[ \t]*(?:\*\*)?STATUS:(?:\*\*)?[ \t]*(DONE_WITH_CONCERNS|DONE|BLOCKED|NEEDS_CONTEXT)(?:\*\*)?\s*$/;
 const STATUS_WORDS: Record<string, string> = { DONE: "Done.", DONE_WITH_CONCERNS: "Done, with concerns.", BLOCKED: "Blocked.", NEEDS_CONTEXT: "Needs more information." };
 /** `text` without the "STATUS: DONE" line an agent's report to its lead ends with. A report that is
