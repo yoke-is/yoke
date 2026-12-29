@@ -141,7 +141,7 @@ export class StreamProject extends ServerProject {
     await this.read();
     this.taskChanges++;
   }
-  protected override forget() { super.forget(); this.oldest.clear(); this.era++; }
+  protected override forget() { super.forget(); this.oldest.clear(); this.omitted = 0; this.era++; }
 
   protected override async latest(channel: string): Promise<LogEvent[]> {
     const all: LogEvent[] = [], era = this.era;
@@ -233,21 +233,26 @@ export class StreamProject extends ServerProject {
    *  now stays owed, and is read once the stream is live again. */
   private fitAgain() {
     this.owed = true;
-    this.refit ??= setTimeout(() => {
+    // One read at a time: an older answer can't come after a newer one.
+    this.refit ??= setTimeout(async () => {
+      if (this.state === 'live' && this.owed) await this.fit();
       this.refit = undefined;
-      if (this.state !== 'live' || !this.owed) return;
-      const era = this.era;
-      // A change from here on may come after what is read, and is owed again.
-      this.owed = false;
-      void this.call('GET', '/tasks').then((t) => {
-        if (this.stopped || era !== this.era) return;
-        // What came by itself since that was read is newer than it.
-        const newer = [...this.tasks].filter(([, task]) => task.seq > t.seq);
-        this.tasks = new Map([...t.tasks.map((task: { id: string }) => [task.id, task] as const), ...newer]);
-        this.taskChanges++;
-        this.env.changed();
-      }).catch(() => { if (!this.stopped && era === this.era) this.fitAgain(); });
+      if (this.owed && this.state === 'live' && !this.stopped) this.fitAgain();
     }, REFIT_WAIT);
+  }
+  private async fit() {
+    const era = this.era;
+    // A change from here on may come after what is read, and is owed again.
+    this.owed = false;
+    try {
+      const t = await this.call('GET', '/tasks');
+      if (this.stopped || era !== this.era) return;
+      // What came by itself since that was read is newer than it.
+      const newer = [...this.tasks].filter(([, task]) => task.seq > t.seq);
+      this.tasks = new Map([...t.tasks.map((task: { id: string }) => [task.id, task] as const), ...newer]);
+      this.taskChanges++;
+      this.env.changed();
+    } catch { if (era === this.era) this.owed = true; }
   }
 
   protected override beat(ws: WebSocket) { if (this.connected) ws.send('{"type":"ping"}'); }
@@ -257,7 +262,7 @@ export class StreamProject extends ServerProject {
     else { this.lost(); this.retry(); this.env.changed(); }
   }
   /** The project on screen gets nothing new for now. */
-  private lost() { if (this.loaded && this.state !== 'paused') this.set('reconnecting'); }
+  private lost() { if (this.state !== 'opening' && this.state !== 'paused') this.set('reconnecting'); }
 
   protected override closed(code: number) {
     this.socket = null; this.connected = false; clearInterval(this.heartbeat);

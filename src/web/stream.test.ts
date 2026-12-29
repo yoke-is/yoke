@@ -318,8 +318,10 @@ it('reads again at the next hello when the read after a change of level failed',
   answer(tasks);
   await vi.waitFor(() => expect(f.sockets[1].close).toHaveBeenCalled());
   expect(f.p.shown).toBe(false);
+  // It had said it was live, so it says that it no longer is.
   f.answers['/tasks'] = tasks;
   f.sockets[1].onclose({ code: 1006 });
+  expect(f.p.state).toBe('reconnecting');
   await vi.waitFor(() => expect(f.sockets).toHaveLength(3), { timeout: 4000 });
   f.hello({ level: 'floor' });
   await vi.waitFor(() => expect(f.p.beads()).toHaveLength(1));
@@ -335,6 +337,10 @@ it('reads the board once more for a change that came while it was being read', a
   await vi.advanceTimersByTimeAsync(5000);
   event(10);
   await vi.advanceTimersByTimeAsync(0);
+  // However long that takes, no other read begins that it could land after.
+  const reads = f.asked.length;
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(f.asked).toHaveLength(reads);
   f.answers['/tasks'] = { tasks: [], omitted: 3, seq: 10 };
   answer({ tasks: [], omitted: 2, seq: 9 });
   await vi.advanceTimersByTimeAsync(5000);
@@ -355,4 +361,12 @@ it('keeps the count of tasks left out at the level it was read at', async () => 
   answer({ tasks: [], omitted: 2, seq: 9 });
   await vi.advanceTimersByTimeAsync(0);
   expect(f.p.view().omitted_beads).toBe(7);
+});
+
+it('forgets the count of tasks left out with the tasks, when a pause keeps them from being read', async () => {
+  const f = fixture(); f.answers['/tasks'].omitted = 4; await f.start();
+  f.say({ type: 'state', state: 'paused', visibility: 'members', level: 'floor' });
+  await vi.waitFor(() => expect(f.p.state).toBe('paused'));
+  expect(f.p.beads()).toEqual([]);
+  expect(f.p.view().omitted_beads).toBe(0);
 });
