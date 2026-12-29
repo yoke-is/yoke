@@ -26,8 +26,11 @@ try {
   assert.match(await setup.innerText(), /You don't need agents to make a project\./);
   await shot('2-no-agents-needed');
 
-  await setup.getByRole('button', { name: 'Make a project', exact: true }).click();
+  await setup.getByRole('button', { name: 'Make a project without agents', exact: true }).click();
   await page.locator('main input[name=name]').fill('Garden');
+  const alone = page.getByRole('checkbox', { name: 'Make it without agents' });
+  await page.getByText("This Mac isn't set up for agents.").waitFor();
+  assert.deepEqual([await alone.isChecked(), await alone.isDisabled()], [true, true]);
   await shot('3-name-it');
   await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
   await page.locator('.app-bar h1', { hasText: 'Garden' }).waitFor();
@@ -82,10 +85,30 @@ try {
   await shot('9-bring-agents');
   await setup.getByRole('button', { name: "Install what's missing", exact: true }).click();
   await setup.getByRole('button', { name: 'Sign in…', exact: true }).click();
+  // The tools alone start nothing: not on leaving setup, nor on the load after.
+  await setup.getByRole('button', { name: 'Skip', exact: true }).click();
+  await page.waitForTimeout(1500);
+  assert.equal(await none.count(), 1, 'nobody asked for agents yet');
+  await none.getByRole('button', { name: 'Bring your own agents' }).click();
   await setup.getByRole('button', { name: 'Start agents in Garden', exact: true }).click();
   await page.locator('aside.panel ul.agents li').first().waitFor();
   assert.equal(await none.count(), 0, 'the project has its agents');
   await shot('10-with-agents');
+
+  // A Mac that can run agents still offers a project without them.
+  const other = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  await other.goto(`${process.env.YOKE_MOCK_URL}?calm&silent=1`);
+  await other.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await other.locator('.app-bar h1').first().waitFor();
+  await other.keyboard.press('Meta+KeyN');
+  await other.locator('main input[name=name]').fill('Orchard');
+  const pick = other.getByRole('checkbox', { name: 'Make it without agents' });
+  assert.deepEqual([await pick.isChecked(), await pick.isDisabled()], [false, false]);
+  await pick.check();
+  await other.screenshot({ path: `${out}/12-choice.png` });
+  await other.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
+  await other.locator('.app-bar h1', { hasText: 'Orchard' }).waitFor();
+  await other.locator('aside.panel .no-agents').waitFor();
 
   // An invited person there isn't told of a Concierge either.
   const invited = await browser.newPage({ viewport: { width: 1280, height: 860 } });

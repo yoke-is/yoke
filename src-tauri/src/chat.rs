@@ -1733,7 +1733,7 @@ impl Threads {
         let from_imessage = text.starts_with(IMESSAGE_MARK) && !text.starts_with(IMESSAGE_QUOTED);
         if !from_imessage && quotes_private(&self.load(thread)?, text, context) {
             // With no agents it stays in the chat, as any message there.
-            let kept = intake && bridge.without_agents(to);
+            let kept = intake && to.without_agents();
             return self.send_ticket(
                 bridge,
                 thread,
@@ -2482,7 +2482,7 @@ impl Threads {
         let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            if bridge.without_agents(&project) {
+            if project.without_agents() {
                 return errors;
             }
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
@@ -2944,7 +2944,7 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
-        if bridge.without_agents(&project) {
+        if project.without_agents() {
             return Ok(());
         }
         if self.poll_helper(bridge, &project, thread, id)? {

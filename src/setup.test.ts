@@ -84,26 +84,59 @@ describe("host setup", () => {
     const text = setupView().textContent;
     expect(text).toContain("You don't need agents to make a project.");
     for (const kind of ["Claude leads", "Codex joins after that", "Grok can't be added yet"]) expect(text).toContain(kind);
-    press("Make a project");
-    expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+    press("Make a project without agents");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "add", withoutAgents: true });
     expect(app.state.setup).toBe(false);
     expect(stored.has("yoke.setupPending")).toBe(false);
     expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["setup_status"]);
   });
 
-  it("starts agents in the projects made without them once this Mac has what they need", async () => {
-    const garden = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "" } };
-    Object.assign(app.state, { projects: [garden], status: new Map([["g", { kitchen_id: "", agents: [] }]]) });
-    app.call.mockResolvedValue(steps({}));
+  const ready = () => steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true });
+  const garden = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "no-swarm:g" } };
+  const shed = { id: "s", name: "Shed", folder: "/shed", kitchen: { host: "local", name: "no-swarm:s" } };
+
+  it("offers a project without agents on a Mac that already has every tool", async () => {
+    app.call.mockReset().mockResolvedValue(ready());
     await startSetup();
-    expect(setupView().textContent).not.toContain("Start agents in Garden");
-    app.call.mockResolvedValue(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
+    press("Make a project without agents");
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add", withoutAgents: true });
+  });
+
+  it("starts agents only in the project asked for, and none on Skip", async () => {
+    Object.assign(app.state, { projects: [garden, shed] });
+    app.call.mockReset().mockResolvedValue(steps({}));
+    await startSetup();
+    expect(setupView().textContent).not.toContain("Start agents in");
+    app.call.mockResolvedValue(ready());
     await startSetup();
     app.loadProjects.mockClear();
-    app.recheckAgentless.mockClear();
-    press("Start agents in Garden");
-    expect(app.recheckAgentless).toHaveBeenCalledBefore(app.loadProjects);
-    expect(app.loadProjects).toHaveBeenCalledOnce();
-    Object.assign(app.state, { projects: [], status: new Map() });
+    app.call.mockClear();
+    press("Skip");
+    expect(app.call).not.toHaveBeenCalled();
+    expect(app.loadProjects).not.toHaveBeenCalled();
+    await startSetup();
+    app.call.mockClear();
+    press("Start agents in Shed");
+    await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledOnce());
+    expect(app.call.mock.calls).toEqual([["give_own_team", { id: "s" }]]);
+    expect(app.state.setup).toBe(false);
+    Object.assign(app.state, { projects: [] });
+  });
+
+  it("says why agents didn't start, on the screen they were asked from or after Skip closed it", async () => {
+    Object.assign(app.state, { projects: [garden], notice: null });
+    for (const skipped of [false, true]) {
+      app.call.mockReset().mockResolvedValue(ready());
+      await startSetup();
+      let fail: (e: unknown) => void = () => {};
+      app.call.mockImplementationOnce(() => new Promise((_, no) => (fail = no)));
+      press("Start agents in Garden");
+      if (skipped) press("Skip");
+      fail({ kind: "failed", message: "no room" });
+      const said = "Starting agents in Garden: no room";
+      await vi.waitFor(() => expect(skipped ? (app.state as { notice?: string | null }).notice : setupView().textContent).toContain(said));
+      expect(app.state.setup).toBe(!skipped);
+    }
+    Object.assign(app.state, { projects: [], notice: null, setup: false });
   });
 });

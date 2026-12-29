@@ -252,7 +252,7 @@ export function dialogOverlay(inSettings = false): HTMLElement | null {
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "mac-agents") return (botsEl ??= modal(isRemoteAgent(p) ? `Add agents on ${p.name}` : `Add agents to ${p.name} on ${p.kitchen.host}`, addAgentForm(p, open.part)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : withoutAgents(p, state.status.get(p.id)) ? noAgentsYet(p, closeDialog) : addAgentForm(p)));
+  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : withoutAgents(p) ? noAgentsYet(p, closeDialog) : addAgentForm(p)));
 }
 
 /** Stop it, for the agent `agent` just started on this Mac's node for its project `id`. */

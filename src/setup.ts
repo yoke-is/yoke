@@ -1,7 +1,7 @@
 import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, recheckAgentless, render, select, setMode, state } from "./app";
+import { call, loadProjects, render, select, setMode, state } from "./app";
 import { button, h } from "./dom";
 import { withoutAgents, type Project, type UiError } from "./logic";
 
@@ -15,6 +15,9 @@ const LABELS: Record<string, [string, string]> = {
   tmux: ["tmux", "Use Yoke's"],
   sign_in: ["Sign in to Claude", "Sign in…"],
 };
+
+/** Whether a tool agents run in is missing. */
+export const needsAgentTools = (steps: Step[]) => steps.some((s) => !s.done && ["kitchen", "claude", "tmux"].includes(s.id));
 
 let steps: Step[] = [];
 let working: string | null = null;
@@ -61,26 +64,40 @@ function leave() {
   storage = undefined;
   localStorage.removeItem(PENDING);
   state.setup = false;
-  recheckAgentless();
 }
 
-/** Leave the agents for later. A project made without them gets its own if this Mac now can. */
+/** Leave the agents for later: none start. */
 function skip() {
-  const waiting = agentless().length > 0;
   leave();
   render();
-  if (waiting) void loadProjects();
 }
 
-/** Make a project now, with or without agents on this Mac. */
 function makeProject() {
   leave();
-  setMode({ kind: "add" });
+  setMode({ kind: "add", withoutAgents: true });
 }
 
-/** This Mac's projects that have no agents yet. */
-function agentless(): Project[] {
-  return state.projects.filter((p) => withoutAgents(p, state.status.get(p.id)));
+/** Start `p`'s agents: it was made without any. */
+async function startAgents(p: Project) {
+  if (working || all) return;
+  working = p.id;
+  error = null;
+  render();
+  try {
+    await call("give_own_team", { id: p.id });
+    // Skip may have closed setup meanwhile; it then stays closed, and what they opened stays open.
+    if (state.setup) {
+      leave();
+      select(p.id);
+    }
+    await loadProjects();
+  } catch (e) {
+    error = `Starting agents in ${p.name}: ${(e as UiError).message}`;
+    if (!state.setup) state.notice = error;
+  } finally {
+    working = null;
+    render();
+  }
 }
 
 async function run(id: string) {
@@ -164,13 +181,13 @@ export function setupView(): HTMLElement {
       s.done || busy ? null : button(act, () => void run(s.id), "link"),
     );
   };
-  const waiting = agentless();
+  const waiting = state.projects.filter(withoutAgents);
   return h(
     "div",
     { class: "add-form setup" },
     waiting.length ? null : h("h2", {}, "Start a project"),
     waiting.length ? null : h("p", {}, "You don't need agents to make a project. Make one now and invite people: someone you invite as an Admin can bring their agents."),
-    waiting.length ? null : h("div", { class: "actions" }, disable(button("Make a project", makeProject, "btn primary"), busy)),
+    waiting.length ? null : h("div", { class: "actions" }, disable(button("Make a project without agents", makeProject, "btn primary"), busy)),
     h("h2", { class: "setup-agents" }, waiting.length ? "Bring your own agents" : "Bring your own agents (optional)"),
     h("p", { class: "note" }, "Agents are AI helpers that do a project's tasks. Yours run on this Mac, on your own account:"),
     h(
@@ -194,7 +211,7 @@ export function setupView(): HTMLElement {
       { class: "actions" },
       ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
       ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy) : null,
-      ready && waiting.length ? disable(button(`Start agents in ${waiting.length === 1 ? waiting[0].name : "your projects"}`, skip, "btn"), busy) : null,
+      ...(ready ? waiting.map((p) => disable(button(working === p.id ? "Starting…" : `Start agents in ${p.name}`, () => void startAgents(p), "btn"), busy)) : []),
       button("Skip", skip, "link"),
     ),
   );

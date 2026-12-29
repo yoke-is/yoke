@@ -89,7 +89,7 @@ fn mentioned(text: &str) -> Vec<String> {
 }
 
 /// Whether `e` is a message a person wrote to other people. One with no label had no agent to go
-/// to (`KitchenBridge::without_agents`).
+/// to (`crate::store::Project::without_agents`).
 pub(crate) fn to_people(e: &Event) -> bool {
     match e {
         Event::Sent {
@@ -621,9 +621,9 @@ mod tests {
     #[test]
     fn with_no_agents_in_the_project_a_message_is_kept_for_its_people() {
         let mut s = shared();
-        s.rig.take_agent_tools();
+        let with_agents = s.project.clone();
         let mut alone = s.project.clone();
-        alone.kitchen.name.clear();
+        alone.kitchen = crate::store::KitchenRef::no_swarm(&alone.id);
         s.rig
             .bridge
             .store()
@@ -695,7 +695,9 @@ mod tests {
         assert_eq!(s.notes(), Vec::<String>::new());
 
         // An agent that comes later isn't handed what was said before it came.
-        s.rig.give_agent_tools();
+        (s.rig.bridge.store())
+            .save_projects(&[with_agents])
+            .unwrap();
         let sous = crate::room::AppSous {
             bridge: &s.rig.bridge,
             threads: &s.threads,

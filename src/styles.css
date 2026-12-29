@@ -1279,6 +1279,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
 .add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid var(--rule-mid); border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
+.add-form .add-without-agents:not([hidden]) { display: flex; flex-direction: column; gap: 4px; }
+.add-form .add-without-agents label { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); }
+.add-form .add-without-agents p { margin: 0; }
 .add-form .row { display: flex; gap: 8px; }
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 .add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }

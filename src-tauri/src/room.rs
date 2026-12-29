@@ -7603,8 +7603,7 @@ impl Sous for AppSous<'_> {
         self.bridge.front_desk(&self.project().ok()?)
     }
     fn without_agents(&self) -> bool {
-        (self.project())
-            .is_ok_and(|p| self.bridge.without_agents(&p) && self.bridge.front_desk(&p).is_none())
+        (self.project()).is_ok_and(|p| p.without_agents() && self.bridge.front_desk(&p).is_none())
     }
     fn send_to_people(
         &self,

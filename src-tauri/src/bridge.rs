@@ -37,7 +37,7 @@ const NO_CWD: i32 = 97;
 const REMOTE_255: i32 = 254;
 /// Exit code the remote wrapper uses when the cached program path isn't executable.
 const STALE_TOOL: i32 = 96;
-/// Why a project on a Mac that can't run agents has none to ask.
+/// What a project made without agents says to whoever asks one.
 pub(crate) const NO_AGENTS_YET: &str = "This project has no agents yet. Invite someone who brings theirs, or set up agents on this Mac.";
 
 /// Least time between two on-demand lookups of a missing local tool.
@@ -678,7 +678,7 @@ impl KitchenBridge {
         self.guest.load(Ordering::SeqCst)
     }
 
-    fn no_guest(&self) -> Result<()> {
+    pub(crate) fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
                 "Only the owner's Mac can run these tools.".into(),
@@ -1692,24 +1692,21 @@ impl KitchenBridge {
     ) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
         let mut problems: Vec<String> = Vec::new();
         let mut unasked: Vec<String> = Vec::new();
-        let projects = self
+        // One made without agents has no swarm to stop.
+        let (bare, projects): (Vec<Project>, Vec<Project>) = self
             .store
             .load_projects()
             .map_err(|e| format!("Couldn't read the projects to find their swarms: {e}"))?
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .partition(Project::without_agents);
         let mut out: Vec<KitchenRef> = Vec::new();
         let pending = self
             .pending_swarms
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        // Without the swarm engine on this Mac, a project that never had a swarm runs nothing.
-        let none_here =
-            projects.iter().any(|p| self.without_agents(p)) && self.tool(LOCAL, "kitchen").is_err();
-        let needs_lookup = |p: &Project| {
-            (p.kitchen.name.is_empty() || pending.contains(&p.id))
-                && !(none_here && self.without_agents(p))
-        };
+        let needs_lookup = |p: &Project| p.kitchen.name.is_empty() || pending.contains(&p.id);
         let mut to_ask: Vec<&str> = Vec::new();
         for p in projects.iter().filter(|p| needs_lookup(p)) {
             if !to_ask.contains(&p.kitchen.host.as_str()) {
@@ -1774,12 +1771,7 @@ impl KitchenBridge {
                     }
                 }
                 // Preserve an unresolved target in Stop's report; never substitute an unrelated swarm.
-                // A project made without agents never had one.
-                if !found
-                    && p.kitchen.name.is_empty()
-                    && !self.without_agents(p)
-                    && !out.contains(&p.kitchen)
-                {
+                if !found && p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
                     out.push(p.kitchen.clone());
                 }
             }
@@ -1796,13 +1788,18 @@ impl KitchenBridge {
             Vec::new()
         });
         for action in actions {
-            if action.kind == crate::store::ActionKind::OwnTeam
-                && projects.iter().any(|p| p.id == action.project)
-            {
-                if let Some(before) = action.before.filter(|k| !k.name.is_empty()) {
-                    if !out.contains(&before) {
-                        out.push(before);
-                    }
+            if action.kind != crate::store::ActionKind::OwnTeam {
+                continue;
+            }
+            // Undone in a project made without agents, the swarm it was given may still run.
+            let other = match action.project {
+                id if projects.iter().any(|p| p.id == id) => action.before,
+                id if bare.iter().any(|p| p.id == id) => Some(action.after),
+                _ => None,
+            };
+            if let Some(other) = other.filter(KitchenRef::is_named) {
+                if !out.contains(&other) {
+                    out.push(other);
                 }
             }
         }
@@ -1862,9 +1859,9 @@ impl KitchenBridge {
             .collect()
     }
 
-    /// The status of a project without agents ([`Self::without_agents`]) lists none.
+    /// The status of a project without agents ([`Project::without_agents`]) lists none.
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
-        if self.without_agents(project) {
+        if project.without_agents() {
             return Ok(KitchenStatus {
                 kitchen_id: String::new(),
                 agents: Vec::new(),
@@ -3261,15 +3258,6 @@ impl KitchenBridge {
         !(self.runtime_here)() || self.tool(LOCAL, "kitchen").is_err()
     }
 
-    /// Whether `project` was made on this Mac while it couldn't run agents, and still can't: its
-    /// people use it without a swarm. It gets one of its own once this Mac can (`team`).
-    pub(crate) fn without_agents(&self, project: &Project) -> bool {
-        project.is_local()
-            && project.kitchen.name.is_empty()
-            && !project.folder.is_empty()
-            && self.cant_run_agents()
-    }
-
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if self
@@ -3282,6 +3270,9 @@ impl KitchenBridge {
                 "This project's swarm is not ready. Check its folder and setup, then retry.".into(),
             ));
         }
+        if project.without_agents() {
+            return Err(BridgeError::Invalid(NO_AGENTS_YET.into()));
+        }
         if !project.kitchen.name.is_empty() {
             return Ok(project.kitchen.clone());
         }
@@ -3289,9 +3280,6 @@ impl KitchenBridge {
             return Err(BridgeError::Invalid(
                 "Edit this project's folder to prepare its own swarm.".into(),
             ));
-        }
-        if self.without_agents(project) {
-            return Err(BridgeError::Invalid(NO_AGENTS_YET.into()));
         }
         let _guard = self.swarm_lock.try_lock().map_err(|_| {
             BridgeError::Invalid("The project's swarm is being prepared. Try again shortly.".into())
@@ -3504,7 +3492,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
             .filter(|p| {
                 p.id != me.id
                     && p.kitchen.host == me.kitchen.host
-                    && !p.kitchen.name.is_empty()
+                    && p.kitchen.is_named()
                     && p.kitchen.name != me.kitchen.name
             })
             .map(|p| preamble::Peer {
@@ -6425,12 +6413,6 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             // Never found again on the Mac running the tests.
             *self.bridge.last_lookup.lock().unwrap() =
                 Some(Instant::now() + Duration::from_secs(3600));
-        }
-
-        /// This Mac has the swarm engine and still lacks what runs an agent, as a setup left
-        /// half done does.
-        pub(crate) fn take_agent_runtime(&mut self) {
-            self.bridge.runtime_here = || false;
         }
 
         /// Undo `take_agent_tools`, as Host setup does by installing them.

@@ -1965,8 +1965,10 @@ async fn add_project(
     host: String,
     kitchen: String,
     storage: Option<storage::Setup>,
+    without_agents: Option<bool>,
 ) -> R<Project> {
     blocking(&b, move |b| {
+        let without_agents = without_agents == Some(true);
         let host = if host.trim().is_empty() {
             store::LOCAL.to_string()
         } else {
@@ -1980,7 +1982,10 @@ async fn add_project(
             b.reachable_host(&host)?
         };
         // Its Board works without agents, but not without bd, which such a Mac lacks too.
-        if host == store::LOCAL && b.cant_run_agents() && b.tool(store::LOCAL, "bd").is_err() {
+        if host == store::LOCAL
+            && (without_agents || b.cant_run_agents())
+            && b.tool(store::LOCAL, "bd").is_err()
+        {
             if let Err(e) = setup::install(b, "bd") {
                 eprintln!("yoke: installing bd for a project without agents: {e}");
             }
@@ -1992,6 +1997,7 @@ async fn add_project(
             &folder,
             &name,
             storage.unwrap_or_default(),
+            without_agents,
         )?)
     })
     .await

@@ -55,7 +55,7 @@ describe("Keep improving switch", () => {
 
   it("tells no Concierge in a project without agents, and gives no warning", async () => {
     app.state.status.set("yard", { kitchen_id: "", agents: [] });
-    const b = (await box({ id: "yard", name: "Yard", folder: "/y", kitchen: { host: "local", name: "" } }))!;
+    const b = (await box({ id: "yard", name: "Yard", folder: "/y", kitchen: { host: "local", name: "no-swarm:yard" } }))!;
     toggle(b);
     await vi.waitFor(() => expect(b.disabled).toBe(false));
     expect(call).toHaveBeenCalledWith("set_improving", { id: "yard", on: true });

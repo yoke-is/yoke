@@ -296,7 +296,7 @@ impl Threads {
         // With no agents in the project a person's message is for its people, who read it in the
         // chat: nothing is handed over, and an agent that comes later isn't sent it. One meant for
         // an agent (`intake` false names the lead) isn't theirs, so it is refused.
-        let agentless = desk.is_none() && bridge.without_agents(to);
+        let agentless = desk.is_none() && to.without_agents();
         let people_alone = agentless
             && matches!(author.role, Role::Host | Role::Guest)
             && intake

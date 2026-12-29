@@ -16,6 +16,10 @@ pub const LOCAL: &str = "local";
 /// (`--kitchen-id`), never by a name that another swarm could take.
 pub const BY_KITCHEN_ID: &str = "kitchen-id:";
 
+/// Before a project's id in `KitchenRef::name`, it says the project was made without agents, so it
+/// has no swarm until the person starts one. An empty name means its swarm is still to be found.
+const NO_SWARM: &str = "no-swarm:";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct KitchenRef {
     /// `"local"` or an ssh host (e.g. a Tailscale name).
@@ -72,7 +76,31 @@ impl OldSplit {
     }
 }
 
+impl KitchenRef {
+    /// What project `project` on this Mac has when it was made without agents.
+    pub fn no_swarm(project: &str) -> Self {
+        Self {
+            host: LOCAL.into(),
+            name: format!("{NO_SWARM}{project}"),
+        }
+    }
+
+    pub fn is_no_swarm(&self) -> bool {
+        self.name.starts_with(NO_SWARM)
+    }
+
+    /// Whether it names a swarm.
+    pub fn is_named(&self) -> bool {
+        !self.name.is_empty() && !self.is_no_swarm()
+    }
+}
+
 impl Project {
+    /// Whether its people use it without a swarm of its own (`KitchenRef::no_swarm`).
+    pub fn without_agents(&self) -> bool {
+        self.kitchen.is_no_swarm()
+    }
+
     pub fn is_local(&self) -> bool {
         self.kitchen.host == LOCAL
     }

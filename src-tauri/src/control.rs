@@ -1306,7 +1306,7 @@ impl AppHost {
     /// Tell the Concierge of a change already made. A project without agents has none to tell, so
     /// the change alone is what was asked.
     fn tell(&self, p: &crate::store::Project, text: &str) -> Result<(), String> {
-        if self.bridge.without_agents(p) {
+        if p.without_agents() {
             return Ok(());
         }
         self.threads
@@ -4840,12 +4840,12 @@ mod tests {
 
     #[test]
     fn a_phones_move_and_comment_go_through_where_there_are_no_agents_to_tell() {
-        let mut rig = crate::bridge::tests::Rig::new();
-        rig.take_agent_tools();
+        let rig = crate::bridge::tests::Rig::new();
         let folder = rig.dir.path().join("proj");
         std::fs::create_dir_all(&folder).unwrap();
-        let p = rig.project(crate::store::LOCAL, "", folder.to_str().unwrap());
-        assert!(rig.bridge.without_agents(&p));
+        let mut p = rig.project(crate::store::LOCAL, "", folder.to_str().unwrap());
+        p.kitchen = crate::store::KitchenRef::no_swarm(&p.id);
+        rig.bridge.store().save_projects(&[p.clone()]).unwrap();
         std::fs::write(
             rig.dir.path().join("show.json"),
             r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task","assignee":"Pat"}]"#,

@@ -247,7 +247,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (later) main = laterView(later);
   else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, ...guestAddProject(() => startHosting(loadProjects())))
-    : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
+    : h("main", { class: "form-view" }, ...addOrJoin(state.mode.kind === "add" && state.mode.withoutAgents ? cachedForm("add-without-agents", () => addForm(true)) : cachedForm("add", () => addForm())));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && (state.role !== "guest" || featuresIn(state.selected).people)) main = directoryView();
   else if (!p)

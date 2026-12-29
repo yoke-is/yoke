@@ -145,7 +145,7 @@ function swarmAgents(p: Project): HTMLElement {
   else if ("kind" in st) body = isUnreachable(st) || !st.details
     ? h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message)
     : h("div", { class: "note restart-off" }, h("p", {}, "Yoke couldn't read this project's agents."), kitchenDetails(`panel:${p.id}`, st.details));
-  else if (withoutAgents(p, st)) body = noAgentsYet(p);
+  else if (withoutAgents(p)) body = noAgentsYet(p);
   else if (peopleOnly(p, st) && !listedOwnerAgents(p).length) body = noAgentsForGuest(canAddAgents(p) ? () => addAgents(p) : null);
   else {
     readRowInputs(p, st.agents);
@@ -178,7 +178,7 @@ function swarmAgents(p: Project): HTMLElement {
 
 /** Add agents to `p`: to one without any, this Mac is set up to run them first. */
 function addAgents(p: Project) {
-  if (withoutAgents(p, state.status.get(p.id))) void startSetup();
+  if (withoutAgents(p)) void startSetup();
   else openDialog("bots", p.id);
 }
 

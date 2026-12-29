@@ -1,17 +1,17 @@
 import { expect, it } from "vitest";
-import { peopleOnly, withoutAgents, type Project } from "./logic";
+import { kitchenLabel, peopleOnly, withoutAgents, type Project } from "./logic";
+import { undoHint } from "./teamLogic";
 import { turns, type ChatEvent } from "./thread";
 
-const garden: Project = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "" } };
+const garden: Project = { id: "g", name: "Garden", folder: "/garden", kitchen: { host: "local", name: "no-swarm:g" } };
 const none = { kitchen_id: "", agents: [] };
 
-it("is a project on this Mac that has no swarm and whose status lists no agents", () => {
-  expect(withoutAgents(garden, none)).toBe(true);
-  // Not read yet, or not readable: nothing is known, so nothing is said.
-  for (const st of [undefined, "loading", { kind: "failed", message: "x" }]) expect(withoutAgents(garden, st)).toBe(false);
-  expect(withoutAgents({ ...garden, kitchen: { host: "local", name: "garden" } }, none)).toBe(false);
-  expect(withoutAgents({ ...garden, kitchen: { host: "imac", name: "" } }, none)).toBe(false);
-  expect(withoutAgents({ ...garden, folder: "" }, none)).toBe(false);
+it("is a project made without agents, and never one whose swarm is still being found", () => {
+  expect(withoutAgents(garden)).toBe(true);
+  expect(kitchenLabel(garden)).toBe("No agents on this Mac");
+  for (const name of ["garden", ""]) expect(withoutAgents({ kitchen: { host: "local", name } })).toBe(false);
+  const started = { id: "a", at: 1, project: "g", kind: "own_team", summary: "", before: garden.kitchen, after: { host: "local", name: "garden" }, undone: false } as Parameters<typeof undoHint>[0];
+  expect(undoHint(started, [garden])).toBe("Undo leaves the project without agents. The ones that started keep running.");
 });
 
 it("an invited person knows it from what the host's Yoke says, and not from an older one's silence", () => {
@@ -21,7 +21,7 @@ it("an invited person knows it from what the host's Yoke says, and not from an o
   expect(peopleOnly(joined, "loading")).toBe(false);
   expect(peopleOnly(garden, none)).toBe(true);
   // What only the host's own window offers stays there.
-  expect(withoutAgents(joined, { ...none, without_agents: true })).toBe(false);
+  expect(withoutAgents(joined)).toBe(false);
 });
 
 it("a message with no agent to go to is to the project's people, so nobody's answer is awaited", () => {

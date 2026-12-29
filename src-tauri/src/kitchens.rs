@@ -116,7 +116,7 @@ pub fn cards(projects: &[Project], hosts: &BTreeMap<String, HostRead>) -> Vec<Ki
             }
         }
     }
-    for p in projects.iter().filter(|p| !p.kitchen.name.is_empty()) {
+    for p in projects.iter().filter(|p| p.kitchen.is_named()) {
         let i = card_for(&p.kitchen.host, &p.kitchen.name, &mut out);
         let c = &mut out[i];
         c.projects.push(CardProject {
@@ -367,6 +367,14 @@ mod tests {
         let cs = cards(&projects, &hosts);
         assert_eq!(cs[0].reach, Reach::Error);
         assert!(cs[0].problem.as_deref().unwrap().contains("not found"));
+    }
+
+    #[test]
+    fn a_project_made_without_agents_has_no_swarm_to_list() {
+        let mut bare = proj("g", "Garden", LOCAL, "");
+        bare.kitchen = crate::store::KitchenRef::no_swarm("g");
+        let hosts = BTreeMap::from([(LOCAL.to_string(), Ok(Vec::new()))]);
+        assert!(cards(&[bare], &hosts).is_empty());
     }
 
     #[test]

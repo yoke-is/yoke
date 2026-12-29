@@ -2084,7 +2084,7 @@ mockIPC(async (cmd, args) => {
       return params.get("relay") === "up";
     case "ensure_project_swarms": {
       if (params.has("slowswarm")) await new Promise((r) => setTimeout(r, 4000));
-      const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: !p.kitchen.name && agentless(p.kitchen.host) ? "" : p.folder.split("/").filter(Boolean).pop() || p.id } }));
+      const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.kitchen.name.startsWith("no-swarm:") ? p.kitchen.name : p.folder.split("/").filter(Boolean).pop() || p.id } }));
       save(projects); return projects;
     }
     case "list_projects": {
@@ -2119,8 +2119,10 @@ mockIPC(async (cmd, args) => {
       // new folder under ~/Projects. A simplified copy of setup::folder_for_new for dev pages:
       // it doesn't give a taken name a -2.
       const folder = a.folder.trim() || `/Users/me/Projects/${a.name.trim().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}._-]/gu, "").replace(/^\.+/, "") || "Project"}`;
-      const kitchen = agentless(a.host) ? "" : folder.split("/").filter(Boolean).pop() ?? "project";
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder, kitchen: { host: a.host, name: kitchen } };
+      const id = `01MOCK${Date.now()}`;
+      const alone = a.host === "local" && (!!a.withoutAgents || agentless(a.host));
+      const kitchen = alone ? `no-swarm:${id}` : folder.split("/").filter(Boolean).pop() ?? "project";
+      const p: Project = { id, name: a.name, folder, kitchen: { host: a.host, name: kitchen } };
       if (a.storage) {
         const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
         p.storage = { environment, tasks, memories, chat };
@@ -2128,7 +2130,7 @@ mockIPC(async (cmd, args) => {
       }
       save([...load(), p]);
       if (a.host === "local")
-        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} ${kitchen ? "with its own swarm" : "without agents"} in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
+        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} ${alone ? "without agents" : "with its own swarm"} in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
     }
     case "project_registry": {
@@ -2264,7 +2266,7 @@ mockIPC(async (cmd, args) => {
       const was = all.find((o) => o.id !== p.id && o.kitchen.name === p.kitchen.name);
       const after = { host: "local", name: folderName(p.folder) };
       save(all.map((x) => (x.id === p.id ? { ...x, kitchen: after } : x)));
-      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "own_team", summary: `Gave ${p.name} its own Concierge, started in ${p.folder}, and set up beads there. Before, it shared ${was?.name ?? p.kitchen.name}'s.`, before: p.kitchen, after, undone: false };
+      const act: MockAction = { id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "own_team", summary: `Gave ${p.name} its own Concierge, started in ${p.folder}, and set up beads there. ${p.kitchen.name.startsWith("no-swarm:") ? "Before, it had none." : `Before, it shared ${was?.name ?? p.kitchen.name}'s.`}`, before: p.kitchen, after, undone: false };
       actions.push(act);
       return act;
     }
@@ -2306,7 +2308,7 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
-      if (p && !p.kitchen.name && agentless(p.kitchen.host)) return { kitchen_id: "", agents: [] };
+      if (p?.kitchen.name.startsWith("no-swarm:")) return { kitchen_id: "", agents: [] };
       if (peopleDemo) return { ...status, agents: a.id === "01SEEDLOCAL" ? peopleAgents : [] };
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
@@ -2444,7 +2446,7 @@ mockIPC(async (cmd, args) => {
         return s;
       }
       // As chat/deliver.rs: with no agents in the project, it is for its people.
-      if (to && !to.kitchen.name && agentless(to.kitchen.host)) {
+      if (to?.kitchen.name.startsWith("no-swarm:")) {
         const s: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: "", unwatched: true, ...(context ? { context } : {}) };
         record(a.id, s);
         placeInChannel(a.id, s.id, a.channel);

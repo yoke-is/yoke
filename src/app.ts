@@ -24,7 +24,7 @@ export interface KitchenInfo {
 
 export type Mode =
   | { kind: "view" }
-  | { kind: "add" }
+  | { kind: "add"; withoutAgents?: true }
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
@@ -214,10 +214,6 @@ export function selectedProject(): Project | undefined {
 const readySwarms = new Map<string, string>();
 const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
-/** Have the next load check the projects without agents again: this Mac may be able to run them now. */
-export function recheckAgentless() {
-  for (const p of state.projects) if (!p.kitchen.name) readySwarms.delete(p.id);
-}
 /** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
 export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
@@ -454,7 +450,7 @@ let adding = false;
 
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest; withoutAgents?: boolean }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
   adding = true;
   try {

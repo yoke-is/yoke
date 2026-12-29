@@ -83,7 +83,7 @@ pub(crate) fn brief(
     write_json(&path, &briefed)?;
     let projects = bridge.store().load_projects()?.unwrap_or_default();
     let leads: Vec<&Project> = (projects.iter())
-        .filter(|p| p.id != project.id && p.remote_agent != Some(true))
+        .filter(|p| p.id != project.id && p.remote_agent != Some(true) && !p.without_agents())
         .take(LEADS)
         .collect();
     let words = text(project, &sous.name, &leads);
@@ -155,6 +155,10 @@ mod tests {
         };
         store
             .add_project("Yoke App", "/yoke", kitchen.clone())
+            .unwrap();
+        // One made without agents has no Concierge to answer.
+        store
+            .add_project("Garden", "/garden", crate::store::KitchenRef::no_swarm("g"))
             .unwrap();
         // Another Mac's entry is a project of its own, and not one to hand answers to.
         store

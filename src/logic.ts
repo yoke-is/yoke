@@ -9,16 +9,14 @@ export interface KitchenRef {
   name: string;
 }
 
-/** Whether `p` was made on this Mac while it couldn't run agents, and has none yet (`without_agents`
- *  in src-tauri/src/bridge.rs, whose status then lists none): its people use it meanwhile. */
-export function withoutAgents(p: Project, st: unknown): boolean {
-  return !!st && typeof st === "object" && "agents" in st && !(st as KitchenStatus).agents.length && p.kitchen.host === "local" && !p.kitchen.name && !!p.folder;
-}
+/** Whether `p` was made on this Mac without agents and nobody has started any for it: its people use
+ *  it meanwhile (`KitchenRef::no_swarm` in src-tauri/src/store.rs). */
+export const withoutAgents = (p: Pick<Project, "kitchen">): boolean => !!p.kitchen?.name?.startsWith("no-swarm:");
 
 /** `withoutAgents` as anyone in the project sees it: the host from their own Mac, an invited person
  *  from what the host's Yoke says. A message that names no agent is then to the project's people. */
 export const peopleOnly = (p: Project, st: unknown): boolean =>
-  withoutAgents(p, st) || (!!st && typeof st === "object" && (st as KitchenStatus).without_agents === true);
+  withoutAgents(p) || (!!st && typeof st === "object" && (st as KitchenStatus).without_agents === true);
 
 export interface Project {
   storage?: import("./registryLogic").Registry["storage"];
@@ -137,6 +135,7 @@ export function macName(p: Project): string {
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
+  if (withoutAgents(p)) return `No agents on ${where}`;
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 

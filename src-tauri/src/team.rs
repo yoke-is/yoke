@@ -51,19 +51,24 @@ pub fn offer(b: &KitchenBridge, id: &str) -> Result<bool> {
     let Some(p) = projects.iter().find(|p| p.id == id) else {
         return Ok(false);
     };
+    if p.without_agents() {
+        return Ok(false);
+    }
     // Kitchens that can't be listed only lose the "runs in another folder" signal.
     let kitchens = b.list_kitchens(&p.kitchen.host).unwrap_or_default();
     Ok(shares_kitchen(p, &projects, &kitchens))
 }
 
 /// Move project `id` to its own kitchen: the one running in its folder, or a new one
-/// there, with beads if the folder has none. Logged, so it can be undone.
+/// there, with beads if the folder has none. Logged, so it can be undone: one made without
+/// agents goes back to having none.
 pub fn give_own_team(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
     let _guard = b.swarm_lock();
     give_own_swarm(b, id)
 }
 
-fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
+/// `give_own_team` for a caller that holds the swarm lock.
+pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
     let projects = b.store().load_projects()?.unwrap_or_default();
     let p = projects
         .iter()
@@ -71,7 +76,7 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         .cloned()
         .ok_or_else(|| BridgeError::Invalid("that project isn't in Yoke".into()))?;
     let kitchens = b.list_kitchens(&p.kitchen.host).unwrap_or_default();
-    if !shares_kitchen(&p, &projects, &kitchens) {
+    if !p.without_agents() && !shares_kitchen(&p, &projects, &kitchens) {
         return Err(BridgeError::Invalid(format!(
             "{} already has its own swarm.",
             p.name
@@ -107,7 +112,10 @@ fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectAction> {
         p.name,
         p.folder,
         beads.words(),
-        sharer(&p, &projects)
+        match p.without_agents() {
+            true => "none".to_string(),
+            false => sharer(&p, &projects),
+        }
     );
     // Logged, or not done: a move with no Undo is put back.
     log(
@@ -195,20 +203,16 @@ pub fn prepare_host_swarms(
                 return Ok(());
             }
             let mut project = b.store().get_project(&id)?;
+            // Its agents start only when the person asks (`give_own_team`).
+            if project.without_agents() {
+                b.swarm_pending(&id, false);
+                ready.push(project);
+                return Ok(());
+            }
             let listed = hosts
                 .entry(project.kitchen.host.clone())
                 .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
-            // This Mac can't run agents, and the project was made without any: nothing to prepare.
-            let settle = |project: Project, ready: &mut Vec<Project>| {
-                ready.push(project);
-                b.swarm_pending(&id, false);
-                b.swarm_failed(&id, false);
-            };
             let Some(kitchens) = listed else {
-                if b.without_agents(&project) {
-                    settle(project, &mut ready);
-                    return Ok(());
-                }
                 // An asleep or offline Mac must not block a route nothing else could be
                 // sharing: once the Mac answers, its commands work without a relaunch.
                 let projects = b.store().load_projects()?.unwrap_or_default();
@@ -342,10 +346,6 @@ pub fn prepare_host_swarms(
                             }
                             project = b.store().get_project(&id)?;
                             hosts.remove(&project.kitchen.host);
-                        }
-                        Err(_) if b.without_agents(&project) => {
-                            settle(project, &mut ready);
-                            return Ok(());
                         }
                         Err(error) => {
                             eprintln!("yoke: preparing swarm for {}: {error}", project.name);

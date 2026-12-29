@@ -350,7 +350,7 @@ it("a Viewer's card says only the role: a Viewer has no messages to wait", async
   expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them, then for your Approve."]);
   // With no agents, nothing waits for Approve.
   app.state.status.set(p.id, { kitchen_id: "", agents: [] });
-  const bare = waitingCards({ ...p, folder: "/s", kitchen: { host: "local", name: "" } });
+  const bare = waitingCards({ ...p, folder: "/s", kitchen: { host: "local", name: "no-swarm:s" } });
   expect(bare[1].querySelector("p")?.textContent).toBe("As Collaborator. Their messages wait until you admit them.");
 });
 
