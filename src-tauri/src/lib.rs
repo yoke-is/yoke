@@ -581,6 +581,8 @@ const GUEST_SAFE: &[&str] = &[
     "support_dm_team",
     // A guest's branch reads the host's snapshot or asks the host's app, which checks their role.
     "accountable_set",
+    "check_in",
+    "check_ins",
     "jobs_list",
     "jobs_set",
     "jobs_status",
@@ -7353,6 +7355,53 @@ async fn room_pictures(
     .await
 }
 
+/// This window has project `id` in front of the person using it: noted here for one this Mac
+/// hosts and shares, else told to the host's app.
+#[tauri::command]
+async fn check_in(r: RoomsState<'_>, g: GuestState<'_>, id: String) -> R<()> {
+    let g = Arc::clone(g.inner());
+    on_rooms(r, move |r| {
+        if g.mode_in(&id) != guest::Mode::Host {
+            return g
+                .library(&id, &library_room::Ask::CheckIn {}, &[])
+                .map(drop);
+        }
+        if r.view(&id).is_none() {
+            return Ok(());
+        }
+        r.with(&id, |h, _, _| {
+            h.host_checked_in(chat::now_ms());
+            (Ok(()), Vec::new())
+        })
+    })
+    .await
+}
+
+/// How long ago each person in shared project `id` checked in; none for a project that isn't shared.
+#[tauri::command]
+async fn check_ins(
+    r: RoomsState<'_>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<Option<room::CheckInAges>> {
+    let g = Arc::clone(g.inner());
+    on_rooms(r, move |r| {
+        if g.mode_in(&id) != guest::Mode::Host {
+            return match g.library(&id, &library_room::Ask::CheckIns {}, &[])? {
+                (library_room::Reply::CheckIns { ages }, _) => Ok(Some(ages)),
+                _ => Err(library_room::OTHER_REPLY.into()),
+            };
+        }
+        if r.view(&id).is_none() {
+            return Ok(None);
+        }
+        r.with(&id, |h, _, _| {
+            (Ok(Some(h.check_in_ages(chat::now_ms()))), Vec::new())
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn agent_brief(b: State<'_, Bridge>, id: String) -> R<agents::Brief> {
     blocking(&b, move |b| {
@@ -11315,6 +11364,8 @@ pub fn run() {
             agent_peek,
             progress_pictures,
             room_pictures,
+            check_in,
+            check_ins,
             agent_brief,
             agent_type,
             agent_press,

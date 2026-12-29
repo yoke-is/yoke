@@ -83,6 +83,10 @@ pub enum Ask {
         #[serde(default)]
         have: BTreeMap<String, String>,
     },
+    /// The asker has the project in front of them now. It says nothing else: not where in it.
+    CheckIn {},
+    /// How long ago each person checked in: an admitted Owner's only.
+    CheckIns {},
 }
 
 impl Ask {
@@ -104,6 +108,8 @@ pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Admin or
 pub const OWNERS_MEMORY: &str = "Only an Admin the owner let in can open the project's Memory";
 /// Why a guest who isn't an admitted Owner can't see the agents' latest pictures.
 pub const OWNERS_PICTURES: &str = "Only an Admin the owner let in can see the agents' pictures";
+/// Why a guest who isn't an admitted Owner can't see who checked in.
+pub const OWNERS_CHECK_INS: &str = "Only an Admin the owner let in can see who checked in";
 /// Why the host's app can't answer with them yet.
 pub const PICTURES_UNREADY: &str =
     "The owner's Yoke can't read the agents' pictures right now. Trying again.";
@@ -136,6 +142,10 @@ pub enum Reply {
     /// The agents' latest pictures follow as JSON: [`crate::progress_pictures::Picture`]s, which
     /// can take more than a header may.
     Pictures {},
+    CheckedIn {},
+    CheckIns {
+        ages: crate::room::CheckInAges,
+    },
 }
 
 impl Reply {
@@ -851,6 +861,17 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"memory","role":"owner"}"#).is_err());
+    }
+
+    #[test]
+    fn a_check_in_says_nothing_but_that_and_can_say_nothing_else() {
+        let sent = |ask: &Ask| serde_json::to_string(ask).unwrap();
+        assert_eq!(sent(&Ask::CheckIn {}), r#"{"op":"check_in"}"#);
+        assert_eq!(sent(&Ask::CheckIns {}), r#"{"op":"check_ins"}"#);
+        for more in [r#""channel":"c1""#, r#""draft":"hi""#, r#""at":1"#] {
+            let ask = format!(r#"{{"op":"check_in",{more}}}"#);
+            assert!(serde_json::from_str::<Ask>(&ask).is_err(), "{ask}");
+        }
     }
 
     #[test]

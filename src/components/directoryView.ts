@@ -4,6 +4,8 @@ import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
 import { isRemoteAgent } from "../logic";
+import { checkIns } from "../checkIns";
+import { checkedIn } from "../checkInsLogic";
 import { signedInPerson } from "../signin";
 import { availability } from "../availability";
 import { button, h } from "../dom";
@@ -107,7 +109,21 @@ function agentLine(a: PersonAgent): HTMLElement {
   return h("li", {}, row);
 }
 
-/** Their face, name and Here or Away; on People the name opens their page. */
+/** When someone else in the project last checked in to it, or that it isn't known; null for you, for
+ *  someone who isn't a member, and before the first answer. */
+function checkInLine(p: Person): HTMLElement | null {
+  const role = p.roles[0];
+  if (p.you || !role) return null;
+  const read = checkIns(role.project);
+  const who = role.role === "host" ? "host" : p.key.startsWith("id:") ? { member: p.key.slice(3) } : null;
+  if (read === undefined || !who) return null;
+  const said = checkedIn(read, who, Date.now());
+  const line = h("span", { class: `dir-checked-in${said.recent ? " recent" : ""}` }, said.words);
+  line.title = `When ${p.name} last used Yoke with this project open, if that was in the last hour. It doesn't mean they read a message or are free.`;
+  return line;
+}
+
+/** Their face, name, and Here or Away or when they checked in; on People the name opens their page. */
 function personHeading(p: Person, project: string | null): HTMLElement {
   const here = p.you && availability.value ? (availability.value.mode === "here" ? "Here" : "Away") : null;
   let name: HTMLElement | string = p.name;
@@ -115,7 +131,7 @@ function personHeading(p: Person, project: string | null): HTMLElement {
     name = button(p.name, () => openPerson(project, p.key), "dir-person-name");
     name.setAttribute("title", `About ${p.name}`);
   }
-  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null, checkInLine(p));
 }
 
 /** What People says of a person: their roles, then their agents and what each is on. */

@@ -2697,6 +2697,11 @@ impl GuestRoom {
         {
             return Err(format!("{}.", crate::library_room::OWNERS_PICTURES));
         }
+        if matches!(ask, crate::library_room::Ask::CheckIns {})
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_CHECK_INS));
+        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
@@ -6015,6 +6020,32 @@ pub(crate) mod tests {
         }
         g.hello(true, None, Some(RoomRole::Owner));
         assert!(g.queue_library(&ask, &[]).is_ok());
+    }
+
+    #[test]
+    fn everyone_let_in_checks_in_but_only_an_owner_asks_who_did() {
+        use crate::library_room::{Ask, OWNERS_CHECK_INS};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        h.admit("m1", &FakeSous::default(), &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        for access in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
+            g.hello(true, None, Some(access));
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            assert_eq!(
+                g.queue_library(&Ask::CheckIns {}, &[]).unwrap_err(),
+                format!("{OWNERS_CHECK_INS}."),
+                "{access:?}"
+            );
+            assert!(!g.library_pending(), "{access:?}");
+            assert!(g.queue_library(&Ask::CheckIn {}, &[]).is_ok(), "{access:?}");
+            g.library_out.clear();
+        }
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue_library(&Ask::CheckIns {}, &[]).is_ok());
     }
 
     #[test]

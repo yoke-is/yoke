@@ -23,7 +23,7 @@ const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer v
 const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
 export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string }
-  | { op: 'pictures'; have: Record<string, string> };
+  | { op: 'pictures'; have: Record<string, string> } | { op: 'check_in' } | { op: 'check_ins' };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
 interface Waiting { got: (string | undefined)[]; left: number; heard: () => void; finish: (result: string | Error) => void }
@@ -155,4 +155,10 @@ export function picturesProblem(error: unknown): Error {
   const said = error instanceof Error ? error.message : String(error);
   if (said === LIBRARY_OFFLINE) return new Error(PICTURES_OFFLINE);
   return /^not a library ask/i.test(said) || said === HOST_UPDATE ? new Error(PICTURES_UPDATE) : new Error(said);
+}
+
+/** The ages of a `check_ins` answer; src/checkInsLogic.ts reads them. */
+export function checkInAges({ header }: LibraryReply) {
+  if (header.op !== 'check_ins') throw new Error(OTHER_REPLY);
+  return header.ages;
 }
