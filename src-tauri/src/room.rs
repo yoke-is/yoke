@@ -7129,7 +7129,7 @@ impl HostRoom {
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
-        let mut view = match crate::channels::view(&self.store_dir, &self.room.project) {
+        let view = match crate::channels::view(&self.store_dir, &self.room.project) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!(
@@ -7155,20 +7155,22 @@ impl HostRoom {
             self.room.placed_before = Some(before);
         }
         let since = (*self.room.shared_from.get_or_insert(from)).min(events.len());
-        if !view.threads.is_empty() {
-            let sent = sent_threads(&events[since..], &view.threads);
-            view.threads.retain(|root, _| sent.contains(root));
-        }
         // Which of the new events were written in private, or are for a message that was, and for
         // whom.
-        let written = match crate::channels::written(&self.store_dir, &self.room.project) {
-            Ok(w) if from < events.len() || !view.threads.is_empty() => w.through(&view, events),
+        let mut written = match crate::channels::written(&self.store_dir, &self.room.project) {
             Ok(w) => w,
             Err(e) => {
                 eprintln!("yoke: the room waits to share the thread: what was private in its channels can't be read: {e}");
                 return Vec::new();
             }
         };
+        if !written.1.is_empty() {
+            let sent = sent_threads(&events[since..], &written.1);
+            written.1.retain(|root, _| sent.contains(root));
+        }
+        if from < events.len() || !written.1.is_empty() {
+            written = written.through(&view, events);
+        }
         // Whose keys are needed: each private channel's, and those of each earlier time a line still
         // to go belongs to.
         let mut spells: BTreeMap<(String, usize), Vec<String>> = BTreeMap::new();
@@ -7324,7 +7326,7 @@ impl HostRoom {
                     (keys.entry(channel.clone()).or_default()).extend(k.keys.iter().cloned());
                 }
             }
-            let mut shared = self.shared_channels(view, &member);
+            let mut shared = self.shared_channels(view, written, &member);
             (shared.threads).retain(|root, _| {
                 (readers.get(root.as_str()))
                     .is_some_and(|lists| lists.iter().all(|people| people.contains(&member)))
@@ -7377,6 +7379,7 @@ impl HostRoom {
     fn shared_channels(
         &self,
         view: &crate::channels::View,
+        written: &crate::channels::Written,
         member: &str,
     ) -> crate::dm::SharedChannels {
         let channels = crate::channels::shared_with(view, member, |p| self.let_in(p));
@@ -7387,7 +7390,7 @@ impl HostRoom {
             .map(|(message, channel)| (message.clone(), channel.clone()))
             .collect();
         crate::dm::SharedChannels {
-            threads: crate::channels::threads_shared(view, &channels),
+            threads: crate::channels::threads_shared(view, written, &channels, member),
             channels,
             names,
             placed,
@@ -8500,7 +8503,7 @@ fn hidden_messages(
     hidden
 }
 
-/// Who may be told the name of each thread in `view`: those in every list it has here, so everyone
+/// Who may be told a name of each thread in `written`: those in every list it has here, so everyone
 /// when it has none. One whose first message was deleted is left out. Worked out in one pass for all
 /// members, as `hidden_messages` would for each. `written` has been `through` the thread.
 fn name_readers<'a>(
@@ -8508,7 +8511,7 @@ fn name_readers<'a>(
     written: &'a crate::channels::Written,
     events: &[Event],
 ) -> BTreeMap<&'a str, Vec<&'a [String]>> {
-    if view.threads.is_empty() {
+    if written.1.is_empty() {
         return BTreeMap::new();
     }
     // The people of the channel each is in, if that is private now.
@@ -8518,7 +8521,7 @@ fn name_readers<'a>(
             .people
             .as_deref()
     };
-    let mut readers: BTreeMap<&str, Vec<&[String]>> = (view.threads.keys())
+    let mut readers: BTreeMap<&str, Vec<&[String]>> = (written.1.keys())
         .map(|root| (root.as_str(), now(root).into_iter().collect()))
         .collect();
     // And those of each time that channel was private that a line of the message belongs to.
@@ -8541,7 +8544,7 @@ fn name_readers<'a>(
 /// Which of the threads `named` hang from a message among `events`, those since sharing began, that
 /// the room is sent. A reply or a cancel there of an older message doesn't count, nor does Yoke's
 /// note that a message may not have arrived, or a post that answers a message: its thread is that message's.
-fn sent_threads(events: &[Event], named: &BTreeMap<String, String>) -> BTreeSet<String> {
+fn sent_threads<T>(events: &[Event], named: &BTreeMap<String, T>) -> BTreeSet<String> {
     (events.iter())
         .filter(|e| match e {
             Event::Sent { .. } | Event::Steered { .. } => true,
@@ -8807,7 +8810,13 @@ pub(crate) mod tests {
                         if pick(4) > 0 {
                             crate::channels::place(d.path(), "P", &id, channel).unwrap();
                         }
-                        crate::channels::name_thread(d.path(), "P", &id, &id, "Dan").unwrap();
+                        crate::channels::name_thread(d.path(), "P", &id, &id, "Dan", false)
+                            .unwrap();
+                        // The host's name taken off again, which others may still have.
+                        if pick(4) == 0 {
+                            crate::channels::name_thread(d.path(), "P", &id, "", "Dan", false)
+                                .unwrap();
+                        }
                         let mut e = said(&id, "hi");
                         if let (7, Event::Sent { group_id, .. }) = (kind, &mut e) {
                             *group_id = Some(format!("g{}", pick(3)));
@@ -8822,10 +8831,10 @@ pub(crate) mod tests {
             let written =
                 (crate::channels::written(d.path(), "P").unwrap()).through(&view, &events);
             let readers = name_readers(&view, &written, &events);
-            assert!(readers.keys().all(|root| view.threads.contains_key(*root)));
+            assert!(readers.keys().all(|root| written.1.contains_key(*root)));
             for member in ["m1", "m2", "m3"] {
                 let hidden = hidden_messages(&view, &written, &events, member);
-                for root in view.threads.keys() {
+                for root in written.1.keys() {
                     let may = (readers.get(root.as_str()))
                         .is_some_and(|l| l.iter().all(|people| people.iter().any(|p| p == member)));
                     assert_eq!(may, !hidden.contains(root), "{member} {root} {events:?}");
