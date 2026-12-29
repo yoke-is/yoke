@@ -359,6 +359,7 @@ impl Vault for Keychain {
 
 /// The signed-in person, for the app's own display. The relay never trusts this.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct Person {
     pub user_id: String,
     pub name: String,
@@ -1570,11 +1571,7 @@ pub(crate) mod tests {
         Standing::SignedIn(Person {
             user_id: "user_host".into(),
             name: name.into(),
-            email: String::new(),
-            email_verified: false,
-            photo: None,
-            org: None,
-            org_name: None,
+            ..Person::default()
         })
     }
 
