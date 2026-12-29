@@ -186,7 +186,10 @@ pub fn for_window(
     st: KitchenStatus,
     me: Option<&Person>,
 ) -> Result<serde_json::Value> {
-    let mut v = serde_json::to_value(st).map_err(std::io::Error::other)?;
+    let mut v = serde_json::to_value(&st).map_err(std::io::Error::other)?;
+    if st.awaiting_release.is_some() {
+        v["awaiting_release"] = true.into();
+    }
     if let Some(me) = me {
         // The mark only groups agents under a name: never fail the status for it.
         if let Err(e) = mark_earlier_accounts(store, project, me, &mut v) {
@@ -565,7 +568,7 @@ fn known_person() -> Option<Person> {
     if let Some(p) = tests::SIGNED_IN.with(|p| p.borrow().clone()) {
         return Some(p);
     }
-    crate::auth::known_person()
+    crate::auth::last_known_person()
 }
 
 fn from_sign_in(
@@ -613,6 +616,7 @@ pub(crate) mod tests {
 
     fn status(names: &[&str]) -> KitchenStatus {
         KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: names
                 .iter()
@@ -1298,6 +1302,16 @@ pub(crate) mod tests {
         stamp(&s, "p", &mut st, || None).unwrap();
         let v = for_window(&s, "p", st, None).unwrap();
         assert!(v["agents"][0]["owner"].get("same_as").is_none());
+    }
+
+    #[test]
+    fn only_the_hosts_window_learns_that_work_waits() {
+        let mut st = status(&["sous"]);
+        st.awaiting_release = Some("a1".into());
+        let shared = serde_json::to_value(&st).unwrap();
+        assert!(shared.get("awaiting_release").is_none());
+        let v = for_window(&store().1, "p", st, None).unwrap();
+        assert_eq!(v["awaiting_release"], true);
     }
 
     #[test]

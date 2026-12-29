@@ -13,6 +13,8 @@ export interface Availability {
   last_delivery: string | null;
   stopped: boolean;
   can_retry?: boolean;
+  /** Yoke answers the host's iMessages by Here/Away (off until turned on). */
+  routing?: boolean;
 }
 export const availability = { value: null as Availability | null, busy: false, open: false, choices: null as Destination[] | null, error: null as string | null, choicesError: null as string | null, choosingAway: false };
 let generation = 0;
@@ -50,9 +52,9 @@ export async function refreshAvailability() {
   } finally { reading = false; }
   if (mine === generation && JSON.stringify([availability.value, availability.error]) !== shown) render(SOON);
 }
-export async function availabilitySettings(away = false) {
-  availability.open = !availability.open || away;
-  availability.choosingAway = away;
+export async function availabilitySettings() {
+  availability.open = !availability.open;
+  if (!availability.open) availability.choosingAway = false;
   render();
   if (!availability.open) return;
   // Read again on every open: Plow may have been connected since.
@@ -61,7 +63,9 @@ export async function availabilitySettings(away = false) {
   render();
 }
 export async function setAvailability(mode: "here" | "away") {
-  if (mode === "away" && !availability.value?.recipient) { await availabilitySettings(true); return; }
+  // The control then says to choose a chat; the settings open only from there or their own button.
+  availability.choosingAway = mode === "away" && !availability.value?.recipient;
+  if (availability.choosingAway) { render(); return; }
   await update("presence_set", { mode });
 }
 export async function configureAvailability(id: string | null, minutes: number) {

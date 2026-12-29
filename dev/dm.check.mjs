@@ -38,7 +38,7 @@ try {
   assert.match(await row.innerText(), /2 new/);
   await page.screenshot({ path: join(output, `dm-inbox${tag}.png`) });
 
-  // Opening it shows the conversation beside the chat, which reads it: the Inbox empties.
+  // Opening it shows the conversation beside the chat, which reads it: the Inbox counts none unread.
   await row.click();
   const panel = page.locator('aside.dm-panel');
   await panel.waitFor();
@@ -46,10 +46,9 @@ try {
   assert.equal(await panel.locator('.dm-line').count(), 2);
   assert.ok(await panel.locator('.dm-notice').isVisible(), 'warns before the first send');
   assert.match(await panel.locator('.dm-notice').innerText(), /can't be recalled/);
-  await page.waitForFunction(async () => {
-    const { inboxBadge } = await import('/src/components/inboxView.ts');
-    return inboxBadge() === 0;
-  }, null, { timeout: 15_000 });
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__dms = (await import('/src/dm.ts')).dmLists; });
+  await page.waitForFunction(() => [...window.__dms.values()].flatMap((list) => list.conversations).every((c) => c.unread === 0), null, { timeout: 15_000 });
 
   // A sent message is Delivered once the other Mac has it, and the warning goes.
   await panel.locator('textarea').fill('Looking now.');
@@ -114,6 +113,24 @@ try {
   assert.equal(await guestPanel.locator('h3').innerText(), 'Marlow');
   await dmRow.locator('.inbox-badge').waitFor({ state: 'detached', timeout: 15_000 });
   await guest.screenshot({ path: join(output, `dm-guest-open${tag}.png`) });
+
+  // A picture an older Yoke's receipt says nothing of isn't called Delivered; sent again to an
+  // updated one, it is.
+  await guest.evaluate(async () => {
+    const { dmOpen, sendPictureDm } = await import('/src/dm.ts');
+    const { state } = await import('/src/app.ts');
+    const p = state.projects.find((x) => dmOpen(x.id));
+    const c = Object.assign(document.createElement('canvas'), { width: 240, height: 120 });
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, 240, 120);
+    g.strokeStyle = '#c60'; g.lineWidth = 4; g.strokeRect(20, 20, 200, 80);
+    await sendPictureDm(p.id, dmOpen(p.id), 'OLDER sketch', c.toDataURL('image/png'));
+  });
+  const unconfirmed = guestPanel.locator('.dm-line.mine', { hasText: 'OLDER sketch' }).locator('.dm-status');
+  await unconfirmed.getByText(/^Delivered, but the picture isn't confirmed\. If they don't see it, they need to update Yoke; then send it again\. Send again$/).waitFor({ timeout: 15_000 });
+  await guest.screenshot({ path: join(output, `dm-picture-unconfirmed${tag}.png`) });
+  await unconfirmed.locator('button', { hasText: 'Send again' }).click();
+  await unconfirmed.getByText(/^Delivered$/).waitFor({ timeout: 15_000 });
   assert.deepEqual(errors, []);
   console.log('dm check passed');
 } finally {
