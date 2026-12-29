@@ -170,6 +170,8 @@
 //   ownerask            the first project has agents of another account with the signed-in person's name, or with `=mac` ones added while nobody was signed in:
 //                       Yoke asks whether they are theirs
 //   ownphoto            the signed-in person has a photo
+//   projectlinks[=admin]  projects can be linked: + in the message box and Settings > Sharing. The Yoke project
+//                       starts with two paused links; =admin answers as to an Admin, who can't change who shares
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room; the first
@@ -286,6 +288,7 @@
 //   worker-tailnet-mac  Worker setup also finds a Mac over Tailscale
 import momentCatalog from "../src/memory/momentCatalog.json";
 import { availabilityMock } from "./mockAvailability";
+import { projectLinksMock } from "./mockProjectLinks";
 import { AUTONOMY_LEVELS } from "../src/autonomyLogic";
 import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
@@ -1799,6 +1802,7 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
 }
 
 mockIPC(async (cmd, args) => {
+  if (cmd.startsWith("project_link")) return projectLinksMock(cmd, args as Record<string, string>, params.get("projectlinks"), load());
   if (cmd === "item_share_members_apart") return params.has("itemsapart");
   if (cmd.startsWith("item_share_")) return itemShareMock(cmd, args);
   if (cmd.startsWith("stream_")) return streamMock(cmd, args, params.get("streamstops") === "hang", params.get("streamwho") === "lost", params.has("streamheld"));
