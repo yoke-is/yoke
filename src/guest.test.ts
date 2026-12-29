@@ -722,6 +722,8 @@ describe("joining with no name on the account", () => {
     expect(joins()).toEqual([]);
     const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
     const form = dialog.querySelector("form")!;
+    expect(dialog.querySelector("p")!.textContent).toBe(
+      "Everyone in the project sees it, and so does everyone in the projects you are in, now or later. You can change it in Edit profile.");
     // An address is what the host would have seen as no name, so it isn't taken.
     name.value = "sam@example.com";
     form.dispatchEvent(new Event("submit", { cancelable: true }));
