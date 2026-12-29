@@ -126,6 +126,9 @@ export function handsWaiting(project: Project, listed: ReadonlySet<string>): num
   return pending().filter(i => i.project === project.id && !listed.has(taskOf(i) ?? "")).length + waitingAgents(project).length;
 }
 
+/** Why that count may be short, when the checklist couldn't be fully read; else empty. */
+export const handsProblem = (): string => error;
+
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist
  *  item, P0 first, then each agent's open on-screen choice. Empty for an invited person. */
 export function handsIn(project: string, priority: (task: string | null) => Priority): HTMLElement[] {

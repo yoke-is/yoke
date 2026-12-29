@@ -54,3 +54,10 @@ it("doesn't wait for an answer to a thumb on a picture", () => {
   const up = { ...sent("up", 2, { text: "\u{1F44D}" }), context: encodeReply({ id: "shot", source: "image|shot", from: "AD", text: "words", image: 1 }) };
   expect(waitingOnOthers(turns([sent("a", 1), up] as never), host).map((t) => t.id)).toEqual(["a"]);
 });
+
+it("still waits for an answer to a message handed to a researcher", () => {
+  const receipt = { ...answer("a", 2, "<!-- yoke:front-desk-receipt -->\nSage is looking into it."), is_final: false };
+  const all = turns([sent("a", 1), receipt] as never);
+  expect(all[0].handedOff).toBe(true);
+  expect(waitingOnOthers(all, host).map((t) => t.id)).toEqual(["a"]);
+});

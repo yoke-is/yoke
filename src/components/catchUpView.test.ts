@@ -42,7 +42,7 @@ async function start(thread: object[] = events) {
   await flush();
   return { chat, page };
 }
-const list = (name: string) => [...document.querySelectorAll<HTMLElement>(`section[aria-label="${name}"] .threads-item`)];
+const list = (name: string) => [...document.querySelectorAll<HTMLElement>(`section[aria-label="${name}"] .catch-up-item`)];
 const words = (name: string) => list(name).map((r) => r.querySelector(".threads-about")!.textContent);
 const back = () => document.querySelector<HTMLButtonElement>(".catch-up-back");
 
@@ -96,7 +96,7 @@ it("drops the question once it is answered", async () => {
   chat.threads.set("p", [...events, sent("yes", 6, "Yes")] as never);
   app.render();
   expect(list("Your turn")).toEqual([]);
-  expect(document.querySelector('section[aria-label="Your turn"]')!.textContent).toContain("Nothing waits on you.");
+  expect(document.querySelector('section[aria-label="Your turn"]')!.textContent).toContain("No question or task waits on you.");
 });
 
 it("lists the tasks that need the Owner, and doesn't say nothing waits before they are read", async () => {
@@ -104,7 +104,7 @@ it("lists the tasks that need the Owner, and doesn't say nothing waits before th
   chat.beadNeedsYou.delete("p");
   app.render();
   expect(document.body.textContent).toContain("Yoke hasn't read this project's tasks yet");
-  expect(document.body.textContent).not.toContain("Nothing waits on you.");
+  expect(document.body.textContent).not.toContain("No question or task waits on you.");
   chat.beadNeedsYou.set("p", new Set(["y-1"]));
   chat.beadMarks.set("p", new Map([["y-1", { epic: false }]]) as never);
   app.render();
@@ -206,7 +206,25 @@ it("never says nothing waits while someone waits to be let in or a message wasn'
   await flush();
   const yours = document.querySelector('section[aria-label="Your turn"]')!;
   expect(yours.textContent).toContain("1 person waits to be let in");
-  expect(yours.textContent).not.toContain("Nothing waits on you.");
+  expect(yours.textContent).not.toContain("No question or task waits on you.");
+});
+
+it("says when the checklist couldn't be read", async () => {
+  Object.assign(state, { relayUp: false });
+  call.mockImplementation(async (...args: unknown[]) => { if (args[0] === "hands_list") throw new Error("no"); return null; });
+  await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  app.render();
+  expect(document.querySelector('section[aria-label="Your turn"]')!.textContent).toContain("Your checklist couldn't be fully checked.");
+});
+
+it("says when the messages couldn't be read", async () => {
+  const { chat } = await start();
+  chat.threads.delete("p");
+  app.render();
+  expect(document.querySelector(".catch-up")!.textContent).toBe("Loading…");
+  chat.sendError.set("p", "couldn't load this thread: no");
+  app.render();
+  expect(document.querySelector(".catch-up")!.textContent).toBe("Yoke couldn't read this project's messages.");
 });
 
 it("isn't offered to someone waiting to be let in", async () => {

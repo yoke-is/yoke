@@ -14,9 +14,10 @@ export function decisionIn(text: string): string | null {
 /** One message to go to: `key` is a message id, or a reply's `id#n`. */
 export interface Said { key: string; at: number; text: string; turn: Turn; /** An agent wrote it, not the person whose message `turn` is. */ agent?: true }
 
-/** The viewer's messages that no agent has answered yet, newest first. A thumb on a picture asks nothing. */
+/** The viewer's messages that no agent has answered yet, newest first. One a front desk handed on is
+ *  still unanswered; a thumb on a picture asks nothing. */
 export const waitingOnOthers = (turns: readonly Turn[], viewer: Author): Turn[] =>
-  turns.filter((t) => isMine(t, viewer) && awaitsAgent(t) && !isReaction(t)).sort((a, b) => b.at - a.at);
+  turns.filter((t) => isMine(t, viewer) && awaitsAgent({ ...t, handedOff: false }) && !isReaction(t)).sort((a, b) => b.at - a.at);
 
 /** The viewer's messages that reached no agent, newest first: they go only when the viewer sends them again. */
 export const unsentBy = (turns: readonly Turn[], viewer: Author): Turn[] =>

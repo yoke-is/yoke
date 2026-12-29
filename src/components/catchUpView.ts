@@ -20,7 +20,7 @@ import { authorName, type ChatEvent, type Turn } from "../thread";
 import { waitingAgentAsks } from "./agentAsks";
 import { channelName, channelsOf, readableTurns, showChannel } from "./channelsPanel";
 import { answererOf, answerKey, chatTurns, lastReplyAt, listedUnread, myThreads, ownHandles, showInChat } from "./chatView";
-import { handsWaiting } from "./hands";
+import { handsProblem, handsWaiting } from "./hands";
 import { icon } from "./icons";
 import { openInboxCard } from "./inboxCard";
 import { cardOf, inboxLine, openInboxFor, requestsWaiting, waitingTasks } from "./inboxView";
@@ -70,7 +70,7 @@ function rowOf(p: Project, r: Row): HTMLElement {
     if (place) place.opened = { key: r.key, at: row.getBoundingClientRect().top - place.main.getBoundingClientRect().top };
     left = p.id;
     r.open();
-  }, `threads-item${r.unread ? " unread" : ""}`), `catch-up:${r.key}`);
+  }, `catch-up-item${r.unread ? " unread" : ""}`), `catch-up:${r.key}`);
   return h("li", r.message ? hostOnlyMark(chat.threads.get(p.id), r.message) : {}, row);
 }
 
@@ -88,7 +88,7 @@ function section(p: Project, at: Place, title: string, rows: Row[], page: boolea
     rest > 0 ? focusKeyed(button(`Show ${Math.min(PAGE, rest)} more`, () => {
       at.more.set(title, count + PAGE);
       render();
-    }, "link threads-more"), `catch-up-more:${title}`) : null,
+    }, "link catch-up-more"), `catch-up-more:${title}`) : null,
     ...after);
 }
 
@@ -105,7 +105,7 @@ export function catchUpView(p: Project): HTMLElement {
   const at = place;
   const events = chat.threads.get(p.id) as ChatEvent[] | undefined;
   if (!at.main.isConnected) queueMicrotask(() => comeBack(at));
-  mount(at.main, events ? lists(p, at, events) : [h("p", { class: "note", role: "status" }, "Loading…")]);
+  mount(at.main, events ? lists(p, at, events) : [h("p", { class: "note", role: "status" }, chat.sendError.has(p.id) ? "Yoke couldn't read this project's messages." : "Loading…")]);
   return at.main;
 }
 
@@ -159,7 +159,7 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
     link(hands, "thing only you can do", "things only you can do", () => openInboxFor(p.id)),
   ].filter((x) => x !== null);
 
-  const waits = (t: Turn): Row => ({ key: `wait:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: `Waiting for ${answererOf(p, t)}`, message: t.id, open: go(t.id) });
+  const waits = (t: Turn): Row => ({ key: `wait:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: t.handedOff ? "Handed to a researcher" : `Waiting for ${answererOf(p, t)}`, message: t.id, open: go(t.id) });
   const failed = (t: Turn): Row => ({ key: `unsent:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: "Not sent", message: t.id, open: go(t.id) });
   // Not in the thread until the project's own app takes them in.
   const outbox = guest ? [...(joinedIn(p.id)?.outbox ?? [])] : [];
@@ -181,9 +181,10 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   const yours = [...asks.map(ask), ...[...tasks].map(task), ...outbox.filter(notSent).map(pending), ...unsentBy(turns, viewer).map(failed)];
   // Without the tasks, read later or not at all, one of them may wait.
   const known = guest || chat.beadNeedsYou.has(p.id);
-  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : "Nothing waits on you.";
+  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : "No question or task waits on you.";
+  const unchecked = guest ? "" : handsProblem();
   return [
-    section(p, at, "Your turn", yours, false, ...links, note ? h("p", { class: "note", role: "status" }, note) : null),
+    section(p, at, "Your turn", yours, false, ...links, unchecked ? h("p", { class: "note", role: "status" }, unchecked) : null, note ? h("p", { class: "note", role: "status" }, note) : null),
     section(p, at, "Waiting on others", [...outbox.filter((m) => !notSent(m)).map(pending), ...waitingOnOthers(turns, viewer).map(waits)], true),
     section(p, at, "Decisions and updates", updatesIn(turns, threads, viewer, asked).map(update), true),
   ];
