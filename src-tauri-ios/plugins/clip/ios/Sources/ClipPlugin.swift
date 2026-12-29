@@ -23,7 +23,7 @@ class ClipPlugin: Plugin {
     @objc public func pick(_ invoke: Invoke) {
         Task { @MainActor in
             guard let screen = self.manager.viewController else { return invoke.reject("There is no screen to show it on.", code: "failed") }
-            let picker = self.picker ?? ClipPicker()
+            let picker = self.picker ?? ClipPicker(folder: self.store.dir)
             self.picker = picker
             picker.pick(over: screen) { result in
                 Task { @MainActor in

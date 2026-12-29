@@ -2035,8 +2035,8 @@ pub fn run(
     url: &str,
     stop: &AtomicBool,
 ) {
+    // one-shot: places the phone's files while this connection runs; both end on the stop.
     std::thread::scope(|scope| {
-        // Ends with the connection: both check the stop.
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 if !place_next(ctl, host, stop) {

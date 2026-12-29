@@ -17,8 +17,13 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
     private var done: ((Result<URL, Error>) -> Void)?
     /// The last recording, until it is made ready: iOS keeps no other copy of it.
     private var recording: URL?
+    private let folder: URL
 
-    public override init() { super.init() }
+    /// `folder` holds a recording until it is made ready; its owner empties it when the app starts.
+    public init(folder: URL) {
+        self.folder = folder
+        super.init()
+    }
 
     /// Asks whether to record or choose, where there is a camera, and answers once.
     public func pick(over screen: UIViewController, _ done: @escaping (Result<URL, Error>) -> Void) {
@@ -75,9 +80,13 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
     }
 
     public func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
-        let url = info[.mediaURL] as? URL
-        if let url, picker.sourceType == .camera {
-            if let recording { try? FileManager.default.removeItem(at: recording) }
+        var url = info[.mediaURL] as? URL
+        if let from = url, picker.sourceType == .camera {
+            let files = FileManager.default
+            let to = folder.appendingPathComponent("recording").appendingPathExtension(from.pathExtension)
+            if let recording { try? files.removeItem(at: recording) }
+            try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+            if (try? files.moveItem(at: from, to: to)) != nil { url = to }
             recording = url
         }
         picker.dismiss(animated: true)

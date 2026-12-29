@@ -17,7 +17,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 }
 
 final class Screen: UIViewController {
-    private let picker = ClipPicker()
+    private let store = ClipStore(dir: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("clips"))
+    private lazy var picker = ClipPicker(folder: store.dir)
     private let said = UILabel()
     private let picture = UIImageView()
 
@@ -47,8 +48,7 @@ final class Screen: UIViewController {
         picker.pick(over: self) { result in
             Task { @MainActor in
                 do {
-                    let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                    let clip = try await ClipStore(dir: documents.appendingPathComponent("clips")).add(try result.get())
+                    let clip = try await self.store.add(try result.get())
                     self.picture.image = clip.poster.flatMap(UIImage.init(data:))
                     self.said.text = "Ready: \(String(format: "%.1f", clip.seconds)) seconds, \(clip.size) bytes"
                 } catch {
