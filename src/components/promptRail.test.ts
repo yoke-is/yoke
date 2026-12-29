@@ -32,11 +32,12 @@ describe("dot placement", () => {
     expect(dots.length).toBeLessThan(150);
   });
 
-  it("the current prompt is the last above a third of the view, or the last shown at the end", () => {
+  it("the current prompt is the last above the jump inset", () => {
     const tops = [0, 500, 900, 1300];
-    expect(currentPrompt(tops, 0, 300, 2000)).toBe(0);
-    expect(currentPrompt(tops, 450, 300, 2000)).toBe(1);
-    expect(currentPrompt(tops, 1700, 300, 2000)).toBe(3);
+    expect(currentPrompt(tops, 0)).toBe(0);
+    expect(currentPrompt(tops, 450)).toBe(0);
+    expect(currentPrompt(tops, 484)).toBe(1);
+    expect(currentPrompt(tops, 1700)).toBe(3);
   });
 
   it("says how long ago", () => {
@@ -100,6 +101,44 @@ describe("the rail", () => {
   };
   const pointer = (el: HTMLElement, type: string, y: number) => el.dispatchEvent(new PointerEvent(type, { clientY: y, bubbles: true }));
 
+  it("moves the thumb continuously within one message and keeps its reading tick separate", () => {
+    const rail = mount();
+    const position = () => parseFloat(rail.querySelector<HTMLElement>("i.cur")!.style.top);
+    thread.scrollTop = 20_000;
+    thread.dispatchEvent(new Event("scroll"));
+    const first = position();
+    thread.scrollTop += 20;
+    thread.dispatchEvent(new Event("scroll"));
+    expect(position()).toBeGreaterThan(first);
+    expect(position() - first).toBeCloseTo(20 / 40_000 * 400);
+    expect(rail.querySelector("i.reading")).not.toBe(rail.querySelector("i.cur"));
+  });
+
+  it("drags the thumb without jumping from its grabbed position", () => {
+    const rail = mount();
+    thread.scrollTop = 20_000;
+    thread.dispatchEvent(new Event("scroll"));
+    const thumb = rail.querySelector<HTMLElement>("i.cur")!;
+    const y = parseFloat(thumb.style.top);
+    pointer(thumb, "pointerdown", y + 2);
+    pointer(rail, "pointermove", y + 12);
+    expect(thread.scrollTop).toBeCloseTo(20_000 + 10 / 400 * 40_000);
+    pointer(rail, "pointerup", y + 12);
+  });
+
+  it("still scrolls a conversation whose messages have no prompt ticks", () => {
+    const r = promptRail(thread, []);
+    document.body.append(r.el);
+    r.layout();
+    const thumb = r.el.querySelector<HTMLElement>("i.cur")!;
+    expect(thumb.hidden).toBe(false);
+    expect(r.el.querySelector<HTMLElement>("i.reading")!.hidden).toBe(true);
+    pointer(thumb, "pointerdown", 0);
+    pointer(r.el, "pointermove", 100);
+    expect(thread.scrollTop).toBe(10_000);
+    pointer(r.el, "pointerup", 100);
+  });
+
   it("previews a prompt's words without its Markdown marks", () => {
     prompts[0].text = "## Testing (ignore)\n> **A. The agent**";
     const el = mount();
@@ -150,16 +189,17 @@ describe("the rail", () => {
     expect(at(40, 360)).toBe("358.5px");
   });
 
-  it("draws a dot per prompt (or cluster) and fills the current one", () => {
+  it("draws clustered ticks plus a continuous thumb and an unclustered reading tick", () => {
     const rail = mount();
-    const dots = rail.querySelectorAll<HTMLElement>(".rail-line i");
+    const dots = rail.querySelectorAll<HTMLElement>(".rail-line i:not(.cur):not(.reading)");
     // 100 prompts 4 px apart on the rail: pairs merge into clusters.
     expect(dots.length).toBe(50);
     expect(rail.querySelectorAll(".rail-line i.cluster").length).toBe(50);
-    expect(rail.querySelector(".rail-line i.cur")).toBe(dots[0]);
+    expect(rail.querySelector(".rail-line i.cur")).not.toBe(dots[0]);
+    expect(rail.querySelector("i.reading")).not.toBeNull();
     thread.scrollTop = 20_000;
     thread.dispatchEvent(new Event("scroll"));
-    expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
+    expect(parseFloat(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top)).toBeCloseTo((20_000 + 16) / 40_000 * 400);
   });
 
   it("draws a tick per dot as long as its longest prompt, and no snippet labels", () => {
@@ -172,7 +212,7 @@ describe("the rail", () => {
     // Prompts 0–1 share the first dot, 2–3 the second.
     expect(lines[0].title).toBe("2 prompts");
     expect(lines[1].title).toBe("2 prompts");
-    expect(lines[1].style.top).toBe("8px");
+    expect(parseFloat(lines[1].style.top)).toBeCloseTo(800 / 40_000 * 400);
     expect(lines[0].style.getPropertyValue("--len")).toBe("20px");
     expect(lines[1].style.getPropertyValue("--len")).toBe(`${lineLength(40)}px`);
     expect(rail.querySelector(".rail-labels")).toBeNull();
@@ -183,10 +223,10 @@ describe("the rail", () => {
     pointer(rail, "pointermove", 105);
     const hot = rail.querySelectorAll<HTMLElement>(".rail-line i.hot");
     expect(hot.length).toBe(1);
-    expect(hot[0].style.top).toBe("104px");
+    expect(parseFloat(hot[0].style.top)).toBeCloseTo(10_400 / 40_000 * 400);
     pointer(rail, "pointermove", 200);
     expect(rail.querySelectorAll(".rail-line i.hot").length).toBe(1);
-    expect(rail.querySelector<HTMLElement>(".rail-line i.hot")!.style.top).toBe("200px");
+    expect(parseFloat(rail.querySelector<HTMLElement>(".rail-line i.hot")!.style.top)).toBeCloseTo(20_000 / 40_000 * 400);
     rail.dispatchEvent(new PointerEvent("pointerleave"));
     expect(rail.querySelector(".rail-line i.hot")).toBeNull();
   });
@@ -201,7 +241,7 @@ describe("the rail", () => {
     r.layout();
     const hot = r.el.querySelectorAll<HTMLElement>(".rail-line i.hot");
     expect(hot.length).toBe(1);
-    expect(hot[0].style.top).toBe("200px");
+    expect(parseFloat(hot[0].style.top)).toBeCloseTo(20_000 / 40_000 * 400);
     expect(r.el.querySelector(".rail-card")!.textContent).toContain("prompt 50");
   });
 
@@ -346,7 +386,7 @@ describe("the rail", () => {
     thread.dispatchEvent(new Event("scroll"));
     expect(reads).toBe(0);
     expect(rail.querySelector(".rail-line i")).toBe(first);
-    expect(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top).toBe("200px");
+    expect(parseFloat(rail.querySelector<HTMLElement>(".rail-line i.cur")!.style.top)).toBeCloseTo((20_000 + 16) / 40_000 * 400);
     expect(rail.querySelectorAll(".rail-line i.cur").length).toBe(1);
   });
 
@@ -385,7 +425,7 @@ describe("the rail", () => {
       r.layout();
       const tick = r.el.querySelector<HTMLElement>(".rail-answer")!;
       // The red bar is 3 px tall, centred on the tick's place.
-      expect(end(r)).toBe(`${parseFloat(tick.style.top) - 1.5}px`);
+      expect(parseFloat(end(r))).toBeCloseTo(parseFloat(tick.style.top) - 1.5);
     });
 
     it("runs the rail's whole height with no mark on it", () => {
@@ -537,7 +577,7 @@ describe("a resized thread", () => {
       const rail = promptRail(thread, [{ el: msg, text: "Pick an icon", at: 0, who: "You" }]);
       rail.layout();
       const top = () => rail.el.querySelector<HTMLElement>(".rail-line:not(.rail-answers) i")!.style.top;
-      expect(top()).toBe("200px");
+      expect(parseFloat(top())).toBeCloseTo(500 / 1000 * 400);
       expect(resized).toHaveLength(1);
       height = 2000;
       measured = 0;
@@ -546,7 +586,7 @@ describe("a resized thread", () => {
       expect(measured).toBe(0);
       expect(frames).toHaveLength(1);
       frames.shift()!(0);
-      expect(top()).toBe("100px");
+      expect(parseFloat(top())).toBeCloseTo(500 / 2000 * 400);
       resized[0]();
       expect(frames).toHaveLength(1);
     } finally {
@@ -567,7 +607,9 @@ describe("a resized thread", () => {
       return [...rail.el.querySelectorAll<HTMLElement>(".rail-answer")];
     };
     const marks = show("earlier");
-    expect(marks.map((b) => b.style.top)).toEqual(["8px", "200px", "392px"]);
+    expect(marks[0].style.top).toBe("0px");
+    expect(parseFloat(marks[1].style.top)).toBeCloseTo(500 / 1000 * 400);
+    expect(marks[2].style.top).toBe("400px");
     const again = show("even earlier");
     expect(again.every((b, i) => b === marks[i])).toBe(true);
     expect(again[0].getAttribute("aria-label")).toBe("even earlier");
