@@ -33,8 +33,9 @@ function used() {
   if (wait > 0 && wait <= SEND_MS) return;
   next.set(p.id, now + SEND_MS);
   void call("check_in", { id: p.id }).catch((e: Partial<UiError> | null) => {
-    // An older host's app answered that it doesn't know what this is: asking sooner won't help.
-    if (!/^not a library ask/i.test(e?.message ?? "")) next.set(p.id, Date.now() + RETRY_MS);
+    // Refused before it was sent: just connected, this Yoke hasn't heard from the host's app yet. Any
+    // other failure can come after it left.
+    if (/^waiting for .*library/i.test(e?.message ?? "")) next.set(p.id, Date.now() + RETRY_MS);
   });
 }
 

@@ -23,7 +23,7 @@ const HOST_UPDATE = 'Ask the owner to update Yoke: their Library needs a newer v
 const OTHER_REPLY = "The owner's Yoke answered with something else; try again.";
 
 export type LibraryAsk = { op: 'list' } | { op: 'get'; item: string }
-  | { op: 'pictures'; have: Record<string, string> } | { op: 'check_in' } | { op: 'check_ins' };
+  | { op: 'pictures'; have: Record<string, string> };
 export interface LibraryReply { header: Record<string, unknown>; bytes: Uint8Array }
 interface Part { req: string; recipient?: string; part: number; parts: number; data: string }
 interface Waiting { got: (string | undefined)[]; left: number; heard: () => void; finish: (result: string | Error) => void }
@@ -78,7 +78,7 @@ export class LibraryAsks {
     if (!this.delivers) throw new Error(HOST_UPDATE);
   }
 
-  async ask(key: Uint8Array, room: string, member: string, ask: LibraryAsk, send: (body: string) => void): Promise<LibraryReply> {
+  async ask(key: Uint8Array, room: string, member: string, ask: LibraryAsk | CheckInAsk, send: (body: string) => void): Promise<LibraryReply> {
     const req = crypto.randomUUID().replace(/-/g, '');
     const line = new TextEncoder().encode(`${JSON.stringify(ask)}\n`);
     const part = { req, recipient: member, private_reply: true, part: 0, parts: 1, data: btoa(String.fromCharCode(...line)) };
@@ -156,6 +156,8 @@ export function picturesProblem(error: unknown): Error {
   if (said === LIBRARY_OFFLINE) return new Error(PICTURES_OFFLINE);
   return /^not a library ask/i.test(said) || said === HOST_UPDATE ? new Error(PICTURES_UPDATE) : new Error(said);
 }
+
+export type CheckInAsk = { op: 'check_in' } | { op: 'check_ins' };
 
 /** The ages of a `check_ins` answer; src/checkInsLogic.ts reads them. */
 export function checkInAges({ header }: LibraryReply) {

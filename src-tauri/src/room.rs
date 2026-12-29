@@ -4091,6 +4091,12 @@ impl HostRoom {
         let answer = message.and_then(|(header, payload)| {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
+            // Neither needs the Library, so they don't wait on whether it can be read.
+            match ask {
+                lr::Ask::CheckIn {} => return self.check_in(member).map(Some),
+                lr::Ask::CheckIns {} => return self.check_ins_for(member, members).map(Some),
+                _ => {}
+            }
             let lr::Ask::Pictures { have } = ask else {
                 return self.library_answer(member, ask, payload, members).map(Some);
             };
@@ -4228,6 +4234,31 @@ impl HostRoom {
         self.check_ins.host(now);
     }
 
+    /// `member`, who is let in, has the project in front of them now.
+    fn check_in(&mut self, member: &str) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        self.spend_library(member, crate::library_room::LIST_COST)?;
+        self.check_ins.member(member, crate::chat::now_ms());
+        Ok((crate::library_room::Reply::CheckedIn {}, Vec::new()))
+    }
+
+    /// Who checked in, for `member` if they are still an Owner.
+    fn check_ins_for(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library_room as lr;
+        self.spend_library(member, lr::LIST_COST)?;
+        self.confirm_role(
+            member,
+            members,
+            |r| r == RoomRole::Owner,
+            lr::OWNERS_CHECK_INS,
+        )?;
+        let ages = self.check_in_ages(crate::chat::now_ms());
+        Ok((lr::Reply::CheckIns { ages }, Vec::new()))
+    }
+
     /// How long ago the host and each person let in checked in.
     pub fn check_in_ages(&mut self, now: u64) -> CheckInAges {
         let here: BTreeSet<String> = (self.room.members.iter())
@@ -4288,7 +4319,7 @@ impl HostRoom {
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(guest_library_error)?;
         // Charged before the work: what answering costs the host, not what the ask weighs.
         let cost = match &ask {
-            Ask::List {} => crate::library_room::LIST_COST,
+            Ask::List {} | Ask::CheckIn {} | Ask::CheckIns {} => crate::library_room::LIST_COST,
             Ask::Get { item } => lib
                 .list()
                 .map_err(guest_library_error)?
@@ -4297,9 +4328,7 @@ impl HostRoom {
                 .map_or(0, |i| i.size),
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } => 0,
-            Ask::Memory {} | Ask::Pictures { .. } | Ask::CheckIn {} | Ask::CheckIns {} => {
-                crate::library_room::LIST_COST
-            }
+            Ask::Memory {} | Ask::Pictures { .. } => crate::library_room::LIST_COST,
         };
         self.spend_library(member, cost)?;
         // After the charge, so a refused ask still costs what checking it does.
@@ -4328,19 +4357,8 @@ impl HostRoom {
         match ask {
             // `read_pictures` takes these, as reading them can be slow.
             Ask::Pictures { .. } => Err(crate::library_room::PICTURES_UNREADY.into()),
-            Ask::CheckIn {} => {
-                self.check_ins.member(member, crate::chat::now_ms());
-                Ok((Reply::CheckedIn {}, Vec::new()))
-            }
-            Ask::CheckIns {} => {
-                self.confirm_role(
-                    member,
-                    members,
-                    |r| r == RoomRole::Owner,
-                    crate::library_room::OWNERS_CHECK_INS,
-                )?;
-                let ages = self.check_in_ages(crate::chat::now_ms());
-                Ok((Reply::CheckIns { ages }, Vec::new()))
+            Ask::CheckIn {} | Ask::CheckIns {} => {
+                unreachable!("answered before the Library is opened")
             }
             Ask::Memory {} => {
                 self.confirm_role(
