@@ -5768,7 +5768,7 @@ pub(crate) mod tests {
         let bytes = RoomKey::random().encode();
         g.calls.told(calling(1, "m1"), Instant::now());
         g.queue_call_key("m2", "c_1", 1, &bytes).unwrap();
-        g.queue_dm("host-1", "hi").unwrap();
+        g.queue_dm("host-1", "hi", None).unwrap();
         g.disconnected();
         assert!(g.queue_call_key("m2", "c_1", 1, &bytes).is_err());
         assert!(g.calls.on(), "a moment without the relay ends no call");
