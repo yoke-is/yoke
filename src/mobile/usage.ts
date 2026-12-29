@@ -94,8 +94,12 @@ export function createUsage(deps: UsageDeps) {
     );
   }
 
-  /** Settings goes on saying what couldn't be saved. */
   function close() {
+    // An OK is asked again later, with both answers. Settings goes on saying that an off couldn't be saved.
+    if (failed?.on) {
+      failed = null;
+      draw();
+    }
     up = false;
     deps.render();
   }

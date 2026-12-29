@@ -274,7 +274,34 @@ fn an_off_kept_by_the_keychain_is_forgotten_with_the_app() {
     let usage = launch(&d, true, &mark);
     off_unsaved(&usage, &d, &on_day(0));
     // Deleted and installed again: its files are gone, its Keychain isn't.
-    assert!(launch(&dir("off-reinstalled"), true, &mark).view().ask);
+    let d = dir("off-reinstalled");
+    assert!(launch(&d, true, &mark).view().ask);
+    // Closed before the note was answered.
+    assert!(launch(&d, false, &mark).view().ask);
+}
+
+#[test]
+fn on_again_with_the_keychain_locked_isnt_undone_by_an_off_saved_since() {
+    let d = dir("off-then-on");
+    let keychain = Arc::new(Locked::default());
+    let open = |first| {
+        let mark: Arc<dyn Secret> = Arc::clone(&keychain) as _;
+        Usage::open(Some(&d), first, Some(URL), "0.1.0", 26, mark)
+    };
+    for again in [false, true] {
+        keychain.1.store(true, SeqCst);
+        let usage = open(true);
+        off_unsaved(&usage, &d, &on_day(0));
+        // Saved by the next look, or by pressing Try again.
+        match again {
+            true => usage.set(false, &on_day(0)).unwrap(),
+            false => assert!(!usage.view().unsaved),
+        }
+        keychain.1.store(false, SeqCst);
+        usage.set(true, &on_day(0)).unwrap();
+        keychain.1.store(true, SeqCst);
+        assert!(open(false).view().on);
+    }
 }
 
 #[test]
@@ -368,7 +395,10 @@ impl Secret for Locked {
         }
     }
     fn delete(&self) -> Result<(), String> {
-        Ok(())
+        match self.1.load(SeqCst) {
+            true => self.0.delete(),
+            false => Err("locked".into()),
+        }
     }
 }
 

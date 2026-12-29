@@ -154,6 +154,19 @@ it("can still be tried again in Settings after Close on the note", async () => {
   expect(section.querySelector("[role=alert]")).toBeNull();
 });
 
+it("asks again with both answers after Close on an OK that couldn't be saved", async () => {
+  await usage.start();
+  deps.set.mockRejectedValueOnce("That couldn't be saved. Try again.");
+  await press("OK", note()!);
+  await press("Close", note()!);
+  expect(note()).toBeNull();
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  usage.opened();
+  await vi.advanceTimersByTimeAsync(0);
+  draw();
+  expect([...note()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Turn off", "OK"]);
+});
+
 it("says so once an off that couldn't be saved was saved after all", async () => {
   await usage.start();
   deps.set.mockRejectedValueOnce("Sharing is off, but that couldn't be saved.");

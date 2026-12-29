@@ -355,12 +355,17 @@ impl Usage {
         let dir = dir.unwrap_or(Path::new("")).to_path_buf();
         let saved = match std::fs::read(dir.join(FILE)) {
             Ok(b) => Saved::read(&serde_json::from_slice(&b).unwrap_or_default()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved {
-                fresh: first,
-                // A deleted app leaves its Keychain behind: a new install asks anew.
-                recalled: first,
-                ..Saved::default()
-            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if first {
+                    // A deleted app leaves its Keychain behind: a new install asks anew.
+                    let _ = mark.delete();
+                }
+                Saved {
+                    fresh: first,
+                    recalled: first,
+                    ..Saved::default()
+                }
+            }
             // The choice can't be read, so it counts as off: never on against what was chosen.
             Err(_) => Saved {
                 choice: Some(false),
@@ -426,10 +431,12 @@ impl Usage {
         }
     }
 
-    /// Try again to save an "off" that couldn't be.
+    /// Try again to save an "off" that couldn't be. Once the file says it, the Keychain needn't,
+    /// so it can't undo a later choice.
     fn save_off(&self, s: &mut Saved) {
         if s.unsaved && self.keep(s).is_ok() {
             s.unsaved = false;
+            let _ = self.mark.delete();
         }
     }
 
@@ -509,6 +516,9 @@ impl Usage {
             next.forget();
         }
         let kept = self.keep(&next);
+        if kept.is_ok() && !on && s.unsaved {
+            let _ = self.mark.delete();
+        }
         // An "on" that failed too leaves an earlier "off" still to be saved.
         if kept.is_ok() || !on {
             *s = next;
