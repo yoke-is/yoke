@@ -294,6 +294,34 @@ describe("@-mentioning the project's people", () => {
     expect(faces.map((f) => f.getAttribute("aria-label") ?? f.textContent)).toEqual(["M", "Claude Code"]);
   });
 
+  it.each(["host", "guest"])("never draws an agent inside a person's whole name of two words, and still draws one whose name is the first of them (%s)", async (role) => {
+    const guest = role === "guest";
+    app.state.role = role;
+    if (guest) app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Mark Smith", "Mark O'Neil"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+    else members.push({ id: "m4", name: "Mark O'Neil", admitted: true, role: "collaborator" });
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Mark", role: "eng", backend: "claude" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const text = "Mark Smith's copy, **Mark Smith**, [Mark Smith](https://x.test), `Mark Smith`, mark smith/Mark O’Neil. @Mark Smith, _ask @mark smith_ and @Mark Smith.\n\n> @Mark Smith\n\nMark, @mark or Mark Smithson? Mark Smith";
+    chat.threads.set("p", [
+      { type: "sent", id: "s7", at: 1, text, to: "p", label: "AD" },
+      { type: "reply", id: "s7", at: 2, file: "s7.md", seq: null, is_final: true, text },
+    ] as never);
+    try {
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      for (const words of [".msg .bubble", ".reply-body"]) {
+        const said = document.querySelector(words)!;
+        expect([...said.querySelectorAll(".agent-pill")].map((m) => m.textContent)).toEqual(["Mark", "@Mark", "Mark"]);
+        expect([...said.querySelectorAll(".person-mention")].map((m) => m.textContent).slice(0, 3)).toEqual(["MS@Mark Smith", "MS@mark smith", "MS@Mark Smith"]);
+      }
+    } finally {
+      members.splice(3);
+    }
+  });
+
   it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
     const { agents } = await import("../agents");
