@@ -846,11 +846,18 @@ impl<'a> Reach<'a> {
     }
 
     /// Show what a researcher wrote for `record`'s attempt, under the message, which stays open for
-    /// the lead's answer.
+    /// the lead's answer. Of one the lead passed it on to, only the notes: `Threads::poll_helper`
+    /// shows its findings and asks the lead.
     fn take_in_findings(&mut self, record: &Record) -> io::Result<()> {
-        let Some((a, slot)) = (record.handoff.as_ref()).and_then(|a| Some((a, a.slot.as_ref()?)))
-        else {
+        let Some(a) = record.handoff.as_ref() else {
             return Ok(());
+        };
+        let (slot, name, notes_only) = match &a.slot {
+            Some(slot) => (slot.clone(), a.to.name.clone(), false),
+            None => match self.passed_on()? {
+                Some((name, slot)) => (slot, name, true),
+                None => return Ok(()),
+            },
         };
         if !matches!(
             a.state,
@@ -859,9 +866,10 @@ impl<'a> Reach<'a> {
             return Ok(());
         }
         let marker = format!("{}{slot} -->", front_desk::REPLY_LINE);
-        let replies = (self.bridge.poll_replies(self.project, slot)).map_err(io_error)?;
+        let replies = (self.bridge.poll_replies(self.project, &slot)).map_err(io_error)?;
         // Notes on its way there come first, as it wrote them.
         let found: Vec<(String, String)> = (replies.into_iter())
+            .filter(|r| !(notes_only && r.is_final))
             .filter_map(|r| {
                 let text = match r.is_final {
                     true => front_desk::helper_answer(&r.text, &marker)?,
@@ -873,7 +881,7 @@ impl<'a> Reach<'a> {
         if found.is_empty() {
             return Ok(());
         }
-        let from = Some(self.label(&a.to.name));
+        let from = Some(self.label(&name));
         {
             let _w = (self.threads.write.lock()).unwrap_or_else(|e| e.into_inner());
             let events = self.events()?;
@@ -898,10 +906,23 @@ impl<'a> Reach<'a> {
         }
         let files: Vec<String> = found.into_iter().map(|(file, _)| file).collect();
         // Left there, it is known to be shown already.
-        if let Err(e) = (self.bridge).ack_replies_for(self.project, slot, Some(self.id), &files) {
+        if let Err(e) = (self.bridge).ack_replies_for(self.project, &slot, Some(self.id), &files) {
             eprintln!("yoke: moving the findings on {}: {e}", self.id);
         }
         Ok(())
+    }
+
+    /// The agent the lead passed the message on to, and its reply file without the ending, until
+    /// the thread shows what it found.
+    fn passed_on(&self) -> io::Result<Option<(String, String)>> {
+        let helper = front_desk::queued_helper(self.bridge, self.id).map_err(io_error)?;
+        let Some(name) = helper else {
+            return Ok(None);
+        };
+        let slot = front_desk::helper_slot(self.bridge, self.id).map_err(io_error)?;
+        let slot = slot.unwrap_or_else(|| self.id.into());
+        let found = slot != self.id && shows(&self.events()?, &format!("{slot}.md"));
+        Ok((!found).then_some((name, slot)))
     }
 
     /// What the thread shows that agents wrote for the attempt.
@@ -924,7 +945,12 @@ impl<'a> Reach<'a> {
     fn progress(&self, record: &Record) -> Option<(u64, String)> {
         let front = reply_file(self.id);
         let a = record.handoff.as_ref()?;
-        let from_now = |at: u64, file: &str| match &a.slot {
+        let passed = (record.follow.as_ref()).is_some_and(|f| f.passed_to.is_some());
+        let slot = match passed {
+            true => self.passed_on().ok()?.map(|(_, slot)| slot),
+            false => a.slot.clone(),
+        };
+        let from_now = |at: u64, file: &str| match &slot {
             Some(slot) => file.starts_with(slot.as_str()),
             None => a.n == 1 || a.at.is_none_or(|since| at >= since),
         };
@@ -1361,16 +1387,13 @@ impl Hands for Reach<'_> {
             return Told::No;
         }
         // One the lead passed on is asked of the agent that has it, in that agent's own file.
-        let passed = record.follow.as_ref().and_then(|f| f.passed_to.clone());
-        let slot = match &passed {
-            Some(_) => match front_desk::helper_slot(self.bridge, self.id) {
-                Ok(slot) => slot,
-                Err(e) => {
-                    eprintln!("yoke: the reply file for {} can't be read: {e}", self.id);
-                    return Told::No;
-                }
-            },
-            None => a.slot.clone(),
+        let (passed, slot) = match self.passed_on() {
+            Ok(Some((name, slot))) => (Some(name), Some(slot)),
+            Ok(None) => (None, a.slot.clone()),
+            Err(e) => {
+                eprintln!("yoke: who has message {} can't be read: {e}", self.id);
+                return Told::No;
+            }
         };
         // A ticket would wait until the turn it asks about is over.
         let line = format!(
@@ -1417,7 +1440,7 @@ impl Hands for Reach<'_> {
     }
 
     fn passed_to(&mut self) -> io::Result<Option<String>> {
-        front_desk::queued_helper(self.bridge, self.id).map_err(io_error)
+        Ok(self.passed_on()?.map(|(name, _)| name))
     }
 
     fn tell_to_stop(&mut self, to: &str, id: &str, n: u32) -> Sent {
@@ -2201,6 +2224,29 @@ mod tests {
             "{}",
             typed[0].1
         );
+        // What it writes shows under the message, and in the line.
+        w.writes("HELPERSLOT.1", "Reading the sidebar code.");
+        w.later(MINUTE);
+        let note = w.replies().pop().unwrap();
+        let from = Some("researcher-1".to_string());
+        assert_eq!(note, (from, "Reading the sidebar code.".into(), false));
+        let line = w.status_line().unwrap();
+        assert!(line.starts_with("P passed this to researcher-1."), "{line}");
+        assert!(line.contains("Reading the sidebar code."), "{line}");
+        // With its findings shown, the lead has it again.
+        let shown = Event::Reply {
+            id: w.id.clone(),
+            at: now_ms(),
+            file: "HELPERSLOT.md".into(),
+            seq: None,
+            is_final: false,
+            text: "The badge redraws.".into(),
+            from: Some("researcher-1".into()),
+        };
+        w.threads.append(&w.project.id, &[shown]).unwrap();
+        w.later(MINUTE);
+        assert_eq!(w.status_line().unwrap(), "P has this.");
+        assert_eq!(w.typed_to().len(), 1);
     }
 
     #[test]

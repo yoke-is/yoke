@@ -172,13 +172,23 @@ impl Record {
             .filter(|a| a.to.words && is_out(a))
             .and_then(|_| h.latest_note(self))
             .map(|(at, _)| at);
+        let before = self.follow.clone();
+        // One passed on is in hand, whatever the ticket shows.
+        let passed_to = (self.handoff.as_ref())
+            .filter(|a| a.state == State::Taken || a.to.words && is_out(a))
+            .and_then(|_| {
+                h.passed_to().unwrap_or_else(|e| {
+                    eprintln!("yoke: who has message {} can't be read: {e}", self.id);
+                    before.as_ref().and_then(|f| f.passed_to.clone())
+                })
+            });
         let stage = self.handoff.as_ref().and_then(|a| match a.state {
             _ if self.last_turn => None,
             State::Answered | State::Ended => None,
             State::Held => Some(Stage::Held),
             State::Taken => Some(Stage::Working),
             State::FindingsIn => Some(Stage::Answering),
-            _ if noted.is_some() => Some(Stage::Working),
+            _ if noted.is_some() || passed_to.is_some() => Some(Stage::Working),
             _ => Some(Stage::Waiting),
         });
         let Some(stage) = stage else {
@@ -187,14 +197,8 @@ impl Record {
             }
             return Ok(None);
         };
-        let before = self.follow.clone();
-        let passed_to = match stage {
-            Stage::Working => h.passed_to().unwrap_or_else(|e| {
-                eprintln!("yoke: who has message {} can't be read: {e}", self.id);
-                before.as_ref().and_then(|f| f.passed_to.clone())
-            }),
-            _ => None,
-        };
+        // It changed hands just now, there or back.
+        let moved = passed_to != before.as_ref().and_then(|f| f.passed_to.clone());
         let same = |f: &&mut FollowUp| {
             f.stage == stage && f.asked_at == self.asked_at && f.passed_to == passed_to
         };
@@ -204,7 +208,7 @@ impl Record {
                 Stage::Waiting if before.as_ref().is_none_or(|f| f.stage != Stage::Held) => {
                     a.and_then(|a| a.at)
                 }
-                Stage::Working if passed_to.is_none() => a.and_then(|a| a.taken_at).or(noted),
+                Stage::Working if !moved => a.and_then(|a| a.taken_at).or(noted),
                 _ => None,
             };
             self.follow = Some(FollowUp {

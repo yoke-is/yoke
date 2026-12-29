@@ -2516,6 +2516,24 @@ fn one_the_lead_passed_on_waits_on_the_agent_that_has_it_now() {
     assert_eq!(w.says().unwrap(), asked);
     w.later(30 * MINUTE);
     assert_eq!(w.updates, [1], "once");
+    // It came back, and the lead gets its own 15 minutes.
+    w.passed_to = None;
+    w.later(1);
+    assert_eq!(w.says().unwrap(), "Dragon has this.");
+    assert_eq!(w.updates, [1]);
+    w.later(15 * MINUTE);
+    assert_eq!(w.updates, [1, 1]);
+}
+
+#[test]
+fn one_passed_on_is_in_hand_even_with_the_words_in_its_ticket() {
+    let d = tempfile::tempdir().unwrap();
+    let mut w = World::new(d.path(), None);
+    w.target = with_words(LEAD);
+    w.hand_over();
+    w.passed_to = Some("researcher-1".into());
+    w.later(MINUTE);
+    assert_eq!(w.says().unwrap(), "Dragon passed this to researcher-1.");
 }
 
 #[test]
