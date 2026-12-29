@@ -113,6 +113,7 @@ import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { docLink } from "./components/docLink";
 import { isDrag } from "./drag/selection";
 import { notAdded, type MessageTask } from "./messageTask";
+import { toast } from "./components/toast";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnconfirmed, isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { leaseLines, leaseMark, type TaskLease } from "./serverProjectLogic";
@@ -385,6 +386,8 @@ class Board {
   /** The discussion the open panel last drew, so a new line in the chat redraws it. */
   private drawnDiscussion = "";
   private drawnFiles = "";
+  /** The last thing `toast` said. */
+  private said = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
@@ -1067,6 +1070,9 @@ class Board {
   }
 
   private toast(text: string, undo?: () => void) {
+    this.said = text;
+    // Off screen, the window says it.
+    if (this.stopped) return toast(text, { undo });
     window.clearTimeout(this.note?.timer);
     const timer = window.setTimeout(() => {
       if (this.note?.timer !== timer) return;
@@ -3105,9 +3111,15 @@ class Board {
     if (waiting && this.detail?.id === shown) await this.open(id);
   }
 
-  /** Undo of an add: closes it, which keeps its history. */
+  /** Undo of an add: closes it, which keeps its history, unless someone has taken it since. */
   private async unadd(id: string, label: string) {
-    if ((await this.write(id, { kind: "status", status: "closed" })) !== null) this.toast(`Closed ${label}.`);
+    const now = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id }).catch(() => null);
+    const taken = now?.bead?.assignee?.trim();
+    if (taken) this.toast(`Didn't close ${label}: ${spelled(taken)} has taken it.`);
+    else if ((await this.write(id, { kind: "status", status: "closed" })) !== null) {
+      if (this.blocking?.id === id) this.blocking = null;
+      this.toast(`Closed ${label}.`);
+    }
     void this.reread();
     if (this.detail?.id === id) await this.reload(id);
   }
@@ -3131,10 +3143,13 @@ class Board {
       return;
     }
     await this.reread();
-    const b = this.beads?.find((x) => x.id === id);
-    const why = b && to === "in_progress" ? startRefusal(b) : null;
-    if (!b || to === "backlog" || why) this.toast(`Added ${this.label(id)} to Backlog.${why ? ` ${why}` : ""}`);
-    else await this.drop(b, to);
+    const added = `Added ${this.label(id)} to Backlog.`;
+    const undo = () => void this.unadd(id, this.label(id));
+    // Left meanwhile, the Board has nowhere to ask why it's blocked, or to show the move.
+    const b = this.stopped ? undefined : this.beads?.find((x) => x.id === id);
+    const why = to === "backlog" ? null : !b ? `It wasn't moved to ${columnTitle(to)}.` : to === "in_progress" ? startRefusal(b) : null;
+    this.toast(why ? `${added} ${why}` : added, undo);
+    if (b && to !== "backlog" && !why && (await this.drop(b, to)) === false) this.toast(`${added} ${this.said}`, undo);
   }
 
   private async hold(b: Bead, to: string) {
@@ -3810,9 +3825,30 @@ export function openBead(id: string) {
   current?.open(id);
 }
 
+/** The messages being made tasks now, dragged or from the menu: a repeat adds no second task. */
+const making = new Set<string>();
+
+async function takeOnce(board: Board, task: MessageTask, to: Column) {
+  const key = `${board.project.id}\n${task.message}`;
+  if (making.has(key)) return;
+  making.add(key);
+  try {
+    await board.takeMessage(task, to);
+  } finally {
+    making.delete(key);
+  }
+}
+
 /** Make a chat message a task in column `to` of `project`'s shown board. */
 export function dropMessageTask(project: string, task: MessageTask, to: Column) {
-  if (current?.project.id === project && !current.presentation) void current.takeMessage(task, to);
+  if (current?.project.id === project && !current.presentation) void takeOnce(current, task, to);
+}
+
+/** Make a chat message a task in Backlog from the chat, by a board that is never shown. */
+export function addMessageTask(project: Project, call: Call, task: MessageTask): Promise<void> {
+  const board = new Board(project, call);
+  board.stop();
+  return takeOnce(board, task, "backlog");
 }
 
 /** The bead a shared link names: its id, and a task or an epic as the link says. */

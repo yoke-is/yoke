@@ -1,24 +1,11 @@
 // "Make a task" in a message's menu: the task goes to Backlog, and the chat stays where it is.
 import { call, state } from "../app";
-import { beadLabel } from "../boardLogic";
+import { addMessageTask } from "../board";
 import { loadBeadIds } from "../chat";
-import { notAdded, type MessageTask } from "../messageTask";
-import { toast } from "./toast";
+import type { Project } from "../logic";
+import type { MessageTask } from "../messageTask";
 
-/** The messages being made tasks now, so a second press doesn't add a second. */
-const making = new Set<string>();
-
-export async function makeMessageTask(project: string, task: MessageTask): Promise<void> {
-  const key = `${project}\n${task.message}`;
-  if (making.has(key)) return;
-  making.add(key);
-  try {
-    const id = await call<string>("task_from_message", { id: project, ...task });
-    toast(`Added ${beadLabel(id, false)} to Backlog.`);
-    if (state.selected === project) void loadBeadIds(project);
-  } catch (e) {
-    toast(notAdded(call, e));
-  } finally {
-    making.delete(key);
-  }
+export async function makeMessageTask(project: Project, task: MessageTask): Promise<void> {
+  await addMessageTask(project, call, task);
+  if (state.selected === project.id) void loadBeadIds(project.id);
 }

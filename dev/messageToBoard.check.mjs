@@ -87,8 +87,13 @@ async function run(type) {
     await page.keyboard.press('Enter');
     await row.getByRole('menuitem', { name: 'Make a task' }).focus();
     await page.keyboard.press('Enter');
-    await page.getByText(/^Added task-\S+ to Backlog\.$/).waitFor();
+    const added = page.locator('.toast', { hasText: /^Added task-\S+ to Backlog\./ });
+    await added.waitFor();
     assert.equal((await made()).length, 2);
+    await shot('6-menu-undo');
+    await added.getByRole('button', { name: 'Undo' }).click();
+    await page.locator('.toast', { hasText: /^Closed task-/ }).waitFor();
+    assert.deepEqual((await made()).map((b) => b.status), ['open', 'closed']);
 
     // A task made from an answer links to the answer, which the chat then shows.
     await page.locator('.thread').getByText('2 replies').click();
@@ -107,7 +112,7 @@ async function run(type) {
     assert.equal(await answer.count(), 0);
     await page.locator('.drawer .msg-pill').first().click();
     await answer.waitFor();
-    await shot('6-answer-linked');
+    await shot('7-answer-linked');
 
     // Yoke can't add a task where the project keeps them in Linear or Postgres.
     for (const [tracker, offered] of [['linear', false], ['beads', true], ['postgres', false], ['beads', true]]) {
