@@ -29,6 +29,7 @@ try {
   const show = (id) => page.evaluate(async (id) => {
     const app = await import('/src/app.ts');
     app.state.selected = id;
+    localStorage.setItem('yoke.ship', 'deploys');
     app.state.view = 'deploy';
     app.render();
   }, id);

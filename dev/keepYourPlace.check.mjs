@@ -25,6 +25,7 @@ for (const engine of [chromium, webkit]) {
     };
     const go = (view) => page.evaluate(async (to) => {
       const app = await import('/src/app.ts');
+      localStorage.setItem('yoke.ship', 'deploys');
       if (to === 'settings') app.setMode({ kind: 'settings' });
       else { app.setMode({ kind: 'view' }); app.setView(to); }
     }, view);

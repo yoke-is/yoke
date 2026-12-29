@@ -47,14 +47,14 @@ import { clearForSupport, supportDmPanel } from "./components/supportDmPanel";
 import { offerSupportDm, startSupportPolling } from "./supportDm";
 import { ticketPanel } from "./components/ticketPanel";
 import { roomForTicket } from "./components/ticketRoom";
-import { provideTicket } from "./supportTicket";
+import { provideSelectionTicket, provideTicket, ticketAskedHere } from "./supportTicket";
 import { agentPanel, keepAgentPanelFor } from "./components/agentPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
 import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, focusSettingsSection, settingsView } from "./settings";
+import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
@@ -242,6 +242,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
+    settingsDrawn();
   } else if (browserGuest && webStartShown()) main = welcome(start);
   else if (later) main = laterView(later);
   else if (state.mode.kind === "add") main = state.role === "guest"
@@ -293,7 +294,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Settings and other modes leave it as it was: it shows again on the way back.
   if (p) keepAgentPanelFor(p.id);
   // A conversation with the Yoke team belongs to no project, so it shows with none on screen too.
-  const side = state.mode.kind !== "view" ? null : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
+  const side = state.mode.kind !== "view" ? (p && ticketAskedHere() ? ticketPanel(p) : null) : !p ? supportDmPanel() : agentChatLogPanel(p) ?? personPanel(p) ?? agentPanel(p) ?? supportDmPanel() ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) ?? ticketPanel(p);
   markOnlyShown(main, side?.dataset.panel);
   // A narrow guest window opens and closes its Agents pane from the bar already, so it has no fold.
   const compact = guestWindow() && compactWidth?.matches === true;
@@ -431,6 +432,7 @@ function start() {
   startPolling();
   startDmPolling();
   provideTicket(roomForTicket);
+  provideSelectionTicket(roomForTicket);
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
     offerSupportDm(clearForSupport);

@@ -1441,6 +1441,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",
@@ -1499,6 +1500,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "app_version",
     "bot_poll",
     "choose_host",
+    "codex_limits",
     "env_list",
     "env_undo_backup",
     "get_settings",
@@ -3273,6 +3275,7 @@ mod tests {
             s.state().left_suspended.is_empty(),
             "a new stop starts over"
         );
+        until("every kitchen answered", || s.state().settled);
     }
 
     #[test]
