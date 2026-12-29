@@ -270,8 +270,7 @@ impl HostRoom {
         approval: Approval,
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
-        let settled = h.is_starting() || h.waits_for_room();
-        let Some(x) = h.hire.as_ref().filter(|_| !settled) else {
+        let Some(x) = h.hire.as_ref().filter(|_| !h.is_starting()) else {
             return (Vec::new(), Ok(()));
         };
         // A late start may still finish: wait for it again rather than start another.
