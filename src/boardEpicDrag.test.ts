@@ -18,7 +18,7 @@ const epic: Bead = { ...beads[0], id: "yoke-e1", title: "Search", issue_type: "e
 const kid = (id: string, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, title: `Task ${id}`, parent: "yoke-e1", ...over });
 
 /** A host's board over a bead store that status writes change, as bd would. */
-const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: string[] = []) => {
+const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: string[] = [], links?: object) => {
   const store = all.map((b) => ({ ...b }));
   const ctl = { failList: false, tellOk: true };
   const writes: { bead: string; kind: string; status?: string; text?: string }[] = [];
@@ -39,7 +39,7 @@ const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: s
     return null;
   });
   const tell = vi.fn(async (_text: string) => ctl.tellOk);
-  const el = boardView(project, call as never, false, tell);
+  const el = boardView(project, call as never, false, tell, undefined, links as never);
   document.body.append(el);
   return { el, writes, tell, store, ctl };
 };
@@ -93,6 +93,15 @@ describe("dragging an epic card between lanes", () => {
     ]);
     await vi.waitFor(() => expect(toast(el)).toContain("Moved epic-e1 back to Backlog."));
     expect(counted).toEqual(["task_moved", "task_moved"]);
+  });
+
+  // An Admin may have brought theirs, so it says only what the project itself lacks.
+  it.each([[true, "Marked epic-e1 started, but this project has no agents of its own to work on it."], [false, "Marked epic-e1 started, but couldn't tell the Concierge."]])("says why nobody was asked to start it (no agents: %s)", async (noAgents, words) => {
+    const { el, ctl } = board([epic, kid("yoke-e1.1")], undefined, undefined, undefined, { mentions: () => [], noAgents: () => noAgents });
+    ctl.tellOk = false;
+    await vi.waitFor(() => expect(laneOf(el)).toBe("backlog"));
+    drag(el, "in_progress");
+    await vi.waitFor(() => expect(toast(el)).toContain(words));
   });
 
   it("isn't asked to start twice, and a drag back before any task started takes the start back", async () => {

@@ -2599,7 +2599,7 @@ class Board {
     await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
     const told = await this.tell(epicStartTicket(epic, drop.tasks));
     const undo = () => void this.withdrawStart(epic.id);
-    this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Marked ${this.label(epic)} started, but ${this.links.noAgents?.() ? "there are no agents here yet to work on it" : "couldn't tell the Concierge"}.`, undo);
+    this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Marked ${this.label(epic)} started, but ${this.links.noAgents?.() ? "this project has no agents of its own to work on it" : "couldn't tell the Concierge"}.`, undo);
     await this.reread();
   }
 
