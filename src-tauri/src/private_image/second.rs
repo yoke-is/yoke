@@ -1,7 +1,8 @@
 //! The second encrypted copy of a moved project's files. It is made from the originals, not from the
 //! first copy, in an image with a key of its own ([`Place::second`]), so nothing wrong with one is in
-//! the other. No readable original may be deleted before both are made and compared. From then on
-//! the second is kept for [`KEPT_DAYS`], and only then deleted.
+//! the other. No readable original may be deleted, or have the project's part taken out of it, before
+//! both are made and compared. From then on no copy replaces the second, which is kept for
+//! [`KEPT_DAYS`] and only then deleted.
 
 use super::move_in::{close_unforced, copy_until, differs, Copied, Source, Step, FILES, INCOMING};
 use super::{check_mark, close, flush_names, settled, there, unmount, Disk, Keys, Place, State};
@@ -41,8 +42,9 @@ struct Kept {
 
 impl Twice {
     /// Notes that the originals go from `now` on, which is when the second copy's days start. Call it
-    /// before the first original is deleted: from here on no copy replaces the second, and without
-    /// it the second is never deleted.
+    /// before the first original is deleted or has the project's part taken out
+    /// ([`super::move_in::take_out`]): from here on no copy replaces the second, and without it the
+    /// second is never deleted.
     pub fn keep_from(&self, now: SystemTime) -> Result<(), String> {
         let mut all = kept(&self.kept)?;
         let gone = (now.duration_since(UNIX_EPOCH))
@@ -101,14 +103,17 @@ pub fn copy_twice(
         Ok(()) => format!("the second copy: {why}"),
         Err(e) => format!("the second copy: {why}, and it couldn't be closed: {e:?}"),
     })?;
+    // A file that holds other projects can be there with nothing of this one's to copy.
+    let files = (sources.iter().map(|s| &s.to))
+        .filter(|to| one.all.contains_key(*to))
+        .cloned()
+        .collect();
     Ok(Twice {
         first: one,
         second: other,
         kept: file,
         project: project.into(),
-        files: (sources.iter().filter(|s| s.found))
-            .map(|s| s.to.clone())
-            .collect(),
+        files,
     })
 }
 

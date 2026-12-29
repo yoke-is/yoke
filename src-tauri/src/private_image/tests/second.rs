@@ -336,6 +336,25 @@ fn a_project_with_no_files_keeps_the_second_copy_only_until_it_is_in_use() {
 }
 
 #[test]
+fn a_shared_file_with_nothing_of_the_projects_isnt_waited_for() {
+    let (d, keys, disk, _) = stand_ins();
+    let direct = Place::direct(d.path(), "https://sign-in", "acct-1").unwrap();
+    no_originals(d.path());
+    std::fs::write(
+        d.path().join("mac/data/jobs.jsonl"),
+        "{\"project\":\"p-2\"}\n",
+    )
+    .unwrap();
+    let sources = no_originals(d.path());
+    let both = copy_twice(&direct, &keys, &disk, "p-1", &sources, &|_, _| Ok(())).unwrap();
+    assert_eq!(both.first.files, 0);
+    both.keep_from(days_on(0)).unwrap();
+    drop(both);
+    use_files(&direct, "p-1");
+    assert_eq!(drop_second(&direct, &keys, &disk, days_on(30)), Ok(true));
+}
+
+#[test]
 fn days_that_start_just_before_a_copy_holds_the_image_stop_it() {
     let (d, keys, disk, p) = stand_ins();
     let sources = originals(d.path());

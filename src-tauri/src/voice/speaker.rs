@@ -18,10 +18,10 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const RELEASE: &str =
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models";
+/// The address names a commit, so what it serves can't change.
+pub(crate) const MODEL_URL: &str = "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98";
 
-/// Published 2024-01 in sherpa-onnx's speaker-recognition release (checked 2026-12-12).
+/// Published 2024-01 by sherpa-onnx's author (checked 2026-12-28).
 pub const MODEL: Pinned = Pinned {
     name: "3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
     size: 29_596_979,
@@ -137,33 +137,19 @@ pub fn model_path(root: &Path) -> PathBuf {
     root.join(MODEL.name)
 }
 
-/// Download the model into `root` unless it is already there at its pinned size and digest.
+/// Download the model into `root` unless it is already there at its pinned size and digest. An error
+/// is worded for the person.
 pub fn ensure_model(root: &Path) -> Result<PathBuf, String> {
-    ensure_model_from(root, RELEASE)
-}
-
-pub(crate) fn ensure_model_from(root: &Path, base: &str) -> Result<PathBuf, String> {
     let path = model_path(root);
     if pinned::check_pinned(&path, MODEL).is_ok() {
         return Ok(path);
     }
-    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let tmp = root.join(format!(".incomplete-speaker-{}", std::process::id()));
-    let got = model::with_retry("voice model download", || {
-        pinned::download(
-            &format!("{base}/{}", MODEL.name),
-            &tmp,
-            MODEL,
-            model::SERVER,
-            &|_, _| {},
-        )
-    });
-    if let Err(e) = got {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    std::fs::rename(&tmp, &path).map_err(|e| format!("failed to install the voice model: {e}"))?;
-    Ok(path)
+    let staging = root.join(format!(".incomplete-speaker-{}", std::process::id()));
+    std::fs::create_dir_all(&staging).map_err(model::cant_save)?;
+    let got = model::fetch(MODEL_URL, &[MODEL], &staging, &|_| {})
+        .and_then(|()| std::fs::rename(staging.join(MODEL.name), &path).map_err(model::cant_save));
+    let _ = std::fs::remove_dir_all(&staging);
+    got.map(|()| path)
 }
 
 pub struct Extractor {

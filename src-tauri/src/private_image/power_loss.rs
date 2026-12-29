@@ -178,6 +178,9 @@ pub fn run(
             .map_err(|e| format!("couldn't keep the originals: {e}"))?;
         flush_names(dir)?;
     }
+    // No made-up message has a picture, but the folder those are in must be there.
+    let temp = mac.join("temp");
+    std::fs::create_dir_all(&temp).map_err(|e| format!("couldn't make {}: {e}", temp.display()))?;
     say(&format!("originals {megabytes}"))?;
 
     let mut round = rounds(dir)?.last().map_or(1, |n| n + 1);
@@ -194,6 +197,7 @@ pub fn run(
             app: &app,
             yoke: &yoke,
             folder: Some(&folder),
+            temp: &temp,
         };
         let sources = project_sources(&roots, PROJECT, ACCOUNT, None)?;
         let twice = copy_twice(&place, keys, disk, PROJECT, &sources, &|which, step| {

@@ -4,6 +4,7 @@
  *  task was filed from (agents cite it as msg-<id>), then the project's own Accountable person (the
  *  pick under the empty id) while they may be, then the project's host. */
 
+import { spelled } from "./spelledName";
 import { arciName, resolveArci, type ArciEntry } from "./arciPeople";
 
 export interface Member {
@@ -190,7 +191,7 @@ export function accountableFor(
 /** The picker's line for the default, saying where it comes from. */
 export function defaultLabel(a: { name: string; from: AccountableFrom }): string {
   const why = a.from === "epic" ? "from the epic" : a.from === "creator" ? "created it" : a.from === "message" ? "asked in chat" : a.from === "project" ? "Accountable for the project" : a.from === "host" ? "project owner" : "";
-  return why ? `${a.name} (${why})` : a.name;
+  return why ? `${spelled(a.name)} (${why})` : spelled(a.name);
 }
 
 const FROM: readonly AccountableFrom[] = ["chosen", "epic", "creator", "message", "project", "host"];

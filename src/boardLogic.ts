@@ -2,6 +2,7 @@
 
 import { arciLabeller, arciPerson } from "./arciPeople";
 import { beadReferences } from "./beadReferenceLogic";
+import { spelled } from "./spelledName";
 import { ONE_READING } from "./readingLogic";
 
 export interface Dep {
@@ -33,8 +34,9 @@ export interface Bead {
   /** An epic's rank, 1 first (bd `metadata.rank`); unset until ordered. */
   rank?: number | null;
   /** In a room's tasks, an in-progress task's newest comment time as the host's Mac read it; null
-   *  when it has none, and missing altogether from a host's Yoke that doesn't send them. */
-  last_comment?: string | null;
+   *  when it has none, false when that Mac couldn't read them (an older Yoke sends null then too),
+   *  and missing altogether from a host's Yoke that doesn't send them. */
+  last_comment?: string | null | false;
 }
 
 export interface Comment {
@@ -82,12 +84,12 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 }
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
- *  step, an access the agents lack, work whose merge waits on the host, two people's asks that
+ *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
  *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an
@@ -137,9 +139,27 @@ function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
   return false;
 }
 
+/** A chat message cited in a description: "msg" and its id, Yoke's or Plow's. An id alone may be
+ *  a project's or a reply's. `WORK_ORDER` tests the same pattern. */
+export const CITES_A_MESSAGE = /\bmsg[-_: ]+[\w-]{20}/;
+
+/** Whether a person asked for `b`, as far as the tracker shows: it, or a bead above it, cites a
+ *  message or carries the label the lead adds when someone asks for work already filed. Who wrote
+ *  the message isn't read, so one an agent sent counts too. A closed parent isn't read, as the
+ *  claim command's list has only the open ones. */
+function asked(b: Bead, byId: Map<string, Bead>): boolean {
+  const seen = new Set<string>();
+  for (let at: Bead | undefined = b; at && at.status !== "closed" && !seen.has(at.id); at = byId.get(at.parent ?? "")) {
+    if (CITES_A_MESSAGE.test(at.description) || at.labels.includes("asked")) return true;
+    seen.add(at.id);
+  }
+  return false;
+}
+
 /** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
- *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
- *  epics (a task outside an open epic after every epic's), then oldest first. */
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then what people asked for, then
+ *  its epic's place among open epics (a task outside an open epic after every epic's), then
+ *  oldest first. */
 export function workOrder(all: Bead[]): Map<string, number> {
   const byId = new Map(all.map((b) => [b.id, b]));
   // A task marked blocked by label is still in bd's ready list, but the Board shows it in Blocked
@@ -148,8 +168,10 @@ export function workOrder(all: Bead[]): Map<string, number> {
   const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
   // jq compares strings by code point, so a missing date ("~") sorts after every real one.
   const age = (b: Bead) => b.created_at ?? "~";
-  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog").sort((a, b) =>
-    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+  const line = all.filter((b) => claimableNow(b, byId) && columnOf(b, byId) === "backlog");
+  const first = new Set(line.filter((b) => asked(b, byId)));
+  line.sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || Number(first.has(b)) - Number(first.has(a)) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
     || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
   return new Map(line.map((b, i) => [b.id, i + 1]));
 }
@@ -212,6 +234,8 @@ export interface UnblockPlan {
   /** What it asks the person to do is a change Yoke makes itself, so it offers a button for it:
    *  moving the project's sharing to the live server. */
   appAction?: "move-live";
+  /** What it asks is answered in the project's chat: which of two readings is meant. */
+  inChat?: true;
 }
 
 /** An ask to move the project's sharing to the live server, as Share's button names it now or did
@@ -237,7 +261,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   // A task that also needs its person for something else keeps that ask's own note and Approve.
   if (b.labels.includes(ONE_READING) && !b.labels.includes(NEEDS_YOU) && b.status !== "closed") {
     return {
-      blocked, why, blockers, approve: false,
+      blocked, why, blockers, approve: false, inChat: true,
       blocker: "Two people asked for different things here, so agents are held off it until one reading is agreed.",
       // Without the thread it says neither that the card is there nor that it isn't.
       proposal: reading === undefined ? "The Concierge posts both asks and its proposed reading in the project's chat."
@@ -729,7 +753,7 @@ export function sameTasks(a: Bead[], b: Bead[]): boolean {
 }
 
 const listed = (parts: string[]) => (parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
-const holder = (b: Bead) => (b.assignee?.trim() ? ` (${b.assignee.trim()})` : "");
+const holder = (b: Bead) => (b.assignee?.trim() ? ` (${spelled(b.assignee.trim())})` : "");
 
 /** The question asked before an epic goes back to Backlog: what stops, and where the epic ends up. */
 export function epicStopQuestion(epic: Bead, tasks: Bead[], after: Column): string {
@@ -832,12 +856,12 @@ export function fieldChangeText(c: FieldChange): string | null {
     case "priority":
       return c.after === null ? null : `Priority set to P${c.after}${was(c.before, (v) => `P${v}`)}`;
     case "assignee":
-      return c.after === null ? `Unassigned${was(c.before, (v) => v)}` : `Assigned to ${c.after}${was(c.before, (v) => v)}`;
+      return c.after === null ? `Unassigned${was(c.before, spelled)}` : `Assigned to ${spelled(c.after)}${was(c.before, spelled)}`;
     case "label":
       if (c.before !== null && c.after !== null) return `Label ${c.before} renamed to ${c.after}`;
       return c.after !== null ? `Label ${c.after} added` : c.before !== null ? `Label ${c.before} removed` : null;
     case "claim":
-      return c.after === null ? null : `Claimed by ${c.after}: In progress`;
+      return c.after === null ? null : `Claimed by ${spelled(c.after)}: In progress`;
     default:
       return null;
   }
@@ -863,7 +887,7 @@ export function createdEntry(b: Pick<Bead, "issue_type" | "created_at" | "create
   if (!at && !b.created_by) return null;
   const made = `${b.issue_type === "epic" ? "Epic" : "Task"} created`;
   const msg = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/.exec(b.description ?? "");
-  return { at, who: b.created_by ?? "", text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
+  return { at, who: spelled(b.created_by ?? ""), text: msg ? `${made} from msg-${msg[1]}` : made, created: true };
 }
 
 /** What files a comment in the audit log: the preamble has agents start a status note, evidence
@@ -896,11 +920,11 @@ export function auditLog(notes: readonly Comment[], changes: readonly Accountabl
       : after ? `Made ${label(after)} Accountable${was}` : `Put Accountable back to the default${was}`;
   };
   const entries: AuditEntry[] = [
-    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: c.author, text: c.text })),
-    ...changes.map((c) => ({ at: c.at, who: c.by, text: accountable(c), change: true as const })),
+    ...notes.map((c) => ({ at: Date.parse(c.created_at ?? "") || 0, who: spelled(c.author), text: c.text })),
+    ...changes.map((c) => ({ at: c.at, who: spelled(c.by), text: accountable(c), change: true as const })),
     ...fields.flatMap((c) => {
       const text = fieldChangeText(c);
-      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: c.by, text, change: true as const }];
+      return text === null ? [] : [{ at: Date.parse(c.at) || 0, who: spelled(c.by), text, change: true as const }];
     }),
   ];
   const dated = entries.filter((e) => e.at).sort((a, b) => a.at - b.at);
