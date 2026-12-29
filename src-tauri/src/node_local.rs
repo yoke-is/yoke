@@ -3475,7 +3475,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
         std::fs::write(plist_of(h), "plist").unwrap();
-        drop(std::os::unix::net::UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap());
+        let socket = dir.join(contract::CALL_SOCKET);
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        // A process another test is starting can hold the listener open for a moment more.
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the socket still answers"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
