@@ -169,7 +169,8 @@ function watch(p: Project) {
   const w = { project: p.id, timer: 0, reading: false };
   w.timer = window.setInterval(() => {
     // A first read that failed is tried again too; only one still loading is left alone.
-    if (w.reading || document.hidden || !connectionsRunning() || shelf(p.id).items === "loading") return;
+    // The web app has no Stop, so connectionsRunning() is never true there.
+    if (w.reading || document.hidden || !(browserGuest || connectionsRunning()) || shelf(p.id).items === "loading") return;
     w.reading = true;
     void load(p, true).finally(() => (w.reading = false));
   }, REFRESH_MS);
