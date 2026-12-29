@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
+import { holdWhileSelecting, installPressHold } from "./pressHold";
 
 vi.mock("./components/toast", async (actual) => {
   const real = await actual<typeof import("./components/toast")>();
@@ -44,19 +45,41 @@ it.each([
   }
 });
 
-it.each([
-  ["under an open thread", false, "chat-notice-words"],
-  ["behind another pane", true, "toast"],
-])("a screen reader is given the words once with the chat %s", (_, inert, from) => {
+/** The chat with a thread open, whose left edge is at `left`; the notice ends at 650. */
+function chatUnderThread(left: number, inert = false) {
   document.body.innerHTML = '<div class="window"><main class="chat"></main><aside class="side-panel thread-panel"></aside></div>';
   const main = document.querySelector("main")!;
   main.inert = inert;
   main.append(chatNotice());
   onRender(() => void chatNotice());
   main.firstElementChild!.getBoundingClientRect = () => new DOMRect(100, 0, 550, 40);
-  document.querySelector(".thread-panel")!.getBoundingClientRect = () => new DOMRect(500, 0, 400, 800);
+  document.querySelector(".thread-panel")!.getBoundingClientRect = () => new DOMRect(left, 0, 400, 800);
+}
+/** The elements a screen reader is given `words` from. */
+const readFrom = (words: string) => [...document.querySelectorAll('[role="status"]')].filter((e) => e.textContent === words && !e.closest('[inert], [aria-hidden="true"]')).map((e) => e.className);
+
+it.each([
+  ["under an open thread", false, "chat-notice-words"],
+  ["behind another pane", true, "toast"],
+])("a screen reader is given the words once with the chat %s", (_, inert, from) => {
+  chatUnderThread(500, inert);
   showNotice("Said once");
   expect(document.querySelector(".toast")?.textContent).toBe("Said once");
-  const read = [...document.querySelectorAll('[role="status"]')].filter((e) => e.textContent === "Said once" && !e.closest('[inert], [aria-hidden="true"]'));
-  expect(read.map((e) => e.className)).toEqual([from]);
+  expect(readFrom("Said once")).toEqual([from]);
+});
+
+it.each([
+  ["covered", 500, false, 1],
+  ["not covered", 700, true, 0],
+])("while text is being selected, a notice waits for its redraw: %s", async (_, left, lines, toasts) => {
+  state.notice = null;
+  chatUnderThread(left);
+  installPressHold(document);
+  toast.mockClear();
+  holdWhileSelecting();
+  showNotice("After the press", lines);
+  expect(toast).not.toHaveBeenCalled();
+  document.dispatchEvent(new Event("pointerup"));
+  await vi.waitFor(() => expect(readFrom("After the press")).toEqual(["chat-notice-words"]));
+  expect(toast).toHaveBeenCalledTimes(toasts);
 });

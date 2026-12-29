@@ -282,6 +282,12 @@ function covered(main: HTMLElement, line: Element): boolean {
 export function showNotice(msg: string, lines = false) {
   state.notice = msg;
   render();
+  // A press in progress holds that redraw, and what covers the line shows only once it's drawn.
+  const tell = () => toastUnseen(msg, lines);
+  if (!holdForPress(tell, "notice")) tell();
+}
+
+function toastUnseen(msg: string, lines: boolean) {
   const main = document.querySelector("main");
   const line = main?.querySelector(":scope > .notice");
   const heard = !main?.inert && !!line?.querySelector('[role="status"]');
