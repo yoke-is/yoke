@@ -10,26 +10,11 @@ import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { featureDemos } from '../changelog/release-copy.mjs';
 import { SCENES } from './release-scenes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const bundled = join(root, 'src/assets/whats-new/release');
-
-/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
-export function featureDemos(notes) {
-  const ids = [], missing = [];
-  let section = null;
-  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
-    if (/^## /.test(line)) break;
-    const heading = line.match(/^### (.+)/);
-    if (heading) section = heading[1].trim();
-    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
-      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
-      if (id) ids.push(id); else missing.push(line.trim());
-    }
-  }
-  return { ids, missing };
-}
 
 /** The middle of the part of `box` inside `clip`, in percent of the clip; null when none of it shows. */
 export function pointIn(box, clip) {
@@ -88,7 +73,8 @@ export async function openMock(browser, url, csp, query = '', throttle = 1) {
     page.setDefaultTimeout(15000);
     if (throttle > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: throttle });
     await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
+      // Tries again only when the connection is reset.
+      const response = await route.fetch({ maxRetries: 2 });
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
     });
     await page.route('**/dev/mock.ts*', async (route) => {

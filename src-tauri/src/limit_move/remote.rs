@@ -64,6 +64,23 @@ pub fn remote_accounts(
     (listed, launchers)
 }
 
+/// A Claude account that is the login folder `dir`, unnamed.
+pub(crate) fn folder_account(dir: &str) -> Account {
+    Account {
+        id: String::new(),
+        provider: "claude".into(),
+        label: String::new(),
+        dir: dir.to_string(),
+        expected_email: None,
+        keychain: false,
+        keeps_folder: false,
+        token_filed_at: None,
+        keep_duplicate: false,
+        trust_projects: None,
+        trusted: Vec::new(),
+    }
+}
+
 /// One account of the other Mac as the planner sees it. `dir` is empty only for its own login,
 /// which is how [`accounts::kitchen_meter`] tells its agents' readings apart. Whether it is
 /// signed in is asked just before a move ([`Mover::signed_in`]).
@@ -76,16 +93,8 @@ pub(super) fn view(
 ) -> Listed {
     let account = Account {
         id: id.to_string(),
-        provider: "claude".into(),
         label: label.to_string(),
-        dir: dir.to_string(),
-        expected_email: None,
-        keychain: false,
-        keeps_folder: false,
-        token_filed_at: None,
-        keep_duplicate: false,
-        trust_projects: None,
-        trusted: Vec::new(),
+        ..folder_account(dir)
     };
     let meter = accounts::kitchen_meter(readings, None, &account, now);
     Listed {
