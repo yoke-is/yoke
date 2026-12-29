@@ -267,3 +267,15 @@ it("goes with the account when it is deleted, and nothing is kept after", async 
   await directory(eve).keepAddressCode({ issuer: env.CLERK_ISSUER!, id: "x", address: HOME }, "ver_x");
   expect(await directory(eve).tryAddressCode({ issuer: env.CLERK_ISSUER!, id: "x", address: HOME })).toBeNull();
 });
+
+it.each(["leave", "account"])("ends a newer invite to the address once whoever joined by a code goes (%s)", async (how) => {
+  const { p, eve } = await setUp();
+  await proved(eve);
+  expect((await join(eve, p.room)).status).toBe(201);
+  expect((await p.invite(HOME)).status).toBe(201);
+  const waiting = () => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT address FROM address_invites").toArray());
+  expect(await waiting()).toEqual([{ address: HOME }]);
+  if (how === "leave") expect((await p.api(eve, "POST", "/leave")).status).toBe(204);
+  else await p.stub.forgetJoined(eve.user);
+  expect(await waiting()).toEqual([]);
+});

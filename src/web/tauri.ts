@@ -14,6 +14,7 @@ const LIST_WAIT = 3_000;
 const LEAVE_WAIT = 2_000;
 import { numberedEvents } from './channels';
 import { nthPicture, referPictures } from './roomImages';
+import { spelled } from '../spelledName';
 import { showBanner, type WebBanner } from './attention';
 /** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
  *  the shell's invoke in `src/web/main.ts` answers some first (`set_badge`, `open_url`), then the
@@ -95,7 +96,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'chat_history': return p.thread();
       case 'chat_poll': case 'chat_outbox': return { events: p.thread(), errors: [], agent_requests: [], cursor: null, full: true };
       case 'chat_send':
-        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
+        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Send to send it as a message." };
         await p.send(args.text, args.context, args.cook, args.channel);
         return null;
       case 'guest_dismiss': p.dismiss(args.msg); return undefined;
@@ -104,7 +105,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': return p.beads().length > 0;
       case 'bead_show': return p.bead(args.bead);
       case 'bead_comments': return (await p.bead(args.bead)).comments;
-      case 'bead_create': return p.create(args.title);
+      case 'bead_create': return p.create(args.title, args.kind);
       case 'bead_write': return p.change(args.bead, args.write);
       case 'bead_set_priority': return p.change(args.bead, { kind: 'priority', priority: args.priority });
       case 'guest_members': return p.members();
@@ -376,7 +377,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         // A project moved to the server is opened there, even if this browser still holds its old room key.
         result = [...projects.map(p => p.onServer === false
             ? { id: p.project, name: p.name || `Project on ${onMacOf(p.host)}`, folder: '', kitchen: { host: onMacOf(p.host), name: 'kitchen' }, chief: '', subtitle: OPENS_LATER, remote_agent: null, improving: false, on_mac: true as const }
-            : { id: p.project, name: (server?.id === p.project ? server.listed.name : p.name) || UNNAMED, folder: '', kitchen: { host: 'the server', name: 'kitchen' }, chief: '', subtitle: p.host ? `${p.host}'s project` : '', remote_agent: null, improving: false }),
+            : { id: p.project, name: (server?.id === p.project ? server.listed.name : p.name) || UNNAMED, folder: '', kitchen: { host: 'the server', name: 'kitchen' }, chief: '', subtitle: p.host ? `${spelled(p.host)}'s project` : '', remote_agent: null, improving: false }),
           ...records.filter(r => r.member && !r.secret && !here.has(r.room) && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: ownerOf(r) ? onMacOf(ownerOf(r)) : "the owner's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false }))]; break;
       }
       case 'guest_leave': {
@@ -398,7 +399,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'chat_send': {
-        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
+        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Send to send it as a message." };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
         await destination.send(args.text, args.context, args.cook, args.channel);
