@@ -22,7 +22,7 @@ function mount() {
     read: vi.fn(async (): Promise<CommandState | null> => ({ state: "queued" })),
     back: vi.fn(),
     voice: { start: vi.fn(async () => {}), stop: vi.fn(async () => ({ text: "", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async () => {}), hush: vi.fn(async () => {}) },
-    clips: { pick: vi.fn(async () => null), drop: vi.fn() },
+    clips: { pick: vi.fn(async () => null), drop: vi.fn(), forget: vi.fn() },
     recorder,
   };
   const chat = createChat(deps);
@@ -203,17 +203,17 @@ describe("a voice note from the phone", () => {
     expect(recorder.keep).not.toHaveBeenCalled();
   });
 
-  it("goes when the phone leaves its Mac, also while it is being made ready", async () => {
+  it.each(["forget", "forgetVideos"] as const)("goes with %s: the phone left its Mac, or someone else signed in; also while it is being made ready", async (end) => {
     const { chat, deps, recorder, tap, row } = mount();
     await tap("Record");
-    chat.forget();
+    chat[end]();
     await flush();
     expect(recorder.discard).toHaveBeenCalledTimes(1);
     let ready = (_: Kept) => {};
     recorder.keep.mockReturnValueOnce(new Promise((done) => { ready = done; }));
     await tap("Record");
     await tap("Stop and send");
-    chat.forget();
+    chat[end]();
     ready({ ...NOTE });
     await flush();
     expect(deps.clips.drop).toHaveBeenCalledTimes(1);

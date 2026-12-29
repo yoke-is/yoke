@@ -20,7 +20,7 @@ export interface Clips {
   pick(): Promise<Clip | null>;
   /** Sent or removed: the phone's copy can go. */
   drop(clip: Clip): void;
-  /** Every video on the phone goes, a recording kept to try again too. */
+  /** Every video and voice note on the phone goes, a recording kept to try again too. */
   forget(): void;
 }
 

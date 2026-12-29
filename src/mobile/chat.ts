@@ -42,7 +42,7 @@ export interface Chat {
   command(id: string, c: CommandState | null): void;
   /** The phone left its Mac: what was on its way there is gone. */
   forget(): void;
-  /** Someone else is signed in, or no one: every video that hasn't left the phone is gone. */
+  /** Someone else is signed in, or no one: every video and voice note that hasn't left the phone is gone. */
   forgetVideos(): void;
   /** Ask the core about every message on its way: events can be missed while the page sleeps. */
   refresh(): void;
