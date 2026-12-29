@@ -9,7 +9,8 @@
 //! key split by a zero-width space is still one word, and on others where each
 //! kind of unseen character (format, control, or another such as a private-use
 //! one) is left out or ends a word, whole and in the stretches between them. A
-//! terminal's code, such as a colour's, is also read as one unseen character. Each
+//! terminal's code, such as a colour's, is also read as one unseen character, and a
+//! written-out line break or tab (`\n`) also as a space. Each
 //! span is mapped back to the original and covers every character between its ends.
 //! Known limit: on a line with more than `GAPS_READ` gaps, a key that has a format
 //! character both inside it and right beside it, or one of the last kind in both
@@ -17,6 +18,7 @@
 
 use crate::secrets;
 use regex::{Captures, Regex, RegexBuilder};
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::net::Ipv6Addr;
 use std::ops::Range;
@@ -155,13 +157,17 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     if level == Level::None {
         return Vec::new();
     }
-    let mut hits = read(text, level, people);
-    if let Some((coded, map)) = terminal_codes(text) {
-        hits.extend(
-            read(&coded, level, people)
-                .into_iter()
-                .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
-        );
+    let broken = written_breaks(text);
+    let mut hits = Vec::new();
+    for text in std::iter::once(text).chain(broken.as_deref()) {
+        hits.extend(read(text, level, people));
+        if let Some((coded, map)) = terminal_codes(text) {
+            hits.extend(
+                read(&coded, level, people)
+                    .into_iter()
+                    .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
+            );
+        }
     }
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
@@ -213,6 +219,18 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     coded.push_str(&text[at..]);
     map.extend((at..text.len()).map(|b| b..b + 1));
     Some((coded, map))
+}
+
+/// `text` with each line break and tab that is written out, as JSON and escaped logs do, as spaces of
+/// the same length in bytes. None without one. Read as it is written, its letter joins the word after it.
+fn written_breaks(text: &str) -> Option<String> {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| re(r"\\+[nrt]"));
+    // It ends in a no-break space, which is two bytes and, as a line break, joins no address.
+    let spaces = |c: &Captures| format!("{}\u{A0}", " ".repeat(c[0].len() - 2));
+    match BREAK.replace_all(text, spaces) {
+        Cow::Owned(broken) => Some(broken),
+        Cow::Borrowed(_) => None,
+    }
 }
 
 /// What the detectors find in `text` however its unseen characters are read, as byte ranges of it.
@@ -1694,6 +1712,43 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_key_after_a_written_out_break_is_hidden() {
+        let key = "AKIAABCDEFGHIJKLMNOP";
+        let hidden = placeholder(Kind::Secret, key.len());
+        for level in [Level::Floor, Level::Full] {
+            for br in r"\n \t \r \\n \\\\t \r\n \n\n\t \u001b[0m\n \n\u001b[1m".split(' ') {
+                for (text, want) in [
+                    (format!("{br}{key}"), format!("{br}{hidden}")),
+                    (
+                        format!(r#"{{"log":"so{br}{key}{br}{key}{br}ok"}}"#),
+                        format!(r#"{{"log":"so{br}{hidden}{br}{hidden}{br}ok"}}"#),
+                    ),
+                ] {
+                    assert_eq!(redact(&text, level, &People::default()), want, "{level:?}");
+                }
+                let split = format!(r"so{br}AKIAABCD\u001b[1mEFGHIJKLMNOP{br}ok");
+                let out = redact(&split, level, &People::default());
+                assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
+            }
+            assert_eq!(
+                redact(r"so\nAPI_URL=abc\\n ok", level, &People::default()),
+                format!(r"so\nAPI_URL={}\\n ok", placeholder(Kind::Env, 3))
+            );
+        }
+    }
+
+    #[test]
+    fn a_written_out_break_in_ordinary_text_hides_nothing() {
+        for said in [
+            r"C:\new\tools\readme.txt and \\nas\team\reports",
+            r"^\s*(\w+)\t(\d{4})\r?\n$",
+            r#"{"note":"Ship it\n\n- one\n- two\tthree\r\n","at":"12\nMain Street"}"#,
+        ] {
+            assert_eq!(redact(said, Level::Full, &people()), said);
         }
     }
 
