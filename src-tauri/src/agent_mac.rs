@@ -42,14 +42,32 @@ impl Mac {
     }
 }
 
-/// Read before taking the joined room's lock. A failed hardware read leaves the location unknown.
-pub fn current(project: &str) -> Option<Mac> {
-    let device = crate::yoked::pairing::hardware_uuid().ok()?;
-    Some(Mac::for_project(
-        &device,
-        project,
-        &crate::yoked::pairing::mac_name(),
-    ))
+/// Local-only identity. No Serialize or Debug: only `in_project` produces a shared value.
+pub struct Local {
+    device: String,
+    name: String,
+}
+
+impl Local {
+    /// Read before taking the joined room's lock; a failed hardware read leaves it unknown.
+    pub fn current() -> Option<Self> {
+        Some(Self {
+            device: crate::yoked::pairing::hardware_uuid().ok()?,
+            name: crate::yoked::pairing::mac_name(),
+        })
+    }
+
+    pub fn in_project(&self, project: &str) -> Mac {
+        Mac::for_project(&self.device, project, &self.name)
+    }
+
+    #[cfg(test)]
+    pub fn given(device: &str, name: &str) -> Self {
+        Self {
+            device: device.into(),
+            name: name.into(),
+        }
+    }
 }
 
 #[cfg(test)]

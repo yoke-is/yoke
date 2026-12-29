@@ -532,6 +532,9 @@ pub struct Room {
     pub project: String,
     pub relay: String,
     pub room: String,
+    /// The project's original room id, kept when its relay or room changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_scope: Option<String>,
     /// The Clerk organization the room belongs to. Required: a room saved
     /// before Clerk sign-in has none and reads as unreadable, so the host is
     /// offered "Forget saved room" instead of a room that can never reconnect.
@@ -802,6 +805,7 @@ impl Room {
     /// none of the old room's invites, which stay on its relay. `host` is the host's member id.
     pub fn moved_to(&self, relay: &str, room: &str, org: &str, host: &str, at: u64) -> Room {
         let mut r = self.clone();
+        r.mac_scope = Some(self.mac_scope.as_deref().unwrap_or(&self.room).into());
         r.moved_from = Some(MovedFrom {
             relay: self.relay.clone(),
             room: self.room.clone(),
@@ -7602,6 +7606,10 @@ impl HostRoom {
             let mut v = value.clone();
             if let Some(o) = v.as_object_mut() {
                 o.insert("owner_agent_mac".into(), serde_json::json!(true));
+                o.insert(
+                    "owner_agent_mac_scope".into(),
+                    serde_json::json!(self.room.mac_scope.as_deref().unwrap_or(&self.room.room)),
+                );
                 if !self.room.owner_agents.is_empty() {
                     o.insert(
                         "owner_agents".into(),
@@ -8636,6 +8644,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         project: project.into(),
         relay: relay.trim_end_matches('/').into(),
         room: room.into(),
+        mac_scope: None,
         org: org.into(),
         key: RoomKey::random().encode(),
         item_shares_only: false,
