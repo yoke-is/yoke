@@ -1048,6 +1048,9 @@ impl Hands for Reach<'_> {
             Ok(sent) => sent.ticket_id().map_or(Sent::Unknown, Sent::Ticket),
             Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => Sent::Unknown,
             Err(e) if crate::bridge::unknown_kitchen(&e) => Sent::NotDelivered,
+            // It may be being replaced, and the move log names who took over only once that is done.
+            // So the next look says who gets it: the replacement, or else the lead.
+            Err(e) if to.name != LEAD && crate::bridge::unknown_cook(&e) => Sent::NotDelivered,
             Err(BridgeError::Failed(e) | BridgeError::Refused(e)) => {
                 eprintln!("yoke: {} wasn't given {}: {e}", to.name, self.id);
                 Sent::Refused
@@ -1363,6 +1366,7 @@ mod tests {
   ticket) d=$(dirname "$0"); echo x >> "$d/count"
     [ -e "$d/closed" ] && { echo "ERR_KITCHEN unknown kitchen k" >&2; exit 1; }
     [ -e "$d/unsure" ] && { echo "connection lost" >&2; exit 1; }
+    a="$*"; a=${a#*-- }; no="$d/no-${a%% *}"; [ -e "$no" ] && { cat "$no" >&2; exit 1; }
     echo "{\"status\":\"queued\",\"ticket\":\"t$(wc -l < "$d/count" | tr -d ' ')\"}" ;;"#,
             );
             let project = rig.project(host, "k", "/");
@@ -1914,6 +1918,41 @@ mod tests {
             let a = w.record().unwrap().handoff.unwrap();
             assert_eq!((a.state, a.n, a.to.name.as_str()), (State::Taken, 2, next));
         }
+    }
+
+    #[test]
+    fn one_refused_as_its_agent_left_goes_once_to_its_replacement_or_else_the_lead() {
+        let gone = "ERR_KITCHEN unknown cook eng1; available: sous";
+        for (error, moved, next) in [
+            (gone, true, "eng1-moved"),
+            (gone, false, "sous"),
+            ("ERR_USAGE bad ticket", true, "sous"),
+        ] {
+            let mut w = World::on(LOCAL);
+            fs::write(w.rig.dir.path().join("no-eng1"), error).unwrap();
+            w.hand_to("eng1");
+            // Logged only after the refusal.
+            if moved {
+                w.logs_move(&w.project.id, crate::limit_move::now_secs() + 1);
+            }
+            w.says(&["sous", "eng1-moved"], &[]);
+            // Each of those was refused, so eng1 has none to run.
+            w.ran = (w.tickets().iter()).filter(|(a, _)| a == "eng1").count();
+            for _ in 0..3 {
+                w.later(AGAIN_MS);
+                w.agents_run();
+            }
+            let mut to: Vec<_> = w.tickets().into_iter().map(|(agent, _)| agent).collect();
+            to.dedup();
+            assert_eq!(to, ["eng1", next], "{error}");
+            assert!(w.read.len() == 1 && !w.run(0), "only {next} can read it");
+        }
+        // With no lead there is no one else, so a person has to say.
+        let mut w = World::on(LOCAL);
+        fs::write(w.rig.dir.path().join("no-sous"), gone).unwrap();
+        w.message("sous", false);
+        w.later(AGAIN_MS);
+        assert!(w.record().unwrap().attention && w.tickets().len() == 1);
     }
 
     #[test]
