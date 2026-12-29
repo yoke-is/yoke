@@ -717,6 +717,8 @@ impl Threads {
             thread,
             self,
             false,
+            // By the person's own text: `words` can start with a note from Yoke.
+            resent && crate::preamble::in_card_discussion(own_words(text)),
         );
         // Lost after the ticket command ran, the words may have been queued.
         let maybe = matches!(
@@ -1227,6 +1229,77 @@ mod tests {
         s.rig.kitchen_cases(r#"  ls) echo '{"kitchens":[]}' ;;"#);
         assert!(ask(&s).is_err());
         assert!(tickets(&s).is_empty());
+    }
+
+    #[test]
+    fn a_discussion_post_sent_again_keeps_its_card_brief_and_a_reminder_of_one_has_none() {
+        let brief = "posted in a card's Discussion";
+        let words = "re: task-x1 grill this plan";
+        // Not known to have failed, its words go with a note ahead of them.
+        for (status, again) in [("failed", true), ("unknown", true), ("queued", false)] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t0");
+            s.says(&[("sous", idle())], &[("t0", "sous", status)]);
+            let e = s
+                .threads
+                .ask_again(&s.rig.bridge, &s.project.id, "m1", words, None)
+                .unwrap();
+            assert_eq!(resent(&e), again, "{status}");
+            let sent = tickets(&s);
+            assert_eq!(sent.len(), 1, "{status}");
+            assert_eq!(sent[0].contains(brief), again, "{status}: {}", sent[0]);
+            assert_eq!(
+                sent[0].contains(MAYBE_SENT),
+                status == "unknown",
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_discussion_post_that_quotes_an_imessage_has_its_card_brief_sent_and_sent_again() {
+        let s = Swarm::on(LOCAL);
+        imessage(&s);
+        s.rig.kitchen_cases(
+            r#"  ls) echo '{"kitchens":[{"id":"i9","name":"k","running":true}]}' ;;"#,
+        );
+        let quote = r#"[Quoted]{"id":"m1","text":"The clinic is booked."}"#;
+        let (b, id) = (&s.rig.bridge, &s.project.id);
+        let words = "re: task-x1 grill this plan";
+        let sent = (s.threads)
+            .send_from_host(
+                b,
+                id,
+                &s.project,
+                None,
+                words,
+                Some(quote),
+                None,
+                &[],
+                true,
+                None,
+            )
+            .unwrap();
+        let Event::Sent {
+            id: post,
+            text,
+            ticket: Some(ticket),
+            ..
+        } = &sent
+        else {
+            panic!("not a sent message: {sent:?}")
+        };
+        assert!(text.starts_with(IMESSAGE_QUOTED), "{text}");
+        s.says(&[("sous", idle())], &[(ticket, "sous", "failed")]);
+        let again = (s.threads)
+            .ask_again(b, id, post, words, Some(quote))
+            .unwrap();
+        assert!(resent(&again));
+        let went = tickets(&s);
+        assert_eq!(went.len(), 2);
+        for ticket in went {
+            assert!(ticket.contains("posted in a card's Discussion"), "{ticket}");
+        }
     }
 
     #[test]
