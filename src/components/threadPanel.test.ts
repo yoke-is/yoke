@@ -261,6 +261,13 @@ describe("the thread panel", () => {
     expect((sends()[0] as { cook?: string }).cook ?? null).toBeNull();
   });
 
+  it("answers the newest answer that shows, not one that only marks its message as room conversation", async () => {
+    const { chat } = await start();
+    const { threadReply } = await import("./chatView");
+    chat.threads.set("p", [...events, sent("c", 7, "Lunch?", { cook: "birch", label: "birch", context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one." }) }), answer("c", 8, "<!-- yoke:room-conversation -->")] as never);
+    expect(threadReply(p as never, "a")!.id).toBe("b");
+  });
+
   it("never makes a post the target in a channel the Concierge isn't in", async () => {
     const view = { channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1, agents: ["hazel", "birch"] }], placed: { a: "bugs", f: "bugs" } };
     const usual = call.getMockImplementation()!;

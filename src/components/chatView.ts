@@ -82,6 +82,7 @@ import { closeThreadList, dropThread, openThread, pickThreads, pinnedThreads, se
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
+import { onlyRoomMarker } from "../thread";
 import { decodeReply, quoteText, type ReplyReference } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { beingWritten, handoffOf } from "../frontLine";
@@ -458,7 +459,7 @@ export function threadReply(p: Project, root: string): ReplyReference | null {
   let newest = { at: -Infinity, key: topKey(top, root), lead: withLead(p, top[0]) };
   const all = [top, ...(threads.under.get(root) ?? [])].flat();
   for (const t of all) {
-    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
+    if (answersInThread(t)) t.replies.forEach((r, n) => { if (r.isFinal && !r.note && !onlyRoomMarker(r.text) && r.at >= newest.at) newest = { at: r.at, key: `${t.id}#${n}`, lead: withLead(p, t) }; });
   }
   const events = chat.threads.get(p.id) ?? [];
   const posts = limitedChannel(p.id) ? [] : all.filter((t) => t.posted && t.id !== root && t.at >= newest.at);
@@ -1041,7 +1042,7 @@ function previewRows(p: Project, root: string, top: TurnGroup, threads: Threads)
     const [first] = group;
     if (group !== top && !first.posted) add(first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
-      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
+      const said = underRoot(t, root) ? t.replies.filter((r) => !r.note && !onlyRoomMarker(r.text)) : [];
       const answered = said.some((r) => r.isFinal);
       for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
@@ -2010,6 +2011,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
       let mentions: Mentionable[] | undefined;
       return [h("div", { class: "working note" }, h("span", {}, ...agentRuns(p, mentionRuns(p, [r.text], () => (mentions ??= knownMentions(p))))))];
     }
+    if (onlyRoomMarker(r.text)) return [];
     const out: Node[] = [];
     const who = r.from || name;
     const replyKey = `${t.id}#${n}`;
