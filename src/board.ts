@@ -32,7 +32,8 @@ import { informedNote, type ArciLists } from "./arciNotice";
 import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
-import { cardDraft, cardDraftsStand, cardFailure, cardPostGoing, clearCardFailure, keepCardDraft, setCardFailure } from "./cardDrafts";
+import { homeOf } from "./projectHome";
+import { cardDraft, cardDraftsStand, cardFailure, cardPostGoing, clearCardFailure, keepCardDraft, onCardWords, setCardFailure } from "./cardDrafts";
 import { taskTextRuns } from "./taskTextLogic";
 import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
@@ -3599,7 +3600,7 @@ class Board {
         // The card closed or opened again while it went, maybe on the Board the person came back to.
         setCardFailure(this.project.id, id, failure);
         giveBack(this.project.id, id, words);
-        if (current?.project.id === this.project.id) current.render();
+        if (current?.project.id === homeOf(this.project.id)) current.render();
       },
     });
     // The reason was about the words as they were; editing them takes it away.
@@ -3715,10 +3716,14 @@ let landingCanvasId: string | null = null;
  *  until it opens. `last` puts them after what the draft has, as words said after those. */
 function giveBack(project: string, card: string, words: string, last = false) {
   if (!words.trim()) return;
-  if (current?.project.id === project && current.takeBack(card, words, last)) return;
+  if (current?.project.id === homeOf(project) && current.takeBack(card, words, last)) return;
   const draft = cardDraft(project, card);
   keepCardDraft(project, card, (last ? [draft, words] : [words, draft]).filter(Boolean).join(" "));
 }
+
+onCardWords((project, card, words) => {
+  if (current?.project.id === project) current.takeBack(card, words, false);
+});
 
 /** The card and label each project's Board had when it left the screen, which it comes back to. */
 const leftOpen = new Map<string, { card: string | null; label: string | null }>();
