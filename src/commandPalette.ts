@@ -166,6 +166,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const previousFirst = current.results[0]?.id;
+  const previousSelected = current.selected;
   const selectedId = keepSelection && current.explicitSelection ? current.results[current.selected]?.id : undefined;
   const ranked = byKind(paletteMatches(current.entries, current.input.value));
   const messages = messageResults(current.input.value);
@@ -194,7 +195,8 @@ function draw(current: Palette, keepSelection = true) {
     container.append(row);
   }
   highlight(current);
-  if (!keepSelection || selectedId !== undefined || current.results[0]?.id !== previousFirst) {
+  // A chosen result that kept its place leaves the list where the person scrolled it.
+  if (!keepSelection || (selectedId !== undefined ? selected !== previousSelected : current.results[0]?.id !== previousFirst)) {
     if (current.selected === 0) current.list.scrollTop = 0;
     else current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }
@@ -230,7 +232,7 @@ function activate(entry: PaletteEntry) {
   palette?.beforeActivate?.();
   const t = entry.target;
   // A dialog opened from here gives focus back, when it closes, to where the palette would have.
-  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report"));
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite" || t.action === "report" || t.action === "record-short"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
   else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
   else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }

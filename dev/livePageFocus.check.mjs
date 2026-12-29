@@ -74,6 +74,50 @@ async function run(type) {
     await inCard('Expand').waitFor();
     await step('Close preview', 'card: Expand');
 
+    // The expanded page failing while focus is inside the page.
+    await press(inCard('Expand'));
+    await press(inLayer('Load live page'));
+    await frame.waitFor({ state: 'attached' });
+    await frame.focus();
+    await frame.evaluate((el) => el.dispatchEvent(new Event('error')));
+    await frame.waitFor({ state: 'detached' });
+    await step('an unavailable expanded page that had focus', 'live page: Load live page');
+
+    // Stop, with the page expanded.
+    await press(inLayer('Close preview'));
+    await load();
+    await press(inLayer('Expand'));
+    await page.evaluate(async () => (await import('/src/stopSignal.ts')).stopped());
+    await step('Stop with the page expanded', 'card: Load live page');
+    await page.evaluate(async () => (await import('/src/stopSignal.ts')).observeStop(false));
+
+    // A held Enter is one press: the button that takes focus from it isn't pressed too. An even number
+    // of presses would open and close the page in turn, and end where it began.
+    const hold = async (button) => {
+      await button.focus();
+      for (let i = 0; i < 16; i++) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+    };
+    await page.evaluate(() => {
+      const tauri = window.__TAURI_INTERNALS__, invoke = tauri.invoke;
+      window.pageRequests = 0;
+      tauri.invoke = (cmd, ...rest) => { if (cmd === 'page_preview_open') window.pageRequests++; return invoke(cmd, ...rest); };
+    });
+    await hold(inCard('Load live page'));
+    await frame.waitFor({ state: 'attached' });
+    await step('Load live page held down', 'live page: Reload');
+    const requests = await page.evaluate(() => window.pageRequests);
+    if (requests !== 1) wrong.push(`Load live page held down: ${requests} requests, not 1`);
+    await press(inLayer('Snapshot'));
+    await inCard('Load live page').waitFor();
+    await hold(inCard('Expand'));
+    await step('Expand held down', 'live page: Close preview');
+    if (!await inLayer('Close preview').isVisible()) await press(inCard('Expand'));
+    await hold(inLayer('Close preview'));
+    await step('Close preview held down', 'card: Expand');
+    // What follows needs the page closed again.
+    assert.deepEqual(wrong, [], `${type.name()}: focus is in the wrong place`);
+
     // Someone typing elsewhere keeps their place when the page goes.
     await load();
     await page.locator('.composer-wrap [role=textbox], .composer-wrap textarea, .composer-wrap .vc-text').first().focus();
