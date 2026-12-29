@@ -27,8 +27,8 @@ import { controlContext, factsContext, withContext } from "../context";
 import { decodeCardChat, inCardOnly as saidInCard, movedKeys } from "../cardChatLogic";
 import { isSelectionBlock } from "../drag/selection";
 import { openNewChat } from "./newChat";
-import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel } from "./channelsPanel";
-import { splitChannelTags } from "../channelsLogic";
+import { channelName, channelTurns, channelsOf, channelsPanel, currentChannel, groupsOf, hasChannels, limitedChannel, missingChannels, openListed, revealChannel, showChannel, type PinnedMessage } from "./channelsPanel";
+import { channelOf, splitChannelTags } from "../channelsLogic";
 import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../imessageLogic";
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
@@ -73,7 +73,7 @@ import { kindIcon } from "./kindIcon";
 import { foldLabel, foldReplies } from "../chatFoldLogic";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { answersInThread, groupTurns, mentionsFirst, pageOf, privateIds, repliesLabel, summarize, threadLinkId, threadsIn, threadsOf, threadText, threadTime, underRoot, type MyThread, type ThreadSummary, type Threads, type TurnGroup } from "../threadLogic";
-import { closeThreadList, dropThread, openThread, pickThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
+import { closeThreadList, dropThread, openThread, pickThreads, pinnedThreads, setThread, threadsListed, threadsPick, threadUnread, type ThreadsPick } from "../threadOpen";
 import { MOST, previewOn, type PreviewRow } from "./threadPreview";
 import { mustMatch } from "../keptCheck";
 import { eventCame, noting, read, same, stillTrue, type Made } from "../messageReads";
@@ -645,7 +645,19 @@ function channelsNav(p: Project, answerIds: ReadonlySet<string>, asks: readonly 
   const people = admittedMembers(p).map((m) => ({ id: m.id, label: spelled(m.name), old: needsYokeUpdate(p, m.id) }));
   // A Viewer can't write in a channel or start a direct message.
   const viewer = isGuestIn(p.id) && joinedIn(p.id)?.access === "viewer";
-  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p));
+  return channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), people, mentionIds, myThreads(p).filter((t) => listedUnread(p, t)).length, viewer ? undefined : () => void openNewChat(p), pinnedMessages(p));
+}
+
+/** The messages the viewer pinned that the chat has: one deleted, or in a channel they can't read, is left out. */
+function pinnedMessages(p: Project): PinnedMessage[] {
+  const ids = pinnedThreads(p.id);
+  if (!ids.length) return [];
+  const turns = chatTurns(p);
+  const hostOnly = hostOnlyIds(chat.threads.get(p.id) ?? []);
+  return ids.flatMap((id) => {
+    const root = turns.find((t) => t.id === id);
+    return root ? [{ id, channel: channelOf(root, channelsOf(p.id)), about: aboutThread(root), show: topKey([root], id), hostOnly: hostOnly.has(id) }] : [];
+  });
 }
 
 const unopenedMentions = (p: Project, turns: readonly Turn[], answerIds: ReadonlySet<string>) =>
@@ -765,6 +777,10 @@ export function threadsView(p: Project): HTMLElement {
 
 const threadWaits = (t: MyThread, due: ReadonlySet<string>) => t.turns.some((x) => due.has(x.id));
 
+const rowWords = (text: string) => firstLine(quoteText(withoutStatusLine(withoutTicket(sentWithFiles(text)))), 200);
+/** What a list calls the thread under `root`: the first words of its first message. */
+const aboutThread = (root: Turn) => rowWords(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread";
+
 function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: readonly ChatEvent[]): HTMLElement {
   const { root, channel, sum } = t;
   const unread = listedUnread(p, t);
@@ -776,11 +792,11 @@ function threadRow(p: Project, t: MyThread, due: ReadonlySet<string>, asks: read
   const name = channelName(p.id, channel);
   const by = sum.newest!.by;
   const who = sum.newest!.own ? "You" : "person" in by ? factsIn(p, by.person).name : by.agent || answererOf(p, by.turn);
-  const words = (text: string) => firstLine(quoteText(withoutStatusLine(withoutTicket(sentWithFiles(text)))), 200);
+  const words = rowWords;
   const open = openThread(p.id)?.root === root.id;
   const row: HTMLElement = focusKeyed(button([
     h("span", { class: "threads-where" }, h("span", { class: "threads-channel" }, `#${name}`), h("span", { class: "threads-when" }, lastReplyAt(sum.last))),
-    h("span", { class: "threads-about" }, words(root.posted ? root.replies[0]?.text ?? "" : root.text) || "Thread"),
+    h("span", { class: "threads-about" }, aboutThread(root)),
     h("span", { class: "threads-last" }, h("b", {}, `${ask ? answererOf(p, ask.turn) : who}: `), words(ask?.text ?? sum.newest!.text)),
     h("span", { class: "threads-foot" },
       h("span", { class: "thread-faces" }, ...sum.who.slice(0, 5).map((w) => participantFace(p, w))),

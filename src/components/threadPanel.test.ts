@@ -85,6 +85,42 @@ describe("the thread panel", () => {
     expect(marked()).toEqual([]);
   });
 
+  it("pins a thread's first message, listed below Threads until unpinned, deleted or its channel is unread", async () => {
+    const saved = new Map<string, string>();
+    const usual = globalThis.localStorage;
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    onTestFinished(() => void vi.stubGlobal("localStorage", usual));
+    let read = (_: unknown) => {};
+    call.mockImplementation((async (cmd: string) => (cmd === "channels_list" ? new Promise((done) => { read = done; }) : null)) as never);
+    saved.set("yoke.threads-pinned.p", '["b2"]');
+    const { chat, draw, to, openThread } = await start();
+    const bug = [sent("b2", 6, "Fix the footer"), { type: "posted", id: "f", at: 7, file: "f.md", text: "Ship **it**?" }];
+    chat.threads.set("p", [...events, ...bug] as never);
+    draw();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".pin-list .pin-row")];
+    const words = () => rows().map((r) => r.title);
+    expect(words(), "channels not read yet").toEqual([]);
+    read({ channels: [{ id: "general", name: "General", at: 0 }, { id: "bugs", name: "Bugs", at: 1 }], placed: { b2: "bugs" } });
+    await flush();
+    expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    await to("f");
+    const pin = () => document.querySelector<HTMLButtonElement>(".thread-panel .thread-pin")!;
+    expect([pin().getAttribute("aria-label"), pin().getAttribute("aria-pressed")]).toEqual(["Pin message", "false"]);
+    pin().click();
+    expect(words()).toEqual(["Ship it?\n#General", "Fix the footer\n#Bugs"]);
+    expect([pin().getAttribute("aria-pressed"), rows()[0].getAttribute("aria-current")]).toEqual(["true", "true"]);
+    pin().click();
+    expect(words()).toEqual(["Fix the footer\n#Bugs"]);
+    rows()[0].click();
+    expect(openThread("p")).toMatchObject({ root: "b2" });
+    expect(document.querySelector(".thread-panel .side-panel-kicker")!.textContent).toBe("Bugs");
+    document.querySelector<HTMLElement>(".thread-panel .side-panel-close")!.click();
+    expect(document.activeElement, "with no reply, it has no line to go back to").toBe(rows()[0]);
+    chat.threads.set("p", [...events, ...bug, { type: "cancelled", id: "b2", at: 8, deleted: true }] as never);
+    draw();
+    expect(document.querySelector(".pin-list")).toBeNull();
+  });
+
   it("marks a row of the threads list that shows what only the host sees", async () => {
     const { chat } = await start();
     const { threadsView } = await import("./chatView");
