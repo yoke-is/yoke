@@ -660,9 +660,11 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         b.run(host, Some(canonical), &argv, Duration::from_secs(120))
     })?;
     if !out.success() {
-        return Err(crate::bridge::BridgeError::Failed(
-            "Could not start this project's swarm on its Mac.".into(),
-        ));
+        let why = out.stderr.trim();
+        let why = why.strip_prefix("ERR_KITCHEN ").unwrap_or(why);
+        return Err(crate::bridge::BridgeError::Failed(format!(
+            "Could not start this project's swarm on its Mac: {why}"
+        )));
     }
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(same_folder(b.list_kitchens(host)?))
@@ -681,7 +683,7 @@ fn needs_resume(stderr: &str) -> bool {
     stderr.contains(SAVED_SOUS) && stderr.contains("kitchen open --resume")
 }
 /// The words both of those refusals share.
-pub(crate) const SAVED_SOUS: &str = "sous has a saved ";
+const SAVED_SOUS: &str = "sous has a saved ";
 
 /// Start a folder's swarm: a new one, or the saved one with the conversation it had. `open` runs
 /// `kitchen` in the folder with the arguments it is given.
@@ -1687,12 +1689,39 @@ mod tests {
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
         assert!(e.contains("its transcript file is missing"), "{e}");
         assert_eq!(opens(&rig).len(), 2);
+        // On another Mac too, in kitchen's words without its code.
+        let e = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
+        assert!(
+            e.to_string().ends_with(
+                "Could not start this project's swarm on its Mac: its transcript file is missing"
+            ),
+            "{e}"
+        );
+        assert_eq!(opens(&rig).len(), 4);
 
         let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
         refusing(&rig, rex, ":", &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
         assert!(e.contains("outside Rex"), "{e}");
-        assert_eq!(opens(&rig).len(), 3);
+        assert_eq!(opens(&rig).len(), 5);
+    }
+
+    #[test]
+    fn adding_a_project_on_a_mac_nobody_is_logged_in_to_says_to_log_in_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+        for (tool, does) in [("uname", "echo Darwin"), ("launchctl", "exit 1")] {
+            let file = rig.dir.path().join(tool);
+            std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let e = open_named_on(&rig.bridge, "box", &folder, "Far").unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("Log in to the selected Mac's desktop"),
+            "{e}"
+        );
     }
 
     #[test]
