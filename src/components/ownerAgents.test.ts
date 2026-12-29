@@ -80,12 +80,3 @@ it("sends one Withdraw for two presses, and shows it waits for the owner's Yoke"
   await host.give([{ name: "probe", runtime: "codex", state: "withdrawing", chosen: true }]);
   expect(words("probe")).toEqual(["Withdrawing it: waiting for Lena Ortiz's Yoke to take it out"]);
 });
-
-it("counts each person's agents beside their name, the viewer's own too", () => {
-  const agent = (member: string, owner: string, name: string) => ({ member, owner, name, runtime: "codex" });
-  const offers = [{ name: "finch", runtime: "codex", state: "approved" }];
-  Object.assign(state, { role: "host", projects: [], selected: "r4", joined: [{ room: "r4", member: "m1", name: "Ana Lee", host: null, offers }] });
-  state.status.set("r4", { agents: [], owner_agents: [agent("m1", "Ana Lee", "finch"), agent("m2", "Mira Holt", "wren"), agent("m2", "Mira Holt", "robin")] } as never);
-  const heads = [...ownerAgentsGroup({ id: "r4", name: "Rocket" } as never)!.querySelectorAll(".owner-agents-head")];
-  expect(heads.map((n) => n.querySelector(".agent-counts")?.getAttribute("aria-label"))).toEqual(["1 unknown", "2 unknown"]);
-});

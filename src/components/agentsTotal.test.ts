@@ -6,6 +6,7 @@ vi.mock("./channelsPanel", async (original) => ({ ...(await original<object>()),
 vi.mock("../signin", async (original) => ({ ...(await original<object>()), signedInPerson: () => ({ user_id: "u2", name: "Ana Lee" }) }));
 const { state } = await import("../app");
 const { agentsPanel, agentsTotal } = await import("./agentsPanel");
+const { ownerAgentsGroup } = await import("./ownerAgents");
 
 it("adds the agents Owners brought to the project's total, but not one waiting for Approve or in a channel for chosen agents", () => {
   const project = { id: "r1", name: "Rocket", kitchen: { host: "local", name: "rocket" } } as never;
@@ -36,4 +37,13 @@ it("keeps the only person's counts on their own row once the total holds someone
   expect(rowCounts([])).toEqual([null]);
   expect(rowCounts([{ ...finch, waiting: true }])).toEqual([null]);
   expect(rowCounts([finch])).toEqual(["0 working, 1 idle"]);
+});
+
+it("counts each person's agents beside their name, the viewer's own too", () => {
+  const agent = (member: string, owner: string, name: string) => ({ member, owner, name, runtime: "codex" });
+  const offers = [{ name: "finch", runtime: "codex", state: "approved" }];
+  Object.assign(state, { role: "host", projects: [], selected: "r4", joined: [{ room: "r4", member: "m1", name: "Ana Lee", host: null, offers }] });
+  state.status.set("r4", { agents: [], owner_agents: [agent("m1", "Ana Lee", "finch"), agent("m2", "Mira Holt", "wren"), agent("m2", "Mira Holt", "robin")] } as never);
+  const heads = [...ownerAgentsGroup({ id: "r4", name: "Rocket" } as never)!.querySelectorAll(".owner-agents-head")];
+  expect(heads.map((n) => n.querySelector(".agent-counts")?.getAttribute("aria-label"))).toEqual(["1 unknown", "2 unknown"]);
 });
