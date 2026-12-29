@@ -129,7 +129,7 @@ html.keyboard .chat-record { display: none; }
 .chat-note p { margin: 0; }
 .chat-note-time { font-size: 48px; line-height: 1.1; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .chat-note-words { height: 72px; overflow-y: auto; text-align: center; color: var(--muted); }
-.chat-note-stop { min-height: 96px; border-radius: 6px; background: var(--amber); color: rgb(21 20 15); font-size: 22px; font-weight: 600; }
+.chat-note-stop { min-height: 96px; border-radius: 6px; background: var(--amber); color: var(--on-light, #15140f); font-size: 22px; font-weight: 600; }
 .chat-note-stop:disabled { background: var(--rule); color: var(--muted); }
 .chat-note-hold { min-height: 48px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 .chat-heard { max-height: 96px; overflow-y: auto; font-size: 15px; }
