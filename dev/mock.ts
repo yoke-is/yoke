@@ -80,7 +80,8 @@
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
-//   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
+//   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them;
+//                       owneragent=several: four Admins have one each: two named Sam Ortiz, one with a long name, one with none
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
@@ -448,6 +449,9 @@ if (params.has("members") && (params.has("owneragent") || params.has("heldoffer"
     ...(params.has("owneragent") ? [{ member: "m0", owner, name: "finch", runtime: "codex" }] : []),
     ...(params.has("heldoffer") ? [{ member: "m0", owner, name: "scout", runtime: "gemini", waiting: true }] : []),
   ];
+  if (params.get("owneragent") === "several")
+    r.owner_agents = [["user_2bq7Kd", "Sam Ortiz", "finch"], ["user_2bq9Xw", "Sam Ortiz", "wren"], ["user_2bq4Lm", "Maximiliana Featherstonehaugh-Villanueva", "heron"], ["user_2bq5Rt", "", "lark"]]
+      .map(([member, owner, name]) => ({ member, owner, name, runtime: "codex" }));
 }
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [

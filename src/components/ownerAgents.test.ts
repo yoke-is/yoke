@@ -16,3 +16,14 @@ it("names the project's owner on the status of an Owner's own agents, once the n
   expect(lines({ name: "Lena Ortiz" })).toEqual(["Waiting for Lena Ortiz's Approve", "Lena Ortiz declined it"]);
   expect(lines(null)).toEqual(["Waiting for the owner's Approve", "The owner declined it"]);
 });
+
+it("heads an invited person's own agents Your agents, also where this window has no offers, and others' by name", () => {
+  const agent = (member: string, owner: string) => ({ member, owner, name: "finch", runtime: "codex" });
+  const heads = (offers: unknown[]) => {
+    Object.assign(state, { role: "host", projects: [], selected: "r1", joined: [{ room: "r1", member: "m1", name: "Ana Lee", host: null, offers }] });
+    state.status.set("r1", { agents: [], owner_agents: [agent("m1", "Ana Lee"), agent("m2", "Mira Holt")] } as never);
+    return [...ownerAgentsGroup({ id: "r1", name: "Rocket" } as never)!.querySelectorAll("h2")].map((n) => n.textContent);
+  };
+  expect(heads([])).toEqual(["Your agents", "Mira Holt's agents"]);
+  expect(heads([{ name: "finch", runtime: "codex", state: "approved" }])).toEqual(["Your agents", "Mira Holt's agents"]);
+});

@@ -41,9 +41,9 @@ try {
 
   let group = page.locator('.owner-agents-group');
   await group.waitFor();
-  const head = (await group.locator('.owner-agents-head.own .owner-name').innerText()).trim();
+  const head = (await group.locator('.owner-agents-head.own h2').innerText()).trim();
   console.log(`Own group: ${JSON.stringify(head)}`);
-  assert.equal(head, 'Sam (you)');
+  assert.equal(head, 'Your agents');
   const rows = () => group.locator('.owner-offer');
   const text = async () => (await rows().allInnerTexts()).map((r) => r.replace(/\s+/g, ' ').trim());
   const shown = await text();
