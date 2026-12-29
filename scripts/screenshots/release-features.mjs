@@ -64,22 +64,24 @@ export function madeUpMac(code) {
 }
 
 /** The computer names the sample data gives its Macs, such as studio-mini. One plain word (studio) can be anything; imac can't, since the Mac is an iMac. */
-export const sampleHosts = (code) => [...new Set([...code.matchAll(/\bhost:\s*"([a-z0-9]+(?:[-.][a-z0-9]+)+|imac)"/g)].map((m) => m[1]))];
+export const sampleHosts = (code) => [...new Set([...code.matchAll(/\bhost:\s*"([a-z0-9]+(?:[-.][a-z0-9]+)+|imac)"/gi)].map((m) => m[1]))];
 
 /**
  * What in `text` a release picture can't show: a task or epic id, one of `hosts` or an internal
- * tool's name. The release email and the changelog publish these pictures. `idsShow` is for a
- * scene whose `taskIds` says why its ids have to show, as on Board cards.
+ * tool's name. The release email and the changelog publish these pictures.
  */
-export function internalWords(text, hosts, idsShow = false) {
+export function internalWords(text, hosts) {
   const found = [
     // srch, launch, dro and blog are the sample projects' own prefixes.
-    ...(idsShow ? [] : text.matchAll(/\b(?:task|epic|yoke|srch|launch|dro|blog)-(?=[a-z]*\d)[a-z0-9]+(?:\.\d+)*\b/gi)),
+    ...text.matchAll(/\b(?:task|epic|yoke|srch|launch|dro|blog)-(?=[a-z]*\d)[a-z0-9]+(?:\.\d+)*\b/gi),
     ...text.matchAll(/\b(?:knightwatch|plow|kitchens?|roborev|dolt)\b/gi),
     ...(hosts.length ? text.matchAll(RegExp(`(?<![\\w-])(?:${hosts.map((host) => host.replaceAll('.', '\\.')).join('|')})(?![\\w-])`, 'g')) : []),
   ];
   return [...new Set(found.map((m) => m[0]))];
 }
+
+/** Takes the id out of every task and epic pill, so a picture of Board cards shows only their mark, priority and size. */
+export const hideIds = (page) => page.addStyleTag({ content: '.task-id-pill .pill-id { display: none !important; }' });
 
 /** Each text on the page that shows inside `clip`, what a field holds or suggests included. */
 export function drawnText(page, clip) {
@@ -331,11 +333,12 @@ async function main() {
     // localStorage) never shows in the next.
     const fresh = (query = '') => openMock(browser, url, csp, query);
     const shootInto = (dir) => async (page, id, selector, pad, steps) => {
+      await hideIds(page);
       // Measured first, right after the waits, so there's less time for a redraw to drop a mark.
       const { clip, steps: measuredSteps } = await framed(page, id, selector, pad, steps);
-      const internal = internalWords((await drawnText(page, clip)).join('\n'), hosts, !!SCENES[id].taskIds);
+      const internal = internalWords((await drawnText(page, clip)).join('\n'), hosts);
       if (internal.length) {
-        const why = `the picture shows ${internal.join(', ')}: a release picture has no task ids, computer names or internal tool names. Give the scene other sample data, or frame less of the window. Only where ids are part of what it shows, such as Board cards, give the scene taskIds: 'why'`;
+        const why = `the picture shows ${internal.join(', ')}: a release picture has no task ids, computer names or internal tool names. Give the scene other sample data, or frame less of the window`;
         if (!check) throw Error(why);
         internalShown.push(`${id}: ${internal.join(', ')}`);
       }

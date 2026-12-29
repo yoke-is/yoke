@@ -52,7 +52,7 @@ it("finds task ids, the sample Macs' computer names and internal tool names in a
   expect(hosts).toEqual(expect.arrayContaining(["studio-mini", "den-imac", "imac", "offline.local"]));
   const shown = "Unblocked task-7k2.6 and srch-52\nOne login on studio-mini. No limits from imac yet\nKnightwatch reviews\nPlow\nThe Kitchen there is too old";
   expect(internalWords(shown, hosts)).toEqual(["task-7k2.6", "srch-52", "Knightwatch", "Plow", "Kitchen", "studio-mini", "imac"]);
-  expect(internalWords(shown, hosts, true)).toEqual(["Knightwatch", "Plow", "Kitchen", "studio-mini", "imac"]);
+  for (const name of ["Sunroom-iMac.local", "Studio-Mac-mini.local"]) expect(internalWords(`SSH address: ${name}`, hosts)).toEqual([name]);
   expect(internalWords("Sunroom iMac, task-based, yoke-app, a design studio, plowed, GPT-5, SHA-256, offlineXlocal", hosts)).toEqual([]);
 });
 

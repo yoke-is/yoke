@@ -76,8 +76,8 @@ step's control and records where it is in the picture, and fails when it isn't t
 
 The release email and the changelog publish these pictures, so `--version` fails when one shows a task or
 epic id, a sample Mac's computer name (`studio-mini`) or an internal tool's name. `--all` and `--scenes` only
-list those scenes. Change the scene's sample data or frame less of the window. A scene whose ids have to
-show, as on Board cards, says why in its `taskIds`.
+list those scenes. Change the scene's sample data or frame less of the window. Task and epic pills,
+as on Board cards, are drawn without their id, so only ids in other text need this.
 
 A scene that fails only in CI usually fails under load. `scene-repeat.mjs` runs one scene many
 times at once on a slowed CPU, with no retry, and prints how many runs failed and each distinct
