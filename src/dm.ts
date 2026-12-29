@@ -50,6 +50,16 @@ export function openDm(project: string, other: string): void {
   render();
 }
 
+/** Project `from` goes by `to` from now on: its open conversation goes on there. */
+export function moveDms(from: string, to: string): void {
+  for (const key of [...deleted]) if (key.startsWith(`${from}|`) && deleted.delete(key)) deleted.add(to + key.slice(from.length));
+  if (open?.project !== from) return;
+  const was = thread?.key === keyOf(open) ? thread : null;
+  open = { ...open, project: to };
+  thread = was && { ...was, key: keyOf(open) };
+  void readThread();
+}
+
 export function closeDm(): void {
   open = null;
   thread = null;
@@ -116,6 +126,11 @@ export function startDmPolling(): void {
 export async function sendDm(text: string): Promise<string | null> {
   if (!open) return null;
   const { project, with: to } = open;
+  return sendDmTo(project, to, text);
+}
+
+/** Send `text` to `to` in `project`, open or not. Resolves with an error sentence, or null. */
+export async function sendDmTo(project: string, to: string, text: string): Promise<string | null> {
   try {
     await call("dm_send", { id: project, to, text });
   } catch (e) {

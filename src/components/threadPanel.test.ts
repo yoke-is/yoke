@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { TextBox } from "../voice/textBox";
 import { encodeReply, decodeReply } from "../replyLogic";
 
@@ -7,6 +7,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 let next = 0;
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
   cmd === "chat_send" ? { type: "sent", id: `new${next++}`, at: Date.now(), text: a!.text, context: a!.context, to: "p", label: "AD" } : null);
+const firstAnswers = call.getMockImplementation()!;
 const app = {
   call, render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), setMode: vi.fn(), initBeads: vi.fn(), showNotice: vi.fn(), inboxShown: () => true, statusWriter: vi.fn(), selectedProject: () => p,
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), rooms: new Map(), mode: { kind: "view" } },
@@ -62,7 +63,8 @@ describe("the thread panel", () => {
   beforeAll(async () => { await start(); }, 60_000);
   beforeEach(() => {
     vi.resetModules();
-    call.mockClear();
+    // Its first answers too, which some tests replace and others build on.
+    call.mockReset().mockImplementation(firstAnswers);
     document.body.replaceChildren();
   });
 
@@ -77,10 +79,13 @@ describe("the thread panel", () => {
     const marked = () => [...document.querySelectorAll<HTMLElement>(".thread-panel [data-msg][data-host-only]")].map((m) => m.dataset.msg);
     await to("i");
     expect(marked()).toEqual(["i", "i#0", "q", "q#0"]);
+    const title = () => document.querySelector(".thread-panel .thread-name h3")!;
+    expect([title().textContent, title().hasAttribute("data-host-only")]).toEqual(["Book the clinic", true]);
     expect(document.querySelector(".thread-panel")!.textContent).not.toContain("yoke:imessage");
     await to("a");
     expect(inPanel()).toEqual(["a", "a#0", "b", "b#0"]);
     expect(marked()).toEqual([]);
+    expect(title().hasAttribute("data-host-only")).toBe(false);
   });
 
   it("marks a row of the threads list that shows what only the host sees", async () => {
@@ -444,6 +449,126 @@ describe("the thread panel", () => {
     });
   });
 
+  describe("its name", () => {
+    const heading = () => document.querySelector(".thread-panel .thread-name h3")?.textContent;
+    const pencil = () => document.querySelector<HTMLButtonElement>(".thread-panel [aria-label='Rename thread']")!;
+    const input = () => document.querySelector<HTMLInputElement>(".thread-panel .thread-name input");
+    const note = () => document.querySelector(".thread-panel .thread-name-note")!;
+    const press = (key: string) => input()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    const named = { ...answer("b", 6, "Fixed.\n\n<!-- yoke:thread-name Logo choice -->"), file: "b2.md" };
+    /** The names the host's Mac keeps, as channels.rs answers. */
+    function host() {
+      const threads: Record<string, string> = {};
+      const answers = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd, a) => {
+        const view = () => ({ channels: [{ id: "general", name: "General", at: 0 }], placed: {}, threads: { ...threads } });
+        if (cmd === "channels_list") return view();
+        if (cmd !== "thread_rename") return answers(cmd, a);
+        const { message, name } = a as { message: string; name: string };
+        if (name === "refused") throw { kind: "invalid", message: "Not that one." };
+        const before = threads[message] ?? null;
+        if (name) threads[message] = name;
+        else delete threads[message];
+        return { view: view(), before };
+      });
+      return { threads, done: () => call.mockImplementation(answers) };
+    }
+
+    it.each([undefined, "Host logo name"])("shows the same name in the cross-channel list (override: %s)", async (override) => {
+      const answers = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd, a) => cmd === "channels_list" ? {
+        channels: [{ id: "general", name: "General", at: 0 }, { id: "design", name: "Design", at: 1 }],
+        placed: { a: "design", b: "design" },
+        threads: override ? { a: override } : {},
+      } : answers(cmd, a));
+      try {
+        const { chat } = await start();
+        await flush();
+        chat.threads.set("p", [...events, named] as never);
+        const { threadsView } = await import("./chatView");
+        const { currentChannel } = await import("./channelsPanel");
+        expect(currentChannel("p")).toBe("general");
+        (await import("../threadOpen")).pickThreads({ all: true });
+        document.body.replaceChildren(threadsView(p as never));
+        expect(document.querySelector('[data-thread="a"] .threads-about')?.textContent).toBe(override ?? "Logo choice");
+      } finally {
+        call.mockImplementation(answers);
+      }
+    });
+
+    it("is the first message's words, then the name an answer gives", async () => {
+      const { chat, draw, to } = await start();
+      await to("a");
+      expect(heading()).toBe("Which logo?");
+      chat.threads.set("p", [...events, named] as never);
+      draw();
+      expect(heading()).toBe("Logo choice");
+      expect(document.querySelector(".thread-panel .thread-list")!.textContent).not.toContain("Logo choice");
+    });
+
+    it("is what the host types, over any an answer gives, and Undo sets it back", async () => {
+      const mac = host();
+      const { chat, draw, to } = await start();
+      chat.threads.set("p", [...events, named] as never);
+      await to("a");
+      pencil().click();
+      expect(input()!.value).toBe("Logo choice");
+      input()!.value = "New logo";
+      draw();
+      expect(input()!.value, "typing outlasts a redraw").toBe("New logo");
+      press("Enter");
+      await flush();
+      expect(mac.threads).toEqual({ a: "New logo" });
+      expect([heading(), input()]).toEqual(["New logo", null]);
+      chat.threads.set("p", [...events, named, { ...named, file: "b3.md", text: "<!-- yoke:thread-name Something else -->" }] as never);
+      draw();
+      expect(heading()).toBe("New logo");
+      note().querySelector("button")!.click();
+      await flush();
+      expect(mac.threads).toEqual({});
+      expect([heading(), note().textContent]).toEqual(["Logo choice", ""]);
+      mac.done();
+    });
+
+    it("stays as it was on Escape, which leaves the thread open, and a refused one stays to be changed", async () => {
+      const mac = host();
+      const { to, openThread } = await start();
+      await to("a");
+      pencil().click();
+      input()!.value = "Nope";
+      press("Escape");
+      await flush();
+      expect([heading(), mac.threads, openThread("p")?.root]).toEqual(["Which logo?", {}, "a"]);
+      pencil().click();
+      input()!.value = "";
+      press("Enter");
+      await flush();
+      expect([heading(), note().textContent], "nothing to undo").toEqual(["Which logo?", ""]);
+      pencil().click();
+      input()!.value = "refused";
+      press("Enter");
+      await flush();
+      expect([input()!.value, note().textContent]).toEqual(["refused", "Not that one."]);
+      mac.done();
+    });
+
+    it("goes on the thread's secret link, and a thread that hangs from a private message can't be renamed", async () => {
+      const { registerSecretItemPublisher } = await import("./secretLinkButton");
+      const open = vi.fn();
+      registerSecretItemPublisher({ canShare: () => true, open });
+      const { chat, draw, to } = await start();
+      chat.threads.set("p", [...events, named] as never);
+      await to("a");
+      document.querySelector<HTMLButtonElement>(".thread-panel .side-panel-head [aria-label='Secret link']")!.click();
+      expect(open.mock.calls[0][0].title).toMatch(/^Logo choice · Thread started by Owner, /);
+      expect(open.mock.calls[0][0].text).not.toContain("Logo choice");
+      expect(pencil().hidden).toBe(false);
+      chat.threads.set("p", [sent("a", 1, '<!-- yoke:imessage {"sent":"2026-12-22T10:00:00Z"} -->\nPrivate'), ...events.slice(1)] as never);
+      draw();
+      expect(pencil().hidden).toBe(true);
+    });
+  });
+
   it("keeps the messages it shows when a new one comes, so a picture isn't loaded again", async () => {
     const { chat, draw, to } = await start();
     await to("a");
@@ -487,6 +612,8 @@ describe("the thread panel", () => {
     await flush();
     expect(sends()[1].text).toBe("for the channel");
     expect(sends()[1].context ?? null).toBeNull();
+    // The thread picked what the first one answers: nobody chose to answer AD.
+    expect(decodeReply(sends()[0].context)).toHaveProperty("unchosen", true);
   });
 
   it("takes words quoted from a message into its thread, after what was drafted there", async () => {
@@ -649,6 +776,172 @@ describe("the thread panel", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await flush();
     expect(decodeReply(sends()[0].context)).toMatchObject({ id: "a", source: "reply|a|a.md" });
+  });
+
+  it("takes Reply on an agent's own message in the channel as answering that agent, and opening its thread as not", async () => {
+    const { chat, draw, to } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "o", at: 6, file: "o.md", text: "Shall I ship it?" }] as never);
+    draw();
+    document.querySelector<HTMLButtonElement>("[data-msg='o#0'] .message-reply")!.click();
+    draw();
+    await flush();
+    expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).toContain("Shall I ship it?");
+    const send = async (words: string) => {
+      write(words);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await flush();
+      return decodeReply(sends().at(-1)!.context);
+    };
+    const chosen = await send("Yes. @Lee FYI");
+    expect(chosen).toMatchObject({ id: "o", source: "posted|o" });
+    expect(chosen).not.toHaveProperty("unchosen");
+    await to(null);
+    await to("o");
+    expect(await send("@Lee ready?")).toMatchObject({ id: "o", source: "posted|o", unchosen: true });
+  });
+
+  it("lets Reply on a person's message in the channel take the place of an agent's words chosen before", async () => {
+    const { chat, draw, to } = await start();
+    chat.threads.set("p", [...events, { type: "posted", id: "o", at: 6, file: "o.md", text: "Shall I ship it?" },
+      sent("q", 7, "Not yet?", { author: { id: "g", name: "Lee", role: "guest" }, context: encodeReply({ id: "o", source: "posted|o", from: "AD", text: "Shall I ship it?" }) })] as never);
+    const { replyTo } = await import("./composer");
+    draw();
+    document.querySelector<HTMLButtonElement>("[data-msg='o#0'] .message-reply")!.click();
+    draw();
+    await flush();
+    await to(null);
+    replyTo(p as never, { id: "q", source: "message|q", from: "Lee", text: "Not yet?" });
+    draw();
+    await flush();
+    expect(document.querySelector(".thread-panel .composer-wrap")!.textContent).not.toContain("Shall I ship it?");
+    write("@Lee soon");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(decodeReply(sends()[0].context)).toMatchObject({ source: "posted|o", unchosen: true });
+  });
+
+  describe("an agent's message picked to answer", () => {
+    const wait = "wait until @Lee has tested it";
+    const post = (text: string) => ({ type: "posted", id: "o", at: 6, file: "o.md", text });
+    const begin = async (more: object[]) => {
+      const { chat, draw, to } = await start();
+      const { writeDecisionChange, replyQuoting, replyTo } = await import("./composer");
+      const { sourceAt } = await import("../replySources");
+      chat.threads.set("p", [...events, ...more] as never);
+      draw();
+      return {
+        to,
+        change: (key: string) => writeDecisionChange(p as never, key, "Ship it"),
+        quote: (words: string, key: string) => replyQuoting(p as never, words, key),
+        reply: (key: string) => replyTo(p as never, sourceAt(chat.threads.get("p")!, key)!),
+        press: async (staged: () => void, words: string) => {
+          const before = sends().length;
+          staged();
+          app.render();
+          await vi.waitFor(() => expect(box().value).toMatch(/My choice: $|^> .*\n\n$/));
+          write(`${box().value}${words}`);
+          document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+          await vi.waitFor(() => expect(sends()).toHaveLength(before + 1));
+          await flush();
+          return decodeReply(sends().at(-1)!.context);
+        },
+      };
+    };
+
+    it.each([{ from: "the channel", open: false }, { from: "its open thread", open: true }])("takes a changed decision, and quoted words, as answering that agent, from $from", async ({ open }) => {
+      const { to, change, quote, press } = await begin([post("I decided to ship Friday")]);
+      await to(open ? "o" : null);
+      const decision = await press(() => change("o#0"), wait);
+      expect(decision).toMatchObject({ id: "o", source: "posted|o" });
+      expect(decision).not.toHaveProperty("unchosen");
+      await to(open ? "a" : null);
+      const quoted = await press(() => quote("This one.", "a#0"), wait);
+      expect(quoted).toMatchObject({ id: "a", source: "reply|a|a.md" });
+      expect(quoted).not.toHaveProperty("unchosen");
+    });
+
+    it.each([
+      { whose: "a reviewer edited", key: "o#0", source: "posted|o" },
+      { whose: "a helper wrote", key: "h#0", source: "reply|h|h.md" },
+    ])("does the same for one $whose, with Change decision, a quote and Reply", async ({ key, source }) => {
+      const { to, change, quote, reply, press } = await begin([
+        post("Ship Monday.\n\n_Reviewer edit: wrong day_\n\n**Original reply**\n\nShip Friday."),
+        { type: "sent", id: "h", at: 7, text: "Which day?", to: "k", label: "AD", author: { role: "host", kind: "host", name: "You" } },
+        { type: "reply", id: "h", at: 8, file: "h.md", seq: null, is_final: true, text: "Monday.", from: "Grok" },
+      ]);
+      for (const stage of [() => change(key), () => quote("Monday.", key), () => { reply(key); write("My choice: "); }]) {
+        await to(key[0]);
+        // The helper's name stays on its words; the message goes to whoever was asked first.
+        if (key === "h#0") expect(box().placeholder).toMatch(/^Reply to AD in this thread…/);
+        const answered = await press(stage, wait);
+        expect(answered).toMatchObject({ id: key[0], source });
+        expect(answered).not.toHaveProperty("unchosen");
+      }
+    });
+
+    it("gives way to a person's own words quoted, which answer no agent", async () => {
+      const { to, quote, reply, press } = await begin([]);
+      await to(null);
+      reply("a#0");
+      app.render();
+      await flush();
+      await to(null);
+      expect(await press(() => quote("Nice", "b"), "@Lee look")).toMatchObject({ unchosen: true });
+    });
+  });
+
+  it("takes words quoted from an agent's own line, which has no thread, as answering that agent", async () => {
+    const { chat, draw, to } = await start();
+    const { replyQuoting } = await import("./composer");
+    const line = { type: "agent_chat", id: "n", at: 6, file: "n.md", from: { name: "otter", project: "p" }, to: { name: "you", project: "p" }, text: "<!-- yoke:needs-answer -->\nShall I ship it on Friday?" };
+    chat.threads.set("p", [...events, line] as never);
+    draw();
+    for (const place of [null, "a"]) {
+      await to(place);
+      const before = sends().length;
+      replyQuoting(p as never, "Shall I ship it on Friday?", "n");
+      app.render();
+      await vi.waitFor(() => expect(box().value).toMatch(/^> .*\n\n$/));
+      expect(document.querySelector(".composer-wrap .reply-quote-from")?.textContent).toBe("otter");
+      expect(document.querySelector(".composer-wrap")!.textContent).not.toContain("Original unavailable");
+      write(`${box().value}wait until @Lee has tested it`);
+      document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+      await vi.waitFor(() => expect(sends()).toHaveLength(before + 1));
+      await flush();
+      const answered = decodeReply(sends().at(-1)!.context);
+      expect(answered).toMatchObject({ id: "n", source: "agent_chat|n", from: "otter" });
+      expect(answered).not.toHaveProperty("unchosen");
+    }
+    // The line leaves the chat once answered; the agents' log always has it, from the box and from the
+    // message sent.
+    const { agentChatLogOpen, hideAgentChatLog } = await import("./agentChatLogPanel");
+    await to(null);
+    replyQuoting(p as never, "Shall I ship it on Friday?", "n");
+    draw();
+    await flush();
+    for (const at of [".composer-wrap", ".msg.me"]) {
+      hideAgentChatLog();
+      const pill = document.querySelector<HTMLElement>(`${at} .reply-quote-head .msg-pill`)!;
+      expect(pill.title).toBe("Show in the agent-to-agent chat log");
+      pill.click();
+      expect(agentChatLogOpen("p"), at).toBe(true);
+    }
+  });
+
+  it("opens the agents' log beside the list of threads for a quote of an agent's own line, and leaves the list for a message", async () => {
+    await start();
+    const { showInChat } = await import("./chatView");
+    const { listThreads, setThread, threadsListed } = await import("../threadOpen");
+    const { agentChatLogOpen, hideAgentChatLog } = await import("./agentChatLogPanel");
+    hideAgentChatLog();
+    // The quote is in the thread open beside the list.
+    listThreads("p");
+    setThread("p", "a");
+    showInChat("p", "agent_chat|n");
+    expect(agentChatLogOpen("p")).toBe(true);
+    expect(threadsListed("p")).toBe(true);
+    showInChat("p", "a");
+    expect(threadsListed("p")).toBe(false);
   });
 
   const help = [["me", "@help"], ["bot", "How can I help?"]].map(([role, text], n) => ({ type: "bot", id: "h", at: 8 + n, alias: "help", role, from: role === "bot" ? "Help" : "", text }));
@@ -1091,6 +1384,216 @@ describe("the thread panel", () => {
     } finally {
       vi.stubGlobal("ResizeObserver", real);
     }
+  });
+
+  /** The open thread of "a" in a list 100 tall, whose rows are 60 tall each. */
+  async function laidOut() {
+    const { chat, draw, to } = await start();
+    await to("a");
+    const list = document.querySelector<HTMLElement>(".thread-list")!;
+    const rows = () => [...list.children].filter((el) => el.matches("[data-msg], .working, .chat-fold"));
+    Object.defineProperty(list, "clientHeight", { get: () => 100 });
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => rows().length * 60 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === list) return { top: 0, bottom: 100, height: 100 } as DOMRect;
+      const top = rows().indexOf(this) * 60 - list.scrollTop;
+      return { top, bottom: top + 60, height: 60 } as DOMRect;
+    });
+    list.scrollBy = ((o: ScrollToOptions) => { list.scrollTop += o.top!; }) as never;
+    const scrollTo = (top: number) => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event("scroll"));
+    };
+    const now = [...events] as object[];
+    const arrive = async (...more: object[]) => {
+      now.push(...more);
+      chat.threads.set("p", [...now] as never);
+      draw();
+      await flush();
+    };
+    const offer = () => { const b = document.querySelector<HTMLButtonElement>(".thread-new-replies")!; return b.hidden ? null : b.textContent; };
+    // The panel writes a position only in a frame, so with the frames held a slow machine can't run
+    // it before the test's own scroll. `frame` runs those held so far, `letGo` ends the hold.
+    const hold = () => {
+      const held = new Map<number, FrameRequestCallback>();
+      let id = 0;
+      const ask = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((then) => (held.set(--id, then), id));
+      const cancel = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => void held.delete(id));
+      const restore = () => { ask.mockRestore(); cancel.mockRestore(); };
+      onTestFinished(restore);
+      const frame = () => {
+        const due = [...held.values()];
+        held.clear();
+        for (const then of due) then(performance.now());
+        return due.length;
+      };
+      return { frame, letGo: () => { restore(); frame(); } };
+    };
+    return { list, scrollTo, arrive, offer, hold, press: () => document.querySelector<HTMLButtonElement>(".thread-new-replies")!.click() };
+  }
+  const post = (id: string, at: number) => ({ type: "posted", id, at, file: `${id}.md`, text: `Post ${id}.`, answers: "b" });
+
+  it("says how many replies came in below a reader further up, and goes to the first", async () => {
+    const { list, scrollTo, arrive, offer, press } = await laidOut();
+    scrollTo(20);
+    await arrive(post("f", 6));
+    expect(offer()).toBe("1 new reply");
+    await arrive(post("g", 7), post("h", 8));
+    expect(offer()).toBe("3 new replies");
+    expect(list.scrollTop, "the reader stays put").toBe(20);
+    // f, the fifth row, goes near the top; g starts in view with it, h doesn't.
+    press();
+    expect(list.scrollTop).toBe(4 * 60 - 8);
+    expect(offer()).toBe("2 new replies");
+    scrollTo(7 * 60 - 100);
+    expect(offer()).toBeNull();
+    scrollTo(0);
+    expect(offer(), "seen once is enough").toBeNull();
+    // A progress note is no reply yet.
+    const at = Date.now();
+    await arrive(sent("c", at, "And the font?", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }), { ...answer("c", at, "Looking."), is_final: false });
+    expect(list.querySelector(':scope > .progress[data-msg="c#0"]')).not.toBeNull();
+    expect(offer()).toBeNull();
+  });
+
+  it("lets a scroll that has just left the end run on, and follows once it is over if it came back", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    for (const [back, id] of [[false, "f"], [true, "g"]] as const) {
+      const end = list.scrollHeight - 100;
+      scrollTo(end - 10);
+      // The wheel step stays a recent one until the clock goes on.
+      const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+      onTestFinished(() => clock.mockRestore());
+      list.dispatchEvent(new Event("wheel"));
+      const { frame, letGo } = hold();
+      await arrive(post(id, id === "f" ? 6 : 7));
+      expect(frame(), "a frame the panel waited for").toBeGreaterThan(0);
+      expect(list.scrollTop, "nothing written under the scroll").toBe(end - 10);
+      clock.mockRestore();
+      scrollTo(back ? end : end - 100);
+      letGo();
+      if (back) await vi.waitFor(() => expect(list.scrollTop).toBe(end + 160), 2000);
+      else {
+        await new Promise((done) => setTimeout(done, 500));
+        expect(list.scrollTop).toBe(end - 100);
+      }
+      expect(offer()).toBe(back ? null : "1 new reply");
+    }
+  });
+
+  it("follows a reader who went on to the new end before the next reply came", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    scrollTo(end + 60);
+    list.dispatchEvent(new Event("wheel"));
+    await arrive(post("g", 7));
+    letGo();
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(offer()).toBeNull();
+  });
+
+  it.each([0, 40])("goes by where a scroll under way as a reply came stops: %ipx short of the end", async (short) => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end - 60);
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    // No wheel step or key: the glide outlasts them.
+    scrollTo(end - short);
+    letGo();
+    if (short) await new Promise((done) => setTimeout(done, 300));
+    else await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(list.scrollTop).toBe(short ? end - short : list.scrollHeight);
+    expect(offer()).toBe(short ? "1 new reply" : null);
+  });
+
+  it("follows two replies that come before it has gone to the first, and offers one further up at once", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    scrollTo(list.scrollHeight - 100);
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    await arrive(post("g", 7));
+    letGo();
+    await vi.waitFor(() => expect(list.scrollTop).toBe(list.scrollHeight), 2000);
+    expect(offer()).toBeNull();
+    scrollTo(0);
+    const again = hold();
+    await arrive(post("h", 8));
+    expect(offer()).toBe("1 new reply");
+    again.letGo();
+  });
+
+  it("gives a scroll it hasn't heard of yet time to arrive before it follows", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    const { letGo } = hold();
+    await arrive(post("f", 6));
+    expect(list.scrollTop, "not written at once").toBe(end);
+    list.scrollTop = end - 60;
+    letGo();
+    await vi.waitFor(() => expect(offer()).toBe("1 new reply"), 2000);
+    expect(list.scrollTop).toBe(end - 60);
+  });
+
+  it("leaves a reader who went down into the new replies where they are", async () => {
+    const { list, scrollTo, arrive, offer, hold } = await laidOut();
+    const end = list.scrollHeight - 100;
+    scrollTo(end);
+    list.dispatchEvent(new Event("wheel"));
+    const { letGo } = hold();
+    await arrive(post("f", 6), post("g", 7), post("h", 8));
+    scrollTo(end + 60);
+    letGo();
+    await new Promise((done) => setTimeout(done, 500));
+    expect(list.scrollTop).toBe(end + 60);
+    expect(offer()).toBe("2 new replies");
+  });
+
+  it("goes to the first new reply on the page, whichever came first", async () => {
+    const { list, scrollTo, arrive, offer, press } = await laidOut();
+    scrollTo(0);
+    await arrive(post("later", 9));
+    await arrive(post("earlier", 8));
+    expect(inPanel().slice(-2)).toEqual(["earlier#0", "later#0"]);
+    expect(offer()).toBe("2 new replies");
+    press();
+    expect(list.scrollTop).toBe(4 * 60 - 8);
+  });
+
+  it("offers nothing for the person's own message, or for a reply that is taken away", async () => {
+    const { scrollTo, arrive, offer } = await laidOut();
+    const { chat } = await import("../chat");
+    scrollTo(0);
+    await arrive(sent("mine", 6, "One more thing", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
+    expect(inPanel()).toContain("mine");
+    expect(offer()).toBeNull();
+    await arrive(post("f", 7));
+    expect(offer()).toBe("1 new reply");
+    chat.threads.set("p", events as never);
+    app.render();
+    await flush();
+    expect(offer()).toBeNull();
+  });
+
+  it("follows an answer that takes the place of the line that waited for it", async () => {
+    const { list, scrollTo, arrive, offer } = await laidOut();
+    const height = vi.fn(() => 360);
+    Object.defineProperty(list, "scrollHeight", { get: height });
+    await arrive(sent("c", Date.now(), "And the font?", { context: encodeReply({ id: "b", source: "reply|b|b.md", from: "AD", text: "Thanks." }) }));
+    const rows = list.children.length;
+    expect(list.querySelector(".working")).not.toBeNull();
+    scrollTo(260);
+    // Taller than the line it replaces.
+    height.mockImplementation(() => (list.querySelector('[data-msg="c#0"]') ? 500 : 360));
+    await arrive(answer("c", Date.now(), "Inter."));
+    expect(list.children.length).toBe(rows);
+    await vi.waitFor(() => expect(list.scrollTop).toBe(500), 2000);
+    expect(offer()).toBeNull();
   });
 
   it("counts as hiding the replies of a thread until it is open, and never the channel's own messages", async () => {
