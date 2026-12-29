@@ -24,9 +24,8 @@ const SCRIPT: &str = r#"LC_ALL=C; export LC_ALL
 kind=$1 log=$2 session=$3; shift 3
 if [ "$kind" = codex ]; then
   log=$({
+    codex_homes
     printf '%s\n' "$HOME/.codex"
-    grep -o '"codex_home": *"[^"]*"' "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json" 2>/dev/null | sed 's/^"codex_home": *"//; s/"$//'
-    [ -z "$CODEX_HOME" ] || printf '%s\n' "$CODEX_HOME"
   } | while IFS= read -r home; do
     find "$home/sessions" -name "*-$session.jsonl" 2>/dev/null
   done | head -n 1)
@@ -118,7 +117,8 @@ fn script(lead: &Lead, replies: &[(String, String, u64)], root: Option<&Path>) -
     let root = root.map_or(String::new(), |r| {
         format!("KITCHEN_HOME={}\n", sh_quote(&r.to_string_lossy()))
     });
-    format!("{root}set -- {}\n{SCRIPT}", args.join(" "))
+    let homes = crate::remote_limits::CODEX_HOMES;
+    format!("{root}{homes}set -- {}\n{SCRIPT}", args.join(" "))
 }
 
 impl Threads {

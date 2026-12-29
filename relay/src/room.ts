@@ -600,15 +600,16 @@ export class Room extends DurableObject<RoomEnv> {
     return !person.name && !this.sql.exec("SELECT 1 FROM members WHERE id = ?", user).toArray().length;
   }
 
-  /** Deploy membership is project-scoped even for legacy organization rooms. */
-  async canViewDeploy(owner: string, user: string): Promise<boolean> {
+  /** Deploy membership is project-scoped even for legacy organization rooms. `adminsOnly` refuses
+   *  every member whose stored role isn't `owner`, which people read as Admin. */
+  async canViewDeploy(owner: string, user: string, adminsOnly = false): Promise<boolean> {
     if (this.meta("owner") !== owner || this.meta("kind") !== "project") return false;
     if (user === owner) return true;
     const member = this.sql
-      .exec<{ admitted: number; issuer: string | null }>("SELECT m.admitted, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
+      .exec<{ admitted: number; role: RoomRole; issuer: string | null }>("SELECT m.admitted, m.role, p.issuer FROM members m LEFT JOIN people p USING (id) WHERE m.id = ?", user)
       .toArray()[0];
     // A preview session keeps no issuer of its own: the instance that last answered for them here, else the first.
-    if (member?.admitted !== 1) return false;
+    if (member?.admitted !== 1 || (adminsOnly && member.role !== "owner")) return false;
     try {
       return !!await this.person(user, member.issuer || undefined);
     } catch (e) {
@@ -1658,7 +1659,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      // Their chain stays (K7) until a removal, or until they delete their account (`keepsChain`).
+      // Their chain stays (K7) until a removal, or until they delete their account (`keepsAnyOf`).
       const ended = this.takeOut(caller.user, 4001, "unauthorized", "keep");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.unnote(ended ?? []);
@@ -1984,9 +1985,11 @@ export class Room extends DurableObject<RoomEnv> {
     return !!this.meta("tasks_on_server") && !this.meta("shares_closed");
   }
 
-  /** Whether this room holds a device chain of `user`'s, as it does for someone who left (K7). */
-  keepsChain(user: string): boolean {
-    return this.exists() && hasChain(this.sql, user);
+  /** Whether this room holds anything `forgetJoined` would delete for `user`: a device chain, as it does
+   *  for someone who left (K7), or their membership and details, as it does once its creator's account is gone. */
+  keepsAnyOf(user: string): boolean {
+    return this.exists() && (hasChain(this.sql, user)
+      || this.sql.exec("SELECT 1 FROM members WHERE id = ?1 UNION ALL SELECT 1 FROM people WHERE id = ?1 LIMIT 1", user).toArray().length > 0);
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -2235,6 +2238,8 @@ export class Room extends DurableObject<RoomEnv> {
     const read = method === "PUT" || method === "DELETE" ? await jsonWithin<unknown>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     if (await this.ownerDeleted()) return error("not_found", 404);
+    // Deleted since the caller was checked.
+    if (!this.exists()) return error("no_room", 404);
     // No await from here on, so a Remove that landed while Clerk answered or the body was read counts.
     const owner = this.meta("owner");
     const isHost = caller.user === owner;

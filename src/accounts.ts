@@ -347,7 +347,14 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
 
 /** The Accounts section; refreshes every 30 s while on screen. `agents` draws what goes under the
  * cards, from the accounts just read. */
-export function accountsSection(call: Call, now = () => Date.now(), onRead?: (accounts: AccountView[], sequence: number) => void, agents?: (accounts: AccountView[], nowSec: number) => HTMLElement | null): HTMLElement {
+/** The list under the cards: `list` draws it, and `read`, after each read of the accounts, fetches
+ *  what it needs besides them and calls `changed` when some arrives. */
+export interface AgentsPart {
+  list: (accounts: AccountView[], nowSec: number) => HTMLElement | null;
+  read?: (changed: () => void) => void;
+}
+
+export function accountsSection(call: Call, now = () => Date.now(), onRead?: (accounts: AccountView[], sequence: number) => void, agents?: AgentsPart): HTMLElement {
   const el = h("section", { class: "accounts" });
   const name = h("input", { placeholder: "Name, e.g. Work Max", "aria-label": "Account name", autocomplete: "off" });
   const nameKept = keptEntry("account-name", name);
@@ -422,6 +429,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       status = `Can't read accounts: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     redraw();
+    agents?.read?.(() => el.isConnected && redraw());
     watchSignIn();
   };
   // A sign-in in Terminal shows here within a second of finishing, not at the next 30 s refresh.
@@ -484,7 +492,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       // This Mac's own login on a saved account is that account's card, not a second one.
       h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a, list)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find((x) => shownAsSaved(x, list))) || null))),
       add,
-      list.length ? agents?.(list, nowSec) ?? null : null,
+      list.length ? agents?.list(list, nowSec) ?? null : null,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
     if (keep?.id) [...(el.querySelector(`.account[data-id="${CSS.escape(keep.id)}"]`)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === keep.text)?.focus();
