@@ -604,6 +604,15 @@ mod tests {
             ]),
             ["C", "H"]
         );
+        let unwatched = |text: &str| {
+            let mut e = sent("H", "");
+            e["unwatched"] = true.into();
+            e["text"] = text.into();
+            open(vec![post("A", ask), e])
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(unwatched("@Lee can you check the demo?"), none);
+        assert_eq!(unwatched("Yoke's own setup message"), ["A"]);
     }
 
     #[test]
@@ -1037,7 +1046,7 @@ pub(crate) fn open_questions(events: &[crate::chat::Event]) -> Vec<Question> {
                 ..
             } => {
                 to_concierge.insert(id.as_str());
-                if author.role == Role::Host && !unwatched {
+                if author.role == Role::Host && (!unwatched || crate::chat::to_people(event)) {
                     open.clear();
                 }
                 continue;
