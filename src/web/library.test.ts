@@ -26,7 +26,7 @@ async function guest(access = 'viewer', admitted = true) {
     asked.push({ ...part, ask: JSON.parse(atob(part.data).trim()) });
   });
   const socket = { send, close: vi.fn(), readyState: 1 } as unknown as WebSocket;
-  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket,
+  const bridge = createGuestBridge(store, { fetch: async () => Response.json({ projects: [], invites: [] }), token: async () => 'test', socket: () => socket,
     persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => person, relay, [relay]);
   await bridge.invoke('guest_open', { room });
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
@@ -104,4 +104,23 @@ it('ends the wait when the host stays quiet, is offline, or the connection drops
   await g.nextAsk(2);
   g.socket.onclose!({ code: 1006, reason: '' } as CloseEvent);
   await dropped;
+});
+
+it('gives an Owner the agents\' pictures the host sent, and only JPEGs', async () => {
+  g = await guest('owner'); online();
+  const read = g.bridge.invoke('room_pictures', { id: room, have: { birch: '1-1' } });
+  const ask = await g.nextAsk();
+  expect(ask.ask).toEqual({ op: 'pictures', have: { birch: '1-1' } });
+  const picture = (agent: string, image: string) => ({ agent, stamp: '2-2', at: 2000, new: { words: 'The new Board', image } });
+  const atlas = picture('atlas', 'data:image/jpeg;base64,/9j/4AAQ'), birch = { agent: 'birch', stamp: '1-1', at: 1000, new: null };
+  const sent = [atlas, birch, picture('cedar', 'https://example.com/seen.jpg'), picture('dove', 'data:image/svg+xml;base64,PHN2Zz4=')];
+  for (const part of g.answer(ask.req, { op: 'pictures' }, JSON.stringify(sent), 2)) part();
+  await expect(read).resolves.toEqual([atlas, birch]);
+});
+
+it('says the owner\'s Yoke needs an update when it can\'t read an ask for pictures', async () => {
+  g = await guest('owner'); online();
+  const read = expect(g.bridge.invoke('room_pictures', { id: room, have: {} })).rejects.toThrow("The owner's Yoke needs an update before it can share the agents' pictures.");
+  g.answer((await g.nextAsk()).req, { op: 'refused', error: 'not a Library ask: unknown variant `pictures`' })[0]();
+  await read;
 });

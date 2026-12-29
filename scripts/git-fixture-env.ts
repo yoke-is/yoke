@@ -8,6 +8,13 @@ const checkoutVariables = execFileSync("git", ["rev-parse", "--local-env-vars"],
 // passphrase would hang them. These go after the caller's own entries, so they win over them too.
 const unsigned: [string, string][] = [["commit.gpgsign", "false"], ["tag.gpgsign", "false"]];
 
+// Nor do they run the person's own hooks, from a global `core.hooksPath`: a hook that queues a review
+// of each commit queues one for a repo that is gone before it is read. An entry here also outranks the
+// fixture repo's own `core.hooksPath` and its `.git/hooks`, so a fixture that wants hooks names them in
+// its own `GIT_CONFIG_*` entries, which come after this one, or with `git -c`. Git drops these entries
+// on the receiving side of a push to a local repo: that repo needs `core.hooksPath` in its own config.
+const noHooks: [string, string] = ["core.hooksPath", "/dev/null"];
+
 /** The `GIT_CONFIG_COUNT` entries `env` holds, in order. */
 function configEntries(env: NodeJS.ProcessEnv): [string, string][] {
   const count = Number(env.GIT_CONFIG_COUNT ?? 0);
@@ -17,12 +24,12 @@ function configEntries(env: NodeJS.ProcessEnv): [string, string][] {
 }
 
 /** Clear Git's checkout-specific environment before applying fixture overrides, and keep its
- *  commits and tags unsigned. */
+ *  commits and tags unsigned and clear of the person's own hooks. */
 export function gitFixtureEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of checkoutVariables) delete env[name];
   Object.assign(env, overrides);
-  const entries = [...configEntries(env), ...unsigned];
+  const entries = [noHooks, ...configEntries(env), ...unsigned];
   for (const name of Object.keys(env)) if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name)) delete env[name];
   entries.forEach(([key, value], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = key;

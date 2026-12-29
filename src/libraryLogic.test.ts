@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
+import { autoLabels, labelCounts, labelsOf, relabelled, typedLabels, withLabels,  cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -232,5 +232,42 @@ describe("items on a card", () => {
     expect(matching(items, "task-t2", name).map((i) => i.id)).toEqual(["c"]);
     expect(matching(items, "epic-e1", name).map((i) => i.id)).toEqual(["a", "b"]);
     expect(matching(items, "epic", name).map((i) => i.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("labels", () => {
+  const it_ = (id: string, more: Partial<LibraryItem> = {}): LibraryItem => ({ id, kind: "file", title: id, mime: "", size: 1, excerpt: "", added_by: "AD", added_at: 1, ...more });
+  const png = { mime: "image/png", file: "a.png" };
+  const list = [
+    it_("a", { ...png, sketch: true, labels: ["Launch"] }),
+    it_("b", { ...png, labels: ["launch", "image"] }),
+    it_("c", { mime: "text/html", file: "c.html" }),
+    it_("d", { kind: "text", mime: "text/plain", labels: ["Q1"] }),
+  ];
+
+  it("gives sketches, images and HTML files their own label", () => {
+    expect(list.map(autoLabels)).toEqual([["Sketch", "Image"], ["Image"], ["HTML"], []]);
+    // One with no media type, and a sketch sent before sketches were marked.
+    expect(autoLabels(it_("e", { file: "e.HTM", mime: "application/octet-stream" }))).toEqual(["HTML"]);
+    expect(autoLabels(it_("f", { ...png, title: "Sketch" }))).toEqual(["Sketch", "Image"]);
+    expect(autoLabels(it_("g", { kind: "text", mime: "text/plain", title: "Sketch" }))).toEqual([]);
+  });
+
+  it("counts one label however it is spelled, Yoke's own first", () => {
+    expect(labelCounts(list).map((l) => [l.name, l.count, l.given.map((i) => i.id).join("")])).toEqual([["HTML", 1, ""], ["Image", 2, "b"], ["Sketch", 1, ""], ["Launch", 2, "ab"], ["Q1", 1, "d"]]);
+    expect(labelsOf(list[1])).toEqual(["Image", "launch"]);
+  });
+
+  it("narrows to the items with every label, and search finds a label", () => {
+    const ids = (l: LibraryItem[]) => l.map((i) => i.id).join("");
+    expect([ids(withLabels(list, [])), ids(withLabels(list, ["LAUNCH"])), ids(withLabels(list, ["Launch", "Sketch"])), ids(withLabels(list, ["Launch", "Q1"]))]).toEqual(["abcd", "ab", "a", ""]);
+    expect(ids(matching(list, "sketch", (c) => c))).toBe("a");
+  });
+
+  it("reads typed labels, and renames one without making two", () => {
+    expect(typedLabels(" launch, , New one,new ONE", ["Launch"])).toEqual(["Launch", "New one"]);
+    expect(relabelled(["Launch", "Q1"], "launch", "Release")).toEqual(["Release", "Q1"]);
+    expect(relabelled(["Launch", "Q1"], "Launch", "q1")).toEqual(["q1"]);
+    expect(relabelled(["Launch", "Q1"], "Launch", null)).toEqual(["Q1"]);
   });
 });

@@ -138,6 +138,17 @@ describe("leads view", () => {
     expect(job.textContent).not.toContain("Needs your OK");
   });
 
+  it("still lists an agent that stopped taking tickets while it is at an optional tip", async () => {
+    answers.jobs_list = jobs;
+    answers.jobs_status = status;
+    const st = app.state.status.get("p") as { agents: { name: string; blocked?: unknown }[] };
+    st.agents.find((a) => a.name === "ops")!.blocked = { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." };
+    const { prompts } = await import("../agentPrompts");
+    prompts.open.set("p", [{ id: "t1", project: "p", agent: "ops", optional: true } as never]);
+    const el = await panel();
+    expect(el.querySelector(".job .job-line.urgent")?.textContent).toContain("Not taking tickets");
+  });
+
   it("gives a guest no Accept exception", async () => {
     guest.on = true;
     answers.jobs_list = jobs;

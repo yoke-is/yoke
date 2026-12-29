@@ -7,13 +7,30 @@
 //! a piece of work is a different fact, carried by the chat message's author.
 
 use crate::auth::{AuthError, Person};
-use crate::bridge::{KitchenBridge, KitchenStatus, Result};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result};
 use crate::store::{read_json, write_json, Store};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::ops::RangeInclusive;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "owners.json";
+/// Each answer to "are these agents yours?", and each one taken back.
+const CLAIMS_LOG: &str = "owner-claims.jsonl";
+/// Starts what stands for an account id in [`claim`] for agents recorded while nobody was signed in
+/// to Yoke: then come the first and last second they were recorded in, `this-mac:5-70`. An answer is
+/// about those agents only, so a later one, or its undo, leaves it as it was.
+const THIS_MAC: &str = "this-mac:";
+
+fn mac_key(recorded: &RangeInclusive<u64>) -> String {
+    format!("{THIS_MAC}{}-{}", recorded.start(), recorded.end())
+}
+
+fn mac_range(key: &str) -> Option<RangeInclusive<u64>> {
+    let (from, to) = key.strip_prefix(THIS_MAC)?.split_once('-')?;
+    Some(from.parse().ok()?..=to.parse().ok()?)
+}
 
 /// A person as an owner: their Yoke account, or with no sign-in, this Mac's
 /// account (`user_id` unset).
@@ -57,6 +74,18 @@ pub struct Owners {
     /// recorded as an owner gets an entry with it, so one without was last here before these were kept.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, String>,
+    /// Account id → what the person signed in under it said of other accounts that go by their
+    /// name ([`claim`]), so each is asked about once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub claims: BTreeMap<String, BTreeMap<String, Claim>>,
+}
+
+/// Someone's answer to whether another account's agents are theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claim {
+    pub yours: bool,
+    /// Unix seconds when they answered.
+    pub at: u64,
 }
 
 /// An owner record that no longer names a current cook: the cook was
@@ -150,16 +179,17 @@ pub fn stamp(
 }
 
 /// A project's `st` as this window gets it: each owner that is an earlier account of `me`, the
-/// signed-in person, marked with their id now (`same_as`).
+/// signed-in person, marked with their id now (`same_as`), and each one to ask them about (`ask`).
 pub fn for_window(
     store: &Store,
+    project: &str,
     st: KitchenStatus,
     me: Option<&Person>,
 ) -> Result<serde_json::Value> {
     let mut v = serde_json::to_value(st).map_err(std::io::Error::other)?;
     if let Some(me) = me {
         // The mark only groups agents under a name: never fail the status for it.
-        if let Err(e) = mark_earlier_accounts(store, me, &mut v) {
+        if let Err(e) = mark_earlier_accounts(store, project, me, &mut v) {
             eprintln!("yoke: couldn't tell which owners are the same person: {e}");
         }
     }
@@ -167,11 +197,16 @@ pub fn for_window(
 }
 
 /// Someone's account id changes when they sign in through another Clerk instance or make their
-/// account again. Two facts together prove an earlier account is theirs: it signed in on this Mac
-/// (every account in `owners.json` did, see `current`), and under the address Clerk says `me` has
-/// verified. A shown name proves nothing, except for an account with no saved address (see `older`).
-/// This changes whose name the agents show under, never an owner's record or what anyone may do.
-fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) -> Result<()> {
+/// account again. An earlier account is theirs when it signed in on this Mac (every account in
+/// `owners.json` did, see `current`) under the address Clerk says `me` has verified, or when they
+/// said it is ([`claim`]). A shown name proves nothing: with nothing else to go by, it is a reason
+/// to ask them. Only whose name agents show under may rest on one (see `named`); what may be done
+/// with them never does ([`stamp_mine`]). An owner's record never changes.
+///
+/// An agent recorded while nobody was signed in has no account. It is asked about too, once: whoever
+/// signed in later needn't be who added it, so only a yes makes it theirs. Once one person said yes
+/// to it, nobody else is asked.
+fn earlier_accounts(store: &Store, me: &Person) -> Result<(Owners, Earlier)> {
     let email = if me.email_verified {
         me.email.trim()
     } else {
@@ -184,26 +219,257 @@ fn mark_earlier_accounts(store: &Store, me: &Person, v: &mut serde_json::Value) 
         edit(store, |saved| drop(keep(saved)))?;
         keep(&mut all);
     }
-    if email.is_empty() {
-        return Ok(());
-    }
-    let kept = (all.accounts.iter()).filter(|(_, address)| address.eq_ignore_ascii_case(email));
+    let theirs = earlier_in(&all, me, email);
+    Ok((all, theirs))
+}
+
+/// [`earlier_accounts`] in the records read, `email` being the address `me` has verified, or empty.
+fn earlier_in(all: &Owners, me: &Person, email: &str) -> Earlier {
+    let not_now = |id: &&String| **id != me.user_id;
+    let verified: BTreeSet<String> = (all.accounts.iter())
+        .filter(|(_, address)| !email.is_empty() && address.eq_ignore_ascii_case(email))
+        .map(|(id, _)| id)
+        .filter(not_now)
+        .cloned()
+        .collect();
+    // What they said under an account proven to be theirs stands; what they say now goes over it.
+    let said: BTreeMap<&String, bool> = (verified.iter().chain([&me.user_id]))
+        .filter_map(|by| all.claims.get(by))
+        .flat_map(|c| c.iter().map(|(id, c)| (id, c.yours)))
+        .collect();
+    let owners = || {
+        let current = all.projects.values().flat_map(BTreeMap::values);
+        current.chain(all.past.values().flatten().map(|p| &p.owner))
+    };
+    let goes_by = |name: &str| {
+        let name = name.trim().to_lowercase();
+        owners()
+            .filter(|o| !name.is_empty() && o.who.name.trim().to_lowercase() == name)
+            .filter_map(|o| o.who.user_id.as_ref())
+            .filter(not_now)
+            .filter(|id| !said.contains_key(id))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    };
+    let by_address = goes_by(email);
+    let mut ask: BTreeSet<String> = (goes_by(&me.name).union(&by_address))
+        .filter(|id| !verified.contains(*id))
+        // An address saved for it is someone else's: more than a name to go by.
+        .filter(|id| all.accounts.get(*id).is_none_or(String::is_empty))
+        .cloned()
+        .collect();
     // An account last here before addresses were kept is known only by its owner records, which
     // hold its address when it had no name. A person can also type an address as their name, so
     // this can be wrong; it never applies to an account recorded since, address read or not.
-    let current = all.projects.values().flat_map(BTreeMap::values);
-    let older = current
-        .chain(all.past.values().flatten().map(|p| &p.owner))
-        .filter(|o| o.who.name.trim().eq_ignore_ascii_case(email))
-        .filter_map(|o| o.who.user_id.as_ref())
-        .filter(|id| !all.accounts.contains_key(*id));
-    let theirs: BTreeSet<&String> = kept.map(|(id, _)| id).chain(older).collect();
+    let named = (by_address.into_iter())
+        .filter(|id| !all.accounts.contains_key(id))
+        .collect();
+    let yes = (said.iter())
+        .filter(|(id, yours)| **yours && !id.starts_with(THIS_MAC))
+        .map(|(id, _)| *id);
+    let proven: BTreeSet<String> = (verified.iter())
+        .filter(|id| said.get(id) != Some(&false))
+        .chain(yes.filter(not_now))
+        .cloned()
+        .collect();
+    let mac = MacAgents::of(all, |by| *by == me.user_id || proven.contains(by));
+    ask.extend(mac.ask.as_ref().map(mac_key));
+    Earlier {
+        proven,
+        named,
+        ask,
+        mac,
+    }
+}
+
+/// The agents recorded while nobody was signed in, as the signed-in person answered for them.
+struct MacAgents {
+    /// When agents were recorded, and whether those are theirs: the first that holds one decides.
+    answers: Vec<(RangeInclusive<u64>, bool)>,
+    /// The ones to ask about next.
+    ask: Option<RangeInclusive<u64>>,
+}
+
+impl MacAgents {
+    /// `theirs` says whether an account is the signed-in person's.
+    fn of(all: &Owners, theirs: impl Fn(&String) -> bool) -> MacAgents {
+        let said = |mine: bool| {
+            (all.claims.iter())
+                .filter(|(by, _)| theirs(by) == mine)
+                .flat_map(|(_, said)| said)
+                .filter_map(|(key, c)| Some((mac_range(key)?, *c)))
+                .collect::<Vec<_>>()
+        };
+        let mut own = said(true);
+        own.sort_by_key(|(_, c)| std::cmp::Reverse(c.at));
+        // Agents someone else said yes to are that person's.
+        let others = said(false).into_iter().filter(|(_, c)| c.yours);
+        let answers = (others.map(|(recorded, _)| (recorded, false)))
+            .chain(own.into_iter().map(|(recorded, c)| (recorded, c.yours)))
+            .collect();
+        let mut mac = MacAgents { answers, ask: None };
+        let recorded: BTreeSet<u64> = (all.projects.values().flat_map(BTreeMap::values))
+            .filter(|o| o.who.user_id.is_none())
+            .map(|o| o.since)
+            .collect();
+        // Up to the next one already answered for, so the answer isn't about that one again.
+        let mut waiting = (recorded.into_iter())
+            .skip_while(|at| mac.answer(*at).is_some())
+            .take_while(|at| mac.answer(*at).is_none());
+        let ask = waiting
+            .next()
+            .map(|from| from..=waiting.last().unwrap_or(from));
+        mac.ask = ask;
+        mac
+    }
+
+    fn answer(&self, recorded: u64) -> Option<bool> {
+        let held = self.answers.iter().find(|(r, _)| r.contains(&recorded));
+        held.map(|(_, yours)| *yours)
+    }
+
+    fn theirs(&self, o: &Owner) -> bool {
+        o.who.user_id.is_none() && self.answer(o.since) == Some(true)
+    }
+
+    /// What to ask about `o` under, if it is among those to ask about next.
+    fn asked_as(&self, o: &Owner) -> Option<String> {
+        let waits = o.who.user_id.is_none() && self.answer(o.since).is_none();
+        (self.ask.as_ref())
+            .filter(|r| waits && r.contains(&o.since))
+            .map(mac_key)
+    }
+}
+
+/// The ids of someone's earlier accounts ([`earlier_accounts`]).
+struct Earlier {
+    /// Clerk verified the address they have now for these too, while they were signed in here, or
+    /// they said these are theirs.
+    proven: BTreeSet<String>,
+    /// Known only by a shown name that reads as that address, which anyone could have typed.
+    named: BTreeSet<String>,
+    /// Known only by a shown name, and not asked about yet; or [`THIS_MAC`]'s, for agents of no account.
+    ask: BTreeSet<String>,
+    mac: MacAgents,
+}
+
+fn mark_earlier_accounts(
+    store: &Store,
+    project: &str,
+    me: &Person,
+    v: &mut serde_json::Value,
+) -> Result<()> {
+    let (all, theirs) = earlier_accounts(store, me)?;
     for a in v["agents"].as_array_mut().into_iter().flatten() {
         let Some(id) = a["owner"]["user_id"].as_str().map(String::from) else {
+            let recorded = (all.projects.get(project))
+                .and_then(|names| names.get(a["name"].as_str().unwrap_or_default()));
+            // Only one that has an owner to mark: `stamp` may have run before this read.
+            if let Some(o) = recorded.filter(|_| a["owner"].is_object()) {
+                if theirs.mac.theirs(o) {
+                    a["owner"]["same_as"] = me.user_id.as_str().into();
+                } else if let Some(key) = theirs.mac.asked_as(o) {
+                    a["owner"]["ask"] = me.user_id.as_str().into();
+                    a["owner"]["ask_as"] = key.into();
+                }
+            }
             continue;
         };
-        if id != me.user_id && theirs.contains(&id) {
+        if theirs.proven.contains(&id) || theirs.named.contains(&id) {
             a["owner"]["same_as"] = me.user_id.as_str().into();
+        }
+        if theirs.ask.contains(&id) {
+            a["owner"]["ask"] = me.user_id.as_str().into();
+        }
+    }
+    Ok(())
+}
+
+/// Keep what the signed-in person answered when asked whether the agents recorded under account
+/// `was` ([`THIS_MAC`] for no account) are theirs; `None` takes their answer back, so they are asked again. `me` is the account
+/// the window asked: with another signed in since, nothing is kept. Only an account they are asked
+/// about takes an answer, so none makes an agent theirs that has nothing linking it to them.
+pub fn claim(store: &Store, me: &str, was: &str, yours: Option<bool>) -> Result<()> {
+    let refused = |why: &str| BridgeError::Refused(why.into());
+    let who = known_person()
+        .filter(|p| p.user_id == me)
+        .ok_or_else(|| refused("You signed in to another account since this was asked."))?;
+    let email = if who.email_verified {
+        who.email.trim()
+    } else {
+        ""
+    };
+    let _g = store.lock();
+    let mut all = load(store)?;
+    let at = now();
+    let answers = all.claims.get(me);
+    let undo = match yours {
+        Some(yours) if answers.and_then(|c| c.get(was)).map(|c| c.yours) == Some(yours) => {
+            return Ok(())
+        }
+        Some(yours) => {
+            if !earlier_in(&all, &who, email).ask.contains(was) {
+                return Err(refused(
+                    "These agents aren't waiting for an answer any more.",
+                ));
+            }
+            let answers = all.claims.entry(me.to_string()).or_default();
+            answers.insert(was.to_string(), Claim { yours, at });
+            "take the answer back, and Yoke asks again"
+        }
+        None => {
+            let Some(old) = all.claims.get_mut(me).and_then(|c| c.remove(was)) else {
+                return Ok(());
+            };
+            all.claims.retain(|_, c| !c.is_empty());
+            if old.yours {
+                "answer yes again"
+            } else {
+                "answer no again"
+            }
+        }
+    };
+    let line =
+        serde_json::json!({ "at": at, "by": me, "account": was, "yours": yours, "undo": undo });
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.dir().join(CLAIMS_LOG))?;
+    writeln!(log, "{line}")?;
+    write_json(&store.dir().join(FILE), &all)?;
+    Ok(())
+}
+
+/// [`stamp`] for the usage-limit mover, which moves only the signed-in person's agents: one
+/// recorded under an earlier account of theirs counts as theirs now, so signing in under a new
+/// account id doesn't leave their agents stuck on a full login. That takes the same address verified
+/// for both accounts, or their yes when asked ([`claim`]): a shown name alone never makes someone's
+/// agent theirs. So does their yes to the ones recorded while nobody was signed in. Reads who is signed in from memory, so ask [`current`] first. A new agent gets no owner here.
+pub fn stamp_mine(store: &Store, project: &str, st: &mut KitchenStatus) -> Result<()> {
+    stamp(store, project, st, || None)?;
+    let Some(me) = known_person() else {
+        return Ok(());
+    };
+    let (all, theirs) = match earlier_accounts(store, &me) {
+        Ok(read) => read,
+        // Their agents recorded under the account signed in now still move.
+        Err(e) => {
+            eprintln!("yoke: couldn't tell which owners are the same person: {e}");
+            return Ok(());
+        }
+    };
+    let recorded = all.projects.get(project);
+    for a in &mut st.agents {
+        let Some(owner) = a.owner.as_mut() else {
+            continue;
+        };
+        let mine = match &owner.user_id {
+            Some(id) => theirs.proven.contains(id),
+            None => (recorded.and_then(|names| names.get(&a.name)))
+                .is_some_and(|o| theirs.mac.theirs(o)),
+        };
+        if mine {
+            owner.user_id = Some(me.user_id.clone());
         }
     }
     Ok(())
@@ -287,7 +553,19 @@ fn edit(store: &Store, change: impl FnOnce(&mut Owners)) -> Result<()> {
 /// (or none set up in this build) this Mac's account. `None` when sign-in
 /// can't be read right now, so a passing fault never records the wrong owner.
 pub fn current(b: &KitchenBridge) -> Option<Who> {
+    #[cfg(test)]
+    if let Some(p) = known_person() {
+        return from_sign_in(Ok(Some(p)), &b.host_author().name);
+    }
     from_sign_in(crate::auth::person(), &b.host_author().name)
+}
+
+fn known_person() -> Option<Person> {
+    #[cfg(test)]
+    if let Some(p) = tests::SIGNED_IN.with(|p| p.borrow().clone()) {
+        return Some(p);
+    }
+    crate::auth::last_known_person()
 }
 
 fn from_sign_in(
@@ -317,10 +595,15 @@ fn from_sign_in(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bridge::AgentState;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+
+    thread_local! {
+        /// Who is signed in, for a test on this thread.
+        pub(crate) static SIGNED_IN: RefCell<Option<Person>> = const { RefCell::new(None) };
+    }
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
@@ -573,11 +856,307 @@ mod tests {
         }
     }
 
+    /// DROdio signs in on this thread under a new account id, `user_now`, after agents were
+    /// recorded under their earlier one (`user_before`, the same address verified) and under an
+    /// account known only by its shown name, which is that address (`user_other`).
+    pub(crate) fn sign_in_again(s: &Store, project: &str, before: &str, other: &str) -> Who {
+        for (cook, name, id) in [
+            (before, "DROdio", "user_before"),
+            (other, "dro@example.com", "user_other"),
+        ] {
+            hired(s, project, cook, Some(signed_in_as(name, id))).unwrap();
+        }
+        edit(s, |all| {
+            all.accounts = [("user_before".into(), "dro@example.com".into())].into();
+        })
+        .unwrap();
+        let me = Person {
+            user_id: "user_now".into(),
+            ..person("DROdio", "dro@example.com")
+        };
+        SIGNED_IN.with(|p| *p.borrow_mut() = Some(me));
+        signed_in_as("DROdio", "user_now")
+    }
+
+    #[test]
+    fn the_mover_sees_agents_of_an_earlier_account_as_yours_and_leaves_the_record() {
+        let (_d, s) = store();
+        sign_in_again(&s, "p", "before", "other");
+        let ids = || {
+            let mut st = status(&["before", "other", "new"]);
+            stamp_mine(&s, "p", &mut st).unwrap();
+            (st.agents.into_iter())
+                .map(|a| a.owner.and_then(|o| o.user_id))
+                .collect::<Vec<_>>()
+        };
+        let id = |s: &str| Some(s.to_string());
+        assert_eq!(ids(), [id("user_now"), id("user_other"), None]);
+        let kept = &load(&s).unwrap().projects["p"]["before"].who;
+        assert_eq!(kept.user_id.as_deref(), Some("user_before"));
+        // The window still shows both under the person's name.
+        let me = SIGNED_IN.with(|p| p.borrow().clone()).unwrap();
+        assert_eq!(
+            marked(&s, &["before", "other"], &me),
+            [id("user_now"), id("user_now")]
+        );
+        // An address Clerk hasn't verified proves nothing.
+        SIGNED_IN.with(|p| p.borrow_mut().as_mut().unwrap().email_verified = false);
+        assert_eq!(ids(), [id("user_before"), id("user_other"), None]);
+    }
+
+    /// The account each of `p`'s agents counts under for the mover, then the ones the window asks about.
+    fn mine_and_asked(s: &Store, cooks: &[&str]) -> (Vec<String>, Vec<String>) {
+        let me = SIGNED_IN.with(|p| p.borrow().clone()).unwrap();
+        let mut st = status(cooks);
+        stamp_mine(s, "p", &mut st).unwrap();
+        let ids = (st.agents.iter())
+            .map(|a| a.owner.clone().and_then(|o| o.user_id).unwrap_or_default())
+            .collect();
+        let mut st = status(cooks);
+        stamp(s, "p", &mut st, || panic!("every cook is recorded")).unwrap();
+        let v = for_window(s, "p", st, Some(&me)).unwrap();
+        let asked = (v["agents"].as_array().unwrap().iter())
+            .filter(|a| a["owner"]["ask"] == me.user_id.as_str())
+            .map(|a| a["name"].as_str().unwrap().to_string())
+            .collect();
+        (ids, asked)
+    }
+
+    /// DROdio, signed in as `user_now`, with agents recorded before addresses were kept: `old` and
+    /// `mail` under one earlier account, by each of its names, `twin` under another DROdio's, and
+    /// `pat` under someone else's.
+    fn known_by_name() -> (tempfile::TempDir, Store) {
+        let (d, s) = store();
+        sign_in_again(&s, "p", "proven", "mail");
+        retired(&s, "p", "proven").unwrap();
+        for (cook, name, id) in [
+            ("old", "drodio ", "user_other"),
+            ("twin", "DROdio", "user_twin"),
+            ("pat", "Pat", "user_pat"),
+        ] {
+            hired(&s, "p", cook, Some(signed_in_as(name, id))).unwrap();
+        }
+        edit(&s, |all| all.accounts.clear()).unwrap();
+        (d, s)
+    }
+
+    const NAMED: [&str; 4] = ["old", "mail", "twin", "pat"];
+
+    #[test]
+    fn agents_linked_only_by_a_name_stay_until_the_person_says_they_are_theirs() {
+        let (_d, s) = known_by_name();
+        // Not answered yet: asked about, and none is theirs to move.
+        let unanswered = (
+            ["user_other", "user_other", "user_twin", "user_pat"]
+                .map(String::from)
+                .to_vec(),
+            ["old", "mail", "twin"].map(String::from).to_vec(),
+        );
+        assert_eq!(mine_and_asked(&s, &NAMED), unanswered);
+        assert_eq!(mine_and_asked(&s, &NAMED), unanswered);
+
+        // Yes: that account's agents are theirs under each name; the other DROdio's still wait.
+        claim(&s, "user_now", "user_other", Some(true)).unwrap();
+        let again = Store::new(s.dir().to_path_buf());
+        let (ids, asked) = mine_and_asked(&again, &NAMED);
+        assert_eq!(ids, ["user_now", "user_now", "user_twin", "user_pat"]);
+        assert_eq!(asked, ["twin"]);
+
+        // No: they stay, and aren't asked about again.
+        claim(&again, "user_now", "user_twin", Some(false)).unwrap();
+        let (ids, asked) = mine_and_asked(&s, &NAMED);
+        assert_eq!(ids, ["user_now", "user_now", "user_twin", "user_pat"]);
+        assert!(asked.is_empty());
+        // The record still says which account it was.
+        let kept = &load(&s).unwrap().projects["p"]["old"].who;
+        assert_eq!(kept.user_id.as_deref(), Some("user_other"));
+
+        // Undo asks again, and until then the agents stay.
+        claim(&s, "user_now", "user_other", None).unwrap();
+        let (ids, asked) = mine_and_asked(&s, &NAMED);
+        assert_eq!(ids, ["user_other", "user_other", "user_twin", "user_pat"]);
+        assert_eq!(asked, ["old", "mail"]);
+        let log = std::fs::read_to_string(s.dir().join(CLAIMS_LOG)).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let said: Vec<_> = (lines.iter())
+            .map(|l| (l["account"].as_str().unwrap(), l["yours"].as_bool()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("user_other", Some(true)),
+                ("user_twin", Some(false)),
+                ("user_other", None)
+            ]
+        );
+        assert!(lines
+            .iter()
+            .all(|l| l["undo"].is_string() && l["by"] == "user_now"));
+    }
+
+    #[test]
+    fn a_no_also_takes_the_agents_out_of_the_persons_own_group() {
+        let (_d, s) = known_by_name();
+        let me = SIGNED_IN.with(|p| p.borrow().clone()).unwrap();
+        // Going by their address, that account shows as theirs until they say otherwise.
+        assert_eq!(marked(&s, &["mail"], &me), [Some("user_now".to_string())]);
+        claim(&s, "user_now", "user_other", Some(false)).unwrap();
+        assert_eq!(marked(&s, &["mail"], &me), [None]);
+    }
+
+    #[test]
+    fn an_answer_holds_only_for_the_person_asked_and_an_account_asked_about() {
+        let (_d, s) = known_by_name();
+        // Nobody asked about Pat's, and an account whose own address is saved isn't asked about.
+        // As the window shows it.
+        let shown = |r: Result<()>| crate::UiError::from(r.unwrap_err()).message;
+        assert_eq!(
+            shown(claim(&s, "user_now", "user_pat", Some(true))),
+            "These agents aren't waiting for an answer any more."
+        );
+        edit(&s, |all| {
+            all.accounts
+                .insert("user_twin".into(), "twin@example.com".into());
+        })
+        .unwrap();
+        assert!(claim(&s, "user_now", "user_twin", Some(true)).is_err());
+        // The window asked an account that isn't signed in any more.
+        assert_eq!(
+            shown(claim(&s, "user_gone", "user_other", Some(true))),
+            "You signed in to another account since this was asked."
+        );
+        assert!(load(&s).unwrap().claims.is_empty());
+        assert!(!s.dir().join(CLAIMS_LOG).exists());
+
+        claim(&s, "user_now", "user_other", Some(true)).unwrap();
+        // Someone else of that name is asked for themselves, and gets nothing from that yes.
+        let sign_in = |id: &str, email: &str| {
+            let me = Person {
+                user_id: id.into(),
+                ..person("DROdio", email)
+            };
+            SIGNED_IN.with(|p| *p.borrow_mut() = Some(me));
+        };
+        mine_and_asked(&s, &["old"]);
+        sign_in("user_twin2", "other@example.com");
+        assert_eq!(
+            mine_and_asked(&s, &["old"]),
+            (vec!["user_other".into()], vec!["old".into()])
+        );
+        // The same person under one more new id, by their verified address, isn't asked again.
+        sign_in("user_later", "dro@example.com");
+        assert_eq!(
+            mine_and_asked(&s, &["old"]),
+            (vec!["user_later".into()], vec![])
+        );
+    }
+
+    fn sign_in(id: &str, email: &str) {
+        let me = Person {
+            user_id: id.into(),
+            ..person("DROdio", email)
+        };
+        SIGNED_IN.with(|p| *p.borrow_mut() = Some(me));
+    }
+
+    /// `cook`, recorded in `p` at `since` while nobody was signed in.
+    fn recorded_at(s: &Store, cook: &str, since: u64) {
+        hired(s, "p", cook, Some(mac("DROdio"))).unwrap();
+        edit(s, |all| {
+            let names = all.projects.get_mut("p").unwrap();
+            names.get_mut(cook).unwrap().since = since;
+        })
+        .unwrap();
+    }
+
+    /// [`mine_and_asked`] as two short lists.
+    fn read(s: &Store, cooks: &[&str]) -> [String; 2] {
+        let (ids, asked) = mine_and_asked(s, cooks);
+        [ids.join(","), asked.join(",")]
+    }
+
+    #[test]
+    fn agents_recorded_while_nobody_was_signed_in_are_theirs_only_after_their_yes() {
+        let (_d, s) = store();
+        recorded_at(&s, "sous", 5);
+        recorded_at(&s, "eng", 6);
+        sign_in("user_now", "dro@example.com");
+        // The same shown name proves nothing: they are asked, and nothing is theirs yet.
+        assert_eq!(read(&s, &["sous", "eng"]), [",", "sous,eng"]);
+        claim(&s, "user_now", "this-mac:5-6", Some(false)).unwrap();
+        assert_eq!(read(&s, &["sous", "eng"]), [",", ""]);
+        claim(&s, "user_now", "this-mac:5-6", None).unwrap();
+        assert_eq!(read(&s, &["sous", "eng"]), [",", "sous,eng"]);
+        // Only what was asked takes an answer.
+        assert!(claim(&s, "user_now", "this-mac:0-99", Some(true)).is_err());
+        claim(&s, "user_now", "this-mac:5-6", Some(true)).unwrap();
+        assert_eq!(read(&s, &["sous", "eng"]), ["user_now,user_now", ""]);
+        let me = SIGNED_IN.with(|p| p.borrow().clone()).unwrap();
+        assert_eq!(marked(&s, &["sous"], &me), [Some("user_now".to_string())]);
+        // The record still says nobody was signed in.
+        assert_eq!(load(&s).unwrap().projects["p"]["sous"].who, mac("DROdio"));
+    }
+
+    #[test]
+    fn an_answer_about_later_agents_leaves_the_earlier_ones_as_they_were() {
+        let (_d, s) = store();
+        sign_in("user_now", "dro@example.com");
+        let all = ["one", "two", "three"];
+        recorded_at(&s, "one", 5);
+        claim(&s, "user_now", "this-mac:5-5", Some(true)).unwrap();
+        // Recorded since that yes, so asked about on its own; a no, and its undo, are about it alone.
+        recorded_at(&s, "two", 7);
+        assert_eq!(read(&s, &all[..2]), ["user_now,", "two"]);
+        claim(&s, "user_now", "this-mac:7-7", Some(false)).unwrap();
+        assert_eq!(read(&s, &all[..2]), ["user_now,", ""]);
+        // After a no too, one recorded later is asked about.
+        recorded_at(&s, "three", 9);
+        assert_eq!(read(&s, &all), ["user_now,,", "three"]);
+        claim(&s, "user_now", "this-mac:9-9", Some(true)).unwrap();
+        assert_eq!(read(&s, &all), ["user_now,,user_now", ""]);
+        // Two that wait on either side of an answered one are two questions.
+        claim(&s, "user_now", "this-mac:5-5", None).unwrap();
+        claim(&s, "user_now", "this-mac:9-9", None).unwrap();
+        assert_eq!(read(&s, &all), [",,", "one"]);
+        claim(&s, "user_now", "this-mac:5-5", Some(true)).unwrap();
+        assert_eq!(read(&s, &all), ["user_now,,", "three"]);
+    }
+
+    #[test]
+    fn agents_one_person_said_yes_to_are_never_offered_to_another() {
+        let (_d, s) = store();
+        recorded_at(&s, "sous", 5);
+        sign_in("user_now", "dro@example.com");
+        assert_eq!(read(&s, &["sous"]), ["", "sous"]);
+        claim(&s, "user_now", "this-mac:5-5", Some(true)).unwrap();
+        recorded_at(&s, "late", 8);
+        // Someone else who signs in here is asked only about one nobody said yes to.
+        sign_in("user_ana", "ana@example.com");
+        assert_eq!(read(&s, &["sous", "late"]), [",", "late"]);
+        assert!(claim(&s, "user_ana", "this-mac:5-5", Some(true)).is_err());
+        assert!(claim(&s, "user_ana", "this-mac:5-8", Some(true)).is_err());
+        claim(&s, "user_ana", "this-mac:8-8", Some(true)).unwrap();
+        // The same person under a new id has what they said yes to: by their verified address...
+        sign_in("user_later", "dro@example.com");
+        assert_eq!(read(&s, &["sous", "late"]), ["user_later,", ""]);
+        // ...or once they said that account is theirs.
+        recorded_at(&s, "old", 3);
+        hired(&s, "p", "named", Some(signed_in_as("DROdio", "user_now"))).unwrap();
+        edit(&s, |all| all.accounts.clear()).unwrap();
+        sign_in("user_moved", "new@example.com");
+        assert_eq!(read(&s, &["sous"]), ["", ""]);
+        claim(&s, "user_moved", "user_now", Some(true)).unwrap();
+        assert_eq!(read(&s, &["sous", "late"]), ["user_moved,", ""]);
+    }
+
     /// The `same_as` each of `p`'s agents gets in the window, for `me`.
     fn marked(s: &Store, cooks: &[&str], me: &Person) -> Vec<Option<String>> {
         let mut st = status(cooks);
         stamp(s, "p", &mut st, || panic!("every cook is recorded")).unwrap();
-        let v = for_window(s, st, Some(me)).unwrap();
+        let v = for_window(s, "p", st, Some(me)).unwrap();
         (v["agents"].as_array().unwrap().iter())
             .map(|a| a["owner"]["same_as"].as_str().map(String::from))
             .collect()
@@ -717,7 +1296,7 @@ mod tests {
         // With nobody signed in there is no one to be.
         let mut st = status(&cooks);
         stamp(&s, "p", &mut st, || None).unwrap();
-        let v = for_window(&s, st, None).unwrap();
+        let v = for_window(&s, "p", st, None).unwrap();
         assert!(v["agents"][0]["owner"].get("same_as").is_none());
     }
 

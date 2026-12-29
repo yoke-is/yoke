@@ -1,70 +1,21 @@
 {
-  "version": "0.1.35",
-  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
+  "version": "0.1.53",
+  "source": "f9ca1120ba7f8ca6ef8dbcfde585d9456c84312f",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
+      "id": "answer-link",
+      "file": "answer-link.png",
+      "alt": "A chat where an agent was asked for a secret link to its report, and answers with the link",
       "steps": [
         {
-          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
-          "x": 26.6,
-          "y": 10.4
+          "text": "Ask in your own words for a link to an agent’s answer.",
+          "x": 77,
+          "y": 50.6
         },
         {
-          "text": "Ship shows how this project ships.",
-          "x": 64.6,
-          "y": 3.8
-        },
-        {
-          "text": "Use lists what your projects have deployed.",
-          "x": 70.3,
-          "y": 3.8
-        }
-      ]
-    },
-    {
-      "id": "help-ticket",
-      "file": "help-ticket.png",
-      "alt": "A support ticket open beside the chat, with its number and an answer from support",
-      "steps": [
-        {
-          "text": "Your ticket’s number. Click it to open the ticket’s page.",
-          "x": 76.4,
-          "y": 22.6
-        },
-        {
-          "text": "Support’s answers show here, under what you wrote.",
-          "x": 80.1,
-          "y": 51.1
-        },
-        {
-          "text": "Write here to answer.",
-          "x": 82.5,
-          "y": 85.6
-        }
-      ]
-    },
-    {
-      "id": "yoke-team-messages",
-      "file": "yoke-team-messages.png",
-      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
-      "steps": [
-        {
-          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
-          "x": 82.3,
-          "y": 76.6
-        },
-        {
-          "text": "Answers show here, and in your Inbox.",
-          "x": 80.1,
-          "y": 42.8
-        },
-        {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "The agent makes the link and gives it to you here.",
+          "x": 67.9,
+          "y": 66.8
         }
       ]
     }

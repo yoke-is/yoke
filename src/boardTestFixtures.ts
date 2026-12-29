@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import { boardView } from "./board";
 import type { Bead } from "./boardLogic";
 import type { Project } from "./logic";
+import type { TextBox } from "./voice/textBox";
 
 // A guest room renders the host snapshot without a local folder.
 export const room: Project = { id: "r1", name: "Shared project", folder: "", kitchen: { host: "the owner's Mac", name: "kitchen" } };
@@ -17,8 +18,11 @@ export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bea
   const comments: { author: string; text: string; created_at: null }[] = [];
   const writes: unknown[] = [];
   const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "beads_list") return [{ ...bead }, ...others];
-    if (cmd === "bead_show") return { bead: { ...bead }, comments: [...comments] };
+    if (cmd === "beads_list") return [{ ...bead }, ...others.map((o) => ({ ...o }))];
+    if (cmd === "bead_show") {
+      const other = others.find((o) => o.id === args!.bead);
+      return other ? { bead: { ...other }, comments: [] } : { bead: { ...bead }, comments: [...comments] };
+    }
     if (cmd === "bead_write") {
       const w = args!.write as { kind: string; title?: string; text?: string; status?: string };
       writes.push(w);
@@ -38,3 +42,12 @@ export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bea
 };
 export const hostCard = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-bead="yoke-5si.6"]')!;
 export const hostDrawer = (el: HTMLElement) => el.querySelector<HTMLElement>(".drawer");
+
+/** The open card's message box, null when the card has none. */
+export const cardBox = (el: ParentNode) => el.querySelector<TextBox>(".drawer .task-compose .vc-text");
+export const cardSend = (el: ParentNode) => el.querySelector<HTMLButtonElement>(".drawer .task-compose .vc-send")!;
+export const typeInCard = (el: ParentNode, words: string) => {
+  const box = cardBox(el)!;
+  box.value = words;
+  box.dispatchEvent(new Event("input"));
+};

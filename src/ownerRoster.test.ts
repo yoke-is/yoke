@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "guest", joined: null as unknown, projects: [] as unknown[], mode: { kind: "view" } } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "guest", joined: [] as unknown[], projects: [] as unknown[], mode: { kind: "view" } } }));
 vi.mock("./app", () => app);
 const platform = vi.hoisted(() => ({ browser: false }));
 vi.mock("./platform", () => ({ get browserGuest() { return platform.browser; } }));
@@ -28,10 +28,16 @@ beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers({ now: 1_000_000 });
   app.call.mockReset().mockResolvedValue(list);
-  app.state.joined = joined();
+  app.state.joined = [joined()];
   ({ factsIn } = await import("./components/personPanel"));
 });
 afterEach(() => vi.useRealTimers());
+
+it("gives an invited person their own role in their window, which isn't told anyone else's", () => {
+  app.state.joined = [joined({ access: "viewer" })];
+  expect(factsIn(p, { id: "me", name: "Sam", role: "guest" }).role).toBe("Viewer");
+  expect(factsIn(p, kim).role).toBeNull();
+});
 
 describe("another invited person's photo", () => {
   it("shows in an invited Owner's window once the host's app has answered, asked for once", async () => {
@@ -40,13 +46,13 @@ describe("another invited person's photo", () => {
     await settle();
     expect(app.render).toHaveBeenCalled();
     // The list may be old by now, so it says nothing of their role or whether they are let in.
-    expect(factsIn(p, kim)).toEqual({ name: "Kim Lee", role: "Invited", photo: PHOTO, note: null });
+    expect(factsIn(p, kim)).toEqual({ name: "Kim Lee", role: null, photo: PHOTO, note: null });
     expect(app.call.mock.calls).toEqual([["guest_members", { id: "r", act: "list" }]]);
   });
 
   it("stays initials for a Collaborator, a Viewer and an Owner not let in, who never ask", async () => {
     for (const over of [{ access: "collaborator" }, { access: "viewer" }, { admitted: false }, { removed: true }]) {
-      app.state.joined = joined(over);
+      app.state.joined = [joined(over)];
       factsIn(p, kim);
       await settle();
       expect(factsIn(p, kim).photo).toBeNull();
@@ -54,10 +60,23 @@ describe("another invited person's photo", () => {
     expect(app.call).not.toHaveBeenCalled();
   });
 
+  it("goes by the project it is shown in, for someone in two", async () => {
+    const q = { id: "r2", name: "Site" } as never;
+    app.call.mockImplementation(async (_: string, { id }: { id: string }) => [{ ...list[1], photo: `${PHOTO}-${id}` }]);
+    // The first project's owner is away; the second's answers.
+    app.state.joined = [joined({ host_online: false }), joined({ room: "r2", member: "me2" })];
+    factsIn(p, kim);
+    factsIn(q, kim);
+    await settle();
+    expect(app.call.mock.calls).toEqual([["guest_members", { id: "r2", act: "list" }]]);
+    expect(factsIn(p, kim).photo).toBeNull();
+    expect(factsIn(q, kim).photo).toBe("https://img.clerk.com/kim-r2");
+  });
+
   it("goes when an Owner who had the list becomes a Collaborator", async () => {
     factsIn(p, kim);
     await settle();
-    app.state.joined = joined({ access: "collaborator" });
+    app.state.joined = [joined({ access: "collaborator" })];
     expect(factsIn(p, kim).photo).toBeNull();
   });
 
@@ -65,7 +84,7 @@ describe("another invited person's photo", () => {
     factsIn(p, kim);
     await settle();
     for (let i = 0; i < 3; i++) {
-      expect(factsIn(p, zoe)).toEqual({ name: "Zoe", role: "Invited", photo: null, note: null });
+      expect(factsIn(p, zoe)).toEqual({ name: "Zoe", role: null, photo: null, note: null });
       await settle();
     }
     expect(asks()).toBe(2);
@@ -93,10 +112,10 @@ describe("another invited person's photo", () => {
   });
 
   it("waits a minute after a failed ask, and doesn't ask while the owner's Yoke is offline", async () => {
-    app.state.joined = joined({ host_online: false });
+    app.state.joined = [joined({ host_online: false })];
     factsIn(p, kim);
     expect(asks()).toBe(0);
-    app.state.joined = joined();
+    app.state.joined = [joined()];
     app.call.mockRejectedValueOnce({ message: "The project owner's Yoke didn't answer." });
     factsIn(p, kim);
     await settle();
@@ -115,7 +134,7 @@ describe("another invited person's photo", () => {
     await askMembers("r", "list");
     expect(factsIn(p, kim).photo).toBe(PHOTO);
     expect(asks()).toBe(1);
-    app.state.joined = joined({ member: "other" });
+    app.state.joined = [joined({ member: "other" })];
     expect(factsIn(p, kim).photo).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import "./webBuild.mjs"; // Tries a refused screenshot again.
 
 const [relay, fixture] = process.argv.slice(2);
 const base = new URL(relay);
@@ -171,6 +172,13 @@ try {
   await shaky.getByRole("button", { name: "Try again" }).click();
   await plays(shaky, file);
   assert.deepEqual(again.filter((n) => /^\d$/.test(n)), ["2"], "only the chunk that failed is asked for again");
+
+  // The host's videos have loaded as often as a day allows.
+  const spent = await (await browserAs(browser)).newPage();
+  await spent.route("**/chunks/*", (route) => route.fulfill({ status: 429, json: { error: "video_day_limit" } }));
+  await spent.goto(open.url.href);
+  await said(spent, "Videos from this person have loaded as often as they can today. Try again tomorrow, or log in if you're a project member.");
+  await spent.screenshot({ path: join(directory, "video-day-limit.png") });
 
   // Signed out, then signed in as a member; then as someone who isn't one.
   const signedOut = await (await browserAs(browser, [browserGuest])).newPage();

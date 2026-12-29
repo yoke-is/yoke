@@ -12,7 +12,7 @@ it("shows the task's comments in its discussion, oldest first, without mutating 
   const el = boardView({ ...room, folder: "/work" }, call as never, false);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead(beads[0].id);
-  await vi.waitFor(() => expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)"));
+  await vi.waitFor(() => expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2));
   expect([...el.querySelectorAll(".drawer .card-comment .text")].map((n) => n.textContent)).toEqual(["Older comment", "Newest comment"]);
   expect(comments[0].text).toBe("Newest comment");
 });
@@ -50,7 +50,7 @@ it("shows a posted comment on the task at once, while the Concierge hears of it 
   );
   approve();
   await vi.waitFor(() => expect(shown()).toEqual(["Unblock: approve the staging deploy.", "Approved. Go ahead."]));
-  expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)");
+  expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
   stale();
   await new Promise((r) => setTimeout(r, 0));
   expect(shown(), "a read from before the write doesn't take it away").toEqual(["Unblock: approve the staging deploy.", "Approved. Go ahead."]);
