@@ -2403,7 +2403,7 @@ impl KitchenBridge {
             &go,
             |h, j| {
                 self.publish_dated_presence(h, j, || {
-                    go().then(&read).flatten().map(|(json, _)| json)
+                    go().then(read).flatten().map(|(json, _)| json)
                 })
             },
         );
