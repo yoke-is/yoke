@@ -2923,7 +2923,11 @@ impl HostRoom {
                     held.in_private = true;
                     held.spell = Some(asked.nth);
                 }
-                Ok(_) => {}
+                Ok(Some(_)) => {
+                    let error = Shut::ChannelGone.words().into();
+                    return vec![self.finish(member, &id, Ack::Refused { error })];
+                }
+                Ok(None) => {}
                 Err(e) => {
                     eprintln!("yoke: reading where a room message's question was asked: {e}");
                     let error = CHANNELS_UNREAD.into();

@@ -14141,6 +14141,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_approval_from_someone_no_longer_in_the_questions_channel_is_refused() {
+        for auto_approve in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, plans, sous, _) = question_for_sam(d.path());
+            h.room.auto_approve = auto_approve;
+            let host_dir = d.path().join("host");
+            let question = (crate::question_routes::latest(&g.thread()).into_keys())
+                .next()
+                .unwrap()
+                .clone();
+            let quote = quoting(question.file.as_deref().unwrap());
+            // Approved in the Inbox, which names no channel, while Sam is offline.
+            g.queue_to(
+                "Approved.",
+                Some(&quote),
+                None,
+                None,
+                None,
+                None,
+                Some(question),
+            )
+            .unwrap();
+            let people = Some(vec!["m2".into()]);
+            crate::channels::set_people(&host_dir, "P", &plans, people, "Dan").unwrap();
+            let placed = || crate::channels::view(&host_dir, "P").unwrap().placed;
+            let (before, thread) = (placed(), sous.events.borrow().len());
+
+            let (_, f) = g.unacked().pop().unwrap();
+            let out = h.on_frame(relayed(vec![f], "m1", &mut 0).remove(0), &sous, &sam());
+            let ack = out.iter().find(|f| f.kind == "ack").unwrap();
+            let opened = (g.key).open(Sender::Host, "ack", ROOM, ack.body.as_deref().unwrap());
+            let ack: serde_json::Value = serde_json::from_slice(&opened.unwrap().1).unwrap();
+            assert_eq!(
+                ack["ack"]["error"],
+                "That channel is gone. Choose another one."
+            );
+            assert!(h.room.held.is_empty(), "nothing waits for the Owner");
+            assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
+            assert_eq!(placed(), before);
+            assert_eq!(sous.events.borrow().len(), thread);
+        }
+    }
+
+    #[test]
     fn a_denied_or_withdrawn_answer_brings_the_question_back_to_the_owner() {
         for deny in [true, false] {
             let d = tempfile::tempdir().unwrap();
