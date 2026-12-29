@@ -4543,7 +4543,8 @@ impl HostRoom {
                     MEMORY_UNREADY.to_string()
                 })?;
                 let project = &self.room.project;
-                let moments = crate::library_room::memory_for_guest(&dir, project, &hidden);
+                let had = crate::channels::may_have_been_private(&self.store_dir, project);
+                let moments = crate::library_room::memory_for_guest(&dir, project, &hidden, had);
                 Ok((Reply::Memory { moments }, Vec::new()))
             }
             Ask::List {} => Ok((
@@ -12791,6 +12792,9 @@ pub(crate) mod tests {
         use crate::library_room::{Reply, OWNERS_MEMORY};
         let dir = tempfile::tempdir().unwrap();
         let mut h = host_with_memory(dir.path());
+        // A Library find names no chat line, and goes even in a project with a private channel.
+        let project = h.room.project.clone();
+        crate::channels::add(dir.path(), &project, "Plans", None, Some(vec![]), "Dan").unwrap();
         let as_role = |h: &mut HostRoom, role: RoomRole| {
             h.room.members[0].role = role;
             let mut relay = sam();
@@ -12872,6 +12876,10 @@ pub(crate) mod tests {
             find("sams", Some("s3"), &["sent-s3"]),
             find("open", Some("s4"), &["sent-s4"]),
             find("another-id", Some("s22"), &["sent-s22"]),
+            find("ticket", Some("t1"), &["agent-t1"]),
+            find("general-then-ticket", Some("s1"), &["sent-s1", "agent-t1"]),
+            find("unknown-line", None, &["x1"]),
+            find("no-line", None, &[]),
         ]});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
@@ -12983,6 +12991,7 @@ pub(crate) mod tests {
         let cache = serde_json::json!({"turn_ids": ["sent-s1", "sent-s2"], "moments": [
             find("deleted", "sent-s1"),
             find("standing", "sent-s2"),
+            find("agents", "agent-t1"),
         ]});
         let file = dir.path().join("memory").join(format!("{project}.json"));
         std::fs::write(file, cache.to_string()).unwrap();
@@ -13003,8 +13012,11 @@ pub(crate) mod tests {
             };
             moments.into_iter().map(|m| m.id).collect::<Vec<_>>()
         };
-        assert_eq!(got(), ["deleted", "standing"]);
+        assert_eq!(got(), ["deleted", "standing", "agents"]);
         add(serde_json::json!({"type": "cancelled", "id": "s1", "at": 2, "deleted": true}));
+        assert_eq!(got(), ["standing", "agents"]);
+        // Once the project has a private channel, what agents said to each other may be from it.
+        crate::channels::add(dir.path(), &project, "Plans", None, Some(vec![]), "Dan").unwrap();
         assert_eq!(got(), ["standing"]);
 
         // Without knowing which messages were deleted, no finds go.

@@ -235,6 +235,15 @@ impl Moment {
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
             })
     }
+
+    /// Whether who may read it is known: it is from the Library, or each of its lines is a chat
+    /// message's, whose channel Yoke keeps. An agents' line has an id of its own and no channel.
+    pub fn has_known_readers(&self) -> bool {
+        let chat = ["sent-", "steered-", "reply-", "posted-", "bot-"];
+        let placed = |t: &String| chat.iter().any(|kind| t.starts_with(kind));
+        self.library_item.is_some()
+            || (!self.turn_ids.is_empty() && self.turn_ids.iter().all(placed))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
