@@ -594,6 +594,19 @@ fn an_agent_this_mac_didnt_add_never_runs_for_the_host_who_lists_it() {
     // Added already: what this Mac runs isn't read again.
     app.offer_from(ROOM, "scout", || panic!("read again"), || Ok(None))
         .unwrap();
+    // Nor does it need the node then; one not added yet does.
+    let away = || Err(crate::node_local::NODE_AWAY.to_string());
+    app.offer_from(ROOM, "scout", || panic!("read again"), away)
+        .unwrap();
+    let several = || Err("more than one agent named scout".to_string());
+    app.offer_from(ROOM, "scout", || panic!("read again"), several)
+        .unwrap();
+    let kept = g.lock().unwrap().j.offers[0].node.clone();
+    assert_eq!(kept.as_deref(), Some("node-1"));
+    let pinned = g.lock().unwrap().j.offers[0].node.take();
+    let why = app.offer_from(ROOM, "scout", own, away).unwrap_err();
+    assert_eq!(why, "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.");
+    g.lock().unwrap().j.offers[0].node = pinned;
     app.rooms.lock().unwrap().clear();
     t.g = Arc::into_inner(g).unwrap();
     let node_id = t.g.lock().unwrap().j.offers[0].node.clone();
@@ -640,7 +653,7 @@ fn an_agent_added_before_its_id_was_kept_takes_no_message_until_it_is_added_agai
     };
     assert_eq!(
         add(Ok(None)).unwrap_err(),
-        "That agent isn't running on this Mac."
+        "This Mac doesn't have that agent. Add it in Yoke on the Mac it runs on, or withdraw it."
     );
     assert_eq!(add(Err("two of them")).unwrap_err(), "two of them");
     g.lock().unwrap().j.access = Collaborator;
@@ -940,6 +953,7 @@ fn sam_says_reads(t: &mut Two, asks: bool) {
         from: "m1".into(),
         to: "host-1".into(),
         asks,
+        browser: false,
     };
     let frame = crate::dm::seal(&t.g.lock().unwrap().key, Sender::Guest, ROOM, &said);
     for f in relayed(vec![frame], "m1", &mut t.seq) {
@@ -991,6 +1005,48 @@ fn a_host_that_updates_first_sends_again_once_the_owner_updates_and_not_to_a_yok
     t.trade();
     sam_says_reads(&mut t, true);
     assert!(t.h.settle_asked(now_ms(), &t.sous).0.is_empty());
+}
+
+/// Sam opens the project in a browser: what `readsFrame` in `src/web/channels.ts` says, under the
+/// same member id as Sam's Mac.
+fn sams_browser_says_it_reads(t: &mut Two) {
+    let said = serde_json::json!({"kind": "reads", "from": "m1", "to": "host-1", "browser": true});
+    let body = t.g.lock().unwrap().key.seal(
+        Sender::Guest,
+        "dm",
+        ROOM,
+        "dc-1",
+        said.to_string().as_bytes(),
+    );
+    let frame = Frame {
+        kind: "dm".into(),
+        body: Some(body),
+        ..Default::default()
+    };
+    for f in relayed(vec![frame], "m1", &mut t.seq) {
+        t.h.on_frame(f, &t.sous, &t.relay);
+    }
+}
+
+#[test]
+fn an_owner_who_opens_the_project_in_a_browser_still_gets_messages_for_their_agent() {
+    let mut t = Two::new();
+    sams_browser_says_it_reads(&mut t);
+    let node = FakeNode::new(true);
+    t.kim_asks("how is the build?", None).unwrap();
+    t.step(&node);
+    assert_eq!(node.words(), ["how is the build?"]);
+}
+
+#[test]
+fn a_browser_doesnt_make_an_older_yoke_take_messages() {
+    let mut t = Two::new();
+    sam_says_reads(&mut t, false);
+    sams_browser_says_it_reads(&mut t);
+    assert_eq!(
+        t.kim_asks("hi", None).unwrap_err(),
+        "Sam's agent can't take messages until Sam opens the newest Yoke."
+    );
 }
 
 #[test]

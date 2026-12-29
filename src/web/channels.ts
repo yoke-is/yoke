@@ -13,7 +13,7 @@ export const SEALED_KEPT = 50;
 const SEALED_CHARS = 1 << 20;
 const READS_EVERY = 6 * 60 * 60 * 1000;
 
-export interface SharedChannels { channels: Channel[]; names: Record<string, string>; placed: Record<string, string> }
+export interface SharedChannels { channels: Channel[]; names: Record<string, string>; placed: Record<string, string>; threads?: Record<string, string> }
 
 const isMap = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const isWords = (x: unknown): x is string[] => Array.isArray(x) && x.every(v => typeof v === 'string');
@@ -34,8 +34,8 @@ export function takeHandout(record: RoomRecord, host: string, body: string): boo
   if (shared == null) delete record.shared;
   else {
     if (!isMap(shared) || !Array.isArray(shared.channels) || !shared.channels.every(isChannel)
-      || !isNames(shared.names ?? {}) || !isNames(shared.placed ?? {})) return false;
-    record.shared = { channels: shared.channels, names: (shared.names ?? {}) as Record<string, string>, placed: (shared.placed ?? {}) as Record<string, string> };
+      || !isNames(shared.names ?? {}) || !isNames(shared.placed ?? {}) || !isNames(shared.threads ?? {})) return false;
+    record.shared = { channels: shared.channels, names: (shared.names ?? {}) as Record<string, string>, placed: (shared.placed ?? {}) as Record<string, string>, ...(shared.threads ? { threads: shared.threads as Record<string, string> } : {}) };
   }
   record.channel_keys = said.keys;
   record.sealed = (record.sealed ?? []).filter(kept => !openPrivate(record, kept));
@@ -91,7 +91,7 @@ function placed(record: RoomRecord): Record<string, string> {
 /** The channels as the window draws them; null until the host's app shares them, as an older one never does. */
 export function channelsView(record: RoomRecord): (ChannelsView & { names: Record<string, string> }) | null {
   const { shared } = record;
-  return shared ? { channels: [...ONLY_GENERAL.channels, ...shared.channels], placed: placed(record), names: shared.names } : null;
+  return shared ? { channels: [...ONLY_GENERAL.channels, ...shared.channels], placed: placed(record), names: shared.names, ...(shared.threads ? { threads: shared.threads } : {}) } : null;
 }
 
 /** The thread's events in order. What was said in a channel this person can't read any more is left
@@ -126,9 +126,10 @@ export function channelRefusal(record: RoomRecord, channel?: string, cook?: stri
 export const readsDue = (record: RoomRecord, now: number) =>
   record.reads_said === undefined || Math.abs(now - record.reads_said) >= READS_EVERY;
 
-/** The frame that tells the host's app this one can read private channels. */
+/** The frame that tells the host's app this one can read private channels. `browser`: the person's
+ *  Mac speaks under the same member id, and this must not pass for its word. */
 export function readsFrame(record: RoomRecord, host: string) {
   const id = `dc-${encode(crypto.getRandomValues(new Uint8Array(12)))}`;
-  const said = new TextEncoder().encode(JSON.stringify({ kind: 'reads', from: record.member, to: host }));
+  const said = new TextEncoder().encode(JSON.stringify({ kind: 'reads', from: record.member, to: host, browser: true }));
   return { v: 1, type: 'dm', to: host, body: seal(parseKey(record.key)!, 'guest', 'dm', record.room, id, said) };
 }
