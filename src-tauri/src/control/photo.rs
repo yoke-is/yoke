@@ -30,7 +30,18 @@ pub(super) fn prepare(
                 by,
                 crate::chat::now_ms(),
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| match e.kind() {
+                // The Library's own refusal, already in plain words.
+                std::io::ErrorKind::InvalidInput if e.raw_os_error().is_none() => e.to_string(),
+                std::io::ErrorKind::NotFound if e.raw_os_error().is_none() => {
+                    "That photo was removed from the project's Library. Take it again to send it."
+                        .into()
+                }
+                _ => {
+                    eprintln!("yoke: saving a phone photo: {e}");
+                    super::NOT_SAVED.into()
+                }
+            })?;
             // As with a desktop attachment, agents on another Mac need their own readable copy.
             if project.is_local() {
                 Ok(path.to_string_lossy().into_owned())
@@ -211,7 +222,10 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("files"), "a file prevents saving a photo").unwrap();
         let blocked_id = crate::store::new_id();
-        assert!(host.send(&blocked.id, &text, &blocked_id).is_err());
+        assert_eq!(
+            host.send(&blocked.id, &text, &blocked_id).unwrap_err(),
+            "Your Mac couldn't save it. Check its free space, then try again."
+        );
         assert!(
             host.threads.fate(&blocked.id, &blocked_id).is_none(),
             "nothing was dispatched when Library refused it"

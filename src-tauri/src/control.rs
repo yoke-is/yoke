@@ -858,10 +858,7 @@ impl Control {
                     Ok(message) => message,
                     Err(e) => {
                         eprintln!("yoke: saving a phone message's id: {e}");
-                        return done(Err(
-                            "Your Mac couldn't save it. Check its free space, then try again."
-                                .into(),
-                        ));
+                        return done(Err(NOT_SAVED.into()));
                     }
                 };
                 done(host.send(&project, text.trim(), &message))
@@ -1322,6 +1319,8 @@ pub fn qr_svg(link: &str) -> Result<String, String> {
 
 /// What the phone is told of a command whose message, already in the thread, didn't go.
 const NOT_SENT: &str = "That message didn't go. Send it again.";
+/// The phone puts "Not sent." ahead of it.
+const NOT_SAVED: &str = "Your Mac couldn't save it. Check its free space, then try again.";
 
 /// The real Mac: kitchen, bd and the project threads.
 pub struct AppHost {
