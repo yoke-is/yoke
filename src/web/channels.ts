@@ -74,9 +74,9 @@ function openPrivate(record: RoomRecord, body: string): boolean {
   return false;
 }
 
-type Said = { type?: unknown; id?: unknown; channel?: unknown };
-/** The message an event belongs to; none for something posted unasked, which is in General. */
-const messageOf = (e: Said) => (e.type !== 'posted' && typeof e.id === 'string' ? e.id : undefined);
+type Said = { id?: unknown; channel?: unknown };
+/** The message an event belongs to; something posted unasked is its own. */
+const messageOf = (e: Said) => (typeof e.id === 'string' ? e.id : undefined);
 
 /** The channel of each message outside General: as the event says, or the list for older ones. */
 function placed(record: RoomRecord): Record<string, string> {
@@ -96,17 +96,20 @@ export function channelsView(record: RoomRecord): (ChannelsView & { names: Recor
 
 /** The thread's events in order. What was said in a channel this person can't read any more is left
  *  out, rather than shown as said in General. */
-export function readableEvents(record: RoomRecord | undefined): Record<string, any>[] {
+export const readableEvents = (record: RoomRecord | undefined): Record<string, any>[] => numberedEvents(record).map(([, event]) => event);
+
+/** `readableEvents`, each with the number the host's app gave it. */
+export function numberedEvents(record: RoomRecord | undefined): [number, Record<string, any>][] {
   const at = record ? placed(record) : {};
   const readable = record?.shared && new Set(record.shared.channels.map(c => c.id));
   return Object.entries(record?.events ?? {})
-    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
-    .map(([, event]) => event as Said)
-    .filter(event => {
+    .map(([key, event]) => [Number(key.slice(1)), event as Said] as const)
+    .sort(([a], [b]) => a - b)
+    .filter(([, event]) => {
       const channel = at[messageOf(event) ?? ''];
       return !readable || !channel || readable.has(channel);
     })
-    .map(({ channel: _channel, ...event }) => { cleanTicketLink(event); return event; });
+    .map(([n, { channel: _channel, ...event }]) => { cleanTicketLink(event); return [n, event]; });
 }
 
 /** Why a message to `cook` can't go in `channel`, or undefined when it can. The host's app checks again. */

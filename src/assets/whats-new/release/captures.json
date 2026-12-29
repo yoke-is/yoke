@@ -1,72 +1,55 @@
 {
-  "version": "0.1.38",
-  "source": "1417c8a465de9418345d9743034f1d870cef304d",
+  "version": "0.1.52",
+  "source": "24dbe227224522a06cd17b313bfe235a11d8143b",
   "images": [
     {
-      "id": "choose-option",
-      "file": "choose-option.png",
-      "alt": "A picture offered as Option B in a thread, chosen with its check mark",
+      "id": "preview-admins",
+      "file": "preview-admins.png",
+      "alt": "A project’s live preview in the Ship tab, with its access set to Admins only",
       "steps": [
         {
-          "text": "Point at the option you want and press the check mark. Your latest choice stays marked.",
-          "x": 66.8,
-          "y": 40.4
+          "text": "Pick Admins only, beside Permissioned and Public.",
+          "x": 18.5,
+          "y": 26.4
         },
         {
-          "text": "Or press Annotate to draw on it. Your reply names that option too.",
-          "x": 73.8,
-          "y": 40.4
+          "text": "This line says who can open the preview now.",
+          "x": 49.5,
+          "y": 19
         }
       ]
     },
     {
-      "id": "keep-your-place",
-      "file": "keep-your-place.png",
-      "alt": "The Board after coming back to it, with the same card open and an unsent message in its box",
+      "id": "board-add",
+      "file": "board-add.png",
+      "alt": "The Board’s filter row, with + Epic and + Task at its end and the form for a new task open",
       "steps": [
         {
-          "text": "Come back to the Board, and the card you had open is open.",
-          "x": 71.7,
-          "y": 23.8
+          "text": "Press + Task, or + Epic beside it.",
+          "x": 95.7,
+          "y": 10.3
         },
         {
-          "text": "The message you hadn’t sent is still in its box.",
-          "x": 68.7,
-          "y": 86.7
+          "text": "Type its name and press Return. It’s on the Board, and opens.",
+          "x": 85.7,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "epic-deploy",
-      "file": "epic-deploy.png",
-      "alt": "An epic’s Deploy section, with the project’s previews to choose from and a deploy button",
+      "id": "codex-limits",
+      "file": "codex-limits.png",
+      "alt": "Settings → Accounts, where the Agents list shows how much of its limit a Codex agent on another Mac has used",
       "steps": [
         {
-          "text": "Choose which preview this epic goes to.",
-          "x": 32.6,
-          "y": 35
+          "text": "A Codex agent on another of your Macs, with how much of its limit is used and when it resets.",
+          "x": 68,
+          "y": 57.7
         },
         {
-          "text": "Read who can open it and what it costs, then deploy.",
-          "x": 14.3,
-          "y": 72.7
-        }
-      ]
-    },
-    {
-      "id": "paired-macs",
-      "file": "paired-macs.png",
-      "alt": "Paired Macs in Settings, with this Mac first and two others",
-      "steps": [
-        {
-          "text": "Each Mac shows whether it’s online, or when it was last seen.",
-          "x": 10.3,
-          "y": 82.2
-        },
-        {
-          "text": "Unpair the Mac you’re using here.",
-          "x": 7.7,
-          "y": 56.6
+          "text": "A Claude agent there shows its limits as of its last reply.",
+          "x": 68,
+          "y": 50.1
         }
       ]
     }

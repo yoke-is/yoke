@@ -885,6 +885,18 @@ describe("only the owner's voice (speaker check)", () => {
     expect(c.view().held).toBeNull();
   });
 
+  it("words put back into the box wait for Send, ahead of what was said since", async () => {
+    const { c, fb, sent, advance } = await setup("speak");
+    fb.emit({ type: "partial", text: "and the logs." });
+    c.handBack("Check the relay");
+    expect(c.view().draft).toBe("Check the relay and the logs.");
+    fb.emit({ type: "speech-end" });
+    advance(20_000);
+    expect(sent).toEqual([]);
+    c.sendNow();
+    await vi.waitFor(() => expect(sent).toEqual(["Check the relay and the logs."]));
+  });
+
   it("It was me moves the latest held words into the box, where they wait for Send", async () => {
     const { c, fb, sent, advance } = await setup("speak");
     fb.emit({ type: "partial", text: "Bye, see you at five then.", voice: other });
@@ -1521,6 +1533,49 @@ describe("one send at a time", () => {
     expect(sent).toEqual(["first"]);
     expect(c.view().draft).toBe("first second");
     expect(c.view().problem?.message).toBe("nope");
+  });
+
+  it("tells of each send that won't run, and of none that will", async () => {
+    const fb = fakeBackend();
+    let dropped = 0;
+    let waits = false;
+    let end!: { ok: () => void; fail: () => void };
+    const sent: string[] = [];
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => (sent.push(t), new Promise<void>((ok, fail) => (end = { ok, fail: () => fail({ kind: "send", message: "nope" }) }))),
+      waits: () => waits,
+      onSendDropped: () => void dropped++,
+      prefs: prefs("send"),
+    });
+    await c.init();
+    const drops = async (f: () => unknown) => {
+      const before = dropped;
+      await f();
+      await flush();
+      return dropped - before;
+    };
+    const press = (words: string) => {
+      c.typed(words);
+      c.sendNow();
+    };
+
+    expect(await drops(() => press("first"))).toBe(0);
+    expect(await drops(() => press("queued"))).toBe(0);
+    expect(await drops(() => end.ok())).toBe(0);
+    expect(sent).toEqual(["first", "queued"]);
+    expect(await drops(() => press("behind a failure"))).toBe(0);
+    expect(await drops(() => end.fail())).toBe(1);
+    expect(await drops(() => press("  "))).toBe(1);
+    waits = true;
+    expect(await drops(() => press("held"))).toBe(1);
+    waits = false;
+    expect(await drops(() => c.holdSend())).toBe(1);
+    expect(await drops(() => c.handOff())).toBe(1);
+    const handing = c.handOff();
+    expect(await drops(() => press("during a hand-off"))).toBe(1);
+    await handing;
+    expect(sent).toEqual(["first", "queued"]);
   });
 
   it("keeps a send that fails after a hand-off out of the next draft", async () => {

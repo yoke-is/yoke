@@ -10,7 +10,6 @@ const script = fileURLToPath(new URL("./pr-overlap.py", import.meta.url));
 const env = gitFixtureEnv({
   GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "test@example.test",
   GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "test@example.test",
-  GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
 });
 
 it("trial-merges overlapping PRs and leaves the checkout, refs, and FETCH_HEAD alone", () => {
