@@ -330,7 +330,7 @@ impl Job<'_> {
         let made = self.prepare(&id).and_then(|dir| self.finish(&id, &dir));
         made.map_err(|why| match self.undo(&id) {
             Ok(()) => why,
-            Err(_) => format!("{why} Yoke couldn't remove the unfinished login on {} yet; it tries again at the next sign-in there.", self.host),
+            Err(left) => format!("{why} {left} Yoke tries again to remove the unfinished login at the next sign-in on {}.", self.host),
         })
     }
 
@@ -353,7 +353,9 @@ impl Job<'_> {
             "find \"$root\" -mindepth 2 -maxdepth 2 -name yoke-signin -mmin +60 2>/dev/null\n",
             CALL_TIMEOUT,
         )?;
-        for id in left.lines().filter_map(|l| l.rsplit('/').nth(1)) {
+        let names = left.lines().filter_map(|l| l.rsplit('/').nth(1));
+        // Only names Yoke gives its folders: they go into the scripts below as they are.
+        for id in names.filter(|n| ulid::Ulid::from_string(n).is_ok()) {
             // One that can't go yet, or that an agent is on, is left for the next sign-in.
             if self.in_use(id) == Ok(false) {
                 let _ = self.undo(id);
@@ -639,9 +641,22 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
     }
 
     /// Take away everything the sign-in made there: the entry, then the folder and its saved login.
-    /// The folder stays while the entry can't go, so no entry names a login that isn't there.
+    /// The folder stays while the entry can't go, so no entry names a login that isn't there. Both
+    /// stay while an agent is on the login. One can start on it until its entry is out, so that is
+    /// asked again then, and the entry put back if one did.
     fn undo(&self, id: &str) -> Step<()> {
+        let config: Value = serde_json::from_str(&self.config()?).unwrap_or_default();
+        let entry = config["accounts"].get(id).cloned();
+        if entry.is_some() {
+            self.unused(id)?;
+        }
         self.change_config(id, None)?;
+        if let Some(entry) = entry {
+            if let Err(why) = self.unused(id) {
+                self.change_config(id, Some(entry))?;
+                return Err(why);
+            }
+        }
         let script = format!("{FORGET}forget \"$root/{id}\"\n");
         match self.sh(&script, CALL_TIMEOUT)?.0 {
             Some(0) => Ok(()),
@@ -650,6 +665,14 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
                 self.host
             )),
         }
+    }
+
+    /// Refuses when an agent there is on the login, or that can't be checked.
+    fn unused(&self, id: &str) -> Step<()> {
+        if self.in_use(id)? {
+            return Err(format!("An agent on {} is using that login.", self.host));
+        }
+        Ok(())
     }
 
     /// Whether an agent there is on the login: running now, in any Kitchen, or paused in one of the
@@ -695,7 +718,10 @@ printf '%s\n' "$all" | {{
     }
 
     fn unsure_of_use(&self) -> String {
-        format!("Yoke couldn't check whether agents on {} are using that login, so it kept it. Try again.", self.host)
+        format!(
+            "Yoke couldn't check whether agents on {} are using that login, so it kept it.",
+            self.host
+        )
     }
 }
 
@@ -731,11 +757,9 @@ pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::br
         if !is_ours(id, &config["accounts"][id]) {
             return Err(format!("{host} has no such login from Yoke any more."));
         }
-        if job.in_use(id)? {
-            return Err(format!(
-                "An agent on {host} is using that login. Remove or move the agent first."
-            ));
-        }
+        job.unused(id).map_err(|why| {
+            format!("{why} Remove or move any agent on it first, then try again.")
+        })?;
         // Marked as unfinished first, so the next sign-in there finishes a removal cut short.
         let mark = format!(
             "m=\"$root/{id}/yoke-signin\"\nmkdir -p \"$m\" && touch -t 202001010000 \"$m\"\n"

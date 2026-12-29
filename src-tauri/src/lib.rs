@@ -517,6 +517,13 @@ const HOST_ONLY: &[&str] = &[
     "voices_set",
     // Opens the host Mac's own System Settings.
     "open_spoken_content",
+    // Claude logins on the person's other Macs.
+    "remote_login_remove",
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_code",
+    "remote_signin_poll",
+    "remote_signin_start",
     // 1Password is the host's own account and vaults.
     "op_choose",
     "op_status",
@@ -533,13 +540,6 @@ const HOST_ONLY: &[&str] = &[
     "env_restore",
     "env_undo_backup",
     "env_undo_restore",
-    // Claude logins on the person's other Macs.
-    "remote_login_remove",
-    "remote_logins",
-    "remote_signin_cancel",
-    "remote_signin_code",
-    "remote_signin_poll",
-    "remote_signin_start",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not

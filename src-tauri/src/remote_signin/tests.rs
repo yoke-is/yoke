@@ -396,11 +396,18 @@ fn an_unfinished_sign_in_an_hour_old_goes_at_the_next_one_and_a_finished_login_s
     let m = mac();
     let root = m.at("Library/Application Support/is.yoke.app/remote-logins");
     let mut config = m.text(".kitchen/kitchen.json");
+    const LEFT: &str = "01j00000000000000000000001";
+    const LEFT_NAMED: &str = "01j00000000000000000000002";
+    const YOUNG: &str = "01j00000000000000000000003";
+    const FINISHED: &str = "01j00000000000000000000004";
     for (name, unfinished, old, named) in [
-        ("left", true, true, false),
-        ("left-named", true, true, true),
-        ("young", true, false, false),
-        ("finished", false, true, true),
+        (LEFT, true, true, false),
+        (LEFT_NAMED, true, true, true),
+        (YOUNG, true, false, false),
+        (FINISHED, false, true, true),
+        // Not folders Yoke made: neither deleted nor read as part of a script.
+        ("someone-elses", true, true, false),
+        ("some one's $HOME folder", true, true, false),
     ] {
         fs::create_dir_all(root.join(name)).unwrap();
         if unfinished {
@@ -426,13 +433,18 @@ fn an_unfinished_sign_in_an_hour_old_goes_at_the_next_one_and_a_finished_login_s
         .iter()
         .map(|f| f.file_name().unwrap().to_str().unwrap().to_string())
         .collect();
-    names.retain(|n| ulid::Ulid::from_string(n).is_err());
     names.sort();
-    assert_eq!(names, ["finished", "young"]);
+    assert_eq!(
+        names.len(),
+        5,
+        "the new sign-in's own folder too: {names:?}"
+    );
+    assert_eq!(names[..2], [YOUNG, FINISHED]);
+    assert_eq!(names[3..], ["some one's $HOME folder", "someone-elses"]);
     let v: Value = serde_json::from_str(&m.text(".kitchen/kitchen.json")).unwrap();
     let mut entries: Vec<_> = v["accounts"].as_object().unwrap().keys().cloned().collect();
     entries.sort();
-    assert_eq!(entries, ["finished", "spare"]);
+    assert_eq!(entries, [FINISHED, "spare"]);
     m.signins.cancel();
 }
 
@@ -492,6 +504,70 @@ fn a_paused_agents_login_stays_and_so_does_one_yoke_cant_check() {
     assert!(m.text(".kitchen/kitchen.json").contains(&id) && dir.exists());
 }
 
+/// The Kitchen there puts an agent on the new login as soon as `kitchen.json` names it, but `status`
+/// lists it only while `when` holds in the shell, with that login's ID in `$id`.
+fn agent_takes_the_new_login(m: &Mac, when: &str) {
+    let hook = r#"id=$(ls "$HOME/Library/Application Support/is.yoke.app/remote-logins" 2>/dev/null)
+case "$1" in
+  status) WHEN || exit 99
+    echo '{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"paused","active":null,"account":"'"$id"'"}]}' ;;
+  *) exit 99 ;;
+esac
+"#;
+    m.put("kitchen-hook", &hook.replace("WHEN", when));
+}
+
+#[test]
+fn a_failed_sign_in_keeps_a_login_an_agent_already_took_until_it_is_free() {
+    for when in [
+        r#"[ -n "$id" ] && grep -q "$id" "$HOME/.kitchen/kitchen.json""#,
+        // It started just before the entry was out, so only the second look sees it.
+        r#"[ -n "$id" ] && ! grep -q "$id" "$HOME/.kitchen/kitchen.json""#,
+        // Not known: the Kitchen doesn't answer.
+        "exit 1",
+    ] {
+        let m = mac();
+        m.put("play", "unusable");
+        agent_takes_the_new_login(&m, when);
+        m.begin();
+        m.link();
+        m.signins.code("good#st4te").unwrap();
+        let said = m.failed();
+        assert!(
+            said.ends_with(
+                "Yoke tries again to remove the unfinished login at the next sign-in on box."
+            ),
+            "{said}"
+        );
+        let dir = m.folders().pop().expect("its folder stays");
+        let id = dir.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(dir.join(".credentials.json").exists());
+        assert_eq!(m.text("security.log"), "", "its saved login stays");
+        let v: Value = serde_json::from_str(&m.text(".kitchen/kitchen.json")).unwrap();
+        assert_eq!(
+            v["accounts"][&id]["config_dir"],
+            dir.to_str().unwrap(),
+            "{when}"
+        );
+
+        // Free again, and old: the next sign-in takes it away.
+        fs::remove_file(m.at("kitchen-hook")).unwrap();
+        m.put("play", "");
+        let marker = dir.join("yoke-signin");
+        assert!(std::process::Command::new("touch")
+            .args(["-t", "202601010000"])
+            .arg(marker)
+            .status()
+            .unwrap()
+            .success());
+        m.begin();
+        m.link();
+        m.signins.cancel();
+        assert!(!dir.exists());
+        assert!(!m.text(".kitchen/kitchen.json").contains(&id));
+    }
+}
+
 #[test]
 fn a_removal_cut_short_is_finished_at_the_next_sign_in() {
     let m = mac();
@@ -515,8 +591,9 @@ fn a_removal_cut_short_is_finished_at_the_next_sign_in() {
 #[test]
 fn a_folder_stays_while_its_entry_cant_go() {
     let m = mac();
-    m.put(".kitchen/kitchen.json", "{ 01left");
-    let dir = m.at("Library/Application Support/is.yoke.app/remote-logins/01left");
+    m.put(".kitchen/kitchen.json", "{ 01j00000000000000000000001");
+    let dir =
+        m.at("Library/Application Support/is.yoke.app/remote-logins/01j00000000000000000000001");
     fs::create_dir_all(&dir).unwrap();
     let run = Run::new(Signin::Idle);
     let job = Job {
@@ -526,7 +603,7 @@ fn a_folder_stays_while_its_entry_cant_go() {
         host: "box",
         run: &run,
     };
-    assert!(job.undo("01left").is_err());
+    assert!(job.undo("01j00000000000000000000001").is_err());
     assert!(dir.exists());
 }
 
@@ -596,7 +673,7 @@ fn a_login_yoke_added_can_be_taken_away_unless_an_agent_is_on_it() {
     running.wait().unwrap();
     assert_eq!(
         why,
-        "An agent on box is using that login. Remove or move the agent first."
+        "An agent on box is using that login. Remove or move any agent on it first, then try again."
     );
     assert!(dir.exists());
 
@@ -641,7 +718,8 @@ fn a_sign_in_left_running_doesnt_keep_its_folder_and_an_agent_does() {
         ("/opt/bin/claude --model x", true),
     ] {
         let m = mac();
-        let dir = m.at("Library/Application Support/is.yoke.app/remote-logins/01left");
+        let dir = m
+            .at("Library/Application Support/is.yoke.app/remote-logins/01j00000000000000000000001");
         let marker = dir.join("yoke-signin");
         fs::create_dir_all(&marker).unwrap();
         assert!(std::process::Command::new("touch")
@@ -762,7 +840,8 @@ fn a_sign_in_that_outlives_its_terminal_is_ended_and_a_reused_pid_is_not() {
             host: "box",
             run: &run,
         };
-        let dir = m.at("Library/Application Support/is.yoke.app/remote-logins/01left");
+        let dir = m
+            .at("Library/Application Support/is.yoke.app/remote-logins/01j00000000000000000000001");
         fs::create_dir_all(dir.join("yoke-signin")).unwrap();
         let mut left = std::process::Command::new("sleep")
             .arg("60")
@@ -784,7 +863,7 @@ fn a_sign_in_that_outlives_its_terminal_is_ended_and_a_reused_pid_is_not() {
         // Reaped as it ends, as launchd or sshd would there.
         // one-shot: undoes one sign-in
         let ended = std::thread::scope(|s| {
-            let undo = s.spawn(|| job.undo("01left"));
+            let undo = s.spawn(|| job.undo("01j00000000000000000000001"));
             while !undo.is_finished() {
                 let _ = left.try_wait();
                 std::thread::sleep(Duration::from_millis(20));
