@@ -1,5 +1,45 @@
 {
   "version": "0.1.54",
-  "source": "dab8de15a506585ae5c95c570170982d3e133c1d",
-  "images": []
+  "source": "7b8ba7fab46b8b127e81f9a810d50344a89d571b",
+  "images": [
+    {
+      "id": "catch-up",
+      "file": "catch-up.png",
+      "alt": "Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided",
+      "steps": [
+        {
+          "text": "What waits on you comes first.",
+          "x": 33.9,
+          "y": 12.4
+        },
+        {
+          "text": "Click a row to open that exact message.",
+          "x": 59.7,
+          "y": 20.6
+        },
+        {
+          "text": "Below: what you wait for, and what was decided.",
+          "x": 36.3,
+          "y": 30.5
+        }
+      ]
+    },
+    {
+      "id": "other-mac-login",
+      "file": "other-mac-login.png",
+      "alt": "Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code",
+      "steps": [
+        {
+          "text": "Your other Macs, and how many Claude logins each has.",
+          "x": 42.8,
+          "y": 46.2
+        },
+        {
+          "text": "Sign in in your browser, then paste the code here.",
+          "x": 63.8,
+          "y": 67.5
+        }
+      ]
+    }
+  ]
 }
