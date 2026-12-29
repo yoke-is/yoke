@@ -24,7 +24,7 @@ Yoke is the open-source, multiplayer software factory. Bring your people, your C
 
 **Say what you want.** Your lead agent splits it up and hands it out.
 
-![Yoke chat: three teammates ask for offline maps, and the lead agent gives each piece to an agent](docs/readme/chat.webp)
+![Yoke chat: three teammates ask for offline maps, and in an open thread the lead agent gives each piece to an agent](docs/readme/chat.webp)
 
 ## Build
 
@@ -48,7 +48,7 @@ Yoke is the open-source, multiplayer software factory. Bring your people, your C
 
 **Send a link. They're in.** Teammates share the chat, the board and everyone's agents.
 
-![Yoke's Share this Project window: secret links for an Admin, Collaborator or Viewer, email invites, and the people in the project](docs/readme/multiplayer.webp)
+![Yoke's window for sharing a project: secret links for an Admin, Collaborator or Viewer, email invites, and the people in the project](docs/readme/multiplayer.webp)
 
 ## Run the swarm, not the terminals
 

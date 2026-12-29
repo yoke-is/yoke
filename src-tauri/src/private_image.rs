@@ -2,6 +2,7 @@
 //! account they belong to is signed in. A moved project has one per account; an account's direct
 //! messages have one of their own, whose key belongs to the account and not to a project, so losing a
 //! project doesn't lose them. [`move_in`] copies files into them; nothing deletes one outside.
+//! [`second`] makes each copy twice.
 //!
 //! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
 //! key is deleted only when it is known to be from a making that never finished: an image that can't
@@ -12,6 +13,10 @@
 //! start of every [`make`] and [`open`] and should run at launch.
 
 pub mod move_in;
+#[cfg(any(test, feature = "dev-tools"))]
+pub mod power_loss;
+pub mod second;
+pub mod tracker;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,6 +41,19 @@ const MADE: &str = "made";
 
 /// How long one `hdiutil` run may take before it is ended.
 const HDIUTIL_LIMIT: Duration = Duration::from_secs(120);
+
+/// How many looks in a row at `hdiutil`'s list must miss an image before it counts as not attached,
+/// and how far apart they are.
+const LOOKS: usize = 3;
+const LOOK_GAP: Duration = Duration::from_millis(100);
+
+/// How many times a forced close is asked again while the volume or its disk is busy: at least 30
+/// seconds. macOS's own `storagekitd` has been seen to keep a disk open for 10.
+const FORCED_TRIES: u32 = 100;
+
+/// The same for what isn't forced: at least 15 seconds. One still busy then is taken to be a
+/// program's, since macOS shows who holds a system disk only to an administrator.
+const UNFORCED_TRIES: u32 = 50;
 
 /// Where an image's keys are kept: the Keychain in the app, a stand-in in tests.
 pub trait Keys {
@@ -77,6 +95,10 @@ pub trait Disk {
     /// to the Mac, where it opens without its key. Not being able to tell is an error. Without `force`, one a
     /// program is using somewhere else stays.
     fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing>;
+    /// How long to wait before a busy disk is asked again.
+    fn busy_gap(&self) -> Duration {
+        Duration::from_millis(300)
+    }
 }
 
 /// Why closing didn't happen.
@@ -127,6 +149,12 @@ impl Hdiutil {
 impl Hdiutil {
     /// The device `bundle` is attached as, if it is.
     fn attached(bundle: &Path) -> Result<Option<String>, String> {
+        seen_attached(|| Self::listed(bundle), LOOK_GAP)
+    }
+
+    /// The device `bundle` has in one look at the list, which can miss an attached image
+    /// ([`seen_attached`]).
+    fn listed(bundle: &Path) -> Result<Option<String>, String> {
         let list = crate::exec::run(crate::exec::Spec {
             program: "/usr/bin/hdiutil",
             args: &["info".into(), "-plist".into()],
@@ -141,6 +169,25 @@ impl Hdiutil {
         }
         device_of(&list.stdout, bundle)
     }
+}
+
+/// What [`LOOKS`] looks say, `gap` apart. While any other image is being opened or closed,
+/// `hdiutil info` can leave out one that is open, and still succeed. The next look has it again. So
+/// one look that finds the image settles it, and only all of them missing it mean it isn't attached:
+/// taking an unlocked image for a locked one would leave it open without its key.
+fn seen_attached(
+    look: impl Fn() -> Result<Option<String>, String>,
+    gap: Duration,
+) -> Result<Option<String>, String> {
+    for n in 0..LOOKS {
+        if n > 0 {
+            std::thread::sleep(gap);
+        }
+        if let Some(device) = look()? {
+            return Ok(Some(device));
+        }
+    }
+    Ok(None)
 }
 
 /// The device `bundle` is attached as in `list`, which `hdiutil info -plist` wrote.
@@ -315,6 +362,22 @@ impl Place {
         })
     }
 
+    /// The image that holds the second copy of what is copied into this one, with a key of its own, so
+    /// neither losing an image nor losing a key loses both. It opens in a folder of its own, and
+    /// [`close`] doesn't reach it from here: whatever closes this one has to close it too.
+    pub fn second(&self) -> Self {
+        let there = |at: &Path| {
+            let below = at.strip_prefix(&self.private).expect("in Yoke's folder");
+            self.private.join("second").join(below)
+        };
+        Self {
+            bundle: there(&self.bundle),
+            at: there(&self.at),
+            private: self.private.clone(),
+            whose: format!("second/{}", self.whose),
+        }
+    }
+
     /// The image while it is being made: only [`make`] renames it to [`Place::bundle`], once checked.
     fn making(&self) -> PathBuf {
         // hdiutil adds `.sparsebundle` to a name that doesn't end in it.
@@ -414,13 +477,14 @@ fn folder_id(private: &Path) -> Result<String, String> {
     read_id(&file)
 }
 
+/// The id `file` holds, a line break an editor added aside.
 fn read_id(file: &Path) -> Result<String, String> {
-    let id = std::fs::read_to_string(file)
-        .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
-    match id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-        true => Ok(id),
-        false => Err(format!("{} can't be read as an id", file.display())),
+    let held = std::fs::read(file).map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
+    let id = held.trim_ascii();
+    if id.len() != 32 || !id.iter().all(u8::is_ascii_hexdigit) {
+        return Err(format!("{} can't be read as an id", file.display()));
     }
+    Ok(String::from_utf8_lossy(id).into_owned())
 }
 
 /// `id` in a file of its own in `private`, on the disk, to be given its name.
@@ -441,17 +505,31 @@ fn flush_names(folder: &Path) -> Result<(), String> {
         .map_err(|e| format!("couldn't flush {}: {e}", folder.display()))
 }
 
-/// Keeps `id`'s copy ([`MADE`]), for good. A copy of another id may be the last word on what names
-/// the keys of the images here, so it is never written over; a damaged one is.
-fn note_made(private: &Path, id: &str) -> Result<(), String> {
-    let copy = private.join(MADE);
-    if there(&copy)? && read_id(&copy).is_ok_and(|kept| kept != id) {
-        return Err(format!(
-            "{} names different keys than {}: put back the right one from a backup",
-            private.join("id").display(),
-            copy.display()
-        ));
+/// Refuses when `id`'s copy ([`MADE`]) is of another id, or can't be read and so may be: it may be the
+/// last word on what names the keys of the images here, a damaged one included.
+fn check_copy(private: &Path, id: &str) -> Result<(), String> {
+    let (file, copy) = (private.join("id"), private.join(MADE));
+    if !there(&copy)? {
+        return Ok(());
     }
+    let (id_at, copy_at) = (file.display(), copy.display());
+    let (why, now) = match read_id(&copy) {
+        Ok(kept) if kept == id => return Ok(()),
+        Ok(_) => (
+            format!("{id_at} names different keys than {copy_at}"),
+            format!("put the right one back in {id_at}, from there or from a backup"),
+        ),
+        Err(why) => (why, "make it readable, and don't delete it".into()),
+    };
+    Err(format!(
+        "{why}. The right id may still be in {copy_at}: {now}"
+    ))
+}
+
+/// Keeps `id`'s copy ([`MADE`]), for good, unless [`check_copy`] refuses.
+fn note_made(private: &Path, id: &str) -> Result<(), String> {
+    check_copy(private, id)?;
+    let copy = private.join(MADE);
     (write_id(private, id)?.persist(&copy))
         .map_err(|e| format!("couldn't keep {}: {}", copy.display(), e.error))?;
     flush_names(private)
@@ -526,6 +604,8 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
         // key goes first where it was already kept as the image's own: once the unfinished image is
         // gone, nothing would tell that key from a made image's.
         unmount(place, disk, &making, true).map_err(|e| format!("{e:?}"))?;
+        // Under another id its key wouldn't be found, and would stay with no image to open.
+        check_copy(&place.private, &folder_id(&place.private)?)?;
         let its = keys.get(&making_id)?;
         if its.is_some() && keys.get(&id)? == its {
             keys.delete(&id)?;
@@ -549,16 +629,21 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
     })
 }
 
-/// Ejects `bundle` unless a program is using it. macOS itself can be using a disk for a moment after
-/// it was attached or taken out of its folder, so a busy one is tried again for about 3 seconds.
+/// Ejects `bundle` unless a program is using it.
 fn eject_idle(disk: &dyn Disk, bundle: &Path) -> Result<(), Closing> {
-    for _ in 0..10 {
-        match disk.eject(bundle, false) {
-            Err(Closing::Busy) => std::thread::sleep(Duration::from_millis(300)),
+    outlast_macos(disk, || disk.eject(bundle, false))
+}
+
+/// `ask`, a close or an eject that isn't forced, again while the disk is busy: macOS itself can hold
+/// one after it was attached, written to or taken out of its folder ([`UNFORCED_TRIES`]).
+fn outlast_macos(disk: &dyn Disk, ask: impl Fn() -> Result<(), Closing>) -> Result<(), Closing> {
+    for _ in 0..UNFORCED_TRIES {
+        match ask() {
+            Err(Closing::Busy) => std::thread::sleep(disk.busy_gap()),
             done => return done,
         }
     }
-    disk.eject(bundle, false)
+    ask()
 }
 
 /// Whether something is at `path`. Not being able to tell is an error, never "no".
@@ -604,6 +689,8 @@ fn steps(
 ) -> Result<(), String> {
     // Read once: were it lost partway, what is made here still goes by one id.
     let folder = folder_id(&place.private)?;
+    // Before any key is saved: one under the wrong id would stay once the right id is back.
+    check_copy(&place.private, &folder)?;
     let id = format!("{folder}/{}", place.whose);
     let making_id = format!("{id}/making");
     let key = new_key()?;
@@ -726,16 +813,34 @@ fn first_in(dir: &Path) -> std::io::Result<Option<String>> {
 /// it, since it can be given up on partway or after closing the image all the same: closed is when
 /// nothing is open there, the folder is locked, and the image isn't left unlocked on the Mac.
 ///
-/// Even a forced one can be told the volume is busy, for a moment after it opened, sometimes with
-/// the volume out of its folder already: then what is left to do is tried again, ten times.
+/// Even a forced one can be told the volume is busy, while macOS itself has its disk open, often with
+/// the volume out of its folder already. What is left to do is tried again, [`FORCED_TRIES`] times,
+/// and the log says which part was busy. One still busy then has failed, and says so.
 fn unmount(place: &Place, disk: &dyn Disk, bundle: &Path, force: bool) -> Result<(), Closing> {
-    let mut tries = if force { 10 } else { 0 };
+    let start = std::time::Instant::now();
+    let mut busy = 0;
+    let mut part = "";
     loop {
-        match unmount_once(place, disk, bundle, force) {
-            Err(Closing::Busy) if tries > 0 => tries -= 1,
-            done => return done,
+        let done = unmount_once(place, disk, bundle, force);
+        let took = start.elapsed().as_secs_f32();
+        if !force || done != Err(Closing::Busy) {
+            if busy > 0 {
+                let end = if done.is_ok() { "closed" } else { "not closed" };
+                eprintln!("yoke: a private image is {end} after {took:.1} s; macOS was busy {busy} times, last when {part}");
+            }
+            return done;
         }
-        std::thread::sleep(Duration::from_millis(300));
+        busy += 1;
+        part = match disk.mounted(&place.at) {
+            true => "taking the volume out of its folder",
+            false => "ejecting its disk",
+        };
+        if busy > FORCED_TRIES {
+            let why = format!("macOS was still busy after {took:.1} s, when {part}");
+            eprintln!("yoke: a private image is not closed: {why}");
+            return Err(Closing::Failed(why));
+        }
+        std::thread::sleep(disk.busy_gap());
     }
 }
 
@@ -799,8 +904,8 @@ fn check_mark(place: &Place) -> Result<(), Mark> {
 }
 
 /// Close the image. Without `force` it stays open while a program uses a file in it
-/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes,
-/// unless macOS goes on saying it is busy.
+/// ([`Closing::Busy`]); with it, those programs' next read or write fails and the image closes. That
+/// can take 30 seconds or more while macOS itself is busy with its disk, and fails if macOS stays so.
 pub fn close(place: &Place, disk: &dyn Disk, force: bool) -> Result<(), Closing> {
     let _held = place.hold().map_err(|e| match e == IN_USE {
         true => Closing::InUse,

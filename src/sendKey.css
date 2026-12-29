@@ -1,0 +1,5 @@
+/* The line under a message box that names the key that sends (sendKey.ts). */
+.send-key-hint { margin: 0; font-size: 11.5px; line-height: 16px; text-align: right; color: var(--muted); }
+:root[data-cmd-return-sends] .return-sends, :root:not([data-cmd-return-sends]) .cmd-return-sends { display: none; }
+.vc > .send-key-hint { margin: 4px 4px 0; }
+.card-chat > .send-key-hint { margin-top: 4px; }

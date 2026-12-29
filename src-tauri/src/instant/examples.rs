@@ -10,6 +10,7 @@ use std::path::Path;
 
 use super::files::{Files, Place};
 use super::record::{Choice, DecisionState, Locked, Record, Records, State, Target, Why};
+use super::said::{hear, Heard, Roster};
 use super::scope::{
     Act, Approved, Counted, Epoch, Epochs, Hold, Refusal, Scope, Verdict, Writer, LEAD,
 };
@@ -591,6 +592,10 @@ impl Hands for World {
 
     fn lead_turn(&mut self, _: &str) -> Turn {
         self.lead_turn
+    }
+
+    fn given_on(&mut self) -> io::Result<Option<Target>> {
+        Ok(None)
     }
 
     fn tell_to_stop(&mut self, to: &str, _: &str, n: u32) -> Sent {
@@ -2108,4 +2113,128 @@ fn a_message_that_reached_no_one_isn_t_counted() {
             assert!(w.counts.is_empty(), "{:?}", w.counts);
         }
     });
+}
+
+/// What the front line does with a message, from its text to the record.
+fn hears(w: &mut World, text: &str) {
+    let roster = Roster {
+        lead: agent(LEAD),
+        concierge: "Dragon".into(),
+        agents: vec![agent("eng1"), agent("researcher-1")],
+        researcher: Some(agent("researcher-1")),
+    };
+    let heard = hear(text, true);
+    w.line(roster.line(&heard).expect("a whole line"));
+    if let Heard::Said(_, reply) = heard {
+        w.finish(reply);
+    }
+}
+
+const PASSED: &str = "I'm passing this to the lead, and the full answer will come here.";
+
+#[test]
+fn a_malformed_line_hands_the_message_to_the_lead_in_yoke_s_words() {
+    for bad in [
+        "It is slow because of the poll.",
+        "ANSWER: it is the poll.",
+        "HANDOFF\n\nPassing it on.",
+        "HANDOFF agent:nobody\n\nPassing it to nobody.",
+        "answer\n\nIt is the poll.",
+        "",
+    ] {
+        example(&[(1, Saved), (1, Sending), (1, Queued)], |w| {
+            w.receive();
+            hears(w, bad);
+            assert_eq!(w.to(), LEAD, "{bad:?}");
+            assert_eq!(w.thread, [PASSED], "{bad:?}");
+        });
+    }
+}
+
+#[test]
+fn a_settled_message_goes_to_its_agent_whatever_the_model_says() {
+    for (target, author) in [(LEAD, Writer::Host), (LEAD, sam()), ("eng1", Writer::Host)] {
+        for said in [
+            "ANSWER",
+            "HANDOFF researcher",
+            "HANDOFF agent:eng1",
+            "HANDOFF lead",
+        ] {
+            example(&[(1, Saved), (1, Sending), (1, Queued)], |w| {
+                w.author = author.clone();
+                w.target = agent(target);
+                w.settled = true;
+                w.receive();
+                hears(w, &format!("{said}\n\nThe model's words."));
+                assert_eq!(w.to(), target, "{said}");
+                let right = said.ends_with(if target == LEAD { "lead" } else { "eng1" });
+                if !right || w.crashed {
+                    let line = w.thread[0].as_str();
+                    let named = if target == LEAD { "the lead" } else { "eng1" };
+                    if !right {
+                        assert!(line.contains(named), "{line}");
+                    }
+                } else {
+                    assert_eq!(w.thread, ["The model's words."], "{said}");
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn an_invited_person_s_message_goes_to_the_lead_though_the_model_chose_another() {
+    example(&[(1, Saved), (1, Sending), (1, Queued)], |w| {
+        w.author = sam();
+        w.receive();
+        hears(w, "HANDOFF agent:eng1\n\nI'm passing this to eng1.");
+        assert_eq!(w.to(), LEAD);
+        assert_eq!(w.thread, [PASSED]);
+    });
+}
+
+#[test]
+fn a_question_no_researcher_can_take_says_that_the_lead_has_it() {
+    example(&[(1, Saved), (1, Sending), (1, Queued)], |w| {
+        w.receive();
+        w.line(Line::Instead(agent(LEAD)));
+        w.finish("I'm passing this to a researcher.");
+        assert_eq!(w.to(), LEAD);
+        assert_eq!(w.thread, [PASSED]);
+    });
+}
+
+#[test]
+fn a_changed_target_s_reply_shows_no_piece_of_the_model_s_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), None);
+    w.settled = true;
+    w.receive();
+    w.line(Line::Answer);
+    w.session(&|r, w| r.publish(FL, w).map(|may| assert!(!may)));
+    assert_eq!(w.thread, [PASSED]);
+}
+
+#[test]
+fn an_answer_that_says_nothing_or_decides_again_becomes_a_handoff() {
+    for said in ["ANSWER", "ANSWER\n\nHANDOFF lead\n\nPassing it on."] {
+        example(&[(1, Saved), (1, Sending), (1, Queued)], |w| {
+            w.receive();
+            hears(w, said);
+            assert_eq!(w.to(), LEAD);
+            assert_eq!(w.thread, [PASSED]);
+        });
+    }
+}
+
+#[test]
+fn a_held_message_is_asked_of_no_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = World::new(dir.path(), None);
+    w.author = sam();
+    w.lets_through = false;
+    w.receive();
+    let r = w.record();
+    assert_eq!(r.decision.state, DecisionState::Held);
+    assert!(!r.reached);
 }
