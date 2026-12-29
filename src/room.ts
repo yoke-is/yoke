@@ -770,10 +770,13 @@ function copyUnsent(p: Project, x: Unsent) {
       }
       edited(p.id);
       void loadInvites(p);
-      const copied = await slot.give(made.link);
-      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: copied ? "copied" : "made", invite: made.id }]);
+      const given = await slot.give(made.link);
+      // A secret link copied before would read as this one.
+      copied.delete(p.id);
+      lastCopied.delete(p.id);
+      emailed.set(p.id, [...(emailed.get(p.id) ?? []), { email: x.email, role: x.role, how: given ? "copied" : "made", invite: made.id }]);
       // The invite works once, so a refused copy shows it rather than losing it.
-      say(p.id, copied ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
+      say(p.id, given ? `Invite link copied. Send it only to ${x.email}: whoever opens it first can ask to join.` : `Couldn't copy the invite link. Select it here instead: ${made.link}`);
     }),
   );
 }

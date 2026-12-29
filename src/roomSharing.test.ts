@@ -727,6 +727,36 @@ it("keeps offering the invite link when making it fails, and shows a link the cl
   expect(invited()).toEqual([["bo@example.com", "Collaborator", "Link made", ""]]);
 });
 
+it("stops saying a secret link was copied once an invite link is copied, or refused, after it", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return [link("viewer")];
+    if (cmd === "room_link") return link("viewer");
+    if (cmd === "room_invite_email") throw notEmailed;
+    if (cmd === "room_invite") return { id: "i2", link: "https://example.test/join/r#i=once" };
+    return null;
+  });
+  mount(project("sharing-copied-then-invite"));
+  const next = () => document.querySelector(".share-next")?.textContent;
+  for (const said of ["Invite link copied.", "Couldn't copy the invite link."]) {
+    await vi.waitFor(() => expect(sendButton()?.disabled).toBe(false));
+    pickRole("viewer");
+    document.querySelector<HTMLButtonElement>(".share-create")!.click();
+    await vi.waitFor(() => expect(next()).toContain("Viewer link copied"));
+    document.querySelector<HTMLInputElement>("input.room-email")!.value = "bo@example.com";
+    sendButton().click();
+    await vi.waitFor(() => expect(copyInvite()).toBeDefined());
+    expect(next()).toContain("Viewer link copied");
+    if (said.startsWith("Couldn't")) copy.mockRejectedValueOnce(new Error("refused"));
+    copyInvite()!.click();
+    await vi.waitFor(() => expect(note()?.textContent).toContain(said));
+    expect(next()).toBeUndefined();
+    expect(document.querySelector(".share-create")!.textContent).toBe("Copy secret link");
+  }
+});
+
 it("takes the invite link offer away once another error takes its note's place", async () => {
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => { throw new Error("refused"); }) } });
   let down = false;
