@@ -42,7 +42,7 @@ import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
 import { projectAccountableHost } from "./projectAccountable";
 import { accountHandles, peopleMentions } from "../people";
-import { isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { fullHandle, isPersonMention, mentionAuthor, mentionsAny, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, madeGroupMentions, reachesAgents, reachesPeople, type GroupMention } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -305,12 +305,19 @@ channelsFrom({
 });
 showMessagesWith((project, key) => showInChat(project, key));
 
+/** `p`'s people by their whole names, whoever else has them: an agent of the same name may get the
+ *  message, but the chat shows the person. */
+const wholeNames = (p: Project) => peopleMentions(p, []).filter((m) => handleKey(m.handle) === handleKey(fullHandle(m.label)));
+
+/** The people an @name in `p` can show, `known` being all it can name. A first name an agent has is the agent's. */
+const shownPeople = (p: Project, known: readonly Mentionable[]) => [...wholeNames(p), ...known.filter(isPersonMention)];
+
 /** A mention of one of the project's people: their face and the name they were mentioned by, set
  *  as an agent's pill is. The @ stays in the pill's text, so a copy of the message keeps it, but
  *  takes no room. In a project this Mac runs, it opens their side panel, as their name on a message does, and
  *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
-  const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
+  const face = memberAvatar(initials(m.label), m.label, m.person.self ? ownPhoto() : photoAt(m.person.photo), null);
   const name = written.replace(/^@/, "");
   const words = h("span", { class: "person-name" }, ...(name !== written ? [h("span", { class: "mention-at" }, "@")] : []), name);
   const look = `mention person-mention${m.person.self ? " you" : ""}`;
@@ -1185,6 +1192,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects,
     Object.keys(chat.bots.aliases),
     known.map((m) => [m.handle, m.label]),
+    wholeNames(p).map((m) => m.label),
     // Which of them name the reader, whose messages are set apart.
     ownHandles(p),
     // Every project's: a message can name another's agent, or have gone to its Concierge.
@@ -1260,7 +1268,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]): Node => {
     // An agent in this swarm is the pill that opens its live screen, as anywhere else in the chat.
-    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name]) : [];
+    const [live, ...rest] = agent.project === p.id ? agentRuns(p, [agent.name], () => false) : [];
     if (live instanceof Node && !rest.length) return live;
     return h("span", { class: "chat-agent-pill", title: [agent.name, agentChatMac(agent, state.projects), state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
   };
@@ -1768,7 +1776,7 @@ export function sentWords(p: Project, body: string, roster: Mentionable[], scope
     if (!part) return [];
     if (i % 2) {
       const written = handles[Number(part)];
-      const person = roster.filter(isPersonMention).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
+      const person = shownPeople(p, roster).find((k) => handleKey(k.handle) === handleKey(written.slice(1)));
       const group = person ? undefined : roster.filter(isGroupMention).find((k) => k.handle === written.slice(1).toLowerCase());
       if (person) return [personMentionPill(p, person, written)];
       // An agent's @name is its pill, as a reply's mention of it is: pressing it opens the agent.
@@ -2278,7 +2286,7 @@ function channelRuns(p: Project, text: string): (Node | string)[] {
 
 /** Decorate only prose left over after task, memory and message references. An agent that has left
  *  is named by its own name or the one it was given, which are kept after it goes. */
-function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
+function agentRuns(p: Project, runs: (Node | string)[], isPerson = (name: string) => wholeNames(p).some((m) => [m.handle, m.label].some((n) => handleKey(n) === handleKey(name)))): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   // Only those named here, or an agent new to the project would have every message with an @ made again.
@@ -2287,7 +2295,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
     return read(() => [...seenAgents(p.id, chat.threads.get(p.id) ?? [])].flatMap((name) => [...new Set([name, displayName(name, agents.aliases[p.id])])]).filter((name) => written.includes(`@${name.toLowerCase()}`)));
   };
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : []) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel, run.includes("@") ? had(run) : [], isPerson) : [run]);
 }
 
 /** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
@@ -2296,8 +2304,8 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
   return runs.flatMap((run) => {
     if (typeof run !== "string" || !run.includes("@")) return [run];
-    const people = known().filter(isPersonMention);
-    return spacedNameRuns(run, people).flatMap((spaced) => {
+    const people = shownPeople(p, known());
+    return spacedNameRuns(run, peopleMentions(p, [])).flatMap((spaced) => {
       if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
       return splitMentions(spaced, known()).map(({ text, mention }) => {
         if (!mention) return text;

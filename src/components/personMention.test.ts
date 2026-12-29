@@ -243,12 +243,12 @@ describe("@-mentioning the project's people", () => {
     expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
   });
 
-  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
-    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
+  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; a first name an agent has is the agent's", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mark", role: "eng" }] });
     const { chat } = await import("../chat");
     const view = await import("./threadTestHelpers");
     const draw = () => document.body.replaceChildren(view.chatView(p as never));
-    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
+    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mark", to: "p", label: "AD" }] as never);
     for (let i = 0; i < 3; i++) {
       draw();
       await settle();
@@ -257,13 +257,41 @@ describe("@-mentioning the project's people", () => {
     expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
       // Written in another case, the pill names the agent as it is named.
       ["BUTTON", "@marble", true],
-      // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
-      ["BUTTON", "@mary", true],
+      // As the composer offers it, a name an agent holds goes to the agent, not Mark Smith the person.
+      ["BUTTON", "@mark", true],
     ]);
     expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
     expect(pills[0].getAttribute("aria-label")).toMatch(/^Details for @marble/);
     (pills[0] as HTMLElement).click();
     expect(openAgentPanel).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it.each(["host", "guest"])("draws a person's whole name as the person where an agent has it too, and the agent's icon only on what the agent wrote (%s)", async (role) => {
+    const guest = role === "guest";
+    app.state.role = role;
+    if (guest) app.state.joined = [{ room: "p", member: "m9", name: "Sam", host: { name: "Ana" }, people: ["Mary"], access: "collaborator", admitted: true, outbox: [], held: [] }];
+    else signedIn.person = { user_id: "u1", name: "Ana" };
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous", backend: "claude" }, { name: "Mary", role: "eng", backend: "claude" }, { name: "cx-1", role: "eng", backend: "claude" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { "cx-1": "Ana" };
+    const { chat } = await import("../chat");
+    const view = await import("./threadTestHelpers");
+    const text = "@Ana and @mary: Ana told Mary (@Mary)";
+    chat.threads.set("p", [
+      { type: "sent", id: "s6", at: 1, text, to: "p", cook: "Mary", label: "Mary", author: { id: "m2", name: "Mary", role: "guest" } },
+      { type: "reply", id: "s6", at: 2, file: "s6.md", seq: null, is_final: true, text },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      document.body.replaceChildren(view.chatView(p as never));
+      await settle();
+    }
+    for (const words of [".msg .bubble", ".reply-body"]) {
+      const said = document.querySelector(words)!;
+      expect([...said.querySelectorAll(".person-mention")].map((m) => m.textContent)).toEqual(["A@Ana", "M@mary"]);
+      expect(said.querySelectorAll(".agent-pill, .kind")).toHaveLength(0);
+    }
+    const faces = [...document.querySelectorAll(".msg.spoken > .who > .msg-face")];
+    expect(faces.map((f) => f.getAttribute("aria-label") ?? f.textContent)).toEqual(["M", "Claude Code"]);
   });
 
   it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
