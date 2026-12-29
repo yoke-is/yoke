@@ -6090,7 +6090,13 @@ async fn library_add(
         return blocking(&b, move |_| {
             from_room((|| {
                 let (ask, payload) = library_room::add_ask(item)?;
-                match g.library(&id, &ask, &payload)? {
+                let answer = g.library(&id, &ask, &payload).map_err(|e| match &ask {
+                    library_room::Ask::Add {
+                        follows: Some(_), ..
+                    } => library_room::follows_refusal(e),
+                    _ => e,
+                });
+                match answer? {
                     (library_room::Reply::Added { item }, _) => Ok(item.shown(false)),
                     _ => Err(library_room::OTHER_REPLY.into()),
                 }

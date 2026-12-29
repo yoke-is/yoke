@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { autoLabels, labelCounts, labelsOf, relabelled, typedLabels, withLabels,  cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges } from "./libraryLogic";
+import { autoLabels, labelCounts, labelsOf, relabelled, typedLabels, withLabels,  cardItems, clock, focusAfterRemove, isMemorySource, isMemoryText, isMemoryTextFile, KEEP_REMOVED_MS, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, MEMORY_MAX_CHARS, previewOf, readDensity, setAside, sizeLabel, undoable, webAddress, type LibraryItem, replyTitle, canSaveEdit, readAnswers, withLocalChanges, threadOf } from "./libraryLogic";
 
 const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
 
@@ -269,5 +269,26 @@ describe("labels", () => {
     expect(relabelled(["Launch", "Q1"], "launch", "Release")).toEqual(["Release", "Q1"]);
     expect(relabelled(["Launch", "Q1"], "Launch", "q1")).toEqual(["q1"]);
     expect(relabelled(["Launch", "Q1"], "Launch", null)).toEqual(["Q1"]);
+  });
+});
+
+describe("a thread of notes", () => {
+  const item = (id: string, added_at: number, follows?: string): LibraryItem =>
+    ({ id, kind: "text", title: id, mime: "text/plain", size: 1, excerpt: "", added_by: "AD", added_at, ...(follows ? { follows } : {}) });
+  const moment = item("moment", 1);
+  const second = item("second", 3, "moment");
+  const first = item("first", 2, "moment");
+  const reply = item("reply", 4, "first");
+
+  it("links a note to what it follows up, and lists what follows it, oldest first", () => {
+    const all = [reply, second, first, moment];
+    expect(threadOf(all, moment)).toEqual({ later: [first, second] });
+    expect(threadOf(all, first)).toEqual({ earlier: moment, later: [reply] });
+    expect(threadOf(all, reply)).toEqual({ earlier: first, later: [] });
+  });
+
+  it("says when the earlier item is gone, and nothing for an item that follows none", () => {
+    expect(threadOf([first], first)).toEqual({ earlier: null, later: [] });
+    expect(threadOf([moment], moment)).toEqual({ later: [] });
   });
 });

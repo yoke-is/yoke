@@ -2,14 +2,14 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Tag, Trash2, Upload } from "lucide";
+import { AudioLines, ClipboardPaste, Copy, CornerDownRight, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Tag, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
 import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange, threadOf } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
@@ -31,6 +31,8 @@ type Adder = "paste" | "url" | "record" | "memory-file";
 interface Shelf {
   items: LibraryItem[] | UiError | "loading";
   adder: Adder | null;
+  /** The item the note being written follows up. */
+  follows?: LibraryItem;
   /** Adds still being saved, by what they are called. */
   saving: string[];
   error?: string;
@@ -553,6 +555,23 @@ function inputs(p: Project) {
   return f;
 }
 
+function closeAdder(s: Shelf) {
+  s.adder = null;
+  s.follows = undefined;
+}
+
+/** Opens the box for a note that follows up `i`; words already in it stay. */
+function followUp(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  s.adder = "paste";
+  s.follows = i;
+  s.error = undefined;
+  render();
+  const box = inputs(p).paste;
+  box.scrollIntoView?.({ block: "center" });
+  box.focus();
+}
+
 async function addPaste(p: Project, find = false) {
   if (find && !connectionsRunning()) return;
   const f = inputs(p);
@@ -568,12 +587,14 @@ async function addPaste(p: Project, find = false) {
     return;
   }
   const title = f.pasteTitle.value;
-  const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
+  const follows = shelf(p.id).follows;
+  const added = await add(p, title.trim() || (follows ? "the follow-up" : "the pasted text"), { kind: "text", title, titled: true, text, ...(follows ? { follows: follows.id } : {}) });
   if (added) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
     if (f.paste.value === text) f.paste.value = "";
     if (f.pasteTitle.value === title) f.pasteTitle.value = "";
-    if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
+    // Following up another item by now: that note is still to be written.
+    if (!f.paste.value && !f.pasteTitle.value && shelf(p.id).follows === follows) closeAdder(shelf(p.id));
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -724,7 +745,9 @@ function libraryViews(views: Node, ...filter: (Node | null)[]): HTMLElement {
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
-    s.adder = s.adder === a ? null : a;
+    const open = s.adder !== a;
+    closeAdder(s);
+    if (open) s.adder = a;
     s.error = undefined;
     render();
     queueMicrotask(() => (a === "paste" ? f.paste : a === "url" ? f.url : null)?.focus());
@@ -747,14 +770,22 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
   return withHelpAsk(adders, adders, "adding to the Library");
 }
 
+/** What the note being written will link to, by its name now, with a way to add it unlinked. */
+function followsRow(s: Shelf): HTMLElement | null {
+  if (!s.follows) return null;
+  const now = Array.isArray(s.items) ? s.items.find((i) => i.id === s.follows!.id) : undefined;
+  return h("div", { class: "lib-row lib-follows-row" }, h("span", { class: "lib-muted" }, "Follow-up to ", h("strong", {}, (now ?? s.follows).title)),
+    button("Don't link", () => ((s.follows = undefined), render()), "lib-clear"));
+}
+
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   const f = inputs(p);
-  const close = button("Cancel", () => ((s.adder = null), render()), "lib-btn");
+  const close = button("Cancel", () => (closeAdder(s), render()), "lib-btn");
   if (s.adder === "paste") {
     const find = memoryAllowed(p) ? button("Add and find memories", () => void addPaste(p, true), "lib-btn") : null;
     if (find) requireMemoryConnection(find, "library-memory-paste");
-    return h("div", { class: "lib-panel" }, f.pasteTitle, f.paste,
-      h("div", { class: "lib-row" }, button("Add to Library", () => void addPaste(p), "lib-btn primary"), find, close),
+    return h("div", { class: "lib-panel" }, followsRow(s), f.pasteTitle, f.paste,
+      h("div", { class: "lib-row" }, button(s.follows ? "Add follow-up" : "Add to Library", () => void addPaste(p), "lib-btn primary"), find, close),
       find ? memoryDisclosure("library-memory-paste") : null,
     );
   }
@@ -832,8 +863,26 @@ function meta(p: Project, i: LibraryItem): HTMLElement {
   const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), spelled(i.added_by ?? ""), when(i.added_at)].filter(Boolean);
   // Added on a task or epic: its pill names the card and opens it.
   const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
+  // Not among the actions beside the title: one more there leaves a card's title no room.
+  const follow = rights(p).add ? iconButton(CornerDownRight, `Write a follow-up to ${i.title}`, () => followUp(p, i), "lib-icon") : null;
+  const label = changes(p, i) ? iconButton(Tag, `Label ${i.title}`, () => startEdit(p, i, "labels"), "lib-icon") : null;
   return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i),
-    labelChips(shelf(p.id).labels, i, changes(p, i) ? iconButton(Tag, `Label ${i.title}`, () => startEdit(p, i, "labels"), "lib-icon") : null));
+    labelChips(shelf(p.id).labels, i, label || follow ? h("span", { class: "lib-meta-actions" }, label, follow) : null));
+}
+
+/** The thread `i` is part of: what it follows up, and what follows it up, each a way there. */
+function thread(p: Project, i: LibraryItem): HTMLElement | null {
+  const items = shelf(p.id).items;
+  const { earlier, later } = threadOf(Array.isArray(items) ? items : [], i);
+  if (earlier === undefined && !later.length) return null;
+  const to = (x: LibraryItem) => {
+    const b = focusKeyed(button(x.title, () => openLibraryItem(p.id, x.id), "lib-thread-link"), `library-thread:${i.id}:${x.id}`);
+    b.setAttribute("title", x.title);
+    return h("span", { class: "lib-thread-to" }, b, h("span", {}, ` ${when(x.added_at)}`));
+  };
+  return h("div", { class: "lib-thread" },
+    earlier === undefined ? null : h("div", {}, h("span", {}, "Follows up "), earlier ? to(earlier) : "an item that is no longer in the Library"),
+    later.length ? h("div", {}, h("span", {}, later.length === 1 ? "Follow-up: " : `${later.length} follow-ups: `), ...later.map(to)) : null);
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -1119,6 +1168,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
     { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
     head,
     density === "compact" ? meta(p, i) : h("div", { class: "lib-item-body" }, meta(p, i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
+    thread(p, i),
     content,
   );
   if (on && focused && !focused.scrolled) {
