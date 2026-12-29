@@ -198,8 +198,8 @@ const CONVERSATION_MOMENTS: &str = r#"- Quietly keep lasting decisions, ideas an
 {"from":"YOUR_ROSTER_NAME","moments":[{"message":"msg-{{id}}","kind":"decision","quote":"EXACT EXCERPT"}]}
 ```
   kind is decision, idea or turning_point. Yoke verifies the source and saves Library and
-  Memory; don't also bd remember it. The file is only a request until sent/FILE.receipt
-  confirms completion. Read sent/FILE.why for refusal; claimed/ means it is still waiting.
+  Memory; do not also save these excerpts separately. A submitted file is only a request.
+  Read sent/FILE.receipt for completion, sent/FILE.why for refusal; claimed/ means waiting.
 "#;
 
 /// For a message posted in a card's Discussion: how to grill or brainstorm the card there.
@@ -4022,6 +4022,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(ticket.contains("Use Linear.") && ticket.contains("Use Postgres."));
         assert!(ticket.contains("\"host\" here means the Owner"));
         assert!(ticket.contains("said by Pat"));
+        assert!(ticket.contains("<!-- yoke:moments -->"));
         assert!(!ticket.contains("bd ") && !ticket.contains("{{"));
         assert!(ticket.contains("Ask before merging"));
     }
