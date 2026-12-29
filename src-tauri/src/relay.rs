@@ -2077,12 +2077,12 @@ fn session(
                             // An ask for the room key has no answer before Admit, but whoever sent
                             // it now waits for one.
                             let sent = f.kind == "send" || f.kind == crate::dm::KIND;
-                            let (replies, check_in) = {
+                            let (replies, quiet) = {
                                 let mut h = lock();
                                 let replies = h.on_frame(f, sous, members);
-                                (replies, h.take_answered_check_in())
+                                (replies, h.take_quiet_answer())
                             };
-                            if sent || (!replies.is_empty() && !check_in) {
+                            if sent || (!replies.is_empty() && !quiet) {
                                 changed();
                             }
                             out.add(replies);
@@ -4018,12 +4018,21 @@ mod tests {
     }
 
     #[test]
-    fn a_check_in_is_answered_without_having_the_window_read_the_room_again() {
+    fn the_window_reads_the_room_again_after_a_check_in_ask_only_when_who_is_in_changed() {
         use crate::library_room::Ask;
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
-        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
-        let asks = [Ask::List {}, Ask::CheckIn {}, Ask::List {}].map(|a| library_ask(&h, "m1", &a));
+        let mut owner = sam();
+        owner.0[0].role = crate::room::RoomRole::Owner;
+        h.admit("m1", &FakeSous::default(), &owner).1.unwrap();
+        let asks = [
+            Ask::List {},
+            Ask::CheckIn {},
+            Ask::CheckIns {},
+            Ask::CheckIns {},
+            Ask::List {},
+        ]
+        .map(|a| library_ask(&h, "m1", &a));
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut room = h.room.clone();
         room.relay = format!("http://{}", l.local_addr().unwrap());
@@ -4044,7 +4053,13 @@ mod tests {
                 ws.get_ref()
                     .set_read_timeout(Some(Duration::from_secs(60)))
                     .unwrap();
+                let mut sent = 0;
                 let counts = asks.each_ref().map(|ask| {
+                    sent += 1;
+                    if sent == 3 {
+                        // An old name, until the relay's list is read to check their role.
+                        room.lock().unwrap().room.members[0].name = "Samuel".into();
+                    }
                     ws.send(Message::text(serde_json::to_string(ask).unwrap()))
                         .unwrap();
                     while let Ok(Message::Text(t)) = ws.read() {
@@ -4062,7 +4077,7 @@ mod tests {
                 &room,
                 &sous,
                 None,
-                &sam(),
+                &owner,
                 &tokens(),
                 &url,
                 &rx,
@@ -4074,8 +4089,9 @@ mod tests {
             );
             relay.join().unwrap()
         });
-        let [first, check_in, last] = counts.map(|c| c.expect("no answer"));
-        assert_eq!((check_in - first, last - check_in), (0, 1));
+        let counts = counts.map(|c| c.expect("no answer"));
+        let told: Vec<usize> = counts.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(told, [0, 1, 0, 1], "check-in, new name, no news, Library");
     }
 
     /// A project whose tasks are read once `go` says what they are.

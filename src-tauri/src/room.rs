@@ -1805,8 +1805,8 @@ pub struct HostRoom {
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
     check_ins: check_ins::CheckIns,
-    /// The last ask answered was about check-ins.
-    answered_check_in: bool,
+    /// The last ask was about check-ins and changed nothing the host's window shows.
+    quiet_answer: bool,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// The host's own member id, as the relay's hello named it: who its direct messages are from.
@@ -2023,7 +2023,7 @@ impl HostRoom {
             registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             check_ins: check_ins::CheckIns::default(),
-            answered_check_in: false,
+            quiet_answer: false,
             library_budget: std::collections::HashMap::new(),
             pictures: Vec::new(),
             me: None,
@@ -4095,10 +4095,18 @@ impl HostRoom {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             // Neither needs the Library, so they don't wait on whether it can be read.
-            self.answered_check_in = matches!(ask, lr::Ask::CheckIn {} | lr::Ask::CheckIns {});
             match ask {
-                lr::Ask::CheckIn {} => return self.check_in(member).map(Some),
-                lr::Ask::CheckIns {} => return self.check_ins_for(member, members).map(Some),
+                lr::Ask::CheckIn {} => {
+                    self.quiet_answer = true;
+                    return self.check_in(member).map(Some);
+                }
+                lr::Ask::CheckIns {} => {
+                    // Checking the asker's role reads the relay's list, which can change who is in.
+                    let before = self.room.members.clone();
+                    let answer = self.check_ins_for(member, members);
+                    self.quiet_answer = self.room.members == before;
+                    return answer.map(Some);
+                }
                 _ => {}
             }
             let lr::Ask::Pictures { have } = ask else {
@@ -4233,10 +4241,10 @@ impl HostRoom {
         frames
     }
 
-    /// Whether the frame just handled was only about check-ins, which change nothing the window
-    /// shows but what People reads for itself.
-    pub(crate) fn take_answered_check_in(&mut self) -> bool {
-        std::mem::take(&mut self.answered_check_in)
+    /// Whether the frame just handled was about check-ins and left the people as they were: the
+    /// window then has nothing to read again, as People asks for the check-ins itself.
+    pub(crate) fn take_quiet_answer(&mut self) -> bool {
+        std::mem::take(&mut self.quiet_answer)
     }
 
     /// The host has the project in front of them now.
