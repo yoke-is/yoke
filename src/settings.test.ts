@@ -8,6 +8,59 @@ vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, se
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Settings section navigation", () => {
+  /** Settings with `get_settings` held until `answer`; `grow` is a section changing size. */
+  const held = async () => {
+    let grow = () => {};
+    vi.stubGlobal("ResizeObserver", class { constructor(run: () => void) { grow = run; } observe() {} disconnect() {} });
+    let answer = () => {};
+    const settings = new Promise((done) => { answer = () => done({ bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" }); });
+    const call = vi.fn(async (cmd: string) => (cmd === "get_settings" ? settings : cmd === "accounts_list" ? [] : null)) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call);
+    document.body.append(el);
+    await flush();
+    const section = (name: string) => [...el.querySelectorAll<HTMLElement>(".settings-content > section")].find((s) => s.querySelector("h2")?.textContent === name)!;
+    const shown: Element[] = [];
+    const scrolls = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { shown.push(this); });
+    return {
+      el, section, answer: async () => { answer(); await flush(); },
+      /** What a change in size scrolls to. */
+      grow: () => { shown.length = 0; grow(); return [...shown]; },
+      done: () => { scrolls.mockRestore(); el.remove(); closeSettings(); vi.stubGlobal("ResizeObserver", undefined); },
+    };
+  };
+
+  it("keeps a section picked before the settings load in place once they redraw it", async () => {
+    const s = await held();
+    try {
+      const before = s.section("Risk levels");
+      [...s.el.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find((b) => b.textContent === "Risk levels")!.click();
+      expect(s.grow()).toEqual([before]);
+      await s.answer();
+      const after = s.section("Risk levels");
+      expect(after).not.toBe(before);
+      expect(s.grow()).toEqual([after]);
+    } finally { s.done(); }
+  });
+
+  it("keeps a section chosen in search in place, but not a single setting", async () => {
+    const s = await held();
+    try {
+      await s.answer();
+      const input = s.el.querySelector<HTMLInputElement>('input[type="search"]')!;
+      const choose = (query: string, heading: boolean) => {
+        input.value = query;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        [...s.el.querySelectorAll<HTMLButtonElement>(".settings-search-results button")].find((b) => !b.querySelector("small") === heading)!.click();
+      };
+      choose("Risk levels", true);
+      expect(s.grow()).toEqual([s.section("Risk levels")]);
+      choose("Yoke", false);
+      expect(s.grow()).toEqual([]);
+    } finally { s.done(); }
+  });
+
   it("opens on Keep improving for the project behind it, above Autonomy", async () => {
     const { state } = (await import("./app")) as unknown as { state: { selected?: string | null } };
     state.selected = "p2";
@@ -32,6 +85,39 @@ describe("Settings section navigation", () => {
       el.remove();
       closeSettings();
       state.selected = null;
+    }
+  });
+
+  it("keeps a sign-in on another Mac open through a save", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "remote_logins") return [{ host: "mini", logins: 1, added: [] }];
+      if (cmd === "remote_signin_start" || cmd === "remote_signin_poll") return { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true", code: null };
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const reads = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).length;
+    try {
+      await flush();
+      el.querySelector<HTMLButtonElement>(".mac-sign-in")!.click();
+      await flush();
+      const code = el.querySelector<HTMLInputElement>('.mac-logins input[name="signin-code"]')!;
+      code.value = "half-typed";
+      const before = reads("get_settings");
+      const guidelines = el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!;
+      [...guidelines.closest("section")!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await vi.waitFor(() => expect(reads("get_settings")).toBeGreaterThan(before));
+      await flush();
+      expect(code.isConnected).toBe(true);
+      expect(code.value).toBe("half-typed");
+      expect(reads("remote_logins"), "a redraw asks no Mac again").toBe(1);
+    } finally {
+      el.remove();
+      closeSettings();
     }
   });
 

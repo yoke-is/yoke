@@ -2,6 +2,7 @@
 import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
+import { usageSection } from "./usage";
 import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
@@ -24,6 +25,7 @@ import { yourMacsSection } from "./components/yourMacsSection";
 import { signedInPerson } from "./signin";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
+import { macLogins } from "./components/macLogins";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
@@ -184,6 +186,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       section.id = `settings-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
       const button = btn(label, () => {
         section.scrollIntoView({ block: "start" });
+        held = section;
         highlight(label);
       });
       button.setAttribute("aria-controls", section.id);
@@ -206,9 +209,26 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
     if (to !== null) nav.scrollTop = to;
   };
-  const search = settingsSearch(nav, () => sections, highlight);
+  const search = settingsSearch(nav, () => sections, (name, whole) => {
+    highlight(name);
+    if (whole) held = sectionNamed(name);
+  });
   focusSearch = search.focus;
   el.append(h("div", { class: "settings-layout" }, search.element, content));
+  // The sections above the one just opened can still be loading, and WebKit doesn't make up for what they
+  // add: it would push the opened one off the screen. It is held in place until the person does something.
+  let held: HTMLElement | null = null;
+  const sectionNamed = (name?: string | null) => sections.find((section) => section.querySelector("h2")!.textContent === name) ?? null;
+  const letGo = () => { held = null; };
+  // A press from VoiceOver or a script can be a click with no pointer event before it.
+  const LETS_GO = ["wheel", "touchstart", "pointerdown", "click", "keydown"] as const;
+  for (const type of LETS_GO) document.addEventListener(type, letGo, { capture: true, passive: true });
+  const grown = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    // A redraw replaces most sections: go on with the new one of the same name.
+    if (held && !held.isConnected) held = sectionNamed(held.querySelector("h2")?.textContent);
+    held?.scrollIntoView({ block: "start" });
+  });
+  grown?.observe(content);
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -225,6 +245,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         if (parent instanceof HTMLDetailsElement) parent.open = true;
       }
       focus.focus({ preventScroll: true });
+      held = target;
     });
   };
   const onScroll = (event: Event) => {
@@ -249,6 +270,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
+    for (const type of LETS_GO) document.removeEventListener(type, letGo, true);
+    grown?.disconnect();
     observer.disconnect();
     search.dispose();
     if (focusSearch === search.focus) focusSearch = null;
@@ -346,6 +369,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const limits = requestLimits(call, ownProjects);
+  const otherMacLogins = macLogins(call);
   const phone = phoneSection(call);
   stopRoomList?.();
   const roomList = roomListSection(call);
@@ -827,6 +851,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         }, "save-risk-levels"))),
       ),
       accounts,
+      otherMacLogins,
       phone,
       roomList.el,
       h(
@@ -886,6 +911,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       onePassword,
       blogs,
       orphanPreviews(call),
+      usageSection(),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
