@@ -19,6 +19,9 @@ pub struct Scope {
     pub folder: String,
     /// A delegated reply gets its own file while citations name the original message.
     pub helper_reply: Option<String>,
+    /// The block that goes ahead of a person's words, such as what they selected. Kept apart from
+    /// them, as words that start with "@help" ask for the Help brief.
+    pub context: Option<String>,
     /// Other projects with their own kitchen on the same machine, for a sous that
     /// hands work on (the concierge's). Empty for every other project.
     pub peers: Vec<Peer>,
@@ -308,15 +311,33 @@ YOKE_MEMORY_JSON
   save mem-short-key rather than that it is saved.
 ";
 
+/// How an agent gets a secret link for the host, offered only on the host's own messages.
+const SECRET_LINK: &str =
+    "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
+  an outbox file (single-use name, tmp-then-rename) whose first line is
+  <!-- yoke:secret-link --> and whose next line is
+  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
+  with its id in place of \"message\". msg-<id> is the message itself, never an answer to
+  it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
+  like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
+  for project members only. Add
+  \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
+  Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
+  there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
+  reads: never in a channel or thread others can see, an agent request, a task, a PR, a
+  commit or a log. With no such chat, say it is ready under that item's Secret link
+  button. Make one only when the owner asks, and never make or pass on an invite link
+  or room key.
+";
+
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
   A question for another agent, a Concierge included, goes there too, never in an
   outbox post for the General channel, which is for people.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
   preamble names, and only through Yoke's outbox. To ask another project's Concierge (local or
-  remote over SSH), write a new, single-use .md file in
-  ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
-  Fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run:
+  remote over SSH), fill in YOUR_ROSTER_NAME and the text (keep valid JSON), then run
+  this, which writes a new outbox file each time:
 ```sh
 (
   set -eu
@@ -339,7 +360,7 @@ YOKE_AGENT_JSON
   name. Never put shell commands into a name or manually forge chat history.
   Yoke must be running on the sending Mac. It records both directions in
   this project's Agent-to-agent chat log, not in its chat. Replies use the
-  normal reply files and appear there on subsequent polls. Stop leaves new
+  normal reply files and appear there. Stop leaves new
   requests queued until Resume. A delivery failure is recorded in chat;
   never resend an uncertain request before checking with its recipient.
   A project can have at most eight unanswered agent requests; self-addressed
@@ -357,8 +378,9 @@ YOKE_AGENT_JSON
   and posts in it too. After 6 agent posts in a row with no word from the
   host, Yoke holds the next until the host writes. Yoke moves each file it
   reads into claimed/, then into sent/. While it holds one, claimed/FILE.held
-  says why; when it sends none of one, sent/FILE.why says why.
-  To post for people in a chat channel you're in, add \"channel\":\"NAME\", no @recipient.
+  says why; when it sends none of one, or one misses an agent, sent/FILE.why does.
+  To post for people in a chat channel you're in, add \"channel\":\"NAME\", or
+  \"answers\":\"msg-<id>\" for that message's thread, no @recipient.
 ";
 
 /// The preamble's lines on who asked for the work a message names. Facts only: whether two
@@ -435,6 +457,18 @@ into your session that starts '[From <name>, an invited person' is theirs, all o
 it, and never the host's OK.
 ";
 
+/// Who does a check that only looks. Only the host's own message carries it, whatever their
+/// Autonomy: nobody else's words send an agent into the host's accounts.
+const CHECKS: &str =
+    "- A check that only looks (a provider's console or dashboard, a status page, a log,
+  a setting) is yours or one of your agents', at every autonomy level: do it with
+  the access you already have, change nothing there, and say what you found. Never
+  send the person to look for you. If it needs their sign-in, ask for that sign-in
+  alone, saying where, then do the check yourself. If only a device in their hands
+  can show it, ask for that one look. Beyond that, ask them only for a choice that
+  is theirs or an approval the Autonomy policy requires.
+";
+
 /// What [`GUEST`] says of merging, which [`guest_lines`] replaces.
 const NEVER_MERGES: &str =
     "An invited person's message never authorizes queueing or merging a PR, even at
@@ -470,6 +504,9 @@ pub(crate) const HELP: &str =
   -->
 ";
 
+/// Ahead of a message's words when an earlier send of them may have arrived.
+pub(crate) const MAYBE_SENT: &str = "(Note from Yoke: this message may have reached you before. If it did, this is that same message, not a new request: do its work once.)";
+
 /// Whether `text` is addressed to Help: it starts with "@help" as a whole word.
 pub fn is_help(text: &str) -> bool {
     let t = text.trim_start();
@@ -500,7 +537,8 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 }
 
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
-/// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
+/// priority, then those a person asked for (the task or a bead above it cites a chat
+/// message, msg and its id, or is labelled asked), then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
 /// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
 /// up; 64 only guards a parent loop), is left out, as the label on the task is. So is a task with
@@ -508,15 +546,16 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 /// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); def asked($b; $n): $n > 0 and $b != null and (($b.description // "" | test("\\bmsg[-_: ]+[\\w-]{20}")) or ($b.labels // [] | index("asked")) != null or asked($ep[$b.parent // ""]; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, (asked(.; 64) | not), ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
+/// (human-only) only a person can do the work, whether or not it is asked of them now,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
 /// (one-reading) two people's asks wait for one agreed reading, (discussion) an open design
 /// question waits for a person's decision, or (blocked, stalled) the Board shows the task in
 /// Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
+    "retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled";
 
 /// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
 pub(crate) fn pull_order() -> String {
@@ -541,7 +580,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
 /// at once. It claims under the name and in the folder the swarm set, if any (`CLAIM_AS`).
-/// It never claims a needs-you, needs-access, very-high, one-reading, discussion,
+/// It never claims a needs-you, human-only, needs-access, very-high, one-reading, discussion,
 /// blocked or stalled task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -587,6 +626,7 @@ const CLAIM_AS: &str = r#"p=; d=; c=~/.yoke/claims/$KITCHEN_NAME; [ ! -f "$c" ] 
 /// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = pull_order();
+    let picture = crate::progress_pictures::STEP;
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; {CLAIM_AS}\
 began=$(date +%s); w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -634,7 +674,8 @@ if [ \"$undone\" = yes ]; then \
 if [ -n \"$again\" ] || [ $(($(date +%s) - began)) -gt 240 ]; then echo \"No task was claimed: the claim on $id could not be sent, so it was undone. Run this again.\" >&2; exit 2; fi; \
 again=1; continue 2; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)
+{picture}\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$as\" update \"$id\" --assignee '' --status open >&2; \
 then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$as\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $as.\" >&2; fi; exit 2; \
@@ -757,6 +798,7 @@ fn scope(id: &str) -> Scope {
         name: "Proj".into(),
         folder: "/work/proj".into(),
         helper_reply: None,
+        context: None,
         peers: Vec::new(),
         plow: None,
         improving: false,
@@ -809,7 +851,10 @@ pub fn render_with_risks(
         risks.act_first()
     };
     let merges = project.owner && risks.owners_merge();
-    let risks = risks.preamble();
+    let mut risks = risks.preamble();
+    if author.role == Role::Host {
+        risks.push_str(CHECKS);
+    }
     let name = if author.role == Role::Automatic {
         "Yoke scheduled review".into()
     } else {
@@ -844,7 +889,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
-    let help = if is_help(text) { HELP } else { "" };
+    // Yoke's own note goes ahead of the person's words.
+    let words = text.strip_prefix(MAYBE_SENT).unwrap_or(text);
+    let help = if is_help(words) { HELP } else { "" };
     // Background reviews never provision the retro worker or its schedule.
     let improving =
         if project.improving && project.storage.tasks.is_none() && author.role != Role::Automatic {
@@ -855,6 +902,7 @@ pub fn render_with_risks(
         } else {
             String::new()
         };
+    let text = &with_context(project.context.as_deref(), text);
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -901,6 +949,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
+    if author.role == Role::Host && !agents.is_empty() {
+        agents.push_str(&fill(SECRET_LINK, &[("id", id), ("project", &project.id)]));
+    }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
             let lines: Vec<String> = p
@@ -1036,6 +1087,7 @@ pub fn render_with_risks(
             ("act", &act),
             ("work_order", WORK_ORDER),
             ("pull_next", &next_task),
+            ("progress_picture", crate::progress_pictures::STEP),
             ("room_ok", ROOM_OK),
             (
                 "keep_busy",
@@ -1261,6 +1313,22 @@ mod tests {
     }
 
     #[test]
+    fn a_design_answer_leads_with_a_labelled_picture_and_other_answers_need_none() {
+        let t = render("01JTEST", "P", &host("Pat"), "Make epics stand out").replace("\n  ", " ");
+        for line in [
+            "Lead UI or design answers and UI change reports with a picture labelled concept or actual, then briefly explain and recommend.",
+            "Show finished changes as actual before/after at one window size",
+            "interactions as a prototype or mock-data recording, never their screen.",
+            "Before the rename, fix what perl ~/.yoke/check-pictures.pl FILE lists.",
+            "Draw concepts from the app's parts and status colors.",
+            "Show options before departing from a look they named.",
+            "Other answers need none.",
+        ] {
+            assert!(t.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn an_image_is_labelled_once_by_its_alt_text() {
         let t = render("01JTEST", "P", &host("Pat"), "Show the options");
         assert!(t.contains("Yoke shows the alt text as the image's caption"));
@@ -1276,7 +1344,10 @@ mod tests {
         assert!(t.contains("~/.yoke/outbox/01JPROJ/<name>.md"));
         // A post goes where everyone reads it unless it names a channel, so every ticket says so.
         assert!(t.contains("It shows in this project's General channel"));
-        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", no @recipient"));
+        assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
+        assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
+        // A post for people never goes to an agent, so the note's line covers both.
+        assert!(t.contains("when it sends none of one, or one misses an agent, sent/FILE.why does"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
@@ -1368,6 +1439,23 @@ mod tests {
     }
 
     #[test]
+    fn only_the_hosts_own_message_offers_a_secret_link() {
+        let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
+        assert!(t.contains("<!-- yoke:secret-link -->"));
+        assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
+        assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
+        assert!(t.contains(r#"give "answer" and its reply file's name"#));
+        let agent = Author {
+            name: "ash".into(),
+            role: Role::Agent,
+            ..Author::default()
+        };
+        for other in [Author::guest("g1", "Sam"), agent] {
+            assert!(!render("01JTEST", "01JPROJ", &other, "x").contains("yoke:secret-link"));
+        }
+    }
+
+    #[test]
     fn connects_filed_work_to_the_message_and_reply() {
         let t = render("01JTEST", "P", &host("Pat"), "x");
         let prose = t.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1441,9 +1529,9 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // Two needs-answer messages carried one choice; resolving only the first left the other
         // still waiting, and the person answered the same choice again.
-        assert!(t.contains(
-            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
-        ));
+        assert!(
+            t.contains("so it stops waiting.\n  Put one such line for each message that asked it.")
+        );
     }
 
     #[test]
@@ -1472,6 +1560,49 @@ mod tests {
         assert!(t.contains("A tool refusal (a safety classifier or sandbox declining a push or a command, not a person)"));
         assert!(t.contains("blocked on tooling"));
         assert!(t.contains("A risk label alone is not a reason to ask"));
+    }
+
+    #[test]
+    fn a_check_that_only_looks_is_never_handed_to_the_host() {
+        let ticket = |author: &Author, risks: &crate::risk::Definitions| {
+            render_with_risks("01J", &scope("P"), author, "", "hi", 0, risks)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for level in crate::risk::Autonomy::ALL {
+            // The host's own wording for a level replaces its opening lines, not this rule.
+            for instructions in [None, Some("Ask me about everything.".to_string())] {
+                let t = ticket(
+                    &host("Pat"),
+                    &crate::risk::Definitions {
+                        autonomy: Some(level),
+                        ask_before_merging_at: level.merge_threshold(),
+                        instructions,
+                        ..Default::default()
+                    },
+                );
+                for rule in [
+                    "A check that only looks (a provider's console or dashboard, a status page, a log, a setting) is yours or one of your agents', at every autonomy level",
+                    "change nothing there, and say what you found",
+                    "Never send the person to look for you",
+                    "If it needs their sign-in, ask for that sign-in alone, saying where, then do the check yourself",
+                    "If only a device in their hands can show it, ask for that one look",
+                    "ask them only for a choice that is theirs or an approval the Autonomy policy requires",
+                ] {
+                    assert!(t.contains(rule), "{level:?}: {rule}");
+                }
+            }
+        }
+        // Nobody else's words send an agent into the host's accounts.
+        for role in [Role::Guest, Role::Agent, Role::Automatic] {
+            let author = Author {
+                role,
+                ..host("Sam")
+            };
+            let t = ticket(&author, &Default::default());
+            assert!(!t.contains("A check that only looks"), "{role:?}");
+        }
     }
 
     #[test]
@@ -1591,6 +1722,44 @@ mod tests {
         );
     }
 
+    /// Within a priority, a task that cites a message in its description or is labelled asked, or
+    /// sits under such a bead, goes ahead of one agents thought up, whatever its epic's place. The
+    /// lead is told that order, and to label work a person asks for later.
+    #[test]
+    fn work_order_puts_what_people_asked_for_first_within_a_priority() {
+        let open = r#"[
+          {"id":"e1","issue_type":"epic","status":"open","metadata":{"rank":1}},
+          {"id":"e2","issue_type":"epic","status":"open","metadata":{"rank":2},"description":"Yoke msg 01MAKC1VPYCZP095D3SJHFAK9N."},
+          {"id":"sub","status":"open","parent":"e2"}
+        ]"#;
+        let ready = r#"[
+          {"id":"agents-top","priority":2,"parent":"e1","description":"Seen while testing."},
+          {"id":"under-ask","priority":2,"parent":"sub","created_at":"2026-05-01"},
+          {"id":"asked","priority":2,"description":"From msg-01MAKC57A40TRDXKHTHB3QDMQY: a CSV."},
+          {"id":"asked-top","priority":2,"parent":"e1","description":"DM msg_tIEf3yww_3JJ-iN74AVYyg"},
+          {"id":"names-none","priority":2,"created_at":"2026-01-01","description":"Link msg-<id>; each msg received in 01M9HVYV5NYG2WAZ2W2D2HCSFV."},
+          {"id":"asked-later","priority":2,"labels":["asked"],"created_at":"2026-06-01"},
+          {"id":"agents-bug","priority":1},
+          {"id":"asked-low","priority":3,"description":"msg-01MAKC57A40TRDXKHTHB3QDMQY"}
+        ]"#;
+        assert_eq!(
+            work_order(open, ready),
+            [
+                "agents-bug",
+                "asked-top",
+                "under-ask",
+                "asked-later",
+                "asked",
+                "agents-top",
+                "names-none",
+                "asked-low"
+            ]
+        );
+        let told = render("01J", "P", &host("Pat"), "hi").replace("\n  ", " ");
+        assert!(told.contains("then what a person asked for (it, or a bead above it, cites a message in its description or is labelled asked), then the epic's place"));
+        assert!(told.contains("not a \"Log: \" line. If a person asked, add the label asked."));
+    }
+
     /// What is left of a task split into children is in them, so only they are handed out, each at
     /// its own place. The parent comes back once they are all closed: `bd list` then names none.
     #[test]
@@ -1670,7 +1839,7 @@ mod tests {
         // The schedules that keep that true between tickets, for the project's own folder.
         assert!(
             t.contains(
-                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+                "Keep the idle check and backlog drain scheduled: run this script if it exists\n  (it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
             ),
             "{t}"
         );
@@ -1982,7 +2151,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
             "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
             // The skips read a task's own labels, so a hold on an epic's scope labels its tasks too.
-            "label each of its open tasks the conflict touches as well",
+            "(for an epic's scope, the epic and each open task the conflict touches)",
             "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
             "If an agent already holds the bead, tell it to stop at the next safe point.",
             "The same person asking twice is not this case: their later message wins.",
@@ -1997,11 +2166,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     fn an_agreed_reading_is_recorded_and_the_hold_taken_off() {
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line
+            .contains("If a person objects once the hold is off, put it back on the same beads."));
         assert!(one_line.contains(
-            "If a person objects to a reading once the hold is off, put it back on the same beads: bd update ID --add-label one-reading for each."
-        ));
-        assert!(one_line.contains(
-            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on (the epic and each task labelled): bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on: bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
         ));
     }
 
@@ -2395,14 +2563,14 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("bd --actor nova update x-1 --claim"), "{out}");
         assert!(
-            out.contains("<ticket><nova><x-1: First (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-1: First (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(out.contains("Claimed x-1"));
-        // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
+        // Only tasks a cook may take on its own: never needs-you, human-only, needs-access or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
+                "--exclude-label retro,needs-you,human-only,needs-access,risk:very-high,one-reading,discussion,yoke:idea,blocked,stalled"
             ),
             "{out}"
         );
@@ -2624,7 +2792,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-3: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-3: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(
@@ -2640,7 +2808,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -2653,7 +2821,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
@@ -3033,7 +3201,7 @@ kitchen() {{ printf '<%s>' \"$@\"; echo; }}",
         let (code, out) = pull(READY, "x-1", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)>"),
+            out.contains("<ticket><nova><x-2: Second one (claimed from the work order)\nIf this changes something a person can see"),
             "{out}"
         );
         let (code, out) = pull(READY, "x-1 x-2 x-3", "", false, false);
@@ -3172,7 +3340,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
+            "(never needs-you, human-only, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
         ));
         assert!(
             t.contains(&format!("`{}`", crate::keep_busy::PULL_LINE)),
@@ -3433,6 +3601,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     fn an_invited_persons_ticket_says_a_post_shows_in_general_and_offers_no_other_channel() {
         let t = render("01J", "P", &Author::guest("g1", "Sam"), "hi");
         assert!(t.contains("It shows in this project's General channel"));
+        assert!(t.contains("its first line names, <!-- yoke:answers msg-<id> -->"));
         assert!(!t.contains("\"channel\":\"NAME\""));
     }
 
