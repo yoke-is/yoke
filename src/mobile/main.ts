@@ -10,7 +10,7 @@ import {
   requestPermissions,
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
-import { afterFailure, failure, type Account } from "./accountLogic";
+import { afterFailure, failure, isSomeoneElse, type Account } from "./accountLogic";
 import { createChat } from "./chat";
 import { clipName, phoneClips } from "./clip";
 import { createDemo } from "./demo";
@@ -199,7 +199,9 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   state.accountError = null;
   render();
   try {
+    const before = state.account?.kind === "signed_in" ? state.account.person.sub : null;
     state.account = await invoke<Account>(cmd);
+    if (isSomeoneElse(before, cmd, state.account)) chat.forgetVideos();
     notifications.reset();
   } catch (e) {
     Object.assign(state, afterFailure(state.account, failure(e, fallback)));
@@ -285,6 +287,7 @@ followLink({
   apply: (l) => {
     state.link = l;
     state.stop = afterLink(state.stop, l);
+    if (l.kind === "mismatch") chat.forgetVideos();
     void notifications.update(l);
     render();
     refreshStop();

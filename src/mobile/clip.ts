@@ -18,6 +18,8 @@ export interface Clips {
   pick(): Promise<Clip | null>;
   /** Sent or removed: the phone's copy can go. */
   drop(clip: Clip): void;
+  /** Every video on the phone goes, a recording kept to try again too. */
+  forget(): void;
 }
 
 export const phoneClips: Clips = {
@@ -27,6 +29,7 @@ export const phoneClips: Clips = {
       throw typeof e === "string" ? e : (e.message ?? "");
     }),
   drop: (clip) => void invoke("plugin:yoke-clip|drop", { file: clip.file }).catch(() => {}),
+  forget: () => void invoke("plugin:yoke-clip|forget").catch(() => {}),
 };
 
 /** "1:42 · 11.3 MB" */

@@ -494,6 +494,9 @@ async fn sign_out(
         auth.sign_out()
     })
     .await;
+    if r.is_ok() {
+        w.0.forget_files();
+    }
     w.0.wake();
     r.map_err(|e| e.to_string())?;
     Ok(Account::SignedOut)

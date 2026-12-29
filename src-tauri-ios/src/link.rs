@@ -495,6 +495,11 @@ impl Link {
             .clear();
     }
 
+    /// The account changed: no video still on the phone goes, and neither does its message.
+    pub fn forget_files(&self) {
+        self.commands().retain(|c| c.out || c.file.is_none());
+    }
+
     /// The Mac answered: the command is settled and its ack kept. True when it was one of ours.
     fn settle(&self, id: &str, ack: &serde_json::Value) -> bool {
         let mut cs = self.commands();
@@ -721,6 +726,7 @@ pub fn run(
             End::Woken => {}
             End::Stopped => return,
             End::Token(4001) if was_fresh => {
+                link.forget_files();
                 show(View::Mismatch { mac });
                 link.park(None);
             }
@@ -1870,6 +1876,38 @@ mod tests {
         link.forget_commands();
         assert_eq!(link.command_state(&id), None);
         assert_eq!(link.command_state(&done), None);
+    }
+
+    #[test]
+    fn someone_else_signed_in_drops_a_waiting_clip_but_no_plain_command() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (dir, _, file) = clip("mismatch", 10);
+        let sent = p
+            .link
+            .command_with(ROOM, serde_json::json!({}), file.clone());
+        p.link.file_at(&sent, file.size);
+        assert!(p.link.take_out(&sent, ROOM, &p.key).is_some());
+        let waits = p
+            .link
+            .command_with(ROOM, serde_json::json!({}), file.clone());
+        let whole = p.link.command_with(ROOM, serde_json::json!({}), file);
+        p.link.file_at(&whole, 10);
+        let plain = p.link.command(ROOM, serde_json::json!({"op": "stop"}));
+        for _ in 0..2 {
+            let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+            close(&mut ws, 4001);
+        }
+        while p.views.recv_timeout(Duration::from_secs(5)).unwrap()
+            != (View::Mismatch { mac: mac() })
+        {}
+        assert_eq!(p.link.command_state(&waits), None);
+        assert_eq!(p.link.command_state(&whole), None);
+        assert_eq!(p.link.command_state(&plain), Some(CommandState::Queued));
+        // The Mac has its video, and the relay may have the message.
+        assert_eq!(p.link.command_state(&sent), Some(CommandState::Leaving));
+        p.link.stop();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

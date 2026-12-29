@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountView, afterFailure, failure, type Account } from "./accountLogic";
+import { accountView, afterFailure, failure, isSomeoneElse, type Account } from "./accountLogic";
 
 const jane: Account = { kind: "signed_in", person: { sub: "user_1", name: "Jane Doe", email: "jane@example.com" } };
 
@@ -54,5 +54,17 @@ describe("what Settings says about signing in", () => {
     expect(failure("Sign-in was refused: invalid_client", "x")).toBe("Sign-in was refused: invalid_client");
     expect(failure(new Error("boom"), "Sign-in didn't finish. Try again.")).toBe("Sign-in didn't finish. Try again.");
     expect(failure("", "Try again.")).toBe("Try again.");
+  });
+});
+
+describe("isSomeoneElse", () => {
+  const me = (sub: string): Account => ({ kind: "signed_in", person: { sub, name: "", email: "" } });
+  it("is so after a sign-out or a sign-in as another account, not after signing in again or closing the page", () => {
+    expect(isSomeoneElse("u1", "sign_out", { kind: "signed_out" })).toBe(true);
+    expect(isSomeoneElse("u1", "sign_in", me("u2"))).toBe(true);
+    expect(isSomeoneElse(null, "sign_in", me("u1"))).toBe(true);
+    expect(isSomeoneElse("u1", "sign_in", me("u1"))).toBe(false);
+    expect(isSomeoneElse("u1", "sign_in", { kind: "signed_out" })).toBe(false);
+    expect(isSomeoneElse("u1", "sign_in", { kind: "unknown", error: "x" })).toBe(false);
   });
 });

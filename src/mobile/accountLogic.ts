@@ -61,6 +61,12 @@ export function afterFailure(
     : { account, accountError: error };
 }
 
+/** Whether `now`, what `cmd` left, is no longer the account `before` (null when it wasn't known). */
+export function isSomeoneElse(before: string | null, cmd: "sign_in" | "sign_out", now: Account): boolean {
+  if (now.kind === "signed_in") return now.person.sub !== before;
+  return cmd === "sign_out";
+}
+
 /** A command's rejection in words for the page: Rust's own message, else a plain retry line. */
 export function failure(e: unknown, fallback: string): string {
   return typeof e === "string" && e ? e : fallback;

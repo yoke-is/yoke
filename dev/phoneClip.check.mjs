@@ -43,6 +43,7 @@ function core() {
     send_clip: () => 'clip1',
     command_state: () => ({ state: 'queued' }),
     withdraw_command: () => true,
+    sign_out: () => ({ kind: 'signed_out' }),
     'plugin:app|version': () => '0.1.0',
     'plugin:event|listen': ({ event, handler }) => ((on[event] ??= []).push(handler), handler),
   };
@@ -106,6 +107,37 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
     await page.getByText('Sending the video').waitFor({ state: 'detached' });
     assert.equal(await page.getByText('Video from iPhone · 1:42 · 11.3 MB').count(), 1);
     await shot('5-in-chat');
+
+    // A change of account takes every video with it: someone else signed in, then a sign-out.
+    const forgot = () => page.evaluate(() => window.core.calls.filter(([c]) => c === 'plugin:yoke-clip|forget').length);
+    const draft = async () => {
+      await video.tap();
+      await page.evaluate(() => window.core.pick(102, 11_848_909));
+      await page.getByText('Video · 1:42 · 11.3 MB').waitFor();
+    };
+    await draft();
+    assert.equal(await forgot(), 0);
+    await page.evaluate(() => window.core.emit('link', { kind: 'mismatch', mac: 'studio' }));
+    await page.getByRole('heading', { name: 'Signed in as someone else' }).waitFor();
+    assert.equal(await forgot(), 1);
+    await page.evaluate(() => window.core.emit('link', { kind: 'connected', mac: 'studio' }));
+    if (!(await send.isVisible())) await page.getByRole('button', { name: 'Garden film' }).tap();
+    await send.waitFor();
+    assert.equal(await page.getByText('Video · 1:42').count(), 0, 'the first account is back, its video is not');
+    await draft();
+    await send.tap();
+    await page.getByText('Waiting to reach studio').waitFor();
+    await draft();
+    await page.getByRole('button', { name: 'Projects' }).first().tap();
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    await page.getByRole('button', { name: 'Sign out' }).tap();
+    await page.getByText('Log in with the same Yoke account as your Mac.').waitFor();
+    assert.equal(await forgot(), 2);
+    assert.deepEqual(await page.evaluate(() => window.core.calls.filter(([c]) => c === 'withdraw_command').map(([, a]) => a.id)), ['clip1']);
+    await page.getByRole('button', { name: 'Projects' }).first().tap();
+    await page.getByRole('button', { name: 'Garden film' }).tap();
+    await send.waitFor();
+    assert.equal(await page.getByText('1:42').count(), 1, 'only the one the Mac has');
     await page.close();
   }
   await browser.close();

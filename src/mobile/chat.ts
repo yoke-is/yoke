@@ -40,6 +40,8 @@ export interface Chat {
   command(id: string, c: CommandState | null): void;
   /** The phone left its Mac: what was on its way there is gone. */
   forget(): void;
+  /** Someone else is signed in, or no one: every video that hasn't left the phone is gone. */
+  forgetVideos(): void;
   /** Ask the core about every message on its way: events can be missed while the page sleeps. */
   refresh(): void;
 }
@@ -144,6 +146,19 @@ export function createChat(deps: ChatDeps): Chat {
     return clip;
   }
 
+  /** Every video on the phone goes, with the messages `gone` picks. */
+  function forgetClips(gone: (p: Pending) => boolean) {
+    for (const p of pending) if (gone(p) && p.clip && p.id && p.state !== "failed") void deps.withdraw(p.id).catch(() => {});
+    pending = pending.filter((p) => !gone(p));
+    clips.clear();
+    // One still being made ready is dropped when it comes.
+    picking.clear();
+    clipProblems.clear();
+    deps.clips.forget();
+    drawClip();
+    drawLines();
+  }
+
   function drawClip() {
     const project = s?.project.id ?? "";
     const clip = clips.get(project);
@@ -226,6 +241,8 @@ export function createChat(deps: ChatDeps): Chat {
     drawLines();
     (p.clip ? deps.send(p.project, p.text, p.clip) : deps.send(p.project, p.text)).then(
       (id) => {
+        // Forgotten while it was handed over.
+        if (!pending.some((q) => q.n === p.n)) return void deps.withdraw(id).catch(() => {});
         change(p.n, (q) => ({ ...q, id, state: "queued" }));
         // The Mac may have answered before the id came back.
         refreshOne(id);
@@ -339,17 +356,8 @@ export function createChat(deps: ChatDeps): Chat {
     },
     left: () => talk.off(),
     command,
-    forget() {
-      for (const p of pending) if (p.clip && p.state !== "delivered") deps.clips.drop(p.clip);
-      clips.forEach((clip) => deps.clips.drop(clip));
-      clips.clear();
-      // One still being made ready is dropped when it comes.
-      picking.clear();
-      clipProblems.clear();
-      drawClip();
-      pending = [];
-      drawLines();
-    },
+    forget: () => forgetClips(() => true),
+    forgetVideos: () => forgetClips((p) => !!p.clip && ["sending", "queued", "uploading", "failed"].includes(p.state)),
     refresh: () => pending.forEach((p) => p.id && refreshOne(p.id)),
     update(next) {
       const opened = s?.project.id !== next.project.id;

@@ -20,7 +20,7 @@ function mount() {
     read: vi.fn(async (): Promise<CommandState | null> => ({ state: "queued" })),
     back: vi.fn(),
     voice: { start: vi.fn(async () => {}), stop: vi.fn(async () => ({ text: "Use this scene", interrupted: false })), cancel: vi.fn(async () => {}), speak: vi.fn(async () => {}), hush: vi.fn(async () => {}) },
-    clips: { pick: vi.fn(() => new Promise<Clip | null>((take, fail) => picks.push({ take, fail }))), drop: vi.fn() },
+    clips: { pick: vi.fn(() => new Promise<Clip | null>((take, fail) => picks.push({ take, fail }))), drop: vi.fn(), forget: vi.fn() },
   };
   const chat = createChat(deps);
   document.body.replaceChildren(chat.el);
@@ -158,11 +158,79 @@ describe("a video from the phone", () => {
     chat.update(base({ project: { id: "p2", name: "site" } }));
     tap("Video");
     chat.forget();
-    expect(deps.clips.drop).toHaveBeenCalledTimes(2);
+    expect(deps.clips.forget).toHaveBeenCalledTimes(1);
+    expect(deps.clips.drop).not.toHaveBeenCalled();
     picks[2].take(CLIP);
     await flush();
-    expect(deps.clips.drop).toHaveBeenCalledTimes(3);
+    expect(deps.clips.drop).toHaveBeenCalledTimes(1);
     expect(row()).toBe("");
+    chat.update(base());
+    expect([row(), chat.el.querySelectorAll(".line").length]).toEqual(["", 0]);
+  });
+
+  it("drops every video when the account changes, but no message without one", async () => {
+    const { chat, deps, picks, type, add, tap, row, lines } = mount();
+    type("just words");
+    tap("Send");
+    await flush();
+    deps.send.mockResolvedValueOnce("c2");
+    await add();
+    tap("Send");
+    await flush();
+    chat.command("c2", { state: "uploading", have: 1, size: 100 });
+    deps.send.mockRejectedValueOnce("No room.");
+    await add();
+    tap("Send");
+    await flush();
+    await add();
+    chat.update(base({ project: { id: "p2", name: "site" } }));
+    tap("Video");
+    chat.forgetVideos();
+    expect(deps.clips.forget).toHaveBeenCalledTimes(1);
+    expect(deps.withdraw.mock.calls).toEqual([["c2"]]);
+    picks[3].take(CLIP);
+    await flush();
+    expect(deps.clips.drop).toHaveBeenCalledTimes(1);
+    expect(row()).toBe("");
+    chat.update(base());
+    expect(row()).toBe("");
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toContain("just words");
+  });
+
+  it("says nothing of one that couldn't be made ready after the account changed", async () => {
+    const { chat, picks, tap, row, find } = mount();
+    tap("Video");
+    chat.forgetVideos();
+    picks[0].fail("That video couldn't be read.");
+    await flush();
+    expect(row()).toBe("");
+    expect(find("Video").disabled).toBe(false);
+  });
+
+  it("takes one back that was only just being handed over when the account changed", async () => {
+    const { chat, deps, add, tap, lines } = mount();
+    let handed = (_id: string) => {};
+    deps.send.mockReturnValueOnce(new Promise((r) => { handed = r; }));
+    await add();
+    tap("Send");
+    chat.forgetVideos();
+    expect(lines()).toEqual([]);
+    expect(deps.withdraw).not.toHaveBeenCalled();
+    handed("c9");
+    await flush();
+    expect(deps.withdraw.mock.calls).toEqual([["c9"]]);
+  });
+
+  it("keeps the line of one that has already left the phone when the account changes", async () => {
+    const { chat, deps, add, tap, lines } = mount();
+    await add();
+    tap("Send");
+    await flush();
+    chat.command("c1", { state: "sent" });
+    chat.forgetVideos();
+    expect(deps.withdraw).not.toHaveBeenCalled();
+    expect(lines()[0]).toContain("hasn't picked it up yet");
   });
 
   it("names it by length, size and when", () => {

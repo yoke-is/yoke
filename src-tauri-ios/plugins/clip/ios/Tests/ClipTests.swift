@@ -78,6 +78,29 @@ final class ClipTests: XCTestCase {
         XCTAssertEqual(kept(), [])
     }
 
+    func testForgottenRecordingsGoAndOneThatFailsLaterIsNotKept() throws {
+        func made(_ name: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try Data(name.utf8).write(to: url)
+            return url
+        }
+        let recordings = Recordings(folder: dir.appendingPathComponent("kept"))
+        let failed = recordings.add(try made("failed.mov"))
+        XCTAssertTrue(recordings.finished(with: failed, ready: false))
+        let preparing = recordings.add(try made("preparing.mov"))
+        recordings.forget()
+        XCTAssertNil(recordings.last)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: failed.path) || FileManager.default.fileExists(atPath: preparing.path))
+        XCTAssertFalse(recordings.finished(with: preparing, ready: false))
+        // The camera was open meanwhile.
+        let late = recordings.add(try made("late.mov"))
+        XCTAssertFalse(recordings.finished(with: late, ready: false))
+        XCTAssertNil(recordings.last)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: late.path))
+        recordings.begin()
+        XCTAssertTrue(recordings.finished(with: recordings.add(try made("next.mov")), ready: false))
+    }
+
     func testOneTooBigIsTriedSmallerThenRefusedAndNothingIsLeft() async throws {
         let source = dir.appendingPathComponent("source.mov")
         try await film(source, seconds: 3)

@@ -25,6 +25,7 @@ class ClipPlugin: Plugin {
             guard let screen = self.manager.viewController else { return invoke.reject("There is no screen to show it on.", code: "failed") }
             let picker = self.picker ?? ClipPicker(recordings: Recordings(folder: self.store.dir))
             self.picker = picker
+            picker.recordings.begin()
             picker.pick(over: screen) { result in
                 Task { @MainActor in
                     var kept = false
@@ -79,6 +80,15 @@ class ClipPlugin: Plugin {
     @objc public func drop(_ invoke: Invoke) throws {
         store.drop(try invoke.parseArgs(DropArgs.self).file)
         invoke.resolve()
+    }
+
+    /// The phone left its Mac or its account: no video of theirs is kept here.
+    @objc public func forget(_ invoke: Invoke) {
+        Task { @MainActor in
+            self.picker?.recordings.forget()
+            self.store.empty()
+            invoke.resolve()
+        }
     }
 }
 

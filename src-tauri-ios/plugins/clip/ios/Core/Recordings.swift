@@ -6,8 +6,21 @@ public final class Recordings {
     private let folder: URL
     private var held: Set<URL> = []
     private var failed: [URL] = []
+    /// Everything was forgotten since the last pick began: what that pick records isn't kept.
+    private var forgotten = false
 
     public init(folder: URL) { self.folder = folder }
+
+    /// The person starts recording or choosing one.
+    public func begin() { forgotten = false }
+
+    /// None is kept any more, not even one being made ready or recorded right now.
+    public func forget() {
+        held.forEach { try? FileManager.default.removeItem(at: $0) }
+        held = []
+        failed = []
+        forgotten = true
+    }
 
     /// Takes over a recording just made, and answers where it is now.
     public func add(_ made: URL) -> URL {
@@ -15,7 +28,7 @@ public final class Recordings {
         let to = folder.appendingPathComponent("recording-" + UUID().uuidString).appendingPathExtension(made.pathExtension)
         try? files.createDirectory(at: folder, withIntermediateDirectories: true)
         let at = (try? files.moveItem(at: made, to: to)) != nil ? to : made
-        held.insert(at)
+        if !forgotten { held.insert(at) }
         return at
     }
 
