@@ -596,7 +596,7 @@ async function addPaste(p: Project, find = false) {
     if (f.paste.value === text) f.paste.value = "";
     if (f.pasteTitle.value === title) f.pasteTitle.value = "";
     // Following up another item by now: that note is still to be written.
-    if (!f.paste.value && !f.pasteTitle.value && shelf(p.id).follows === follows) closeAdder(shelf(p.id));
+    if (!f.paste.value && !f.pasteTitle.value && shelf(p.id).follows === follows) closeAdder(shelf(p.id), "paste");
     render();
     if (find) void makeMemories(p, added, true);
   }
@@ -708,8 +708,11 @@ async function saveTake(p: Project) {
     return;
   }
   if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
-    if (take === t) discardTake();
-    closeAdder(shelf(p.id), "record");
+    // Discarded meanwhile: the panel may hold a new recording by now.
+    if (take === t) {
+      discardTake();
+      closeAdder(shelf(p.id), "record");
+    }
     render();
   }
 }

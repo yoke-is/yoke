@@ -138,6 +138,48 @@ describe("a follow-up while the microphone is on", () => {
   });
 });
 
+describe("a save that ends while the microphone is on", () => {
+  /** Holds library_add until the returned function is called. */
+  const holdAdd = () => {
+    const base = app.call.getMockImplementation()!;
+    let end = () => {};
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd !== "library_add") return base(cmd);
+      await new Promise<void>((r) => (end = r));
+      app.call.mockImplementation(base);
+      return { ...note, id: "n1" } as never;
+    });
+    return () => end();
+  };
+  const settle = async () => { for (let i = 0; i < 5; i++) await flush(); };
+
+  it("leaves Stop recording on screen after a pasted text is saved", async () => {
+    const end = holdAdd();
+    press("Paste content");
+    show().querySelector<HTMLTextAreaElement>(".lib-paste")!.value = "words";
+    press("Add to Library");
+    await startRecording();
+    end();
+    await settle();
+    expect(show().textContent).toContain("Stop recording");
+  });
+
+  it("leaves it there after an earlier recording, discarded meanwhile, is saved", async () => {
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:x", revokeObjectURL: () => {} }));
+    await startRecording();
+    press("Stop recording");
+    await settle();
+    const end = holdAdd();
+    press("Save to Library");
+    await settle();
+    press("Discard");
+    await startRecording();
+    end();
+    await settle();
+    expect(show().textContent).toContain("Stop recording");
+  });
+});
+
 describe("the microphone prompt", () => {
   it("doesn't promise audio stays on this Mac, since a shared Library keeps recordings on the host's", () => {
     const plist = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../src-tauri/Info.plist"), "utf8");
