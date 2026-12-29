@@ -129,6 +129,7 @@ mod remote_limits;
 mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
+pub mod remote_signin;
 pub mod replacements;
 mod reply_pictures;
 pub mod reply_review;
@@ -515,6 +516,13 @@ const HOST_ONLY: &[&str] = &[
     "voices_set",
     // Opens the host Mac's own System Settings.
     "open_spoken_content",
+    // Claude logins on the person's other Macs.
+    "remote_login_remove",
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_code",
+    "remote_signin_poll",
+    "remote_signin_start",
     // 1Password is the host's own account and vaults.
     "op_choose",
     "op_status",
@@ -7163,6 +7171,69 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Settings → Accounts: the person's other Macs, and how many Claude logins each has.
+#[tauri::command]
+async fn remote_logins(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<remote_signin::MacLogins>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| Ok(remote_signin::list(b, &s)?)).await
+}
+
+/// Settings → Accounts: sign in to another Claude login on one of the person's other Macs.
+#[tauri::command]
+async fn remote_signin_start(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+    host: String,
+) -> R<remote_signin::Signin> {
+    let (own, s, r) = (Arc::clone(b.inner()), Arc::clone(&s), Arc::clone(&r));
+    blocking(&b, move |b| {
+        Ok(r.start(own, s, owners::current(b), &host)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_signin_poll(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+) -> R<remote_signin::Signin> {
+    let r = Arc::clone(&r);
+    blocking(&b, move |_| Ok(r.poll())).await
+}
+
+/// The code the sign-in page showed, for Claude on that Mac to finish.
+#[tauri::command]
+async fn remote_signin_code(
+    b: State<'_, Bridge>,
+    r: State<'_, Arc<remote_signin::RemoteSignins>>,
+    code: String,
+) -> R<()> {
+    let r = Arc::clone(&r);
+    blocking(&b, move |_| Ok(r.code(&code)?)).await
+}
+
+#[tauri::command]
+async fn remote_signin_cancel(r: State<'_, Arc<remote_signin::RemoteSignins>>) -> R<()> {
+    r.cancel();
+    Ok(())
+}
+
+/// Take away a Claude login Yoke signed in on another Mac, unless an agent there is on it.
+#[tauri::command]
+async fn remote_login_remove(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    id: String,
+) -> R<()> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| Ok(remote_signin::remove(b, &s, &host, &id)?)).await
+}
+
 /// Give an account a new name.
 #[tauri::command]
 async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
@@ -10890,6 +10961,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
+        .manage(Arc::new(remote_signin::RemoteSignins::default()))
         .manage(Arc::new(screen_video::Videos::default()))
         .manage(SharedItemLink::default())
         .manage(bridge)
@@ -11344,6 +11416,12 @@ pub fn run() {
             account_signin_code,
             account_signin_name,
             account_signin_cancel,
+            remote_login_remove,
+            remote_logins,
+            remote_signin_start,
+            remote_signin_poll,
+            remote_signin_code,
+            remote_signin_cancel,
             set_auto_update,
             set_switch_at,
             set_move_paused,

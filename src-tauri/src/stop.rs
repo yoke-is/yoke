@@ -1267,6 +1267,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("worker_folders", "browse a worker Mac's folders"),
     ("worker_trust", "connect a worker Mac"),
+    // Claude logins on the person's other Macs.
+    ("remote_login_remove", "remove an account"),
+    ("remote_signin_code", "sign in an account"),
+    ("remote_signin_start", "sign in an account"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -1635,6 +1639,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
+    // Claude logins on the person's other Macs: while stopped the list asks none of them.
+    "remote_logins",
+    "remote_signin_cancel",
+    "remote_signin_poll",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
