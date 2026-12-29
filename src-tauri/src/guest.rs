@@ -6330,6 +6330,7 @@ pub(crate) mod tests {
             title: "Sam's".into(),
             mime: String::new(),
             url: None,
+            follows: None,
         };
         assert!(library_round(&mut h, &mut g, &viewer, add(), b"x").is_err());
         g.j.access = RoomRole::Collaborator;
@@ -6533,6 +6534,7 @@ pub(crate) mod tests {
             title: "notes".into(),
             mime: String::new(),
             url: None,
+            follows: None,
         };
         g.queue_library(&add, b"meeting notes").unwrap();
         let (_, ask) = g.outgoing(&HashSet::new()).pop().unwrap();
@@ -6610,6 +6612,7 @@ pub(crate) mod tests {
             title: "notes".into(),
             mime: String::new(),
             url: None,
+            follows: None,
         };
         let req = g.queue_library(&add, &vec![b'x'; 3 * 1024 * 1024]).unwrap();
         let parts = g.library_out.len();
@@ -13431,6 +13434,7 @@ pub(crate) mod tests {
                 title: String::new(),
                 mime: String::new(),
                 url: None,
+                follows: None,
             };
             crate::store::keep_test_project(&d.path().join("host"), "P");
             let added = library_round(&mut h, &mut g, &relay, add, b"meeting notes").unwrap();
@@ -13450,6 +13454,25 @@ pub(crate) mod tests {
                 owner: actor == Owner,
             };
             assert_eq!(lib.room_adder(&id).unwrap(), Some(recorded), "{actor:?}");
+            // Their note the next day links to it, and to nothing that isn't there.
+            let mut follow = |earlier: &str| {
+                let add = Ask::Add {
+                    kind: Kind::Text,
+                    title: "Next day".into(),
+                    mime: String::new(),
+                    url: None,
+                    follows: Some(earlier.into()),
+                };
+                library_round(&mut h, &mut g, &relay, add, b"it still holds")
+            };
+            let Reply::Added { item } = follow(&id).unwrap().0 else {
+                panic!("{actor:?} following up");
+            };
+            assert_eq!(item.follows, Some(id), "{actor:?}");
+            assert!(follow("nosuchitem")
+                .unwrap_err()
+                .contains("without the link"));
+            assert_eq!(lib.list().unwrap().len(), 2, "{actor:?}");
         }
     }
 

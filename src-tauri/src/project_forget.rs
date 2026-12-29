@@ -258,6 +258,7 @@ pub(crate) mod tests {
                 url: None,
                 titled: true,
                 card: None,
+                follows: None,
             };
             crate::library::Library::add_for(b.store(), id, new, "Host", 1).unwrap();
         } else {

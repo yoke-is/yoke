@@ -4712,6 +4712,7 @@ impl HostRoom {
                 title,
                 mime,
                 url,
+                follows,
             } => {
                 self.confirm_role(
                     member,
@@ -4728,6 +4729,7 @@ impl HostRoom {
                     title,
                     mime,
                     url,
+                    follows,
                     ..NewItem::default()
                 };
                 match kind {
@@ -13684,6 +13686,7 @@ pub(crate) mod tests {
                     title: "Room note".into(),
                     mime: String::new(),
                     url: None,
+                    follows: None,
                 },
                 b"Collaborator meeting minutes".to_vec(),
                 &sam(),
