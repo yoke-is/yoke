@@ -254,11 +254,23 @@ reads no body; the error itself goes only to the Worker's log.
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, photo, admitted, created, online, role, returning}]}`; `photo` is `null` for someone without one; `returning` is true for someone the host removed who redeemed an invite since and waits for Admit. Someone with no name also has [`joined`](#joining-without-a-name) |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204. The only way a removal ends |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
-| `POST /api/rooms/<room>/leave` | the signed-in invited person | 204. A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member of a project on the server is taken out too, as by [its own `/leave`](#project-server), and the host gets the same frame. An admitted member of a project still on its host's Mac, or anyone else, changes nothing. Clerk isn't asked |
+| `POST /api/rooms/<room>/leave` `{membership?}` | the signed-in invited person | 204, or 409 `joined_again` when `membership` names [an older join](#leaving-the-join-you-meant). A member still waiting for Admit stops being one: their sockets close with 4001, their frames and `member` frame leave the backlog, and the host gets a `member` frame with `"left":true`. An admitted member of a project on the server is taken out too, as by [its own `/leave`](#project-server), and the host gets the same frame. An admitted member of a project still on its host's Mac, or anyone else, changes nothing. Clerk isn't asked |
 | `POST /api/rooms/<room>/profile-changed` | a member, signed in | 204 once Clerk has been asked for the caller's name and photo again, whatever the cache holds; the host gets a `member` frame if either changed, before anything the caller sends after this answers. 401 without a sign-in, 403 `not_member` for someone not in the room, 503 `identity_unavailable` when Clerk can't answer. Rate-limited per address |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
 | `GET /api/rooms/<room>/devices` | host, control room only | `{devices: [{id, name, env, created}]}`; push tokens are never returned |
 | `DELETE /api/rooms/<room>/devices/<id>` | host, control room only | 204 |
+
+### Leaving the join you meant
+
+A leave can reach the relay late, after the same person has joined again in another browser, on a Mac
+or by an emailed invite. So each join gets an id, `membership`: `/redeem` and a project's `/join` answer
+with it, also for someone already in, and a project's `GET /members` tells the caller their own. A leave
+may name the one it is for, `{"membership":"<id>"}`. When they have joined again since, it changes nothing
+and answers 409 `joined_again`. A leave that names none ends whichever join there is. 400
+`bad_membership` for one that isn't text. The id lets no one in, and nobody else is told it.
+After a rollback to a relay from before these ids, a join made there has none, and a leave that names an
+earlier one still gets the 409. One case that relay leaves no trace of: someone already in who joins again
+through the project's domain keeps the id they had.
 
 ### Message links
 
@@ -663,12 +675,12 @@ deleted room (404 `no_room`).
 | `POST /tasks/<id>/allow` | `{task}`. Puts stopped work back on the board, for those who may stop it, or the project's creator once neither of them can. 409 `not_stopped` |
 | `GET /memories` | `{memories, seq}`: what agents are to remember about the project, each `{key, seq, text}` |
 | `POST /memories` | `{key, seq}`. Saves `text` (under 64 KiB, as bd takes) under `key` (at most 200 characters), in place of what it had: what `bd remember --key` does in a project not moved. A null `text` forgets it; 404 `no_memory` |
-| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
+| `GET /members` | `{host, members, membership, seq}`, `membership` the id of the caller's own [join](#leaving-the-join-you-meant), absent for the creator and for a join from before they had ids: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit; the creator alone, how someone with no name [`joined`](#joining-without-a-name) |
 | `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
 | `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
-| `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted}`; 403 `not_invited` |
+| `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted, membership}`; 403 `not_invited` |
 | `POST /members/<id>/admit`, `DELETE /members/<id>` | The creator only: as on the room's routes, which the Mac app uses |
-| `POST /leave` | The caller leaves, unless they are the creator (409 `is_host`) |
+| `POST /leave` | The caller leaves, unless they are the creator (409 `is_host`) or have [joined again](#leaving-the-join-you-meant) since the join `membership` names (409 `joined_again`) |
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
@@ -698,7 +710,7 @@ Sent again by the same person it answers as it first did and does nothing; from 
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
 client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
+or null when they are no longer let in. A project moved here by an older relay gets one for each person already let in, the first time it wakes on this one. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 
@@ -747,7 +759,7 @@ multi-tenant sign-in lets a tenant claim any address) doesn't count. Only sign-i
 `CLERK_DOMAIN_ISSUERS` count, which should name production Clerk instances only: unset or misspelled, no one joins through
 a domain. Clerk's reserved test addresses never count. Otherwise 403 `not_at_domain`, also for a banned
 or locked user; 403 `not_invited` for a domain the project isn't open to. Someone the creator removed waits for Admit. A
-member already in keeps their role and how they joined, and gets 200 with `already: true`.
+member already in keeps their role and how they joined, and gets 200 with `already: true` and a new `membership`.
 
 <a id="joining-without-a-name"></a>
 **Joining without a name.** A person's name is their first and last name in Clerk, or else their username. It counts when
@@ -1341,15 +1353,18 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    A room they left before, which keeps their device chain until then, is reached too: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
-   In each of these rooms an invite waiting for one of their addresses goes too: the addresses the room keeps, or, where it keeps none,
-   the ones Clerk lists. Once the directory is marked
+   In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
+   the ones Clerk calls verified. Their account email counts, verified or not, only while the room never learned which of their
+   addresses are verified: when Clerk can't say or no longer knows them, and when they leave or are removed. Once Clerk said none is
+   verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
-   that room. Known limits: a request to join made before requests were noted (2026-12-24) goes only when it
-   runs out, 30 days after it was made; a room someone joined before rooms listed themselves (2026-12-19), and
-   hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
+   that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
+   deploy of 2026-12-26 06:06 UTC and every one before it) goes only when it runs out, 30 days after it
+   was made, and so does one whose room restarted as it was noted, unless they ask again; a room someone
+   joined before rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them; so does one made before rooms kept their own id, until they
    connect to it again; an invite to an address they added after the room last asked Clerk goes only when it runs
    out; while a deploy has a new Worker ask a directory still on older code, a deletion answers 502
    `joined_projects_failed` and works once the directory is new too; and deletion reaches only the relay
