@@ -992,7 +992,7 @@ export function threadMessages(p: Project, root: string): { top: Node[]; replies
   const { groups, threads } = channelThreads(p);
   const first = groups.find(([t]) => t.id === root);
   if (!first) return null;
-  drawing = { project: p.id, threads };
+  drawing = { project: p.id, threads, panel: true };
   const { draw, done } = keeper(p, `${p.id}|thread`, knownMentions(p, "host"));
   const replies = threads.under.get(root) ?? [];
   const top: Node[] = [];
@@ -1078,8 +1078,8 @@ function quotesItsThread(p: Project, t: Turn): boolean {
   return !!ref && ref.image === undefined && read(() => drawing?.project === p.id && drawing.threads.top(t.id) !== t.id && drawing.threads.top(ref.id) === drawing.threads.top(t.id));
 }
 
-/** The threads of the messages being drawn. */
-let drawing: { project: string; threads: Threads } | null = null;
+/** The threads of the messages being drawn, and whether they go in the thread panel rather than the chat. */
+let drawing: { project: string; threads: Threads; panel?: boolean } | null = null;
 
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
@@ -1890,7 +1890,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         "div",
         { class: "bubble" },
         imessageNote(t),
-        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), sourceOfPart(t)),
+        ...sentWords(p, body, roster, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id, drawing?.panel), sourceOfPart(t)),
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
@@ -1949,7 +1949,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
             addToLibrary: keepRow(p.id, replyKey, () => copyableReply(r.text)),
           }))),
       reading ? readingCardView(target ?? p, reading, who, (id) => showInChat(p.id, id)) : null,
-      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey), sourceOfPart(r))),
+      h("div", { class: "reply-body" }, ...paragraphs(p, display, `${p.id}:${replyKey}`, imageTools(p, replyKey, drawing?.panel), sourceOfPart(r))),
       who === HELP && isGreeting(r.text) ? helpOffers(p) : null,
       reactionRow(p, replyKey),
       roleIn(p.id) === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, replyKey, summary)) : null,
@@ -2019,8 +2019,10 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   // ask about an interrupted message, so nothing is left to hear.
   const unknown = looked && !asking && !tried?.stopped && roleIn(p.id) === "host" && !(t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t));
   const wait = (trying || unknown) && waited === "slow" ? "working" : waited;
+  // Its agent is on it, so Yoke isn't asking: a count of its own tries would read as a failing send.
+  const atWork = !!asking?.has(t.id) && !!chat.atWork.get(p.id)?.has(t.id) && lookedFor(t, Date.now()) && !!t.askedAgain?.retry && !isAskingAgain(t.id);
   // Shown above the wait it restarted, so the person sees their press took.
-  const again = wait === "working" || wait === "slow" ? askedAgainNote(t, name, grouped, trying) : [];
+  const again = (wait === "working" || wait === "slow") && !atWork ? askedAgainNote(t, name, grouped, trying) : [];
   // After a few of Yoke's own tries, in that line's place: that there is still no answer.
   const none = trying || unknown ? null : tried;
   const told = none && !isAskingAgain(t.id) ? triesLine(p, t, none, mine, name, grouped) : null;
@@ -2043,7 +2045,11 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
   else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(...again, interruptedWait(p, t, name, wait === "slow" && mine, grouped));
   else if (told && none?.over) f.append(told);
   // While Yoke looks for the answer, the wait goes on, with its Cancel.
-  else if (wait === "working" || (wait === "slow" && none)) f.append(...(told ? [told] : again), working(p, t, target, mine, name, grouped));
+  else if (wait === "working" || (wait === "slow" && none)) {
+    const line = working(p, t, target, mine, name, grouped);
+    if (atWork) line.title = `Yoke last asked again on its own at ${time(t.askedAgain!.at)}. It won't while ${name} is on this.`;
+    f.append(...(told ? [told] : again), line);
+  }
   else if (wait === "slow") {
     f.append(
       ...again,
