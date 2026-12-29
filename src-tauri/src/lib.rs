@@ -9579,8 +9579,13 @@ async fn agent_instructions(
 /// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
 /// an agent's owner sets how freely it takes others' requests. One recorded under an earlier
 /// account of theirs is their own when the usage-limit mover counts it so (`owners::stamp_mine`).
-fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
-    let me = owners::current(b);
+/// `me` is `owners::current`: with no account when nobody is signed in, `None` when it can't tell.
+fn own_agent(
+    b: &bridge::KitchenBridge,
+    me: Option<owners::Who>,
+    id: &str,
+    cook: &str,
+) -> bridge::Result<()> {
     let mut st = bridge::KitchenStatus {
         kitchen_id: String::new(),
         agents: vec![bridge::AgentState {
@@ -9602,8 +9607,14 @@ fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<
     if mine {
         Ok(())
     } else {
+        let log_in = match me {
+            Some(me) if me.user_id.is_none() && owner.user_id.is_some() => {
+                "Log in to Yoke to change this. "
+            }
+            _ => "",
+        };
         Err(bridge::BridgeError::Refused(format!(
-            "Only {}, whose agent {cook} is, can change its autonomy.",
+            "{log_in}Only {}, whose agent {cook} is, can change its autonomy.",
             owner.name
         )))
     }
@@ -9637,7 +9648,7 @@ async fn agent_autonomy_set(
     expect: usize,
 ) -> R<agent_autonomy::View> {
     blocking(&b, move |b| {
-        own_agent(b, &id, &cook)?;
+        own_agent(b, owners::current(b), &id, &cook)?;
         let dir = b.store().dir();
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
@@ -9664,7 +9675,7 @@ async fn agent_autonomy_undo(
     expect: usize,
 ) -> R<agent_autonomy::View> {
     blocking(&b, move |b| {
-        own_agent(b, &id, &cook)?;
+        own_agent(b, owners::current(b), &id, &cook)?;
         let dir = b.store().dir();
         let by = b.host_author().name;
         let defs = risk::for_settings(dir).0;
@@ -11706,7 +11717,8 @@ mod tests {
         use crate::owners::{claim, hired, tests::SIGNED_IN, Who};
         let rig = crate::bridge::tests::Rig::new();
         let store = rig.bridge.store();
-        let may = |cook: &str| match super::own_agent(&rig.bridge, "p", cook) {
+        let who = || crate::owners::current(&rig.bridge);
+        let may = |cook: &str| match super::own_agent(&rig.bridge, who(), "p", cook) {
             Ok(()) => true,
             Err(e) => {
                 assert!(e.to_string().contains("can change its autonomy"), "{e}");
@@ -11786,6 +11798,18 @@ mod tests {
         }
         assert!(may("this-mac") && !may("other-mac"));
         assert!(!may("now") && !may("named"));
+
+        // Only then does the refusal say to log in, and only where an account is what's missing.
+        let refused = |me: Option<Who>, cook: &str| {
+            let e = super::own_agent(&rig.bridge, me, "p", cook).unwrap_err();
+            e.to_string()
+        };
+        let only = "Only DROdio, whose agent now is, can change its autonomy.";
+        let log_in = format!("Log in to Yoke to change this. {only}");
+        assert_eq!(refused(who(), "now"), log_in);
+        assert!(refused(who(), "other-mac").starts_with("Only Someone else,"));
+        assert_eq!(refused(Some(account("user_ana")), "now"), only);
+        assert_eq!(refused(None, "now"), only, "a sign-in that can't be read");
     }
 
     #[test]
