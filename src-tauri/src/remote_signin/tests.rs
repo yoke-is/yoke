@@ -286,7 +286,7 @@ fn a_login_that_mac_already_has_is_refused_and_leaves_nothing() {
 fn a_sign_in_that_fails_leaves_nothing() {
     let cases = [
         ("", "bad", "Claude's sign-in ended before it finished. Start it again."),
-        ("unusable", "good#st4te", "Yoke added the login on box but couldn't use it, so it took it away again. Start the sign-in again."),
+        ("unusable", "good#st4te", "Yoke couldn't use the new login on box. Start the sign-in again."),
         ("locked", "good#st4te", "Claude on box didn't keep the sign-in. Its Keychain may be locked: log in at that Mac's screen, then try again."),
     ];
     for (play, code, says) in cases {
@@ -327,7 +327,7 @@ fn cancel_and_stop_end_the_sign_in_there_and_leave_nothing() {
         assert!(runs(), "Claude's sign-in runs there");
         if by_stop {
             m.stop.stop("test");
-            assert_eq!(m.failed(), "The sign-in was stopped. Nothing was added.");
+            assert_eq!(m.failed(), "The sign-in was stopped.");
         } else {
             m.signins.cancel();
             assert_eq!(m.signins.poll(), Signin::Idle);
@@ -519,12 +519,20 @@ esac
 
 #[test]
 fn a_failed_sign_in_keeps_a_login_an_agent_already_took_until_it_is_free() {
-    for when in [
-        r#"[ -n "$id" ] && grep -q "$id" "$HOME/.kitchen/kitchen.json""#,
+    let used = "An agent on box is using that login.";
+    let unknown = "Yoke couldn't check whether agents on box are using that login, so it kept it.";
+    for (when, why) in [
+        (
+            r#"[ -n "$id" ] && grep -q "$id" "$HOME/.kitchen/kitchen.json""#,
+            used,
+        ),
         // It started just before the entry was out, so only the second look sees it.
-        r#"[ -n "$id" ] && ! grep -q "$id" "$HOME/.kitchen/kitchen.json""#,
+        (
+            r#"[ -n "$id" ] && ! grep -q "$id" "$HOME/.kitchen/kitchen.json""#,
+            used,
+        ),
         // Not known: the Kitchen doesn't answer.
-        "exit 1",
+        ("exit 1", unknown),
     ] {
         let m = mac();
         m.put("play", "unusable");
@@ -533,12 +541,7 @@ fn a_failed_sign_in_keeps_a_login_an_agent_already_took_until_it_is_free() {
         m.link();
         m.signins.code("good#st4te").unwrap();
         let said = m.failed();
-        assert!(
-            said.ends_with(
-                "Yoke tries again to remove the unfinished login at the next sign-in on box."
-            ),
-            "{said}"
-        );
+        assert_eq!(said, format!("Yoke couldn't use the new login on box. Start the sign-in again. {why} Yoke tries again to remove the unfinished login at the next sign-in on box."));
         let dir = m.folders().pop().expect("its folder stays");
         let id = dir.file_name().unwrap().to_str().unwrap().to_string();
         assert!(dir.join(".credentials.json").exists());
@@ -673,7 +676,7 @@ fn a_login_yoke_added_can_be_taken_away_unless_an_agent_is_on_it() {
     running.wait().unwrap();
     assert_eq!(
         why,
-        "An agent on box is using that login. Remove or move any agent on it first, then try again."
+        "An agent on box is using that login. Remove or move the agent first."
     );
     assert!(dir.exists());
 

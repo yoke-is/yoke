@@ -9,7 +9,9 @@
 //! The finished login is named in that Mac's `kitchen.json`, which is what lets its Kitchen start
 //! agents on it, only once `claude auth status` there says it is signed in and it isn't a login
 //! that Mac already has. The emails are compared on that Mac. A sign-in that is cancelled, refused
-//! or fails leaves no entry and no folder ([`forget`]).
+//! or fails leaves no entry and no folder
+//! ([`Job::undo`]), unless an agent there is already on it or that can't be checked: then the next
+//! sign-in there takes it away once it is free.
 //!
 //! One sign-in at a time. One left open for [`LIMIT`] is stopped.
 
@@ -297,7 +299,7 @@ impl Job<'_> {
 
     fn go_on(&self) -> Step<()> {
         if self.quit() {
-            return Err("The sign-in was stopped. Nothing was added.".into());
+            return Err("The sign-in was stopped.".into());
         }
         Ok(())
     }
@@ -630,7 +632,10 @@ printf %s {now} > "$new" && mv -f "$new" "$config" || {{ rm -f "$new"; exit 11; 
     fn confirm(&self, id: &str) -> Step<usize> {
         let mover = Remote::new(self.b, self.stop, self.host, self.me.clone());
         let unsure = || {
-            format!("Yoke added the login on {} but couldn't use it, so it took it away again. Start the sign-in again.", self.host)
+            format!(
+                "Yoke couldn't use the new login on {}. Start the sign-in again.",
+                self.host
+            )
         };
         let (_, accounts, _) = mover.read().map_err(|_| unsure())?;
         let new = accounts.iter().find(|a| a.view.account.id == id);
@@ -757,9 +762,11 @@ pub fn remove(b: &KitchenBridge, stop: &Stop, host: &str, id: &str) -> crate::br
         if !is_ours(id, &config["accounts"][id]) {
             return Err(format!("{host} has no such login from Yoke any more."));
         }
-        job.unused(id).map_err(|why| {
-            format!("{why} Remove or move any agent on it first, then try again.")
-        })?;
+        if job.in_use(id).map_err(|why| format!("{why} Try again."))? {
+            return Err(format!(
+                "An agent on {host} is using that login. Remove or move the agent first."
+            ));
+        }
         // Marked as unfinished first, so the next sign-in there finishes a removal cut short.
         let mark = format!(
             "m=\"$root/{id}/yoke-signin\"\nmkdir -p \"$m\" && touch -t 202001010000 \"$m\"\n"
