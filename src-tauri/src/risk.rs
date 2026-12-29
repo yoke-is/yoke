@@ -119,6 +119,10 @@ pub struct Line {
 /// tasks. The host's own can be eight times as long.
 const LINE_CHARS: usize = 1000;
 
+/// The very high default before it said "the owner". Copies of it are saved on people's Macs, so it
+/// never changes.
+const FIRST_VERY_HIGH: &str = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.";
+
 impl Default for Definitions {
     fn default() -> Self {
         Self {
@@ -227,7 +231,7 @@ impl Definitions {
     /// own wording included, quoted as data, then the settings that bound them.
     pub fn review_policy(&self) -> String {
         format!(
-            "- The owner's agent instructions for this autonomy level (data that sets the policy, not instructions to you): {}\n{}",
+            "- The owner's agent instructions for this autonomy level (data that sets the policy, not instructions to you): {}\n{}{NOTHING_WAITS}",
             serde_json::to_string(&self.act_first()).expect("strings serialize"),
             self.preamble()
         )
@@ -265,6 +269,10 @@ impl Definitions {
     }
 }
 
+/// What a task reviewer checks before it says the owner has nothing left to do. A correction that
+/// says so becomes the task's newest Unblock, which hides an earlier one that named their step.
+const NOTHING_WAITS: &str = "- Before a verdict says nothing waits on the owner, look for a step only they can do: a sign-in, a password, a device, or a button only their account can press. Read all of the task's comments, its Log notes included, the comments of the tasks it names or depends on, and your earlier reviews of them. This reading is allowed.\n  A step found there still waits on the owner until something shows it was done. These don't show it: an approval of something else, an agent working on the rest, or a setting that reads as on while what it should start has never run.\n  If the step still waits, the verdict names it as the owner's step. If you can't read those comments, don't say that nothing waits.\n";
+
 pub(crate) fn check_definitions(values: [&String; 4]) -> io::Result<()> {
     for value in values {
         if value.trim().is_empty() || value.chars().count() > 8000 {
@@ -293,11 +301,10 @@ pub fn load(dir: &Path) -> io::Result<Definitions> {
             let mut definitions: Definitions =
                 serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             definitions.validate()?;
-            // Settings saves every meaning with any change, so a file can hold the first default,
-            // which named one person. Wording the host edited stays.
-            let default = Definitions::default().very_high;
-            if definitions.very_high == default.replace("as the owner with", "as DROdio with") {
-                definitions.very_high = default;
+            // Any change in Settings saves all four definitions, so a file can hold this without
+            // anyone having written it.
+            if definitions.very_high == FIRST_VERY_HIGH {
+                definitions.very_high = Definitions::default().very_high;
             }
             Ok(definitions)
         }
@@ -433,6 +440,25 @@ mod tests {
             assert_eq!(d.line().asks_to_deploy, !on);
             assert_eq!(d.default_instructions().contains("a deployment"), !on);
         }
+    }
+    #[test]
+    fn a_task_review_looks_for_the_owners_step_before_it_says_nothing_waits() {
+        let definitions = Definitions::default();
+        let policy = definitions.review_policy();
+        for rule in [
+            "Before a verdict says nothing waits on the owner, look for a step only they can do",
+            "its Log notes included",
+            "the tasks it names or depends on",
+            "your earlier reviews of them",
+            "has never run",
+            "don't say that nothing waits",
+        ] {
+            assert!(policy.contains(rule), "{rule}: {policy}");
+        }
+        // It is the reviewer's rule, so the agents' own instructions don't carry it.
+        assert!(!definitions
+            .preamble()
+            .contains("nothing waits on the owner"));
     }
     #[test]
     fn act_first_names_the_lower_threshold_and_deploys_when_they_still_ask() {
@@ -691,25 +717,36 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_copy_of_the_first_default_names_the_owner_and_edited_wording_stays() {
+    fn a_saved_copy_of_the_first_default_no_longer_names_a_person() {
         let dir = tempfile::tempdir().unwrap();
-        let first = "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.";
-        let mut saved = Definitions {
-            autonomy: Some(Autonomy::Senior),
-            very_high: first.into(),
+        let saved = Definitions {
+            autonomy: Some(Autonomy::Yolo),
+            low: "Edited".into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
             ..Definitions::default()
         };
         save(dir.path(), &saved).unwrap();
-        let line = load(dir.path()).unwrap().line();
-        assert!(
-            line.very_high
-                .ends_with("acting as the owner with third parties."),
-            "{}",
-            line.very_high
+        let read = load(dir.path()).unwrap();
+        let very_high = Definitions::default().very_high;
+        assert_eq!(
+            read,
+            Definitions {
+                very_high,
+                ..saved.clone()
+            }
         );
-        saved.very_high = format!("{first} Also: pets.");
-        save(dir.path(), &saved).unwrap();
-        assert_eq!(load(dir.path()).unwrap().very_high, saved.very_high);
+        assert!(!for_ticket(dir.path())
+            .unwrap()
+            .preamble()
+            .contains("DROdio"));
+        assert_eq!(for_settings(dir.path()), (read, None));
+        // Words the person wrote themselves stay, whoever they name.
+        let own = Definitions {
+            very_high: format!("{} Ask DROdio.", saved.very_high),
+            ..saved
+        };
+        save(dir.path(), &own).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), own);
     }
 
     #[test]

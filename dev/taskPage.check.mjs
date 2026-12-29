@@ -192,14 +192,17 @@ try {
       const risk = drawer.locator('.task-labels .risk-pill');
       assert.equal(await risk.textContent(), 'High · Asks first', 'the panel names the level');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
-      await drawer.locator('.task-meta').evaluate((el) => { el.scrollTop = 0; });
-      // What the task is about right under the title, or under the status row a narrow panel keeps there.
+      await drawer.locator('.task-scroll').evaluate((el) => { el.scrollTop = 0; });
+      // Under the title, or the status row a narrow panel keeps there: Details and Chat, then what the task is about.
       const wide = width === 1440;
-      const boxes = [title, drawer.locator('.task-state'), drawer.locator('.task-meta > :first-child')];
-      const [titleBox, state, about] = await Promise.all(boxes.map((b) => b.boundingBox()));
-      for (const [above, below, what] of wide ? [[titleBox, about, 'what the task is about']] : [[titleBox, state, 'the status row'], [state, about, 'what the task is about']]) {
+      const boxes = [title, drawer.locator('.task-state'), drawer.locator('.task-places'), drawer.locator('.task-meta > :first-child')];
+      const [titleBox, state, places, about] = await Promise.all(boxes.map((b) => b.boundingBox()));
+      // Details and Chat are left out where both fit.
+      const down = [[titleBox, 'the title'], ...(wide ? [] : [[state, 'the status row']]), ...(places ? [[places, 'Details and Chat']] : []), [about, 'what the task is about']];
+      for (const [i, [below, what]] of down.slice(1).entries()) {
+        const above = down[i][0];
         const gap = below.y - (above.y + above.height);
-        assert.ok(gap >= 0 && gap <= 14, `${what} is ${gap}px under what is above it`);
+        assert.ok(gap >= 0 && gap <= 22, `${what} is ${gap}px under what is above it`);
       }
       if (wide) await checkLayers(drawer);
     }

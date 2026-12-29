@@ -12,6 +12,7 @@ import { founderOf } from "../supportDmLogic";
 import { openSupportTo, supportAccount, supportTeammates, writeToSelf } from "../supportDm";
 import { HOST, type Author } from "../thread";
 import { factsIn } from "./personPanel";
+import { spelled } from "../spelledName";
 import { messageTarget } from "./personPill";
 
 interface Choice {
@@ -27,7 +28,7 @@ interface Group {
 /** Who this person may write to in `p`, by member id: whoever their Message button would write to.
  *  An invited person's Yoke knows the others by their messages and conversations; one it has no name
  *  for can't be told from another in a list, so they aren't in it. */
-function peopleIn(p: Project): string[] {
+export function peopleIn(p: Project): string[] {
   const j = joinedIn(p.id);
   if (isGuestIn(p.id) && (!j?.admitted || j.removed || j.not_let_in || j.other_account)) return [];
   const guest = (id: string): Author => ({ id, name: "", role: "guest" });
@@ -57,7 +58,7 @@ function groups(): Group[] {
     open: () => openPerson(p, id),
   }))).sort((a, b) => a.label.localeCompare(b.label));
   return [
-    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: m.name, open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
+    { label: "Yoke team", choices: team.map((m) => ({ key: toTeam(m.handle), label: spelled(m.name), open: () => { closeDm(); openSupportTo(m, m === founder ? founderWords() : ""); } })) },
     { label: "People in your projects", choices: people },
     { label: "Only on this Mac", choices: supportAccount() ? [{ key: TO_SELF, label: "Yourself", open: () => { closeDm(); writeToSelf(); } }] : [] },
   ].filter((g) => g.choices.length);
