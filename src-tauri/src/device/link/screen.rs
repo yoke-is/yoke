@@ -568,15 +568,21 @@ impl Session {
                     Mac::Old(m) => m.mismatch(&mut c),
                 }
             }
-            (Press::TryProject(i), Some(Linking { mac, .. })) => {
-                if let Mac::New(m) = mac {
-                    m.try_again(i);
-                }
+            (
+                Press::TryProject(i),
+                Some(Linking {
+                    mac: Mac::New(m), ..
+                }),
+            ) => {
+                m.try_again(i);
             }
-            (Press::TryList, Some(Linking { mac, .. })) => {
-                if let Mac::New(m) = mac {
-                    m.try_list_again();
-                }
+            (
+                Press::TryList,
+                Some(Linking {
+                    mac: Mac::New(m), ..
+                }),
+            ) => {
+                m.try_list_again();
             }
             (Press::Again, link) => {
                 let over = link
