@@ -33,22 +33,47 @@ fn words(site: Site, typed: bool) -> (&'static str, &'static str) {
     }
 }
 
-/// What the watcher does next about the post it is waiting for.
+/// Where the panel stands. What it says changes with it, in `show_step`.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// A post was opened that Yoke will paste in.
+    Waiting,
+    /// Yoke's one try in that post.
+    Pasting,
+    /// It asks the person to press ⌘V.
+    ByHand,
+    /// The person is allowing Yoke in System Settings.
+    Allowing,
+    /// The post is to be opened again.
+    Reopening,
+    Done,
+}
+
+/// What the watcher does next.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, PartialEq)]
 enum Turn {
     Idle,
-    /// Yoke may not paste (any more), or the person has copied something: they finish it.
-    HandOver,
     Look,
+    Reopen,
+    /// Yoke may not paste (any more): the person does.
+    HandOver,
+    /// The person copied something else, so ⌘V would no longer paste the picture.
+    Replaced,
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn turn(waiting: bool, may_paste: bool, clipboard_ours: bool) -> Turn {
-    match (waiting, may_paste && clipboard_ours) {
-        (false, _) => Turn::Idle,
-        (true, false) => Turn::HandOver,
-        (true, true) => Turn::Look,
+fn turn(stage: Stage, allowed: bool, stopped: bool, clipboard_ours: bool) -> Turn {
+    match stage {
+        Stage::Done | Stage::Pasting => Turn::Idle,
+        Stage::Reopening => Turn::Reopen,
+        Stage::Allowing if !allowed => Turn::Idle,
+        _ if !clipboard_ours => Turn::Replaced,
+        Stage::ByHand => Turn::Idle,
+        _ if stopped || !allowed => Turn::HandOver,
+        Stage::Allowing => Turn::Reopen,
+        Stage::Waiting => Turn::Look,
     }
 }
 
@@ -140,18 +165,16 @@ mod mac {
         /// The site's own steps, put back once Yoke is allowed.
         steps: (&'static str, &'static str),
         buttons: Retained<NSStackView>,
+        paste_for_me: Retained<NSButton>,
         /// Yoke's icon, to drag into System Settings, and the way back to that page.
         allow: Retained<NSStackView>,
-        /// The person is allowing Yoke in System Settings.
-        allowing: Cell<bool>,
         png: Retained<NSData>,
         /// The picture as a file, for a site whose file picker it is pasted in.
         file: Option<Retained<NSString>>,
         /// The clipboard's count when Yoke last put something there: another count means the person
         /// has copied something since, which Yoke must neither paste nor replace.
         ours: Cell<isize>,
-        /// A post was opened that Yoke will paste in, and it hasn't tried to yet.
-        waiting: Cell<bool>,
+        stage: Cell<Stage>,
         site: Site,
         typed: bool,
         caption: Retained<NSString>,
@@ -178,7 +201,7 @@ mod mac {
 
             #[unsafe(method(openAgain:))]
             fn open_again(&self, _sender: Option<&AnyObject>) {
-                self.reopen();
+                self.ivars().stage.set(Stage::Reopening);
             }
 
             #[unsafe(method(copyCaption:))]
@@ -190,11 +213,10 @@ mod mac {
             #[unsafe(method(pasteForMe:))]
             fn paste_for_me(&self, _sender: Option<&AnyObject>) {
                 if share_paste::allowed() {
-                    return self.reopen();
+                    return self.ivars().stage.set(Stage::Reopening);
                 }
-                self.ivars().waiting.set(false);
-                self.ivars().allowing.set(true);
                 self.show_step(
+                    Stage::Allowing,
                     "Drag Yoke into the list",
                     "If macOS asks, choose your browser. Yoke only pastes in the post you open.",
                 );
@@ -279,28 +301,14 @@ mod mac {
     }
 
     impl Hint {
-        /// The post again, with the picture on the clipboard.
-        fn reopen(&self) {
-            self.put_picture();
-            self.begin();
-            let url = self.ivars().url.clone();
-            // one-shot: `open` can take a moment, and this is the main thread.
-            std::thread::spawn(move || {
-                if let Err(e) = crate::links::open(&url) {
-                    crate::applog::write(&format!("Opening the post again: {e}"));
-                }
-            });
-        }
-
         /// A post was just opened: Yoke pastes in it when it may, else the person does.
         fn begin(&self) {
             let ivars = self.ivars();
             if ivars.site == Site::LinkedIn || !share_paste::allowed() {
                 return self.hand_over();
             }
-            ivars.allowing.set(false);
-            ivars.waiting.set(true);
             self.show_step(
+                Stage::Waiting,
                 "Click in your post",
                 if ivars.typed {
                     "Yoke adds your caption and picture."
@@ -312,29 +320,42 @@ mod mac {
 
         /// The person does the rest, by the site's own steps.
         fn hand_over(&self) {
-            self.ivars().waiting.set(false);
-            self.ivars().allowing.set(false);
             let (title, line) = self.ivars().steps;
-            self.show_step(title, line);
+            self.show_step(Stage::ByHand, title, line);
+        }
+
+        fn replaced(&self) {
+            self.show_step(
+                Stage::Done,
+                "You copied something else",
+                if self.ivars().typed {
+                    "Press Copy picture or Copy caption to go on."
+                } else {
+                    "Press Copy picture to go on."
+                },
+            );
         }
 
         /// Copying by hand means pasting by hand.
         fn copied(&self, copied: bool, title: &str, next: &str) {
-            self.ivars().waiting.set(false);
             if copied {
-                self.show_step(title, next);
+                self.show_step(Stage::ByHand, title, next);
             } else {
-                self.show_step("Couldn’t copy it", "Try again.");
+                self.show_step(Stage::Done, "Couldn’t copy it", "Try again.");
             }
         }
 
-        fn show_step(&self, title: &str, line: &str) {
+        fn show_step(&self, stage: Stage, title: &str, line: &str) {
             let ivars = self.ivars();
+            ivars.stage.set(stage);
             ivars.title.setStringValue(&NSString::from_str(title));
             ivars.line.setStringValue(&NSString::from_str(line));
             ivars.line.setHidden(line.is_empty());
-            ivars.buttons.setHidden(ivars.allowing.get());
-            ivars.allow.setHidden(!ivars.allowing.get());
+            ivars.buttons.setHidden(stage == Stage::Allowing);
+            ivars.allow.setHidden(stage != Stage::Allowing);
+            ivars
+                .paste_for_me
+                .setHidden(ivars.site == Site::LinkedIn || share_paste::allowed());
             if let Some(content) = ivars.panel.contentView() {
                 // A window grows down from its top; this one sits at the bottom of the screen.
                 let origin = ivars.panel.frame().origin;
@@ -364,6 +385,11 @@ mod mac {
                 board.setString_forType(&self.ivars().caption, unsafe { NSPasteboardTypeString });
             self.ivars().ours.set(board.changeCount());
             copied
+        }
+
+        /// Yoke is still at its one try, and the clipboard holds what it put there.
+        fn pasting(&self) -> bool {
+            self.ivars().stage.get() == Stage::Pasting && self.clipboard_ours()
         }
 
         fn clipboard_ours(&self) -> bool {
@@ -406,9 +432,7 @@ mod mac {
         })
         .map_err(|_| unavailable())?;
         let id = result.recv().await.flatten().ok_or_else(unavailable)?;
-        if site != Site::LinkedIn {
-            crate::stop::spawn("share-paste", move || watch(&app, &stop, site, id, typed));
-        }
+        crate::stop::spawn("share-paste", move || watch(&app, &stop, site, id, typed));
         Ok(())
     }
 
@@ -429,30 +453,50 @@ mod mac {
         answer.recv().ok().flatten()
     }
 
-    /// While the panel is open, pastes once in each post opened, however long signing in to the site
-    /// takes first. Stop hands a post still waiting to the person; one opened after Resume is
-    /// pasted in again.
+    /// While the panel is open, keeps what it says true, opens the post again when asked, and pastes
+    /// once in each post opened, however long signing in to the site takes first. Stop hands a post
+    /// still waiting to the person; one opened after Resume is pasted in again.
     fn watch(app: &tauri::AppHandle, stop: &crate::stop::Stop, site: Site, id: isize, typed: bool) {
         let mut browser = share_paste::Browser::default();
         let mut settled = false;
         loop {
             std::thread::sleep(LOOK_EVERY);
-            let may_paste = share_paste::allowed() && !stop.is_stopped();
+            let allowed = share_paste::allowed();
+            let stopped = stop.is_stopped();
             let Some(now) = with_panel(app, id, move |hint| {
-                if may_paste && hint.ivars().allowing.get() {
-                    hint.reopen();
-                }
-                let now = turn(hint.ivars().waiting.get(), may_paste, hint.clipboard_ours());
-                if now == Turn::HandOver {
-                    hint.hand_over();
+                let now = turn(
+                    hint.ivars().stage.get(),
+                    allowed,
+                    stopped,
+                    hint.clipboard_ours(),
+                );
+                match now {
+                    Turn::HandOver => hint.hand_over(),
+                    Turn::Replaced => hint.replaced(),
+                    Turn::Idle | Turn::Look | Turn::Reopen => {}
                 }
                 now
             }) else {
                 return;
             };
+            if now == Turn::Reopen {
+                if allowed && !stopped {
+                    browser.pass_over(site);
+                }
+                let Some(url) = with_panel(app, id, |hint| {
+                    hint.put_picture();
+                    hint.begin();
+                    hint.ivars().url.clone()
+                }) else {
+                    return;
+                };
+                if let Err(e) = crate::links::open(&url) {
+                    crate::applog::write(&format!("Opening the post again: {e}"));
+                }
+                std::thread::sleep(BROWSER_OPENS);
+            }
             if now != Turn::Look {
-                // Dropped, so the browser stops describing its pages.
-                browser = share_paste::Browser::default();
+                browser.rest();
                 settled = false;
                 continue;
             }
@@ -462,18 +506,25 @@ mod mac {
                 continue;
             }
             // From here this post is never tried again.
-            if with_panel(app, id, |hint| hint.ivars().waiting.replace(false)) != Some(true) {
+            let started = with_panel(app, id, |hint| {
+                let waiting = hint.ivars().stage.get() == Stage::Waiting;
+                if waiting {
+                    hint.ivars().stage.set(Stage::Pasting);
+                }
+                waiting
+            });
+            if started != Some(true) {
                 continue;
             }
             let pasted = paste_in(typed, |act| match act {
                 Act::Caption => {
-                    with_panel(app, id, |h| h.clipboard_ours() && h.put_caption()) == Some(true)
+                    with_panel(app, id, |h| h.pasting() && h.put_caption()) == Some(true)
                 }
                 Act::Picture => {
-                    with_panel(app, id, |h| h.clipboard_ours() && h.put_picture()) == Some(true)
+                    with_panel(app, id, |h| h.pasting() && h.put_picture()) == Some(true)
                 }
                 Act::Press => browser.paste(site, || {
-                    !stop.is_stopped() && with_panel(app, id, Hint::clipboard_ours) == Some(true)
+                    !stop.is_stopped() && with_panel(app, id, Hint::pasting) == Some(true)
                 }),
                 Act::Rest => {
                     std::thread::sleep(SITE_READS);
@@ -486,13 +537,22 @@ mod mac {
                 "Share: couldn't confirm the paste in the new post"
             });
             with_panel(app, id, move |hint| {
+                // The person pressed one of the panel's buttons meanwhile, which has its own words.
+                if hint.ivars().stage.get() != Stage::Pasting {
+                    return;
+                }
                 if pasted {
-                    return hint.show_step("Pasted", "Check it, then post it yourself.");
+                    return hint.show_step(
+                        Stage::Done,
+                        "Pasted",
+                        "Check it, then post it yourself.",
+                    );
                 }
                 if hint.clipboard_ours() {
                     hint.put_picture();
                 }
                 hint.show_step(
+                    Stage::Done,
                     "Check your post",
                     "If something is missing, copy it here and press ⌘V.",
                 );
@@ -535,6 +595,7 @@ mod mac {
         panel.setLevel(NSFloatingWindowLevel);
         // Yoke is behind the browser while this is read, and ⌘V has to go to the browser.
         panel.setHidesOnDeactivate(false);
+        panel.setCanHide(false);
         panel.setBecomesKeyOnlyIfNeeded(true);
         panel.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -555,18 +616,27 @@ mod mac {
         let allow =
             NSStackView::stackViewWithViews(&NSArray::from_slice(&[&*icon as &NSView]), main);
 
+        let paste_for_me = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Paste for me…"),
+                None,
+                Some(sel!(pasteForMe:)),
+                main,
+            )
+        };
+
         let hint = Hint::alloc(main).set_ivars(Ivars {
             panel: panel.clone(),
             title: title.clone(),
             line: line.clone(),
             steps,
             buttons: buttons.clone(),
+            paste_for_me: paste_for_me.clone(),
             allow: allow.clone(),
-            allowing: Cell::new(false),
             png,
             file,
             ours: Cell::new(0),
-            waiting: Cell::new(false),
+            stage: Cell::new(Stage::Done),
             site,
             typed,
             caption: NSString::from_str(caption),
@@ -590,9 +660,8 @@ mod mac {
             "If you had to sign in or sign up first",
         )));
         buttons.addArrangedSubview(&again);
-        if site != Site::LinkedIn && !share_paste::allowed() {
-            buttons.addArrangedSubview(&button("Paste for me…", sel!(pasteForMe:)));
-        }
+        unsafe { paste_for_me.setTarget(Some(&hint)) };
+        buttons.addArrangedSubview(&paste_for_me);
         allow.addArrangedSubview(&button("Open Settings again", sel!(pasteForMe:)));
         allow.addArrangedSubview(&button("Back", sel!(back:)));
 
@@ -615,6 +684,7 @@ mod mac {
             right: 18.0,
         });
         panel.setContentView(Some(&content));
+        hint.put_picture();
         hint.begin();
 
         // Low on the screen, clear of the post boxes, which open at the top or in the middle.
@@ -627,7 +697,6 @@ mod mac {
         if let Some(previous) = HINT.with(|slot| slot.replace(Some(hint.clone()))) {
             previous.ivars().panel.close();
         }
-        hint.put_picture();
         panel.orderFrontRegardless();
         unsafe { hint.performSelector_withObject_afterDelay(sel!(expire:), None, SHOWN_SECS) };
         Some(panel.windowNumber())
@@ -673,20 +742,31 @@ mod tests {
     }
 
     #[test]
-    fn yoke_looks_only_while_it_may_and_the_clipboard_is_still_its_own() {
-        assert_eq!(turn(true, true, true), Turn::Look);
-        assert_eq!(
-            turn(true, false, true),
-            Turn::HandOver,
-            "stopped or not allowed"
-        );
-        assert_eq!(
-            turn(true, true, false),
-            Turn::HandOver,
-            "copied something else"
-        );
-        assert_eq!(turn(false, true, true), Turn::Idle, "already tried");
-        assert_eq!(turn(false, false, false), Turn::Idle);
+    fn each_stage_does_only_what_is_still_right() {
+        use Stage::*;
+        for (stage, allowed, stopped, ours, next) in [
+            (Waiting, true, false, true, Turn::Look),
+            (Waiting, true, true, true, Turn::HandOver),
+            (Waiting, false, false, true, Turn::HandOver),
+            (Waiting, true, false, false, Turn::Replaced),
+            (ByHand, false, false, true, Turn::Idle),
+            (ByHand, false, false, false, Turn::Replaced),
+            (Allowing, false, false, true, Turn::Idle),
+            (Allowing, false, false, false, Turn::Idle),
+            (Allowing, true, false, true, Turn::Reopen),
+            (Allowing, true, true, true, Turn::HandOver),
+            (Allowing, true, false, false, Turn::Replaced),
+            (Reopening, true, false, false, Turn::Reopen),
+            (Pasting, true, false, false, Turn::Idle),
+            (Done, true, false, true, Turn::Idle),
+            (Done, true, false, false, Turn::Idle),
+        ] {
+            assert_eq!(
+                turn(stage, allowed, stopped, ours),
+                next,
+                "{stage:?} allowed {allowed} stopped {stopped} ours {ours}"
+            );
+        }
     }
 
     #[test]

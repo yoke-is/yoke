@@ -7,8 +7,18 @@ use crate::share_hint::Site;
 
 /// Whether a focused element of `role` on the page at `host`, `path` and `query` is `site`'s new
 /// post. X writes a reply at the same path: only the address Share opens says `intent=post`, and a
-/// reply opened from a link says `in_reply_to` too. LinkedIn's takes no pasted picture.
-pub(crate) fn is_post_box(site: Site, host: &str, path: &str, query: &str, role: &str) -> bool {
+/// reply opened from a link says `in_reply_to` too. `within` holds the kinds of the parts of the
+/// page around it: a chat open beside the post is outside X's dialog and Facebook's main part.
+/// LinkedIn's takes no pasted picture.
+pub(crate) fn is_post_box(
+    site: Site,
+    host: &str,
+    path: &str,
+    query: &str,
+    role: &str,
+    within: &[String],
+) -> bool {
+    let inside = |part: &str| within.iter().any(|w| w == part);
     role == "AXTextArea"
         && match site {
             Site::X => {
@@ -16,8 +26,11 @@ pub(crate) fn is_post_box(site: Site, host: &str, path: &str, query: &str, role:
                     && path == "/compose/post"
                     && query.split('&').any(|q| q == "intent=post")
                     && !query.contains("in_reply_to")
+                    && inside("AXApplicationDialog")
             }
-            Site::Facebook => host == "www.facebook.com" && path == "/post/create",
+            Site::Facebook => {
+                host == "www.facebook.com" && path == "/post/create" && inside("AXLandmarkMain")
+            }
             Site::LinkedIn => false,
         }
 }
@@ -28,7 +41,7 @@ pub(crate) use mac::*;
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    use objc2::{rc::Retained, runtime::AnyObject};
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::{NSArray, NSNumber, NSString, NSURL};
     use std::ptr::NonNull;
@@ -87,9 +100,11 @@ mod mac {
             .unwrap_or_default()
     }
 
-    /// The address of the page `element` is in: the outermost one, not a frame's.
-    fn page(element: Object) -> Option<Retained<NSURL>> {
+    /// The address of the page `element` is in (the outermost one, not a frame's), and the kinds of
+    /// the parts of it around `element`.
+    fn page(element: Object) -> Option<(Retained<NSURL>, Vec<String>)> {
         let mut url = None;
+        let mut within = Vec::new();
         let mut at = Some(element);
         for _ in 0..200 {
             let Some(e) = at else { break };
@@ -98,9 +113,10 @@ mod mac {
                     .and_then(|v| v.downcast::<NSURL>().ok())
                     .or(url);
             }
+            within.push(text(&e, "AXSubrole"));
             at = attr(&e, "AXParent");
         }
-        url
+        url.map(|url| (url, within))
     }
 
     /// The person's browser, while Yoke watches it for the post box.
@@ -108,6 +124,9 @@ mod mac {
     pub(crate) struct Browser {
         /// The browser Yoke asked to describe its pages, to be told to stop when this is dropped.
         described: Option<Object>,
+        /// The post box last seen, and the one of a post opened before, not to be pasted in again.
+        seen: Option<Object>,
+        old: Option<Object>,
     }
 
     impl Browser {
@@ -135,15 +154,32 @@ mod mac {
             }
             let focused = attr(&app, "AXFocusedUIElement")?;
             let role = text(&focused, "AXRole");
-            let url = page(focused)?;
-            is_post_box(
+            let (url, within) = page(focused.clone())?;
+            let new = is_post_box(
                 site,
                 &url.host()?.to_string(),
                 &url.path()?.to_string(),
                 &url.query().map(|q| q.to_string()).unwrap_or_default(),
                 &role,
-            )
-            .then_some(app)
+                &within,
+            ) && !self.old.as_ref().is_some_and(|old| same(old, &focused));
+            if new {
+                self.seen = Some(focused);
+            }
+            new.then_some(app)
+        }
+
+        /// The post is about to be opened again: the box in the one before is no longer the one.
+        pub(crate) fn pass_over(&mut self, site: Site) {
+            self.at_post(site);
+            self.old = self.seen.take().or(self.old.take());
+        }
+
+        /// Has the browser stop describing its pages, until the next look.
+        pub(crate) fn rest(&mut self) {
+            if let Some(app) = self.described.take() {
+                describe(&app, false);
+            }
         }
 
         pub(crate) fn is_at_post(&mut self, site: Site) -> bool {
@@ -168,18 +204,24 @@ mod mac {
                 });
             let press = NSString::from_str("AXPress");
             // SAFETY: `item` is an AXUIElement and NSString is a CFString.
+            // Finding the menu item takes a while, so the cursor is checked again after it.
             paste.is_some_and(|item| {
-                still() && unsafe { AXUIElementPerformAction(&*item, &*press) == 0 }
+                self.is_at_post(site)
+                    && still()
+                    && unsafe { AXUIElementPerformAction(&*item, &*press) == 0 }
             })
         }
     }
 
     impl Drop for Browser {
         fn drop(&mut self) {
-            if let Some(app) = &self.described {
-                describe(app, false);
-            }
+            self.rest();
         }
+    }
+
+    fn same(a: &AnyObject, b: &AnyObject) -> bool {
+        // SAFETY: AXUIElements answer `isEqual:` as every CoreFoundation object does.
+        unsafe { msg_send![a, isEqual: b] }
     }
 
     fn describe(app: &AnyObject, on: bool) -> bool {
@@ -204,31 +246,76 @@ mod tests {
         const BOX: &str = "AXTextArea";
         const POST: &str = "/compose/post";
         let (x, facebook) = ("x.com", "www.facebook.com");
-        for (site, host, path, query, role, yes) in [
-            (Site::X, x, POST, "intent=post&text=Look", BOX, true),
-            (Site::X, x, POST, "", BOX, false),
-            (Site::X, x, POST, "in_reply_to=20&intent=post", BOX, false),
-            (Site::X, x, POST, "text=intent=post", BOX, false),
-            (Site::X, x, "/messages/1", "intent=post", BOX, false),
-            (Site::X, x, POST, "intent=post", "AXTextField", false),
-            (Site::X, "x.com.example", POST, "intent=post", BOX, false),
-            (Site::X, facebook, "/post/create", "", BOX, false),
-            (Site::Facebook, facebook, "/post/create", "", BOX, true),
-            (Site::Facebook, facebook, "/messages/t/1", "", BOX, false),
-            (Site::Facebook, facebook, "/", "", BOX, false),
+        const DIALOG: &str = "AXApplicationDialog";
+        const MAIN: &str = "AXLandmarkMain";
+        for (site, host, path, query, role, within, yes) in [
+            (Site::X, x, POST, "intent=post&text=Look", BOX, DIALOG, true),
+            (Site::X, x, POST, "intent=post", BOX, "", false),
+            (Site::X, x, POST, "", BOX, DIALOG, false),
+            (
+                Site::X,
+                x,
+                POST,
+                "in_reply_to=20&intent=post",
+                BOX,
+                DIALOG,
+                false,
+            ),
+            (Site::X, x, POST, "text=intent=post", BOX, DIALOG, false),
+            (Site::X, x, "/messages/1", "intent=post", BOX, DIALOG, false),
+            (
+                Site::X,
+                x,
+                POST,
+                "intent=post",
+                "AXTextField",
+                DIALOG,
+                false,
+            ),
+            (
+                Site::X,
+                "x.com.example",
+                POST,
+                "intent=post",
+                BOX,
+                DIALOG,
+                false,
+            ),
+            (Site::X, facebook, "/post/create", "", BOX, MAIN, false),
+            (
+                Site::Facebook,
+                facebook,
+                "/post/create",
+                "",
+                BOX,
+                MAIN,
+                true,
+            ),
+            (Site::Facebook, facebook, "/post/create", "", BOX, "", false),
+            (
+                Site::Facebook,
+                facebook,
+                "/messages/t/1",
+                "",
+                BOX,
+                MAIN,
+                false,
+            ),
+            (Site::Facebook, facebook, "/", "", BOX, MAIN, false),
             (
                 Site::LinkedIn,
                 "www.linkedin.com",
                 "/sharing/compose",
                 "",
                 BOX,
+                DIALOG,
                 false,
             ),
         ] {
             assert_eq!(
-                is_post_box(site, host, path, query, role),
+                is_post_box(site, host, path, query, role, &["".into(), within.into()]),
                 yes,
-                "{site:?} {host}{path}?{query} {role}"
+                "{site:?} {host}{path}?{query} {role} in {within:?}"
             );
         }
     }
