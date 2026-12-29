@@ -439,11 +439,15 @@ export function waitingSince(t: Turn): number {
 /** Whether Yoke still looks for `t`'s answer: for a day after it was sent or a person last asked. */
 export const lookedFor = (t: Turn, now: number) => now - (t.askedByHand ?? t.at) < 24 * 3600 * 1000;
 
+/** Whether a person's message still waits for an agent's answer. Steers, a front desk's handoff, Yoke's
+ *  notices and what never went to an agent don't. */
+export const awaitsAgent = (t: Turn): boolean => !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent;
+
 /** How long the oldest message a person sent `project`'s Concierge has waited for its answer, or
  *  null when none waits. Messages to one of its agents by name, steers and Yoke's notices aren't
  *  in its queue. */
 export function oldestWaiting(all: readonly Turn[], project: string, now: number): number | null {
-  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && !t.posted && !t.steered && !t.interrupted && !t.handedOff && !t.toPeople && t.author.role !== "notice" && !t.answered && !t.cancelled && !t.deleted && !t.notSent && lookedFor(t, now));
+  const open = all.filter((t) => t.to === project && !t.cook && !t.bot && awaitsAgent(t) && lookedFor(t, now));
   return open.length ? now - Math.min(...open.map((t) => t.at)) : null;
 }
 

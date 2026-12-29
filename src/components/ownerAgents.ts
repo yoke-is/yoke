@@ -14,6 +14,7 @@ import { hostOwnerAgents, removeOwnerAgent, stopOwnerAgent } from "../room";
 import { confirmDialog } from "./confirmDialog";
 import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
+import { say } from "./listenButton";
 import { ChevronRight } from "lucide";
 import { icon } from "./icons";
 
@@ -107,34 +108,66 @@ function row(p: Project, a: SharedOwnerAgent, host: boolean): HTMLElement {
   );
 }
 
+type OfferAct = "add" | "withdraw" | "offer";
+const PRESSED: Record<OfferAct, string> = { add: "Adding…", withdraw: "Withdrawing…", offer: "Offering…" };
+
+/** Presses waiting for this Mac's answer, and what the last one came to while the agent still
+ *  stands as it did then. Shown on the agent's own row: the chat's notice is above its thread, out
+ *  of sight of someone reading the newest messages. */
+const pressed = new Map<string, OfferAct>();
+const cameTo = new Map<string, { text: string; failed: boolean; stood: string }>();
+const offerKey = (p: Project, o: OwnerOffer) => `${p.id} ${o.name.toLowerCase()}`;
+const stands = (o: OwnerOffer | undefined) => JSON.stringify([o?.state, o?.chosen, o?.error]);
+
+async function press(p: Project, o: OwnerOffer, does: OfferAct) {
+  const key = offerKey(p, o);
+  if (pressed.has(key)) return;
+  pressed.set(key, does);
+  cameTo.delete(key);
+  render();
+  const now = () => joinedIn(p.id)?.offers?.find((x) => offerKey(p, x) === key);
+  let text = "", failed = false;
+  try {
+    const offers = await call<OwnerOffer[]>(does === "withdraw" ? "guest_withdraw_agent" : "guest_offer_agent", { id: p.id, name: o.name });
+    const joined = joinedIn(p.id);
+    if (joined) joined.offers = offers;
+    if (does === "add" && now()?.state === "approved") text = "Added. It can take messages now.";
+  } catch (e) {
+    failed = true;
+    text = `Couldn't ${does} ${o.name}: ${(e as { message?: string })?.message || "try again."}`;
+  }
+  pressed.delete(key);
+  if (text) {
+    cameTo.set(key, { text, failed, stood: stands(now()) });
+    say(text);
+  }
+  render();
+}
+
 /** One of the person's own agents: where it stands with the project, with Withdraw or Offer again. */
 function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const kind = kindOf(o.runtime);
   const acts = offerActions(o);
-  const act = (cmd: "guest_withdraw_agent" | "guest_offer_agent", verb: string) => async () => {
-    try {
-      const offers = await call<OwnerOffer[]>(cmd, { id: p.id, name: o.name });
-      const joined = joinedIn(p.id);
-      if (joined) joined.offers = offers;
-      render();
-    } catch (e) {
-      showNotice(`Couldn't ${verb} ${o.name}: ${(e as { message?: string })?.message || "try again."}`);
-    }
+  const key = offerKey(p, o);
+  const doing = pressed.get(key);
+  const last = cameTo.get(key);
+  const said = last?.stood === stands(o) ? last : undefined;
+  if (last && !said) cameTo.delete(key);
+  const act = (does: OfferAct, label: string, cls: string, context: string) => {
+    const b = withContext(button(doing === does ? PRESSED[does] : label, () => void press(p, o, does), `btn ${cls}`), controlContext(context, p));
+    b.disabled = doing !== undefined;
+    // A press that takes its button away leaves the focus on the row's other one.
+    return focusKeyed(b, `offer:${does}:${key}`, ...(["withdraw", "offer"] as const).filter((x) => x !== does).map((x) => `offer:${x}:${key}`));
   };
-  const add = acts.add
-    ? withContext(button("Add", () => void act("guest_offer_agent", "add")(), "btn owner-offer-add"), controlContext(`Add ${o.name}, your agent, to ${p.name} from this Mac`, p))
-    : null;
-  const withdraw = acts.withdraw
-    ? withContext(button("Withdraw", () => void act("guest_withdraw_agent", "withdraw")(), "btn danger owner-offer-withdraw"), controlContext(`Withdraw ${o.name}, your agent, from ${p.name}`, p))
-    : null;
-  const again = acts.offerAgain
-    ? withContext(button("Offer again", () => void act("guest_offer_agent", "offer")(), "btn owner-offer-again"), controlContext(`Offer ${o.name}, your agent, to ${p.name} again`, p))
-    : null;
+  const add = acts.add ? act("add", "Add", "owner-offer-add", `Add ${o.name}, your agent, to ${p.name} from this Mac`) : null;
+  const withdraw = acts.withdraw ? act("withdraw", "Withdraw", "danger owner-offer-withdraw", `Withdraw ${o.name}, your agent, from ${p.name}`) : null;
+  const again = acts.offerAgain ? act("offer", "Offer again", "owner-offer-again", `Offer ${o.name}, your agent, to ${p.name} again`) : null;
   return h(
     "li",
     { class: `owner-agent owner-offer ${o.state}` },
     h("span", { class: "owner-agent-who" }, kind ? kindIcon(kind) : null, h("span", { class: "name" }, o.name), h("span", { class: "owner-offer-actions" }, add, withdraw, again)),
     h("span", { class: "note" }, callOwner(offerLine(o), p.id)),
+    said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
   );
 }
 

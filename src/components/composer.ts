@@ -38,6 +38,7 @@ import { answersAgent } from "../chat";
 import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
+import { used } from "../called";
 import { kindIcon } from "./kindIcon";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
@@ -1109,6 +1110,7 @@ function build(): Built {
       if (ok) retries.delete(p.id);
       else retries.set(p.id, { same, at: Date.now(), id: messageId });
       if (ok) {
+        used("message_sent");
         settled();
         sentWith(p.id, outgoing);
         if (chosen) clearReply(p.id, chosen);

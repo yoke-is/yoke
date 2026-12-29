@@ -2714,4 +2714,27 @@ export const SCENES = {
       return { selector: '.agent-limits', pad: 24 };
     },
   },
+  'answer-link': {
+    alt: 'A chat where an agent was asked for a secret link to its report, and answers with the link',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Ask in your own words for a link to an agent’s answer.', at: '.thread-panel .bubble:has-text("Send me a secret link")' },
+      { text: 'The agent makes the link and gives it to you here.', at: '.thread-panel a[data-href*="/s/"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now(), under = { context: `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id: 'report', source: 'reply|report|report.md', from: 'AD', text: '84 people came' })}\n[End quoted Yoke message]` };
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('report', 9, 'How did the open day go?'),
+        answer('report', 7, '**84 people came**, about twice as many as last year.\n\n- The seed table ran out by noon.\n- 31 people joined the mailing list.\n- Most asked for a second day in autumn.'),
+        { ...said('ask', 3, 'Send me a secret link to your report'), ...under },
+        answer('ask', 2, 'Here it is. Only this project’s members can open it.\n\nhttps://yoke.is/s/garden/open-day#k=made-up'),
+      ], 'report');
+      const panel = await openReplies(page, 'open day go');
+      await panel.locator('a[data-href*="/s/"]').waitFor();
+      await settled(page, '.thread-panel a[data-href*="/s/"]');
+      return { selector: '.window', pad: 0 };
+    },
+  },
 };

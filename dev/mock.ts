@@ -84,6 +84,7 @@
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
+//   offersfail=WORDS    with myagents: Add, Withdraw and Offer again are refused with WORDS
 //   guestowneragent     mode=guest: another Owner's own agent finch is in the project, for a message with @finch
 //   myagents=away       as myagents, but the host's Yoke is away, so a Withdraw keeps waiting for it
 //   manyowners          with members: four Admins' own agents: two named Sam Ortiz, one with a long name, one with none
@@ -120,6 +121,8 @@
 //   models              the Concierge's replies name the model that wrote them
 //   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
+//   othermacs           Settings > Accounts: two other Macs, one whose Kitchen is too old for a second
+//                       Claude login; signin=fail refuses the sign-in on the other as a login it has
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   slowimages=MS       a chat picture's data arrives MS after it's asked for (default 1500)
 //   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
@@ -232,6 +235,8 @@
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
 //   nopush              no word when a line is saved: only the 4-second poll brings it
+//   usage=ask|on|stuck  a copy that shares anonymous usage: with its note still to answer, with it
+//                       answered, or with a note whose "Turn off" can't be saved
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted|worker|without-worker|unreadable  the local project's preview site
 //   slowswarm           each Mac takes 4 s to get its projects' swarms ready
@@ -255,7 +260,7 @@
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
 //                       check fails; default: none is offered, so no prompt covers a shot
-//   updated             the page reloaded after an update (the mock sets it)
+//   updated             the page reloaded after an update (the mock sets it); `updated=slow` takes 2.5 s to find What's new
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
 //                       the person's or not checked
@@ -579,6 +584,11 @@ let workerCodeFailed = false;
 let workerContact: "trust" | "login" | "ready" = "trust";
 let workerContactUndo: ("trust" | "authorize")[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
+// Settings → Accounts: the person's other Macs, one whose Kitchen can't take a second login.
+const otherMacs: { host: string; logins: number; added: { id: string; at: number }[]; problem?: string }[] = params.has("othermacs")
+  ? [{ host: "studio-mini", logins: 1, added: [] }, { host: "den-imac", logins: 1, added: [], problem: "The Kitchen on den-imac is too old to start agents on a second login. Update it there first." }]
+  : [];
+let otherSignin: { host: string; polls: number; coded: boolean } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => {
   const keychain = (over.keychain as boolean | undefined) ?? (!id.endsWith("-default") && provider === "claude");
@@ -640,6 +650,9 @@ const BUILDER_INDEX_KEY = "yoke-mock-builder-index";
 /** Settings → Integrations: the Builder Index username, and whether a (made-up) key is saved. */
 const BUILDER_INDEX_USER_KEY = "yoke-mock-builder-index-user";
 const BUILDER_INDEX_HAS_KEY = "yoke-mock-builder-index-has-key";
+// Anonymous usage: this copy shares none, so no note shows, unless `?usage=` says so.
+const usageMock = { available: params.has("usage"), on: params.has("usage"), ask: ["ask", "stuck"].includes(params.get("usage") ?? ""), sent: params.get("usage") === "on" };
+const usageCalls: Record<string, unknown>[] = ((globalThis as { __usageCalls?: Record<string, unknown>[] }).__usageCalls = []);
 const BUILDER_INDEX_CONSENT_KEY = "yoke-mock-builder-index-consent";
 const builderIndexView = () => {
   const on = localStorage.getItem(BUILDER_INDEX_KEY) === "true";
@@ -1070,12 +1083,8 @@ const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo &
 let hostsToo = false;
 /** Sam's messages the host hasn't approved yet (`held`). */
 const guestOutbox: { id: string; text: string; context?: string; channel?: string; at: number; ack: { status: "held" } }[] = [];
-const repoHistory = new Map<string, string[][]>();
-const mockRegistry = (id: string) => {
-  const edits = repoHistory.get(id) ?? [];
-  return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
-    storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
-};
+const mockRegistry = (id: string) => ({ project_id: id, revision: 0, repositories: ["team/app", "team/api"],
+  storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } });
 let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
@@ -2089,10 +2098,9 @@ mockIPC(async (cmd, args) => {
       if (joined.length && firstRun) return roomsIn().map(shared);
       return [...p, ...joined.map(shared)];
     }
-    case "set_environment":
     case "change_memory_provider": {
       const storage = mockRegistry(a.id).storage;
-      const change = cmd === "set_environment" ? { environment: a.environment } : { memories: (a.choice as unknown as {provider:string}).provider };
+      const change = { memories: (a.choice as unknown as {provider:string}).provider };
       save(load().map(p => p.id === a.id ? { ...p, storage: { ...storage, ...change } as Project["storage"] } : p));
       return null;
     }
@@ -2122,15 +2130,6 @@ mockIPC(async (cmd, args) => {
       if (a.host === "local")
         actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
-    }
-    case "project_registry": {
-      const history = repoHistory.get(a.id) ?? [];
-      if (a.edit) {
-        history.push((a.edit as unknown as { repositories: string[] }).repositories.filter(Boolean));
-        repoHistory.set(a.id, history);
-      }
-      return { registry: mockRegistry(a.id), previous: history.length ? history.at(-2) ?? ["team/app","team/api"] : null,
-        room: rooms.has(a.id) ? "0123456789abcdef0123456789abcdef" : null, online: rooms.has(a.id), supported: true };
     }
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));
@@ -2996,6 +2995,7 @@ mockIPC(async (cmd, args) => {
         return (a.again || seen !== releasedNotes.version) ? releasedNotes : null;
       }
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
+      if (params.get("updated") === "slow") await new Promise((r) => setTimeout(r, 2500));
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
       // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };
@@ -3285,6 +3285,8 @@ mockIPC(async (cmd, args) => {
     // removed, which the mock host holds for its Approve.
     case "guest_withdraw_agent":
     case "guest_offer_agent": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (params.has("offersfail")) throw { kind: "failed", message: params.get("offersfail") };
       const o = guestOffers.find((x) => x.name.toLowerCase() === String(a.name).toLowerCase());
       const running = mockNodeAgents.find((n) => n.life === "running" && n.name.toLowerCase() === String(a.name).toLowerCase());
       if (!o && cmd === "guest_offer_agent" && running) {
@@ -3456,6 +3458,17 @@ mockIPC(async (cmd, args) => {
     case "set_move_paused":
       localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
       return a.on;
+    case "usage_view": return { ...usageMock };
+    case "usage_noted": case "usage_count": case "usage_day":
+      // As the Mac does: nothing counts before the note is up.
+      if (cmd === "usage_noted" || !usageMock.ask || usageCalls.some((c) => c.cmd === "usage_noted")) usageCalls.push({ cmd, ...a });
+      return null;
+    case "usage_set":
+      Object.assign(usageMock, { on: a.on, ask: false });
+      usageCalls.push({ cmd, ...a });
+      if (params.get("usage") === "stuck") throw { kind: "failed", message: "Off until you quit Yoke, but that couldn't be saved. Try again." };
+      return a.on;
+    case "usage_sent_show": return null;
     case "set_builder_index":
       localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));
       if (a.on) builderIndexConsent();
@@ -3721,6 +3734,36 @@ mockIPC(async (cmd, args) => {
       return saveSignin(a.label.trim());
     case "account_signin_cancel":
       signin = null;
+      return null;
+    case "remote_logins":
+      return otherMacs;
+    case "remote_signin_start":
+      otherSignin = { host: String(a.host), polls: 0, coded: false };
+      return { state: "starting", provider: "claude" };
+    case "remote_signin_poll": {
+      const s = otherSignin;
+      if (!s) return { state: "idle" };
+      s.polls += 1;
+      if (s.polls < 2) return { state: "starting", provider: "claude" };
+      if (!s.coded) return { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true", code: null };
+      const mac = otherMacs.find((m) => m.host === s.host)!;
+      otherSignin = null;
+      if (signinMode === "fail") return { state: "failed", provider: "claude", message: `${mac.host} already has that Claude login, so adding it again would gain nothing. Start again and sign in with another account.` };
+      mac.logins += 1;
+      mac.added.push({ id: `added-${mac.logins}`, at: Date.now() });
+      return { state: "saved_there", host: mac.host, logins: mac.logins };
+    }
+    case "remote_login_remove": {
+      const mac = otherMacs.find((m) => m.host === a.host)!;
+      mac.added = mac.added.filter((l) => l.id !== a.id);
+      mac.logins -= 1;
+      return null;
+    }
+    case "remote_signin_code":
+      if (otherSignin) otherSignin.coded = true;
+      return null;
+    case "remote_signin_cancel":
+      otherSignin = null;
       return null;
     case "set_risk_levels": {
       const definitions = a.definitions as unknown as Record<string, string>;
