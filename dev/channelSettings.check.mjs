@@ -30,7 +30,7 @@ try {
   await side.waitFor({ state: 'detached' });
   const whom = await page.locator('.channel-row[data-channel="c-launch"] .channel-people').textContent();
   console.log('launch is now', whom);
-  assert.match(whom, /^for you \+ 1$/);
+  assert.match(whom, /^\+1$/);
   await page.screenshot({ path: `${out}/channel-settings-saved.png` });
   // While a second save waits for its answer, the first one's Undo change is gone; then it is back.
   const undo = page.getByRole('button', { name: 'Undo change' });

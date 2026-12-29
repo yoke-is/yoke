@@ -360,7 +360,8 @@ export function createChat(deps: ChatDeps): Chat {
     mount(list, rows.length ? rows : [h("li", { class: "chat-none" }, `No messages yet. Write to ${s.project.name} below.`)]);
     if (following) toEnd();
     find();
-    readNew(lines);
+    // Not the older ones a link brought: they are history, not news.
+    readNew(older.length ? chatLines(s.events) : lines);
   }
 
   function pendingRow(p: Pending, mac: string): HTMLElement {

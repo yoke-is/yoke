@@ -204,6 +204,23 @@ describe("a tapped message link's message", () => {
     }
   });
 
+  it("brings answers that Speak doesn't read aloud, and it still reads new ones", async () => {
+    const { chat, deps, tap } = mount();
+    const answer = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.1.md`, seq: 1, is_final: true, text });
+    const latest = [{ ...events[0], id: "m9", at: 9, text: "Say m9" }];
+    chat.update(base({ events: latest }));
+    tap("Speak");
+    chat.reveal("m2");
+    await flush();
+    deps.read.mockReset().mockResolvedValue(null).mockResolvedValueOnce({ state: "acked", ack: { status: "found", events: [...events, answer("m2", 4, "Old answer.")] } });
+    chat.command("f1", { state: "acked", ack: { status: "found" } });
+    await flush();
+    expect(linked(chat.el)).toEqual(["Old answer."]);
+    chat.update(base({ events: [...latest, answer("m9", 10, "New answer.")] }));
+    await flush();
+    expect(deps.voice.speak.mock.calls.map(([t]) => t)).toEqual(["New answer."]);
+  });
+
   it("shows no gap when what the Mac sent reaches the latest messages", async () => {
     const { chat, latest } = await seek("m2", { status: "found", events: [...events, { ...events[0], id: "m9", at: 9, text: "Say m9" }] });
     expect(rows(chat.el)).toEqual(["Say m1", "Say m2", "Say m3", "Say m9"]);

@@ -5,8 +5,10 @@
 // gets "Approved. Go ahead." sent to the agent that asked, a blocked task gets it as a comment on
 // the task with the Concierge told, as the Board's Approve does. Discuss opens a conversation with
 // the project lead inside the card, kept out of the main chat until the person takes it there.
+import { sendKeyHint, sendsNow } from "../sendKey";
 import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { firstLine } from "../attention";
+import { used } from "../called";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
@@ -209,7 +211,7 @@ function mergeLines(checks: MergeCheck[] | "many" | null, card: InboxCard | null
         return one && c.state !== "open" ? { text: [checkedPill(c), ", so there's nothing to merge"], ok: false } : { text: [checkedPill(c)], ok: true };
       // An invited person's Yoke can't read GitHub, so whether it is still open isn't known there either.
       case "unchecked":
-        return { text: [named, ` · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here")}`], ok: true };
+        return { text: [named, ` · ${callOwner("only the owner's Mac reads GitHub, so it isn't checked here", projectId)}`], ok: true };
       case "stopped":
         return { text: [named, " · not checked on GitHub while everything is stopped"], ok: false };
       case "missing":
@@ -325,6 +327,7 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
   t.sending = false;
   if (ok) {
+    used("message_sent");
     if (t.box.value.trim() === text.trim()) t.box.value = "";
   } else if (channel === null) {
     t.problem = "Couldn't tell which channel this question is in, so nothing was sent. Try again.";
@@ -383,11 +386,11 @@ function startTalk(source: CardSource) {
     void sendInCard(source, box.value);
   });
   box.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (!sendsNow(e)) return;
     e.preventDefault();
     void sendInCard(source, box.value);
   });
-  const el = h("section", { class: "card-chat", "aria-label": "Discussion with the project lead" }, h("div", { class: "card-chat-lines" }), form, h("div", { class: "card-chat-foot" }));
+  const el = h("section", { class: "card-chat", "aria-label": "Discussion with the project lead" }, h("div", { class: "card-chat-lines" }), form, sendKeyHint(), h("div", { class: "card-chat-foot" }));
   talk = { el, box, drawn: "", sending: false, problem: "" };
   render();
   requestAnimationFrame(() => box.isConnected && box.focus({ preventScroll: true }));
@@ -524,7 +527,9 @@ function cardOf(source: CardSource): { title: string; where: string; card: Inbox
 
 /** The open card over the Inbox, or null. */
 export function inboxCardOverlay(): HTMLElement | null {
-  if (open && !inboxShown()) forget();
+  // A question's card opens over its project's Catch up too.
+  const onCatchUp = open?.kind === "ask" && state.mode.kind === "view" && state.view === "catchup" && state.selected === open.item.project;
+  if (open && !inboxShown() && !onCatchUp) forget();
   if (!open) return null;
   const source = open;
   if (!shown) {

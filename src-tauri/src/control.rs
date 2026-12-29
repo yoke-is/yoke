@@ -9,7 +9,7 @@
 use crate::agents::PromptRead;
 use crate::asks::{self, Ask, Kind};
 use crate::bridge::{AgentState, BridgeError, KitchenBridge};
-use crate::channels::{self, View};
+use crate::channels::{self, View, Written};
 use crate::chat::{Event, Role, Threads};
 use crate::mention::{handles, mention_key};
 use crate::seal::{valid_id, RoomKey, Sender};
@@ -82,8 +82,8 @@ pub trait Host {
     /// The thread as last recorded, asking no agent for news. Only for a project in `projects`:
     /// its id names the file.
     fn saved_thread(&self, project: &str) -> Result<Vec<Event>, String>;
-    /// The project's channels, and which one each message is in.
-    fn channels(&self, project: &str) -> Result<View, String>;
+    /// The project's channels, which one each message is in, and what was written in private.
+    fn channels(&self, project: &str) -> Result<(View, Written), String>;
     /// A message from the host to the project's Concierge, `id` being the command's: the same
     /// command again sends nothing more.
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String>;
@@ -438,14 +438,16 @@ fn phone_event(e: &Event) -> Event {
         | Event::Cancelled { .. }
         | Event::Reaction { .. }
         | Event::AskedAgain { .. }
-        | Event::Delivery { .. } => {}
+        | Event::Delivery { .. }
+        | Event::Model { .. } => {}
     }
     e
 }
 
-/// Whether an older message's search passes over `e`: the phone's chat never draws it, it is in a
-/// private channel, or it was sent in a channel the list no longer has, which may have been one.
-fn passed_over(view: &View, e: &Event) -> bool {
+/// Whether an older message's search passes over `e`, line `at` of the thread: the phone's chat
+/// never draws it, it was written while its channel was private, or it was sent in a channel the
+/// list no longer has, which may have been one.
+fn passed_over(view: &View, written: &Written, at: usize, e: &Event) -> bool {
     let stray = channels::message_of(e).is_some_and(|m| view.placed.contains_key(m))
         && channels::added_of(view, e).is_none();
     let undrawn = match e {
@@ -454,14 +456,17 @@ fn passed_over(view: &View, e: &Event) -> bool {
         Event::Bot { role, text, .. } => role != "me" && crate::presence::unshown(text),
         _ => false,
     };
-    stray || undrawn || channels::private_of(view, e).is_some() || crate::chat::stays_on_this_mac(e)
+    stray
+        || undrawn
+        || channels::private_at(view, written, at, e).is_some()
+        || crate::chat::stays_on_this_mac(e)
 }
 
 /// Message `id` for the phone: its newest answer, or itself, with the events next to it. One
 /// unbroken run of what the phone may show (`passed_over`), cut short on a side where the next
 /// event wouldn't fit. A message that stays on this Mac or was deleted counts as absent, and its
-/// answers with it.
-fn around(events: &[Event], view: &View, id: &str) -> Ack {
+/// answers with it. Needs a `written` that has been `through` the thread.
+fn around(events: &[Event], view: &View, written: &Written, id: &str) -> Ack {
     let hidden: BTreeSet<&str> = events
         .iter()
         .filter_map(|e| match e {
@@ -473,9 +478,13 @@ fn around(events: &[Event], view: &View, id: &str) -> Ack {
             _ => None,
         })
         .collect();
+    let private = crate::chat::private_ids(events);
     let shown: Vec<&Event> = events
         .iter()
-        .filter(|e| !passed_over(view, e))
+        .enumerate()
+        .filter(|(at, e)| !passed_over(view, written, *at, e))
+        .map(|(_, e)| e)
+        .filter(|e| !crate::chat::host_only(e, &private))
         .filter(|e| !channels::message_of(e).is_some_and(|m| hidden.contains(m)))
         .collect();
     let is_it =
@@ -971,7 +980,10 @@ impl Control {
                     .saved_thread(&project)
                     .and_then(|events| Ok((events, host.channels(&project)?)));
                 let ack = match read {
-                    Ok((events, view)) => around(&events, &view, &message),
+                    Ok((events, (view, written))) => {
+                        let written = written.through(&view, &events);
+                        around(&events, &view, &written, &message)
+                    }
                     Err(error) => Ack::Failed { error },
                 };
                 (ack, Vec::new())
@@ -1554,8 +1566,11 @@ impl Host for AppHost {
     fn saved_thread(&self, project: &str) -> Result<Vec<Event>, String> {
         self.threads.load(project).map_err(|e| e.to_string())
     }
-    fn channels(&self, project: &str) -> Result<View, String> {
-        channels::view(self.bridge.store().dir(), project).map_err(|e| e.to_string())
+    fn channels(&self, project: &str) -> Result<(View, Written), String> {
+        let dir = self.bridge.store().dir();
+        let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+        let written = channels::written(dir, project).map_err(|e| e.to_string())?;
+        Ok((view, written))
     }
     fn send(&self, project: &str, text: &str, id: &str) -> Result<(), String> {
         // Yoke quit after the thread had it and before the phone was told.
@@ -2661,12 +2676,12 @@ mod tests {
         fn saved_thread(&self, p: &str) -> Result<Vec<Event>, String> {
             self.thread(p)
         }
-        fn channels(&self, _: &str) -> Result<View, String> {
+        fn channels(&self, _: &str) -> Result<(View, Written), String> {
             if *self.fail_channels.borrow() {
                 return Err("channels/P.json: expected value".into());
             }
             let (added, placed) = self.channels.borrow().clone();
-            Ok(channels::view_from(&added, placed))
+            Ok((channels::view_from(&added, placed), Written::default()))
         }
         fn send(&self, p: &str, text: &str, _: &str) -> Result<(), String> {
             self.calls.borrow_mut().push(format!("send {p} {text}"));
@@ -2952,7 +2967,7 @@ mod tests {
         fn saved_thread(&self, _: &str) -> Result<Vec<Event>, String> {
             Ok(Vec::new())
         }
-        fn channels(&self, _: &str) -> Result<View, String> {
+        fn channels(&self, _: &str) -> Result<(View, Written), String> {
             Err("no channels here".into())
         }
         fn send(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
@@ -3501,6 +3516,7 @@ mod tests {
                 result: crate::stop::Outcome::Running,
                 problem: None,
                 failed_at: None,
+                called: None,
             }],
             ..Default::default()
         };
@@ -4582,6 +4598,34 @@ mod tests {
         assert!(!ack.to_string().contains("Kept"));
     }
 
+    #[test]
+    fn the_hosts_imessages_and_what_is_about_them_are_neither_found_nor_a_neighbour() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let text = crate::chat::imessage_text(&from, "Kept: from the phone line");
+        *h.thread.borrow_mut() = vec![
+            sent("a", "Before", Author::default()),
+            sent("i", &text, Author::default()),
+            answer_to("i", 1, "Kept: its answer"),
+            ev(
+                serde_json::json!({"type": "posted", "id": "note", "at": 3, "file": "send-unconfirmed-i.md", "text": "Kept: not confirmed"}),
+            ),
+            sent("b", "After", Author::default()),
+        ];
+        let absent = serde_json::json!({"status": "not_here"});
+        for (n, id) in ["i", "note"].into_iter().enumerate() {
+            assert_eq!(asked(&mut c, &h, n as u64 + 1, "P", id), absent, "{id}");
+        }
+        let ack = asked(&mut c, &h, 3, "P", "a");
+        assert_eq!(ids(&ack), ["a", "b"]);
+        assert!(!ack.to_string().contains("Kept"));
+    }
+
     fn answer_to(id: &str, n: u32, text: &str) -> Event {
         ev(
             serde_json::json!({"type": "reply", "id": id, "at": 2, "file": format!("{id}.{n}.md"), "seq": n, "is_final": true, "text": text}),
@@ -4595,6 +4639,7 @@ mod tests {
             at: 1,
             agents: None,
             people,
+            joined: None,
         }
     }
 
@@ -4721,9 +4766,19 @@ mod tests {
             .unwrap()
             .0;
         channels::place(&store, &p.id, "private", &private.id).unwrap();
+        let people = Some(vec!["m1".into()]);
+        let opened = channels::add(&store, &p.id, "Opened", None, people, "Pat")
+            .unwrap()
+            .0;
+        channels::place(&store, &p.id, "earlier", &opened.id).unwrap();
         let thread = [
             sent("open", "Hello", Author::default()),
             sent("private", "Kept: the offer", Author::default()),
+            sent(
+                "earlier",
+                "Kept: said before it was opened",
+                Author::default(),
+            ),
         ]
         .map(|e| serde_json::to_string(&e).unwrap() + "\n");
         std::fs::create_dir_all(store.join("threads")).unwrap();
@@ -4732,6 +4787,7 @@ mod tests {
             thread.concat(),
         )
         .unwrap();
+        channels::set_people(&store, &p.id, &opened.id, None, "Pat").unwrap();
         std::fs::create_dir_all(store.join("rooms")).unwrap();
         std::fs::write(
             store.join("rooms").join(format!("{}.json", p.id)),
@@ -4742,7 +4798,10 @@ mod tests {
 
         let d = tempfile::tempdir().unwrap();
         let mut c = control(d.path());
-        for (n, id) in ["held", "private", "open"].into_iter().enumerate() {
+        for (n, id) in ["held", "private", "earlier", "open"]
+            .into_iter()
+            .enumerate()
+        {
             let op = serde_json::json!({"op": "message", "project": p.id, "message": id});
             let out = c.on_frame(cmd(&c, n as u64 + 1, id, op), &host);
             let ack = acks(&c, &out).remove(0);
@@ -5355,6 +5414,14 @@ mod tests {
 
     const RUNNING: &str =
         r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
+
+    #[test]
+    fn the_phone_never_gets_an_agents_limits() {
+        let limits = r#""rate_limits":{"seven_day":{"used_percentage":61.7319,"resets_at":1999888777}},"state""#;
+        let p = roster_when("box", Ok(&RUNNING.replace(r#""state""#, limits)), None);
+        assert_eq!(named(&p), ["sous idle"]);
+        assert!(!p.to_string().contains("limits") && !p.to_string().contains("61.7319"));
+    }
 
     /// Each agent in a roster entry as "name state".
     fn named(p: &serde_json::Value) -> Vec<String> {

@@ -148,6 +148,97 @@ describe("an older team's room", () => {
     expect((await ask(await una())).status).toBe(201);
   });
 
+  // None of these requests says `asks_name`.
+  describe("from an app that can't ask for a name", () => {
+    const sharing = async () => {
+      const p = await team();
+      await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed, level) VALUES (?, 'anyone', 'x', 'full')", SHARE));
+      const path = `/api/rooms/${p.room}/shares/${SHARE}/join`;
+      return { p, ask: (who: Someone) => call(who, "POST", path), stands: (who: Someone) => call(who, "GET", path) };
+    };
+    const asked = async (p: Project) => (await p.rooms("GET", "/join-requests")).body.requests.map((r: Msg) => [r.member, r.name]);
+    const listed = async (p: Project, who: Someone) => (await p.rooms("GET", "/members")).body.members.find((m: Msg) => m.id === who.user);
+
+    it.each(["a single-use link", "a secret link"])("someone with only a username joins by %s under it, and the host isn't told they have no name", async (way) => {
+      const p = await team();
+      const u = await una();
+      const host = await socket(p.room, p.host, 0, false);
+      expect(await (await ways[way](p, u))(u, {})).toMatchObject({ status: 201, body: { name: "una" } });
+      const row = await listed(p, u);
+      expect(row.name).toBe("una");
+      expect(row).not.toHaveProperty("joined");
+      const told = await host.until((m) => m.type === "member" && m.member === u.user);
+      expect(told.name).toBe("una");
+      expect(told).not.toHaveProperty("joined");
+    });
+
+    it("asks Clerk about them once, for their username and for the invites their addresses end", async () => {
+      const p = await team();
+      const u = await una();
+      expect((await p.invite(`${u.user}@example.com`)).status).toBe(201);
+      const waiting = async () => JSON.stringify((await p.api(p.host, "GET", "/invites")).body).includes(`${u.user}@example.com`);
+      expect(await waiting()).toBe(true);
+      const use = await link(true)(p);
+      const before = clerk.asked;
+      expect((await use(u, {})).status).toBe(201);
+      expect(clerk.asked - before).toBe(2); // The team list, then their account.
+      expect(await waiting()).toBe(false);
+    });
+
+    it("someone with only a username asks to join under it", async () => {
+      const { p, ask } = await sharing();
+      const u = await una();
+      expect((await ask(u)).status).toBe(201);
+      expect(await asked(p)).toEqual([[u.user, "una"]]);
+    });
+
+    it("someone with no name at all still gets in, and can still ask", async () => {
+      const { p, ask } = await sharing();
+      for (const way of ["a single-use link", "a secret link"]) {
+        const nora = await onTeam();
+        expect((await (await ways[way](p, nora))(nora, {})).status).toBe(201);
+        expect((await listed(p, nora)).joined).toEqual({ ...HOW[way], at: expect.any(Number) });
+      }
+      const nora = await onTeam();
+      expect((await ask(nora)).status).toBe(201);
+      expect(await asked(p)).toEqual([[nora.user, "Someone with no name"]]);
+    });
+
+    it("a failed look at the username lets no one in nameless, and spends nothing", async () => {
+      const { p, ask } = await sharing();
+      const u = await una();
+      const use = await ways["a single-use link"](p, u);
+      const unavailable = { status: 503, body: { error: "identity_unavailable" } };
+      clerk.answers = 1; // The team list answers; the username doesn't.
+      expect(await use(u, {})).toEqual(unavailable);
+      expect(await ask(u)).toEqual(unavailable);
+      clerk.answers = Infinity;
+      expect(await asked(p)).toEqual([]);
+      expect(await use(u, {})).toMatchObject({ status: 201, body: { name: "una" } });
+    });
+
+    it("looks a username up only for someone new with no name", async () => {
+      const { p, ask, stands } = await sharing();
+      // One Clerk answer, the team list's, is enough for everyone but them.
+      const withOne = async (run: () => Promise<{ status: number }>) => {
+        await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET checked = 0"));
+        clerk.answers = 1;
+        const { status } = await run();
+        clerk.answers = Infinity;
+        return status;
+      };
+      const [nora, ada] = [await onTeam(), await onTeam("ada", { first_name: "Ada" })];
+      const use = await link(true)(p);
+      expect(await withOne(() => stands(nora))).toBe(200);
+      expect(await withOne(() => ask(ada))).toBe(201);
+      expect(await withOne(() => use(nora, {}))).toBe(503);
+      expect((await use(nora, {})).status).toBe(201);
+      expect(await withOne(() => use(nora, {}))).toBe(201);
+      named.set(p.host.user, { username: "hal" });
+      expect(await withOne(() => use(p.host, {}))).toBe(409);
+    });
+  });
+
   it("goes on calling them what it did when they open another link", async () => {
     const p = await team();
     const u = await una();

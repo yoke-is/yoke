@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { onUsed } from "../called";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { BeadDetail } from "../boardLogic";
 import { decodeReply } from "../replyLogic";
@@ -322,8 +323,11 @@ it("Discuss talks with the project lead inside the card, out of the main chat, u
 
   const box = el.querySelector<HTMLTextAreaElement>(".card-chat textarea")!;
   box.value = "Why now and not after the release?";
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
   el.querySelector<HTMLFormElement>(".card-chat-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
   await vi.waitFor(() => expect(chat.sendToLead).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(counted).toEqual(["message_sent"]));
   const [p, text, context] = chat.sendToLead.mock.calls[0] as [{ id: string }, string, string];
   // To the lead, never through the main chat's routing, and marked as this card's.
   expect([p.id, text]).toEqual(["p", "Why now and not after the release?"]);
@@ -946,6 +950,17 @@ it("an invited person gets a link only where the repository is named, and no lea
     await vi.waitFor(async () => expect(actions(await shown())[0]).toEqual(["Open PR #914", ""]));
   } finally {
     app.state.role = "host";
+  }
+});
+
+it("names the owner of the card's own project, not the one on screen, as whose Mac reads GitHub", async () => {
+  // Someone else's project, beside this Mac's own, which is the one selected.
+  Object.assign(app.state, { selected: "own", joined: [{ room: "p", host: { name: "Lena Ortiz" } }] });
+  try {
+    await openWithPrs("Approve merging yoke-is/yoke#913.", () => { throw { kind: "host_only" }; });
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("only Lena Ortiz's Mac reads GitHub, so it isn't checked here"));
+  } finally {
+    Object.assign(app.state, { selected: undefined, joined: undefined });
   }
 });
 
