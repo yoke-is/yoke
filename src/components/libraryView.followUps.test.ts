@@ -22,6 +22,7 @@ vi.mock("../role", async (real) => ({
 }));
 
 const { libraryView, forgetLibrary, leaveLibrary } = await import("./libraryView");
+const { forgetProjectDrafts } = await import("../settingsDrafts");
 const project = { id: "p1", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p1" } } as never;
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const show = () => (document.body.replaceChildren(libraryView(project)), document.body);
@@ -42,6 +43,7 @@ const moment = note("m1", "The moment", day(1));
 
 beforeEach(() => {
   leaveLibrary();
+  forgetProjectDrafts("p1");
   forgetLibrary("p1");
   role = "host";
   app.call.mockClear();

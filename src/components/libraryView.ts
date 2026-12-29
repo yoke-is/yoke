@@ -17,7 +17,7 @@ import { threadOf } from "../libraryLogic";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
-import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
+import { keepSettingsDraft, keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
 import { beadLabel } from "../boardLogic";
@@ -67,12 +67,15 @@ interface Editing extends EditState {
   /** A text item's words box; absent for other kinds. */
   box?: HTMLTextAreaElement;
 }
+type Earlier = Pick<LibraryItem, "id" | "title">;
 /** A follow-up being written, kept across redraws. */
 interface FollowUp {
   /** What it follows up; none once the person chose not to link it. */
-  to?: LibraryItem;
+  to?: Earlier;
   title: HTMLInputElement;
   box: HTMLTextAreaElement;
+  /** Its words, kept through a restart. */
+  kept: Entry[];
   saving?: boolean;
 }
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
@@ -134,6 +137,7 @@ function shelf(id: string): Shelf {
     s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), labels: labelFilter(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
     s.adder = unsent(id);
+    s.follow = unsentFollowUp(id);
   }
   return s;
 }
@@ -966,19 +970,38 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
   );
 }
 
+const FOLLOW_TO = "library-follow-to";
+
+/** The box for a follow-up in `project`, with the words kept for it. */
+function newFollowUp(project: string): FollowUp {
+  const title = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });
+  const box = h("textarea", { class: "lib-paste", rows: "4", placeholder: "Write the follow-up", "aria-label": "Follow-up" });
+  return { title, box, kept: [keptEntry(projectBox("library-follow-title", project), title), keptEntry(projectBox("library-follow", project), box)] };
+}
+
+/** What `f` follows up from now on, kept with its words. */
+function linkTo(project: string, f: FollowUp, to?: Earlier) {
+  f.to = to && { id: to.id, title: to.title };
+  keepSettingsDraft(projectBox(FOLLOW_TO, project), f.to ? JSON.stringify(f.to) : null);
+}
+
+/** The follow-up whose words were typed before a restart, and neither added nor cancelled. */
+function unsentFollowUp(project: string): FollowUp | undefined {
+  const f = newFollowUp(project);
+  if (!f.box.value && !f.title.value) return undefined;
+  try {
+    const to = JSON.parse(settingsDraft(projectBox(FOLLOW_TO, project)) ?? "null") as Earlier | null;
+    if (to) f.to = to;
+  } catch { /* it opens without its link */ }
+  return f;
+}
+
 /** Opens the box for a note that follows up `i`; words already in it stay. */
 function followUp(p: Project, i: LibraryItem) {
   const s = shelf(p.id);
   if (s.follow?.saving) return;
-  if (s.follow) s.follow.to = i;
-  else {
-    const title = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });
-    const box = h("textarea", { class: "lib-paste", rows: "4", placeholder: "Write the follow-up", "aria-label": "Follow-up" });
-    box.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void saveFollowUp(p);
-    });
-    s.follow = { to: i, title, box };
-  }
+  s.follow ??= newFollowUp(p.id);
+  linkTo(p.id, s.follow, i);
   render();
   s.follow.box.scrollIntoView?.({ block: "center" });
   s.follow.box.focus();
@@ -986,7 +1009,12 @@ function followUp(p: Project, i: LibraryItem) {
 
 /** Closes the box; focus goes back to the button that opened it rather than dropping to the page. */
 function endFollowUp(p: Project) {
-  const to = shelf(p.id).follow?.to;
+  const f = shelf(p.id).follow;
+  const to = f?.to;
+  if (f) {
+    for (const e of f.kept) e.unkeep();
+    linkTo(p.id, f);
+  }
   shelf(p.id).follow = undefined;
   render();
   // Focus the person moved elsewhere during a save stays where they put it.
@@ -1017,9 +1045,12 @@ function followPanel(p: Project, f: FollowUp): HTMLElement {
   const s = shelf(p.id);
   // By its name now, if it was renamed since.
   const to = f.to && ((Array.isArray(s.items) ? s.items.find((i) => i.id === f.to!.id) : undefined) ?? f.to);
-  const unlink = button("Don't link", () => ((f.to = undefined), render(), f.box.focus()), "lib-clear");
+  const unlink = button("Don't link", () => (linkTo(p.id, f), render(), f.box.focus()), "lib-clear");
   const save = button(to ? "Add follow-up" : "Add to Library", () => void saveFollowUp(p), "lib-btn primary");
   const cancel = button("Cancel", () => endFollowUp(p), "lib-btn");
+  f.box.onkeydown = (ev) => {
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void saveFollowUp(p);
+  };
   for (const b of [unlink, save, cancel]) b.disabled = !!f.saving;
   return h("div", { class: "lib-panel lib-follow-panel", role: "group", "aria-label": to ? `Follow-up to ${to.title}` : "New note" },
     to ? h("div", { class: "lib-row lib-follows-row" }, h("span", { class: "lib-muted" }, "Follow-up to ", h("strong", {}, to.title)), unlink) : null,
