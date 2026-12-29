@@ -53,7 +53,7 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   const shown = projectView();
-  toggle.append(tab(DiscussIcon, "Discuss", canTalk(p.id) ? "Show Chat, Sketch and Live" : "Show Chat and Sketch", shown === "chat" || shown === "live", () => setView("chat")));
+  toggle.append(discussTab(tab(DiscussIcon, "Discuss", canTalk(p.id) ? "Show Chat, Sketch and Live" : "Show Chat and Sketch", shown === "chat" || shown === "live", () => setView("chat"))));
   toggle.append(boardTab(p, tab(Hammer, "Build", "Show this project's task board", shown === "board", () => setView("board"), "board")));
   const can = featuresIn(p.id);
   if (can.deploy) toggle.append(tab(Rocket, "Ship", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
@@ -81,6 +81,20 @@ export function toolbar(): HTMLElement {
       availability()),
   );
 }
+
+/** Discuss's tab, with a dot while this person is in a talk: Build, Ship and Use have no Live tab to show it. */
+function discussTab(tab: HTMLElement): HTMLElement {
+  const at = liveIn();
+  if (at === null) return tab;
+  const name = state.projects.find((p) => p.id === at)?.name;
+  const says = at === state.selected || !name ? "Discuss, you're live" : `Discuss, you're live in ${name}`;
+  tab.setAttribute("aria-label", says);
+  tab.setAttribute("title", says);
+  tab.append(liveDot());
+  return tab;
+}
+
+const liveDot = () => h("span", { class: "live-dot", "aria-hidden": "true" });
 
 /** Build's tab, with the tasks that need a person or wait on work. */
 function boardTab(p: Project, tab: HTMLElement): HTMLElement {
@@ -233,7 +247,7 @@ export function buildBar(p: Project): HTMLElement {
 function liveTab(p: Project, tab: HTMLElement): HTMLElement {
   if (liveIn() !== p.id) return tab;
   tab.setAttribute("aria-label", "Live, you're in it");
-  tab.append(h("span", { class: "live-dot", "aria-hidden": "true" }));
+  tab.append(liveDot());
   return tab;
 }
 

@@ -7,7 +7,8 @@ const project = (id: string, name: string) => ({ id, name, folder: "/y", kitchen
 const garden = project("g", "Garden");
 const other = project("o", "Other");
 const render = vi.fn();
-vi.mock("../app", () => ({ render, state: { projects: [garden, other] }, call: vi.fn(async () => null) }));
+const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => null);
+vi.mock("../app", () => ({ render, state: { projects: [garden, other], selected: "o", joined: [], role: "host" }, call }));
 
 const live = await import("../liveTalk");
 const { liveTalkView } = await import("./liveTalkView");
@@ -67,6 +68,15 @@ it("loads no picture from elsewhere", async () => {
     tell(drew(src));
     expect([main.querySelector("img"), $(main, ".live-body").textContent], src).toEqual([null, "This picture can't be shown."]);
   }
+});
+
+it("opens a page's file link in the talk's project, whichever one is selected", async () => {
+  const main = liveTalkView(garden);
+  document.body.append(main);
+  await start(main);
+  tell({ type: "made", id: "plan", agent: "Maple", title: "Plan", content: { kind: "page", text: "See [the plan](docs/plan.md)" } });
+  main.querySelector<HTMLElement>(".live-page a, .live-page button")!.click();
+  await vi.waitFor(() => expect(call.mock.calls.map(([, args]) => args)).toContainEqual(expect.objectContaining({ id: "g", path: "docs/plan.md" })));
 });
 
 it("asks for a redraw when a talk starts and ends, for the tab's dot", async () => {

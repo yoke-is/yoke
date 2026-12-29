@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { joinLive, keepLive, leaveLive, liveIn, liveOffered, onLive, setLiveSource, talkOf, type LiveEvent } from "./liveTalk";
-import { observeStop, stopped } from "./stopSignal";
+import { observeStop, resumed, stopped } from "./stopSignal";
 
 let tell: (e: LiveEvent) => void;
 let leave: ReturnType<typeof vi.fn<() => void>>;
@@ -55,6 +55,8 @@ it("leaves when everything stops, and joins nothing until it resumes", async () 
   expect([liveIn(), talkOf("a").state, leave.mock.calls.length]).toEqual([null, "off", 1]);
   await joinLive("a");
   expect([liveIn(), talkOf("a").problem]).toEqual([null, "Stopped. Resume before talking."]);
+  resumed();
+  expect(talkOf("a").problem).toBeNull();
 });
 
 it("leaves a talk it was still joining when everything stopped", async () => {

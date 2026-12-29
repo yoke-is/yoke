@@ -219,6 +219,8 @@ function renderWindow(came?: ReadonlySet<string>) {
     root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
+  // A project without Live shows its chat: everything that asks what is on screen must hear so too.
+  if (state.view === "live" && state.selected && !canTalk(state.selected)) state.view = "chat";
   // Building a view can move the focused element (the composer is one element, re-parented
   // each time), which blurs it, so focus is read before anything is built.
   // What is on screen is seen before the sidebar counts it, so the row being read shows no count.
@@ -274,7 +276,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
-  else if (state.view === "live" && canTalk(p.id)) main = liveTalkView(p);
+  else if (state.view === "live") main = liveTalkView(p);
   else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.

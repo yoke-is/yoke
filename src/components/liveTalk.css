@@ -26,5 +26,6 @@
 @keyframes live-making { to { opacity: 0.45; } }
 @media (prefers-reduced-motion: reduce) { .live-work.making .live-blank { animation: none; } }
 
-/* On the Live tab while this person is in a talk, whichever view is open. */
+/* On the Live tab, and on Discuss from every tab beside it, while this person is in a talk. */
 .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+.view-toggle button[aria-pressed="true"] .live-dot { background: var(--on-light); }

@@ -588,6 +588,10 @@ describe("toolbar", () => {
       observeStop(false);
       await joinLive(p.id);
       expect(buildBar(p).querySelector('[aria-label="Live, you\'re in it"] .live-dot')).not.toBeNull();
+      const discuss = () => toolbar().querySelector(".view-toggle button")!;
+      app.state.view = "board";
+      expect([discuss().getAttribute("aria-label"), !!discuss().querySelector(".live-dot")], "Build has no Live tab").toEqual(["Discuss, you're live", true]);
+      app.state.view = "live";
       app.state.role = "guest";
       app.state.joined = [{ room: p.id, member: "m", name: "Mary", access: "collaborator", admitted: true, removed: true, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] }];
       expect(tabs(), "someone taken out of the project").toEqual([["Chat", "true"]]);

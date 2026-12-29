@@ -59,6 +59,24 @@ async function check(engine, type) {
     await live.getByRole('button', { name: 'Start talking' }).waitFor();
     assert.equal(await live.getByRole('article').count(), 3, 'what they made stays');
     await shot('6-after');
+    // A project where nobody can talk shows its chat, and the window says that is what is open.
+    const views = await page.evaluate(async () => {
+      const { select, state } = await import('/src/app.ts');
+      const { setLiveSource } = await import('/src/liveTalk.ts');
+      const { recordedTalk } = await import('/dev/mockLiveTalk.ts');
+      const here = state.selected;
+      const next = () => new Promise((r) => setTimeout(r, 50));
+      setLiveSource({ ...recordedTalk(), offered: (id) => id === here });
+      select(state.projects.find((p) => p.id !== here).id);
+      await next();
+      const there = [state.view, !!document.querySelector('main.chat')];
+      select(here);
+      state.view = 'live';
+      (await import('/src/app.ts')).render();
+      await next();
+      return [there, state.view];
+    });
+    assert.deepEqual(views, [['chat', true], 'live']);
     // Losing the project ends the talk, whichever way it went.
     await live.getByRole('button', { name: 'Start talking' }).click();
     await live.getByRole('button', { name: 'Leave' }).waitFor();

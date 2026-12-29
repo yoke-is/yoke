@@ -1,4 +1,4 @@
-import { connectionPauseReason, connectionsRunning, onStop } from "./stopSignal";
+import { connectionPauseReason, connectionsRunning, onResume, onStop } from "./stopSignal";
 
 /** Live: people in a project talk, agents listen, and what the agents make shows in a box of its own.
  *  Where the talk and the agents' work come from is a `LiveSource`. The app has none until calls
@@ -154,3 +154,5 @@ export function keepLive(allowed: (project: string) => boolean) {
 }
 
 onStop(leaveLive);
+// What a stop kept from starting can start again.
+onResume(() => { for (const [id, talk] of talks) if (talk.problem) put(id, { ...talk, problem: null }); });

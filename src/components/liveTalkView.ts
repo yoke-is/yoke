@@ -12,8 +12,8 @@ import "./liveTalk.css";
 /** Only a picture held in the event itself is shown. */
 const PICTURE = /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)[;,]/i;
 
-function contentEl(content: LiveContent): HTMLElement {
-  if (content.kind === "page") return h("div", { class: "live-page md" }, ...markdown(content.text));
+function contentEl(content: LiveContent, project: string): HTMLElement {
+  if (content.kind === "page") return h("div", { class: "live-page md" }, ...markdown(content.text, undefined, undefined, "", undefined, project, undefined, true));
   if (!PICTURE.test(content.src)) return h("p", { class: "live-blank" }, "This picture can't be shown.");
   return h("img", { class: "live-picture", src: content.src, alt: content.alt });
 }
@@ -27,7 +27,7 @@ class Card {
   private readonly body = h("div", { class: "live-body" });
   private drawn: LiveContent | null | undefined;
 
-  constructor() {
+  constructor(private readonly project: string) {
     this.el.append(h("header", {}, this.title, this.by, this.now), this.body);
   }
 
@@ -40,7 +40,7 @@ class Card {
     this.now.textContent = work.making ? "Working on it" : work.version > 1 ? `Version ${work.version}` : "";
     if (this.drawn === work.content) return;
     this.drawn = work.content;
-    this.body.replaceChildren(work.content ? contentEl(work.content) : h("div", { class: "live-blank" }));
+    this.body.replaceChildren(work.content ? contentEl(work.content, this.project) : h("div", { class: "live-blank" }));
   }
 }
 
@@ -101,7 +101,7 @@ class TalkView {
     for (const work of works) {
       let card = this.cards.get(work.id);
       if (!card) {
-        this.cards.set(work.id, card = new Card());
+        this.cards.set(work.id, card = new Card(this.project));
         this.works.append(card.el);
       }
       card.paint(work, work.id === latest);
@@ -124,7 +124,7 @@ export function liveTalkView(p: Project): HTMLElement {
 
 onLive((project) => {
   if (shown?.project === project) shown.paint();
-  // The Live tab's dot says whether this person is in a talk, whatever view is open.
+  // The dot on the Live and Discuss tabs says whether this person is in a talk.
   if (liveIn() !== wasIn) {
     wasIn = liveIn();
     render(SOON);
