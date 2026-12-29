@@ -4,6 +4,7 @@
 // question still shows it.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright-core';
+import { openReplies } from './threadFixture.mjs';
 
 assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const HERE = '01SEEDLOCAL';
@@ -17,7 +18,7 @@ const events = Array.from({ length: 20 }, (_, i) => [
 const save = async ({ here, id, busy, answers }) => {
   const { call, render } = await import('/src/app.ts');
   if (busy) render();
-  const shown = () => document.querySelector('.thread')?.textContent.includes(`Reply ${id}.`);
+  const shown = () => document.querySelector(answers ? '.thread-panel' : '.thread')?.textContent.includes(`Reply ${id}.`);
   let at = null;
   const seen = new MutationObserver(() => { if (at === null && shown()) at = performance.now(); });
   seen.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -57,6 +58,8 @@ for (const engine of [chromium, webkit]) {
     }
     await page.close();
     const without = await open(browser, '&nopush');
+    // An answer shows in its message's thread, not in the channel.
+    await openReplies(without, 'An open question');
     const late = await without.evaluate(save, { here: HERE, id: 'open', busy: false, answers: true });
     assert.ok(late !== null, `${engine.name()}: the poll brings it`);
     console.log(`${engine.name()} with no word of it: ${Math.round(late)} ms`);
