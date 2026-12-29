@@ -20,7 +20,7 @@ const check = async (browser, thread) => {
   const open = async (msg) => {
     await msg.hover();
     if (!(await msg.locator('.msg-menu[open]').count())) await msg.locator('.msg-menu > summary').click();
-    await msg.locator('.msg-menu[open] .draft-label').waitFor();
+    await msg.locator('.msg-menu[open] .draft-label').waitFor({ timeout: 1500 });
     return msg.getByRole('menuitem');
   };
   // Not Playwright's focus(): in WebKit it blurs first, so the event names nowhere to go.
@@ -29,19 +29,27 @@ const check = async (browser, thread) => {
     await leave();
     await page.waitForFunction(() => !document.querySelector('.msg-menu[open]')).catch(() => assert.fail(`still open after ${leave}`));
   }
-  const press = async (item) => {
-    const name = await item.textContent();
-    await item.click({ delay: 60 });
+  const press = async (msg, pick, tries = 5) => {
+    let name;
+    try {
+      const item = pick(await open(msg));
+      name = await item.textContent({ timeout: 1500 });
+      await item.click({ delay: 60, timeout: 1500 });
+    } catch (e) {
+      // A message just sent is drawn again as its status changes, with its menu closed: open it again.
+      if (!tries) throw e;
+      return press(msg, pick, tries - 1);
+    }
     assert.equal(await page.evaluate(() => window.pressed), name, 'the press reached another place');
     return name;
   };
   const pressed = [];
   // From the last: the first, the message's id, goes to the message.
-  for (let i = (await (await open(theirs)).count()) - 1; i >= 0; i--) pressed.push(await press((await open(theirs)).nth(i)));
+  for (let i = (await (await open(theirs)).count()) - 1; i >= 0; i--) pressed.push(await press(theirs, (items) => items.nth(i)));
   assert.deepEqual(pressed.slice(0, 3), ['Codex', 'Grok', 'Add to Library']);
   assert.equal(pressed.length, 5);
   await page.getByText(/^Kept .+ in the Library\.$/).first().waitFor();
-  await press((await open(mine)).filter({ hasText: 'Delete' }));
+  await press(mine, (items) => items.filter({ hasText: 'Delete' }));
   await mine.waitFor({ state: 'detached' });
   await theirs.hover();
   await theirs.locator('.message-secret-link').click();
