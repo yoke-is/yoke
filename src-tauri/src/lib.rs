@@ -231,6 +231,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_note_read",
     "deploy_note_save",
     "fleet_read",
+    "hand_out_work",
     "hands_list",
     "hands_refresh",
     "hands_set_done",
@@ -3155,9 +3156,16 @@ async fn start_agents(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
-) -> R<agents_start::Pressed> {
+) -> R<agents_start::Started> {
     let stop = Arc::clone(s.inner());
     blocking(&b, move |b| Ok(agents_start::press(b, &stop, &id))).await
+}
+
+/// Hand a project's running agents the work that waits for a release; false when it still waits.
+#[tauri::command]
+async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: String) -> R<bool> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| Ok(agents_start::hand_out(b, &stop, &id)?)).await
 }
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
@@ -9611,6 +9619,7 @@ async fn agent_instructions(
 fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
     let me = owners::current(b);
     let mut st = bridge::KitchenStatus {
+        awaiting_release: None,
         kitchen_id: String::new(),
         agents: vec![bridge::AgentState {
             name: cook.into(),
@@ -11271,6 +11280,7 @@ pub fn run() {
             kitchen_status,
             agents_can_start,
             start_agents,
+            hand_out_work,
             has_beads,
             bd_init,
             kitchens_overview,

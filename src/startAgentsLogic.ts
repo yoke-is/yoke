@@ -1,13 +1,12 @@
 /** Start agents: how a press ended, and the words and the main button for one that didn't work. The
  *  words go by the code alone; Kitchen's own text is only ever shown under Details. */
 
-/** What `start_agents` answers (`Pressed` in src-tauri/src/agents_start.rs). */
-export type Pressed = { held: boolean } & (
+/** What `start_agents` answers (`Started` in src-tauri/src/agents_start.rs). */
+export type Pressed =
   | { state: "up" | "busy"; attempt: string | null }
   | { state: "refused"; code: string; text: string }
   | { state: "mismatch" | "unreachable" | "unknown" | "failed"; problem: string }
-  | { state: "unsupported" | "stopped" }
-);
+  | { state: "unsupported" | "stopped" };
 
 /** What fixes the cause, when Yoke can do it or open the place for it. */
 export type Fix = "sign_in" | "space" | "claude" | "update";

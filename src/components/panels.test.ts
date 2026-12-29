@@ -1245,6 +1245,14 @@ describe("remote agents", () => {
     expect(agentsPanelOpener(p as never).querySelector(".agents-unread-mark")).toBeNull();
   });
 
+  it.each(["p", "ph"])("offers the work that %s's running agents wait for", async (id) => {
+    (await import("../stopSignal")).observeStop(false);
+    const { agentsPanel } = await import("./agentsPanel");
+    app.state.status.set(id, { agents: [{ name: "sous", role: "sous", state: "idle", active: null }], awaiting_release: true });
+    const offered = agentsPanel(p as never).querySelectorAll(".restart-held button");
+    expect([...offered].map((b) => b.textContent)).toEqual(["Hand it out"]);
+  });
+
   describe.each([
     { whose: "a project's own", id: "p", says: "Yoke couldn't start this project's agents again." },
     { whose: "another Mac's", id: "ph", says: "Yoke couldn't start the agents on imac again." },

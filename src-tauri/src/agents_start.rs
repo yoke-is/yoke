@@ -14,7 +14,8 @@
 //! that attempt is over.
 //!
 //! Agents that come back are handed no waiting work until `kitchen start-delivery` names their
-//! attempt. `start` leaves that to its caller; `press`, the Start agents button, sends it.
+//! attempt. `start` leaves that to its caller; `press`, the Start agents button, sends it. When it
+//! never arrived, the kitchen's status still names the attempt, and `hand_out` releases it.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo, CALL_TIMEOUT};
 use crate::stop::{Outcome, Stop};
@@ -73,16 +74,6 @@ pub enum Started {
     Unknown { problem: String },
     /// Any other failure.
     Failed { problem: String },
-}
-
-/// How a press of Start agents ended.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Pressed {
-    #[serde(flatten)]
-    pub started: Started,
-    /// They are back, and the work that waited for them couldn't be released: another press tries
-    /// that again.
-    pub held: bool,
 }
 
 /// Where the last attempt on a kitchen stands, read without changing anything.
@@ -167,37 +158,55 @@ pub fn offered(b: &KitchenBridge, id: &str) -> crate::bridge::Result<bool> {
 }
 
 /// A person's press of Start agents for project `id`: checks that its Mac has room, starts them,
-/// and releases the work that waited once they are back.
-pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Pressed {
-    let ended = |started| Pressed {
-        started,
-        held: false,
-    };
+/// and releases the work that waited once they are back. When that fails, the kitchen's status
+/// says it still waits.
+pub fn press(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
     let Ok(project) = b.store().get_project(id) else {
-        return ended(start(b, stop, id));
+        return start(b, stop, id);
     };
     let k = &project.kitchen;
     if !stop.is_stopped() && free_kib(b, &k.host).is_some_and(|free| free < MIN_FREE_KIB) {
-        return ended(Started::Refused {
+        return Started::Refused {
             code: DISK_FULL.into(),
             text: String::new(),
-        });
+        };
     }
     let started = start(b, stop, id);
     let Started::Up { attempt } = &started else {
-        return ended(started);
+        return started;
     };
-    log(b, id);
-    let Some(attempt) = attempt else {
-        return ended(started);
-    };
-    match release(b, stop, k, attempt) {
-        Some(released) => Pressed {
-            started,
-            held: !released,
-        },
-        None => ended(Started::Stopped),
+    log(
+        b,
+        id,
+        "start_agents",
+        "Started this project's agents again with their conversations; Stop everything stops them",
+    );
+    match attempt.as_ref().map(|a| release(b, stop, k, a)) {
+        Some(None) => Started::Stopped,
+        _ => started,
     }
+}
+
+/// A person's press of Hand it out for project `id`: releases the work its running agents wait
+/// for, whichever start left it, and says whether none waits any more. Starts nothing.
+pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Result<bool> {
+    if stop.is_stopped() {
+        return Ok(false);
+    }
+    let project = b.store().get_project(id)?;
+    let Some(attempt) = b.status(&project)?.awaiting_release else {
+        return Ok(true);
+    };
+    let released = release(b, stop, &project.kitchen, &attempt) == Some(true);
+    if released {
+        log(
+            b,
+            id,
+            "hand_out_work",
+            "Handed this project's agents the work that was waiting; Stop everything stops them",
+        );
+    }
+    Ok(released)
 }
 
 /// Hand out the work that waited for `attempt`, and whether that is done; None once everything is
@@ -237,8 +246,8 @@ fn free_kib(b: &KitchenBridge, host: &str) -> Option<u64> {
     fields.get(used.checked_sub(1)?)?.parse().ok()
 }
 
-/// The project's audit log says who started its agents, and how to undo it.
-fn log(b: &KitchenBridge, id: &str) {
+/// The project's audit log says who did it, and how to undo it.
+fn log(b: &KitchenBridge, id: &str, action: &str, words: &str) {
     let dir = b.store().dir();
     let host = crate::audit::Actor {
         name: crate::audit::host_name(dir).unwrap_or_else(|| "The owner".into()),
@@ -247,9 +256,8 @@ fn log(b: &KitchenBridge, id: &str) {
     };
     let fact = crate::audit::Fact::new(
         crate::yoked::log::now_secs(),
-        "start_agents",
-        "Started this project's agents again with their conversations; Stop everything stops them"
-            .to_string(),
+        action,
+        words.to_string(),
         host,
     );
     if let Err(e) = crate::audit::record(dir, id, &[fact]) {
@@ -523,9 +531,9 @@ mod tests {
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
   status)
     root=$(dirname "$0"); alive=false; waits=null
-    if [ -e "$root/up" ]; then alive=true; waits='"a1"'
+    if [ -e "$root/up" ]; then alive=true; [ -e "$root/releases" ] || waits='"a1"'
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
-    echo "{\"agents\":[{\"agent\":{\"name\":\"sous\",\"ready\":true},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
+    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"idle\",\"agent\":{\"name\":\"sous\",\"ready\":true},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
     if [ -e "$root/says" ]; then echo "{\"code\":\"$(cat "$root/says")\",\"text\":\"Kitchen's words.\"}"; exit 0; fi
@@ -729,13 +737,6 @@ echo "Connection to box closed by remote host." >&2; exit 255
         fs::set_permissions(f.dir.path().join("df"), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn pressed(started: Started) -> Pressed {
-        Pressed {
-            started,
-            held: false,
-        }
-    }
-
     /// The codes a start can be refused with, which the window's own test has words for.
     fn refusals() -> Vec<String> {
         let json = include_str!("../../test-fixtures/start-agents-refusals.json");
@@ -768,8 +769,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     fs::write(f.dir.path().join("says"), &code).unwrap();
                     vec!["ls".into(), "resume-only --kitchen-id i1".into()]
                 };
-                let Started::Refused { code: said, .. } = press(&f.b, &f.stop, &f.id).started
-                else {
+                let Started::Refused { code: said, .. } = press(&f.b, &f.stop, &f.id) else {
                     panic!("{code} on {host}");
                 };
                 assert_eq!(said, code);
@@ -803,7 +803,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
             let f = Fake::on(host);
             free(&f, 1_048_576);
             assert!(offered(&f.b, &f.id).unwrap());
-            assert_eq!(press(&f.b, &f.stop, &f.id), pressed(up()), "{host}");
+            assert_eq!(press(&f.b, &f.stop, &f.id), up(), "{host}");
             assert_eq!(
                 f.calls().last().unwrap(),
                 "start-delivery a1 --kitchen-id i1"
@@ -816,23 +816,54 @@ echo "Connection to box closed by remote host." >&2; exit 255
         }
     }
 
+    /// The status names the attempt until its work is handed out, once, whatever kept it from
+    /// going out: a release that failed, a lost answer, a quit before it, or a Stop before it.
     #[test]
-    fn work_that_could_not_be_released_is_said_and_the_next_press_releases_it() {
-        let f = Fake::on("local");
-        f.set("no-release");
-        let held = press(&f.b, &f.stop, &f.id);
-        assert_eq!((held.started, held.held), (up(), true));
-        assert_eq!(f.asked("start-delivery"), 3);
-        f.unset("no-release");
-        assert_eq!(press(&f.b, &f.stop, &f.id), pressed(up()));
-        assert_eq!(f.leads(), 1);
+    fn work_left_waiting_by_any_start_is_handed_out_once_by_the_next_press() {
+        for left_by in ["failed", "lost", "quit", "stop"] {
+            let f = Fake::on(if left_by == "lost" { "box" } else { "local" });
+            let project = f.b.store().get_project(&f.id).unwrap();
+            let waits = || f.b.status(&project).unwrap().awaiting_release;
+            match left_by {
+                "failed" => {
+                    f.set("no-release");
+                    assert_eq!(press(&f.b, &f.stop, &f.id), up());
+                    assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap());
+                    f.unset("no-release");
+                }
+                "lost" => {
+                    f.set("cut");
+                    let lost = press(&f.b, &f.stop, &f.id);
+                    assert!(matches!(lost, Started::Unknown { .. }));
+                    until("it came back", || f.has("up"));
+                }
+                // The start ends, and nothing after it runs.
+                _ => assert_eq!(f.press(), up()),
+            }
+            if left_by == "stop" {
+                f.stop.stop("button");
+                until("Stop's pass ends", || f.stop.state().settled);
+                assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap());
+                f.stop.resume(&[]).unwrap();
+                // As `kitchen open --resume` leaves it: up, its work still waiting.
+                f.set("up");
+                assert_eq!(f.asked("start-delivery"), 0);
+            }
+            assert_eq!(waits().as_deref(), Some("a1"), "{left_by}");
+            let before = f.asked("start-delivery");
+            for _ in 0..2 {
+                assert!(hand_out(&f.b, &f.stop, &f.id).unwrap(), "{left_by}");
+            }
+            assert_eq!(f.asked("start-delivery"), before + 1, "{left_by}");
+            assert_eq!((waits(), f.leads()), (None, 1), "{left_by}");
+        }
     }
 
     #[test]
     fn a_press_while_everything_is_stopped_asks_nothing() {
         let f = Fake::on("local");
         f.stop.stop("button");
-        assert_eq!(press(&f.b, &f.stop, &f.id), pressed(Started::Stopped));
+        assert_eq!(press(&f.b, &f.stop, &f.id), Started::Stopped);
         assert_eq!(f.asked("resume-only") + f.asked("start-delivery"), 0);
     }
 
@@ -848,7 +879,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
         let f = Fake::on("local");
         fs::write(f.dir.path().join("df"), "#!/bin/sh\necho nonsense\n").unwrap();
         fs::set_permissions(f.dir.path().join("df"), fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(press(&f.b, &f.stop, &f.id), pressed(up()));
+        assert_eq!(press(&f.b, &f.stop, &f.id), up());
     }
 
     #[test]

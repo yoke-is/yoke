@@ -37,7 +37,7 @@ const draw = () => {
 };
 const buttons = () => [...(draw()?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
 const press = (label: string) => [...draw()!.querySelectorAll("button")].find((b) => b.textContent === label)!.click();
-const refused = (code: string) => ({ state: "refused", code, text: "Kitchen's words", held: false });
+const refused = (code: string) => ({ state: "refused", code, text: "Kitchen's words" });
 const calls = (cmd: string) => app.call.mock.calls.filter(([c]) => c === cmd);
 
 it("asks once whether that Mac can, then offers Start agents as the main button", () => {
@@ -88,7 +88,7 @@ it.each([["disk_full", "Free up space", "open_storage"], ["runtime_missing", "In
 
 it("tells a screen reader how it ended", async () => {
   press("Start agents");
-  settle({ state: "up", attempt: "a1", held: false });
+  settle({ state: "up", attempt: "a1" });
   await vi.waitFor(() => expect(said).toHaveBeenCalledWith("Chef's agents are back."));
 });
 
@@ -114,7 +114,7 @@ it("offers nothing while everything is stopped, a press under way included", asy
   press("Start agents");
   (await import("../stopSignal")).stopped();
   expect(buttons()).toEqual([]);
-  settle({ state: "stopped", held: false });
+  settle({ state: "stopped" });
   await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledWith("p"));
   expect(buttons()).toEqual([]);
 });
@@ -132,14 +132,57 @@ it("goes once they are back, and the next time they are down starts afresh", asy
   expect(calls("agents_can_start")).toHaveLength(2);
 });
 
-it("keeps saying that the waiting work hasn't gone out until it has", async () => {
+const held = { kitchen_id: "k", agents: [], awaiting_release: true };
+
+it("offers held work whenever the status says it waits, a lost answer and a new window included", async () => {
   press("Start agents");
-  app.state.status.set("p", { kitchen_id: "k", agents: [] });
-  settle({ state: "up", attempt: "a1", held: true });
+  app.state.status.set("p", held);
+  expect(draw(), "the start still has its own release to send").toBeNull();
+  settle({ state: "unknown", problem: "the connection dropped" });
   await vi.waitFor(() => expect(buttons()).toEqual(["Hand it out"]));
   expect(draw()!.textContent).toContain("These agents are back, but the work that was waiting for them hasn't been handed out.");
+  // A window that never saw the start.
+  vi.resetModules();
+  const stop = await import("../stopSignal");
+  stop.observeStop(false);
+  mod = await import("./kitchenRestart");
+  expect(buttons()).toEqual(["Hand it out"]);
+  stop.stopped();
+  expect(draw(), "nothing is handed out while everything is stopped").toBeNull();
+  stop.observeStop(false);
+  expect(calls("hand_out_work"), "never by itself").toEqual([]);
+  answers.hand_out_work = () => false;
   press("Hand it out");
-  settle({ state: "up", attempt: "a1", held: false });
-  await vi.waitFor(() => expect(app.refreshProject).toHaveBeenCalledTimes(2));
-  expect(draw()).toBeNull();
+  await vi.waitFor(() => expect(draw()!.textContent).toContain("That didn't work. Try again."));
+  answers.hand_out_work = () => true;
+  app.refreshProject.mockImplementationOnce(async () => void app.state.status.set("p", { kitchen_id: "k", agents: [] }));
+  const again = [...draw()!.querySelectorAll("button")][0];
+  again.click();
+  again.click();
+  await vi.waitFor(() => expect(draw()).toBeNull());
+  expect(calls("hand_out_work")).toEqual([["hand_out_work", { id: "p" }], ["hand_out_work", { id: "p" }]]);
+  expect(calls("start_agents")).toHaveLength(1);
+});
+
+it("a failed check says so, without blaming the version, and is asked again", async () => {
+  vi.useFakeTimers();
+  try {
+    app.state.status.set("p", { kitchen_id: "k", agents: [] });
+    draw();
+    app.state.status.set("p", down);
+    answers.agents_can_start = () => { throw { kind: "unreachable", message: "timed out" }; };
+    draw();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(draw()!.querySelector(".restart-unsafe")!.textContent).toBe("Yoke couldn't check whether it can start them. It will check again in a few seconds.");
+    const before = calls("agents_can_start").length;
+    answers.agents_can_start = () => true;
+    await vi.advanceTimersByTimeAsync(9_000);
+    draw();
+    expect(calls("agents_can_start"), "not on every redraw").toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1_000);
+    draw();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls("agents_can_start")).toHaveLength(before + 1);
+    expect(buttons()[0]).toBe("Start agents");
+  } finally { vi.useRealTimers(); }
 });

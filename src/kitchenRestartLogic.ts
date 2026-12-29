@@ -28,6 +28,9 @@ export const NOT_RUNNING = "This project's agents aren't running.";
  *  --resume` can replace a saved agent with a new one. */
 export const NO_SAFE_RESTART = "This version of Yoke can't restart them safely yet.";
 
+/** Where asking that Mac failed; it is asked again. */
+export const START_UNCHECKED = "Yoke couldn't check whether it can start them. It will check again in a few seconds.";
+
 /** The same, for another Mac's agents as a project's panel lists them. */
 export const macRestartSays = (r: Restart, host: string): string =>
   r.state === "starting" ? `Agents on ${host} are starting again.` : r.state === "off" ? `Agents on ${host} aren't running.` : `Yoke couldn't start the agents on ${host} again.`;

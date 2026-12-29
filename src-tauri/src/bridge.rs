@@ -200,6 +200,10 @@ impl AgentState {
 pub struct KitchenStatus {
     pub kitchen_id: String,
     pub agents: Vec<AgentState>,
+    /// The recovery whose release Kitchen waits for before it hands out any work. Only the host's
+    /// window gets it (`owners::for_window`): nobody else can release it.
+    #[serde(skip)]
+    pub awaiting_release: Option<String>,
 }
 
 impl KitchenStatus {
@@ -4379,6 +4383,9 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         #[serde(default)]
         kitchen_id: String,
         agents: Vec<AgentState>,
+        /// Absent while work is handed out, and from an older Kitchen.
+        #[serde(default)]
+        delivery: serde_json::Value,
     }
     let mut s: St = serde_json::from_str(stdout)
         .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
@@ -4390,6 +4397,7 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     Ok(KitchenStatus {
         kitchen_id: s.kitchen_id,
         agents: s.agents,
+        awaiting_release: s.delivery["awaiting_release"].as_str().map(str::to_string),
     })
 }
 

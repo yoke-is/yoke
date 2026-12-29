@@ -66,7 +66,7 @@ try {
     }
   }
   // Start agents, where it can: a refusal in plain words with its fix, or the agents back.
-  await Promise.all(['light', 'dark'].flatMap((scheme) => [['off', 'disk_full', 'Free up space'], ['off', 'not_signed_in', 'Sign in to Claude'], ['off', 'survivor_unknown', null], ['mac-off', 'runtime_missing', null], ['off', 'held', null], ['off', 'up', null]].map(async ([restart, start, fix]) => {
+  await Promise.all(['light', 'dark'].flatMap((scheme) => [['off', 'disk_full', 'Free up space'], ['off', 'not_signed_in', 'Sign in to Claude'], ['off', 'survivor_unknown', null], ['mac-off', 'runtime_missing', null], ['off', 'held', null], ['mac-off', 'held', null], ['off', 'up', null]].map(async ([restart, start, fix]) => {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: scheme })).newPage();
     page.setDefaultTimeout(20_000);
     page.on('pageerror', (e) => errors.push(e.message));
@@ -78,13 +78,17 @@ try {
     await page.screenshot({ path: `${out}/start-${restart}-${scheme}.png`, animations: 'disabled' });
     await go.press('Enter');
     if (start === 'up' || start === 'held') {
-      await panel.locator('.restart-off').waitFor({ state: 'detached' });
-      assert.equal(await page.locator('.restart-chat').count(), start === 'held' ? 1 : 0, start);
+      await panel.locator('.restart-off:not(.restart-held)').waitFor({ state: 'detached' });
       if (start === 'held') {
-        await page.screenshot({ path: `${out}/start-held-${scheme}.png`, animations: 'disabled' });
-        await page.locator('.restart-chat').getByRole('button', { name: /^Hand it out/ }).click();
-        await page.locator('.restart-chat').waitFor({ state: 'detached' });
+        // Another Mac's agents have no chat open here, so only the panel offers it.
+        const hand = page.getByRole('button', { name: /^Hand it out/ });
+        await panel.locator('.restart-held').waitFor();
+        assert.equal(await hand.count(), restart === 'off' ? 2 : 1, restart);
+        await page.screenshot({ path: `${out}/start-held-${restart}-${scheme}.png`, animations: 'disabled' });
+        await hand.first().click();
       }
+      await page.locator('.restart-held').first().waitFor({ state: 'detached' });
+      assert.equal(await page.locator('.restart-chat').count(), 0, start);
     } else {
       await panel.locator('.restart-problem').waitFor();
       const main = await panel.locator('.restart-acts .primary').allInnerTexts();

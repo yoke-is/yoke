@@ -2,7 +2,7 @@ import { state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, focusKeyed, h } from "../dom";
 import { isRemote, type Project } from "../logic";
-import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, restartOf, type Restart } from "../kitchenRestartLogic";
+import { NO_SAFE_RESTART, NOT_RUNNING, RESTART_FAILED, RESTART_STARTING, START_UNCHECKED, restartOf, type Restart } from "../kitchenRestartLogic";
 import { browserGuest } from "../platform";
 import { connectionsRunning } from "../stopSignal";
 import { openReport } from "./reportProblem";
@@ -63,12 +63,13 @@ export function kitchenDetails(key: string, text: string): HTMLElement {
 export function restartNote(p: Project, r: Restart, says = r.state === "starting" ? RESTART_STARTING : r.state === "off" ? NOT_RUNNING : RESTART_FAILED, place: "panel" | "chat" = "panel"): HTMLElement {
   if (r.state === "starting") return h("p", { class: "note restart-note", role: "status" }, says);
   const stuck = connectionsRunning() && (r.state === "failed" || r.saved);
-  const can = stuck ? canStart(p) : false;
+  const offer = stuck ? canStart(p) : false;
+  const can = offer === true;
   const start = can ? startParts(p, place) : null;
   const problem = can ? startSays(p) : null;
   return h("div", { class: `note restart-${r.state}`, ...(r.state === "failed" ? { "data-failure": failureKey(p.id, r.details) } : {}) },
     h("p", {}, says),
-    stuck && can === false ? h("p", { class: "restart-unsafe" }, NO_SAFE_RESTART) : null,
+    stuck && (offer === false || offer === "unchecked") ? h("p", { class: "restart-unsafe" }, offer === false ? NO_SAFE_RESTART : START_UNCHECKED) : null,
     ...(start?.words ?? []),
     stuck ? h("div", { class: start ? "restart-acts with-start" : "restart-acts" },
       ...(start?.acts ?? []),
@@ -81,5 +82,6 @@ export function restartNote(p: Project, r: Restart, says = r.state === "starting
 /** The same above the project's chat; null while its agents run and have their work, or can't be read. */
 export function chatRestart(p: Project): HTMLElement | null {
   const r = restartOf(state.status.get(p.id));
-  return r ? h("div", { class: "restart-chat" }, restartNote(p, r, undefined, "chat")) : heldNote(p);
+  const note = r ? restartNote(p, r, undefined, "chat") : heldNote(p, "chat");
+  return note && h("div", { class: "restart-chat" }, note);
 }

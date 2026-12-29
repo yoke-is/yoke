@@ -3,7 +3,7 @@ import refusals from "../test-fixtures/start-agents-refusals.json";
 import { FIX_LABELS, startProblem, type Pressed } from "./startAgentsLogic";
 
 const KITCHEN = "ERR_KITCHEN run kitchen open --resume";
-const refused = (code: string): Pressed => ({ state: "refused", code, text: KITCHEN, held: false });
+const refused = (code: string): Pressed => ({ state: "refused", code, text: KITCHEN });
 
 /** Every code a start can be refused with: what a person reads on this Mac, and the main button. */
 const SAYS: Record<string, [string, string | null]> = {
@@ -43,13 +43,13 @@ it("names the other Mac, and offers no button that would act on this one", () =>
 });
 
 it("goes by the code, never by Kitchen's words", () => {
-  const says = (text: string) => startProblem({ state: "refused", code: "folder_missing", text, held: false }, null)!;
+  const says = (text: string) => startProblem({ state: "refused", code: "folder_missing", text }, null)!;
   expect(says("signed out, disk full").says).toBe(says("").says);
   for (const code of ["made_up", "constructor"]) expect(startProblem(refused(code), null)).toEqual({ says: "Yoke couldn't start these agents. They are saved as they were.", fix: null, details: KITCHEN });
 });
 
 it("says how every other press ended, with the reason only under Details", () => {
-  const ended = (r: object) => startProblem({ held: false, ...r } as Pressed, null);
+  const ended = (r: object) => startProblem(r as Pressed, null);
   expect(ended({ state: "up", attempt: "a1" })).toBeNull();
   for (const state of ["mismatch", "unreachable", "unknown", "failed"]) {
     expect(ended({ state, problem: KITCHEN })!.details).toBe(KITCHEN);
