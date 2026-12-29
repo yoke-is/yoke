@@ -15,9 +15,10 @@ public enum PickError: Error {
 @MainActor
 public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate {
     private var done: ((Result<URL, Error>) -> Void)?
-    /// The last recording, until it is made ready: iOS keeps no other copy of it.
+    /// The last recording that couldn't be made ready: iOS keeps no other copy of it.
     private var recording: URL?
     private let folder: URL
+    private static let recorded = "recording-"
 
     /// `folder` holds a recording until it is made ready; its owner empties it when the app starts.
     public init(folder: URL) {
@@ -49,10 +50,15 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
 
     /// The video at `url` was made ready, or couldn't be. True when it is kept to try again.
     public func finished(with url: URL, ready: Bool) -> Bool {
-        if !ready, url == recording { return true }
-        if url == recording { recording = nil }
-        try? FileManager.default.removeItem(at: url)
-        return false
+        let recorded = url.lastPathComponent.hasPrefix(Self.recorded)
+        if ready || !recorded {
+            if url == recording { recording = nil }
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+        if let recording, recording != url { try? FileManager.default.removeItem(at: recording) }
+        recording = url
+        return true
     }
 
     private func open(_ source: UIImagePickerController.SourceType, over screen: UIViewController) {
@@ -83,11 +89,10 @@ public final class ClipPicker: NSObject, UIImagePickerControllerDelegate, UINavi
         var url = info[.mediaURL] as? URL
         if let from = url, picker.sourceType == .camera {
             let files = FileManager.default
-            let to = folder.appendingPathComponent("recording").appendingPathExtension(from.pathExtension)
-            if let recording { try? files.removeItem(at: recording) }
+            // A name of its own: one for another project may still be being made ready.
+            let to = folder.appendingPathComponent(Self.recorded + UUID().uuidString).appendingPathExtension(from.pathExtension)
             try? files.createDirectory(at: folder, withIntermediateDirectories: true)
             if (try? files.moveItem(at: from, to: to)) != nil { url = to }
-            recording = url
         }
         picker.dismiss(animated: true)
         finish(url.map(Result.success) ?? .failure(ClipError.unreadable))
