@@ -206,6 +206,8 @@ export type Signin =
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
   | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
+  /** Signed in on another of the person's Macs, which now has `logins` Claude logins. */
+  | { state: "saved_there"; host: string; logins: number }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */
@@ -366,6 +368,8 @@ export function signinText(s: Signin, codexUsable = false): string {
       return s.account.provider === "codex" && !codexUsable
         ? `Saved ${s.account.label}. Swarms use this Mac's Codex login for now, so agents can use ${s.account.label} once multiple Codex accounts are supported.`
         : `Saved ${s.account.label}. New agents can use it from now on.`;
+    case "saved_there":
+      return `Signed in on ${s.host}. It now has ${s.logins} Claude logins its agents can start on.`;
     case "failed":
       return s.message;
   }

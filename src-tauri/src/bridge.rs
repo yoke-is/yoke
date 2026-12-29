@@ -104,6 +104,9 @@ pub const NOT_WITHDRAWN: &str =
 
 pub type Result<T> = std::result::Result<T, BridgeError>;
 
+/// A program, its arguments and its environment, to run in a terminal.
+pub(crate) type TerminalCommand = (String, Vec<String>, Vec<(String, String)>);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KitchenInfo {
     pub id: String,
@@ -197,6 +200,10 @@ impl AgentState {
 pub struct KitchenStatus {
     pub kitchen_id: String,
     pub agents: Vec<AgentState>,
+    /// The recovery whose release Kitchen waits for before it hands out any work. Only the host's
+    /// window gets it (`owners::for_window`): nobody else can release it.
+    #[serde(skip)]
+    pub awaiting_release: Option<String>,
 }
 
 impl KitchenStatus {
@@ -431,6 +438,15 @@ impl KitchenBridge {
         let b = Self::open_unresolved(store);
         b.resolve_tools();
         b
+    }
+
+    /// `open` for a tool that only reads: nothing it looks up is saved, and a config it can't read
+    /// is an error, left where it is.
+    pub(crate) fn open_read_only(store: Store) -> Result<Self> {
+        let config = store.load_config()?;
+        let b = Self::build(store, config, store::home().join(".yoke/ssh"), false);
+        b.resolve_tools();
+        Ok(b)
     }
 
     /// Load config only; call `resolve_tools` next (e.g. on another thread).
@@ -1214,7 +1230,11 @@ impl KitchenBridge {
         let program = self.tool(host, first)?;
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
-        let script = if first == "kitchen" && rest.first().map(String::as_str) == Some("open") {
+        let starts_agents = matches!(
+            rest.first().map(String::as_str),
+            Some("open" | "resume-only")
+        );
+        let script = if first == "kitchen" && starts_agents {
             remote_resume_script(cwd, &full, timeout)
         } else {
             remote_script(cwd, &full)
@@ -1342,6 +1362,12 @@ impl KitchenBridge {
             let out = tried?;
             if out.code != Some(SSH_UNREACHABLE) {
                 return Ok((out, tailnet));
+            }
+            // The command may have run there before the connection dropped. Another address could
+            // run it twice, or fail in words that say it never went.
+            if !never_connected(&out.stderr) {
+                let why = out.stderr.trim();
+                return Err(BridgeError::Unreachable(format!("{host}: {why}")));
             }
             if out.stderr.contains("Host key verification failed") {
                 let why = host_key_unconfirmed(host, &tailnet, Some(&key));
@@ -1510,6 +1536,28 @@ impl KitchenBridge {
             other => BridgeError::Unreachable(format!("{host}: {other}")),
         })?;
         Ok(out)
+    }
+
+    /// The program, arguments and environment that run `command` on `host` in a terminal of its
+    /// own, for a program there that a person answers. It shares an open connection but never
+    /// becomes the shared one, which would outlive it.
+    pub(crate) fn ssh_terminal(&self, host: &str, command: &str) -> Result<TerminalCommand> {
+        let (address, alias) = self.ssh_route(host)?;
+        let ssh = self.tool(LOCAL, "ssh")?;
+        let mut args = ssh_args(&self.control_dir, &address);
+        args.pop();
+        args.push(command.to_string());
+        for a in &mut args {
+            match a.as_str() {
+                "-T" => *a = "-tt".into(),
+                "ControlMaster=auto" => *a = "ControlMaster=no".into(),
+                _ => {}
+            }
+        }
+        let mut env = exec::child_env(&exec::path_for(&[&ssh]));
+        env.retain(|(k, _)| k != "TERM");
+        env.push(("TERM".into(), "xterm-256color".into()));
+        Ok((ssh, ssh_key_args(args, alias.as_deref()), env))
     }
 
     /// Write `bytes` to a new private file named `name` in `host`'s temp folder; returns its path.
@@ -2141,6 +2189,7 @@ impl KitchenBridge {
         // A person's message says where messages that join it wait, so its turn answers them.
         let person = matches!(author.role, Role::Host | Role::Guest);
         scope.waiting = person.then(|| crate::waiting::brief(&project.id, agent));
+        scope.names_thread = person;
         scope.hand_off = hand_off && agent == CHIEF_OF_STAFF;
         scope.owner = self.asked_by_owner(project, author);
         scope.follow_up = preamble::follow_up(id, agent, thread == project.id, context, &text);
@@ -2242,6 +2291,7 @@ impl KitchenBridge {
                 }
             })?;
         }
+        let new = person && crate::waiting::kept(self.store.dir(), id).is_none();
         // The host's iMessage, or a reminder of one, always goes to the swarm marked for it: the
         // waiting folder is shared with whichever swarm the project uses next.
         let private = text.contains(crate::chat::IMESSAGE_MARK)
@@ -2268,6 +2318,14 @@ impl KitchenBridge {
                         crate::report::record(&format!(
                             "waiting messages: {id} may have gone, and that wasn't kept: {e}"
                         ));
+                    }
+                } else if new && sent.is_err() {
+                    // The person is told it didn't go, so its agent mustn't find a copy to answer.
+                    // One that can't be deleted now goes once the ticket ahead starts.
+                    if let Some(e) = crate::waiting::kept(self.store.dir(), id) {
+                        if self.delete_waiting(&k, &e).is_ok() {
+                            let _ = crate::waiting::forget(self.store.dir(), &e);
+                        }
                     }
                 }
                 let sent = sent?;
@@ -2443,23 +2501,25 @@ impl KitchenBridge {
             maybe_sent: false,
         };
         let at = entry.at;
-        crate::waiting::keep(dir, entry).ok()?;
+        crate::waiting::keep(dir, entry.clone()).ok()?;
         if let Err(e) = self.write_waiting(k, &project.id, agent, at, id, body) {
             crate::report::record(&format!(
                 "waiting messages: {id} went as its own ticket: {e}"
             ));
-            // Sent before, it may have a file there, which only what was kept can name. The write
-            // may have landed too, though it failed.
-            let _ = match before {
-                Some(e) => crate::waiting::keep(
-                    dir,
-                    crate::waiting::Entry {
-                        copy: crate::waiting::Copied::Maybe,
-                        ..e
-                    },
-                ),
-                None => crate::waiting::take(dir, id).map(drop),
-            };
+            // The write may have landed though it failed, and one sent before may have a file there
+            // already: only what is kept can name it. A new one is kept as a first message is: never
+            // sent from here, and its file goes once the ticket ahead starts.
+            let left = before.unwrap_or(crate::waiting::Entry {
+                first: true,
+                ..entry
+            });
+            let _ = crate::waiting::keep(
+                dir,
+                crate::waiting::Entry {
+                    copy: crate::waiting::Copied::Maybe,
+                    ..left
+                },
+            );
             return None;
         }
         Some(Sent {
@@ -3484,6 +3544,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
         owner: false,
         follow_up: String::new(),
@@ -3890,6 +3951,9 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
     )
 }
 
+/// What `remote_resume_script` says when it stops waiting for a start that may yet go through.
+pub(crate) const MAY_STILL_FINISH: &str = "may still finish";
+
 /// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
 /// Keep its result separate from launchctl's output, and never fall back to SSH
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
@@ -3913,7 +3977,7 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 domain="gui/$(id -u)"
 launchctl print "$domain" >/dev/null 2>&1 || {{
-  echo 'Resume requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try Resume again.' >&2
+  echo 'Starting agents requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try again.' >&2
   exit 1
 }}
 dir=$(umask 077; mktemp -d /tmp/yoke-resume.XXXXXXXX) || exit 1
@@ -3943,7 +4007,7 @@ loaded=true
 launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
 while [ ! -f "$dir/result" ]; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo 'Resume took too long to confirm and may still finish. Check its status before retrying.' >&2
+    echo 'Starting agents took too long to confirm and {MAY_STILL_FINISH}. Check its status before retrying.' >&2
     exit 1
   fi
   sleep 0.1
@@ -4334,6 +4398,9 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         #[serde(default)]
         kitchen_id: String,
         agents: Vec<AgentState>,
+        /// Absent while work is handed out, and from an older Kitchen.
+        #[serde(default)]
+        delivery: serde_json::Value,
     }
     let mut s: St = serde_json::from_str(stdout)
         .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))?;
@@ -4345,6 +4412,7 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     Ok(KitchenStatus {
         kitchen_id: s.kitchen_id,
         agents: s.agents,
+        awaiting_release: s.delivery["awaiting_release"].as_str().map(str::to_string),
     })
 }
 
@@ -5761,8 +5829,9 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     /// A rig for a Mac away from home: `mini` and `mini.local` don't resolve, while the Mac is
     /// online on the tailnet as `mini.tail1.ts.net`. That address answers only to ssh checking
     /// it under the host key name in `known` (the name this Mac saved the Mini's key under), and
-    /// never when `impostor` exists (another machine's key); `ts-down` makes it time out, and
-    /// `home` makes `mini.local` answer again. `tailnet` is the status Tailscale reports.
+    /// never when `impostor` exists (another machine's key); `ts-down` makes it time out,
+    /// `ts-drops` cuts the connection once the command has run there, and `home` makes
+    /// `mini.local` answer again. `tailnet` is the status Tailscale reports.
     fn tailnet_rig(known: &str, tailnet: Option<&str>) -> Rig {
         use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new();
@@ -5791,7 +5860,11 @@ case "$name" in
     [ "${{alias:-$name}}" = "$(cat {root}/known)" ] || {{ echo 'Host key verification failed.' >&2; exit 255; }} ;;
   *) echo "ssh: Could not resolve hostname $name: nodename nor servname provided, or not known" >&2; exit 255 ;;
 esac
-HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
+export HOME={root} ZDOTDIR={root} SHELL=/bin/sh
+if [ "$name" = mini.tail1.ts.net ] && [ -f {root}/ts-drops ]; then
+  /bin/sh -s; echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255
+fi
+exec /bin/sh -s
 "#, root = sh_quote(d.to_str().unwrap()))).unwrap();
         fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
         let cli = d.join("tailscale");
@@ -5870,6 +5943,27 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 &(at.to_string(), Some(key.to_string())),
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn a_ticket_cut_off_at_the_tailnet_address_is_not_sent_again_and_may_have_gone() {
+        for home in [true, false] {
+            let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+            let project = rig.project("mini", "chef", "/work/chef");
+            rig.bridge.status(&project).unwrap();
+            let at = |file: &str| fs::write(rig.dir.path().join(file), "").unwrap();
+            at("ts-drops");
+            match home {
+                true => at("home"),
+                false => rig.bridge.set_tailscale(Vec::new()),
+            }
+            let sent = rig.bridge.send_desk_prompt(&project, "desk", "m1", "Hi");
+            assert!(matches!(sent, Err(BridgeError::Unconfirmed(_))), "{sent:?}");
+            let tickets = rig.calls().iter().filter(|c| c[0] == "ticket").count();
+            assert_eq!(tickets, 1, "home: {home}");
+            // The next call starts from the Mac's name again.
+            assert_eq!(rig.bridge.status(&project).is_ok(), home);
         }
     }
 
@@ -6347,6 +6441,19 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// A second copy of Yoke, with an app folder of its own and the same Macs and tools.
+        pub(crate) fn another_yoke(&self) -> KitchenBridge {
+            let config = self.bridge.config.lock().unwrap().clone();
+            let d = self.dir.path();
+            let mut bridge = KitchenBridge::with_config(
+                Store::new(d.join("support-2")),
+                config,
+                d.join("control-2"),
+            );
+            bridge.local_home = Some(d.to_path_buf());
+            bridge
+        }
+
         /// Yoke already knows where `host` keeps its tools: where `box` does, with its kitchen at
         /// `kitchen` when given.
         pub(crate) fn tools_known_on(&self, host: &str, kitchen: Option<&str>) {
@@ -6372,6 +6479,21 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
                 format!("case \"$1\" in\n{arms}\n  *) exit 99 ;;\nesac\n"),
             )
             .unwrap();
+        }
+
+        /// From here until the returned call, a remote Mac answers everything but a ticket: ssh
+        /// can't connect to send one.
+        pub(crate) fn unreachable_for_tickets(&self) -> impl FnOnce() {
+            let ssh = self.dir.path().join("ssh");
+            let up = fs::read_to_string(&ssh).unwrap();
+            let asleep = r#"said=$(cat)
+case "$said" in *"kitchen ticket "*)
+  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
+printf '%s\n' "$said" | "#;
+            let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
+            let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
+            fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+            move || fs::write(&ssh, up).unwrap()
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
@@ -6457,7 +6579,7 @@ root=$(dirname "$0")
 printf '%s\n' "$1" >>"$root/lifecycle.log"
 case "$1" in
   suspend) exit 0 ;;
-  open)
+  open|resume-only)
     if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
     command -v claude >/dev/null || exit 2
     printf '%s\n' "$@"
@@ -6472,6 +6594,17 @@ esac
         fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(d.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    #[test]
+    fn a_remote_resume_only_runs_in_the_desktop_session() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+        let out = rig
+            .bridge
+            .kitchen_call("box", "", &["resume-only", "--kitchen-id", "i1"])
+            .unwrap();
+        assert_eq!(out, "resume-only\n--kitchen-id\ni1\n");
     }
 
     #[test]
@@ -7015,15 +7148,7 @@ esac
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
             let store = rig.bridge.store();
-            store
-                .registry(
-                    &p.id,
-                    Some(crate::registry::Edit {
-                        revision: 0,
-                        repositories: vec!["team/site".into()],
-                    }),
-                )
-                .unwrap();
+            store.save_repositories(&p.id, &["team/site"]);
             crate::room::HostRoom::new(
                 store.dir(),
                 crate::room::new_room(&p.id, "https://relay.test", "abc123", "org", 0),
