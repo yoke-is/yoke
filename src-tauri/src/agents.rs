@@ -279,7 +279,8 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
     Ok(())
 }
 
-/// Clocks out `cook` with no person asking, once the caller has checked it with `check_idle`.
+/// Clocks out `cook` for auto-retire or staffing (its Undo too, which takes only an idle agent),
+/// once the caller has checked it with `check_idle`.
 /// False when Kitchen says it isn't idle after all. A Kitchen too old to say is asked for its
 /// status once more, and `held` (a Stop or Keep) read again after it: false when that kept the cook.
 pub(crate) fn clock_out_idle(
