@@ -811,8 +811,8 @@ it("an Owner's new agent waits under Requests to your agents as the agent to add
 it("an approved agent says it is queued, starting, failed or added, and only one that needs the host is counted", async () => {
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const before = [inboxBadge(), inboxUnreadCount()];
-  const show = (more: { approved?: unknown; start?: unknown }) => {
-    const hire = { name: "eng2", backend: "codex", ...(more.start ? { start: more.start } : {}) };
+  const show = (more: { approved?: unknown; start?: unknown; no_room?: boolean }) => {
+    const hire = { name: "eng2", backend: "codex", no_room: more.no_room, ...(more.start ? { start: more.start } : {}) };
     room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire, approved: more.approved, held_at: Date.now() }, who: "Nadia", admitted: true }];
     const el = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents']")!;
     return {
@@ -825,6 +825,9 @@ it("an approved agent says it is queued, starting, failed or added, and only one
   expect(show({})).toEqual({ note: null, buttons: ["Approve", "Deny"], count: "1", counted: [1, 1] });
   expect(show({ approved: { state: "approved_by", name: "Omar" } })).toEqual({
     note: "Queued. New agents start one at a time, and this one starts by itself when it's its turn.", buttons: ["Deny"], count: null, counted: [0, 0],
+  });
+  expect(show({ approved: { state: "approved_by", name: "Omar" }, no_room: true })).toEqual({
+    note: "Waiting for room. The Mac that runs this project's agents is full, and this one starts by itself when an agent stops or room frees.", buttons: ["Cancel"], count: null, counted: [0, 0],
   });
   expect(show({ start: { state: "starting" } })).toEqual({ note: "Starting eng2…", buttons: [], count: null, counted: [0, 0] });
   expect(show({ start: { state: "failed", error: "This Mac has no room." } })).toEqual({ note: "Failed: This Mac has no room.", buttons: ["Retry", "Deny"], count: "1", counted: [1, 1] });

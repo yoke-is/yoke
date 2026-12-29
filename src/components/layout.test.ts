@@ -1749,6 +1749,12 @@ describe("toolbar", () => {
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     // It says it waits for the host's approval, and lists how the host answered once they do.
     await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
+    // Approved on a full Mac, it waits for room, and whoever asked can cancel it.
+    app.state.joined[0].hires = [{ id: "a0", name: "scout", state: "room" }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("so it waits for room and starts by itself."), { timeout: 3000 });
+    adding.querySelector<HTMLButtonElement>(".held-agent-cancel")!.click();
+    expect(call).toHaveBeenCalledWith("chat_cancel", { id: p.id, message: "a0" });
+    await vi.waitFor(() => expect(app.state.joined[0].hires).toEqual([]));
     app.state.joined[0].hires = [{ id: "a1", name: "helper", state: "refused", error: "the owner declined it." }];
     await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the owner declined it."), { timeout: 3000 });
     // Once the owner's name is known, their answer names them too.

@@ -9,10 +9,12 @@ export function heldTo(x: Held): string {
   return x.cook ? `@${x.cook}` : "the Concierge";
 }
 
-/** Where a new agent is: `waiting` for Approve, `queued` behind another one starting, `starting`,
+/** Where a new agent is: `waiting` for Approve, `queued` behind another one starting, waiting
+ *  for `room` on the Mac, `starting`,
  *  or `failed` and waiting for Retry or Deny. Every other request is `waiting`. */
-export function hireStep(x: Held): "waiting" | "queued" | "starting" | "failed" {
+export function hireStep(x: Held): "waiting" | "queued" | "room" | "starting" | "failed" {
   if (!x.hire) return "waiting";
+  if (x.hire.no_room) return "room";
   return x.hire.start?.state ?? (x.approved ? "queued" : "waiting");
 }
 
@@ -26,6 +28,7 @@ export function needsHost(x: Held): boolean {
 export function hireNote(x: Held): string | null {
   switch (hireStep(x)) {
     case "queued": return "Queued. New agents start one at a time, and this one starts by itself when it's its turn.";
+    case "room": return "Waiting for room. The Mac that runs this project's agents is full, and this one starts by itself when an agent stops or room frees.";
     case "starting": return `Starting ${x.hire!.name}…`;
     case "failed": return `Failed: ${(x.hire!.start as { error: string }).error.replace(/\.$/, "")}.`;
     default: return null;
@@ -35,6 +38,11 @@ export function hireNote(x: Held): string | null {
 /** The button that lets a held request go. */
 export function approveLabel(x: Held): string {
   return hireStep(x) === "failed" ? "Retry" : "Approve";
+}
+
+/** The button that turns a held request down. */
+export function denyLabel(x: Held): string {
+  return hireStep(x) === "room" ? "Cancel" : "Deny";
 }
 
 /** What Approve on a held request does, in its tooltip. */

@@ -298,6 +298,7 @@ describe("an Owner guest's new agent", () => {
 
   it("says how the host answered one they kept for approval", () => {
     expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the owner's approval.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "room" })).toBe("The owner approved eng2. Their Mac is full, so it waits for room and starts by itself.");
     expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The owner approved eng2");
     expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the owner declined it." })).toBe("eng2 wasn't added: the owner declined it.");
   });
