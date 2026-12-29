@@ -21,6 +21,7 @@ interface Snapshot { items: HandsItem[]; problem?: string | null }
 interface TaskWarning { project: string; title: string; body: string }
 let snapshot: Snapshot = { items: [] };
 let loading = false, refreshing = false, saving = false, version = 0, loadedAt = -Infinity, error = "";
+const NOT_SAVED = "That change wasn't saved. Try again.";
 const pending = () => snapshot.items.filter(i => i.active && !i.done);
 const screenCount = () => state.projects.reduce((n, p) => n + realPrompts(p.id).length, 0);
 
@@ -91,7 +92,7 @@ async function setDone(item: HandsItem) {
     const next = await call<Snapshot>("hands_set_done", { id: item.id, done: !item.done });
     if (!next || !Array.isArray(next.items)) throw new Error("Invalid checklist");
     snapshot = next; error = next.problem ?? "";
-  } catch { error = "That change wasn't saved. Try again."; }
+  } catch { error = NOT_SAVED; }
   version++; saving = false;
   render();
   queueMicrotask(() => document.querySelector<HTMLButtonElement>(`[data-hands-id="${CSS.escape(item.id)}"] button`)?.focus());
@@ -127,7 +128,7 @@ export function handsWaiting(project: Project, listed: ReadonlySet<string>): num
 }
 
 /** Why that count may be short, when the checklist couldn't be fully read; else empty. */
-export const handsProblem = (): string => error;
+export const handsProblem = (): string => (error === NOT_SAVED ? "" : error);
 
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist
  *  item, P0 first, then each agent's open on-screen choice. Empty for an invited person. */

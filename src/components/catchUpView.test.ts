@@ -217,6 +217,25 @@ it("says when the checklist couldn't be read", async () => {
   expect(document.querySelector('section[aria-label="Your turn"]')!.textContent).toContain("Your checklist couldn't be fully checked.");
 });
 
+it("doesn't guess who has a message that was handed on", async () => {
+  await start([sent("x", 1, "Hi"), { ...answer("x", 2, "<!-- yoke:front-desk-receipt -->\nNo researcher could take this."), is_final: false }]);
+  expect(list("Waiting on others")[0].textContent).toContain("No answer yet");
+});
+
+it("leaves a change the Inbox couldn't save to the Inbox", async () => {
+  const item = { id: "h1", project: "p", source: "chat/x", need: { title: "Pay the invoice", steps: ["Pay it"] }, done: false, active: true };
+  call.mockImplementation(async (...args: unknown[]) => { if (args[0] === "hands_set_done") throw new Error("no"); return args[0] === "hands_list" ? { items: [item] } : null; });
+  await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
+  const { handsSection } = await import("./hands");
+  const yours = () => document.querySelector('section[aria-label="Your turn"]')!.textContent;
+  expect(yours()).toContain("1 thing only you can do");
+  [...handsSection()!.querySelectorAll("button")].find((b) => b.textContent === "Mark handled")!.click();
+  await flush();
+  expect(handsSection()!.textContent).toContain("That change wasn't saved.");
+  app.render();
+  expect(yours()).not.toContain("wasn't saved");
+});
+
 it("says when the messages couldn't be read", async () => {
   const { chat } = await start();
   chat.threads.delete("p");

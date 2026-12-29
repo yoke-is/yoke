@@ -159,7 +159,7 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
     link(hands, "thing only you can do", "things only you can do", () => openInboxFor(p.id)),
   ].filter((x) => x !== null);
 
-  const waits = (t: Turn): Row => ({ key: `wait:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: t.handedOff ? "Handed to a researcher" : `Waiting for ${answererOf(p, t)}`, message: t.id, open: go(t.id) });
+  const waits = (t: Turn): Row => ({ key: `wait:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: t.handedOff ? "No answer yet" : `Waiting for ${answererOf(p, t)}`, message: t.id, open: go(t.id) });
   const failed = (t: Turn): Row => ({ key: `unsent:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: "Not sent", message: t.id, open: go(t.id) });
   // Not in the thread until the project's own app takes them in.
   const outbox = guest ? [...(joinedIn(p.id)?.outbox ?? [])] : [];
