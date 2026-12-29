@@ -107,6 +107,9 @@ pub const NOT_WITHDRAWN: &str =
 
 pub type Result<T> = std::result::Result<T, BridgeError>;
 
+/// A program, its arguments and its environment, to run in a terminal.
+pub(crate) type TerminalCommand = (String, Vec<String>, Vec<(String, String)>);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KitchenInfo {
     pub id: String,
@@ -1521,6 +1524,28 @@ impl KitchenBridge {
             other => BridgeError::Unreachable(format!("{host}: {other}")),
         })?;
         Ok(out)
+    }
+
+    /// The program, arguments and environment that run `command` on `host` in a terminal of its
+    /// own, for a program there that a person answers. It shares an open connection but never
+    /// becomes the shared one, which would outlive it.
+    pub(crate) fn ssh_terminal(&self, host: &str, command: &str) -> Result<TerminalCommand> {
+        let (address, alias) = self.ssh_route(host)?;
+        let ssh = self.tool(LOCAL, "ssh")?;
+        let mut args = ssh_args(&self.control_dir, &address);
+        args.pop();
+        args.push(command.to_string());
+        for a in &mut args {
+            match a.as_str() {
+                "-T" => *a = "-tt".into(),
+                "ControlMaster=auto" => *a = "ControlMaster=no".into(),
+                _ => {}
+            }
+        }
+        let mut env = exec::child_env(&exec::path_for(&[&ssh]));
+        env.retain(|(k, _)| k != "TERM");
+        env.push(("TERM".into(), "xterm-256color".into()));
+        Ok((ssh, ssh_key_args(args, alias.as_deref()), env))
     }
 
     /// Write `bytes` to a new private file named `name` in `host`'s temp folder; returns its path.
