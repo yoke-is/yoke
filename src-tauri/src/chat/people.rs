@@ -107,7 +107,7 @@ pub(crate) fn to_people(e: &Event) -> bool {
 
 /// What goes ahead of a message to people in the ticket of the agent that gets it, whose preamble
 /// says how to answer.
-pub(super) const NOT_FOR_YOU: &str = "(Note from Yoke: this message is for the people it names, not for you. You get it only to follow the conversation. Don't answer it, whatever the lines above say about replying: write no reply file and no progress note for it. Other messages waiting for you still get their answers.)";
+pub(crate) const NOT_FOR_YOU: &str = "(Note from Yoke: this message is for the people it names, not for you. You get it only to follow the conversation. Don't answer it, whatever the lines above say about replying: write no reply file and no progress note for it. Other messages waiting for you still get their answers.)";
 
 /// The words of `e` as an agent is sent them.
 pub(super) fn words_for_agent(e: &Event, text: &str) -> String {
@@ -643,43 +643,33 @@ mod tests {
         }
     }
 
-    /// One that joined a message still queued is read in that one's turn. Ended with no answer to
-    /// it, that turn did as it was told; cut short, it may not have read it.
+    /// A turn that ends says nothing of whether it read a message waiting beside its own, and here
+    /// no answer would tell.
     #[test]
-    fn a_message_to_people_that_joined_another_is_not_sent_again_for_want_of_an_answer() {
-        for (text, ended, sent) in [
-            ("@Lee ready?", "completed", 1),
-            ("ready?", "completed", 2),
-            ("@Lee ready?", "interrupted", 2),
-            ("@Lee ready?", "failed", 2),
-        ] {
+    fn a_message_to_people_takes_its_own_turn_and_the_next_one_still_joins_the_one_before() {
+        for (text, own) in [("@Lee ready?", true), ("ready?", false)] {
             let s = shared();
-            let lead_with = |status| {
-                s.says(
-                    &[("sous", serde_json::json!({}))],
-                    &[("t1", "sous", status)],
-                );
-            };
-            lead_with("queued");
+            s.says(
+                &[("sous", serde_json::json!({}))],
+                &[("t1", "sous", "queued"), ("t2", "sous", "queued")],
+            );
             send(&s, &Author::default(), "Fix the login page", None);
+            s.rig
+                .kitchen_cases(r#"  ticket) echo '{"status":"queued","ticket":"t2"}' ;;"#);
             send(&s, &Author::default(), text, None);
-            assert_eq!(tickets(&s).len(), 1);
-            let dir = s.rig.bridge.store().dir();
-            let kept = || crate::waiting::in_thread(dir, &s.project.id);
-            assert!(kept().iter().any(|e| !e.first), "{text}");
-            lead_with(ended);
-            for minutes in [0, 2, 4] {
-                (s.threads).settle_waiting(
-                    &s.rig.bridge,
-                    &s.project.id,
-                    &HashSet::new(),
-                    now_ms() + minutes * 60_000,
-                );
+            send(&s, &Author::default(), "And the footer", None);
+            assert_eq!(tickets(&s).len(), if own { 2 } else { 1 }, "{text}");
+            let waiting: Vec<_> =
+                crate::waiting::in_thread(s.rig.bridge.store().dir(), &s.project.id)
+                    .into_iter()
+                    .map(|e| (e.body.contains(text), e.ticket, e.first))
+                    .collect();
+            let t1 = || "t1".to_string();
+            let mut expected = vec![(false, t1(), true), (false, t1(), false)];
+            if !own {
+                expected.insert(1, (true, t1(), false));
             }
-            assert_eq!(tickets(&s).len(), sent, "{text} {ended}");
-            if sent == 1 {
-                assert_eq!(kept(), Vec::new());
-            }
+            assert_eq!(waiting, expected, "{text}");
         }
     }
 

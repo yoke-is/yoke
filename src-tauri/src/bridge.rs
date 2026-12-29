@@ -2246,7 +2246,10 @@ impl KitchenBridge {
         let private = text.contains(crate::chat::IMESSAGE_MARK)
             || text.contains(crate::chat::IMESSAGE_PRIVATE)
             || text.contains(crate::chat::IMESSAGE_QUOTES_PRIVATE);
-        let joined = (person && !private)
+        // Nobody waits on the agent for one to other people, so it takes its turn as its own ticket,
+        // and no later message is left for that turn to answer.
+        let waits = person && !text.starts_with(crate::chat::NOT_FOR_YOU);
+        let joined = (waits && !private)
             .then(|| self.join_waiting(&k, project, agent, id, &body, thread))
             .flatten();
         let sent = match joined {
@@ -2270,7 +2273,7 @@ impl KitchenBridge {
                     }
                 }
                 let sent = sent?;
-                if let Some(ticket) = sent.ticket_id().filter(|_| person) {
+                if let Some(ticket) = sent.ticket_id().filter(|_| waits) {
                     if let Err(e) = crate::waiting::set_last_ticket(
                         self.store.dir(),
                         &project.id,
