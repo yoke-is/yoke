@@ -107,8 +107,9 @@ export function drawnText(page, clip) {
       range.selectNodeContents(node);
       if ([...range.getClientRects()].some((box) => shows(box, el))) out.push(node.data.trim());
     }
-    for (const el of document.querySelectorAll('input:not([type=password]), textarea')) {
-      const text = el.value || el.placeholder;
+    for (const el of document.querySelectorAll('input:not([type=password]), textarea, select')) {
+      // A closed list draws its chosen option only, which has no box of its own.
+      const text = el.matches('select') ? el.selectedOptions[0]?.text : el.value || el.placeholder;
       if (text && seen(el) && shows(el.getBoundingClientRect(), el)) out.push(text);
     }
     return out;
