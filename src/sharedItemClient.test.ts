@@ -77,10 +77,10 @@ const link = (name: string) => [...document.querySelectorAll<HTMLAnchorElement>(
 const status = () => document.querySelector('[role="status"]')!.textContent;
 
 /** Finish sign-in in the "other tab": its session token comes back over the page's channel. */
-function signIn(through: HTMLAnchorElement, name?: string) {
+function signIn(through: HTMLAnchorElement, name?: string, token = "member-session") {
   const channel = /^\/s\/auth\/([0-9a-f]{32})$/.exec(through.getAttribute("href")!)![1];
   const tab = new BroadcastChannel("yoke-item-share:" + channel);
-  tab.postMessage({ token: "member-session", name });
+  tab.postMessage({ token, name });
   tab.close();
 }
 
@@ -1093,6 +1093,27 @@ it("names who is signed in on the banner once sign-in comes back", async () => {
   await vi.waitFor(() => expect(account.hidden).toBe(false));
   expect(account.textContent).toBe("DDROdio");
   expect(account.title).toBe("Signed in as DROdio");
+});
+
+it.each([
+  ["another account with no name hides", "user_2", true],
+  ["the same account keeps", "user_1", false],
+])("when the sign-in runs out after a name is saved, %s it on the banner", async (_who, next, hidden) => {
+  answers = [membersOnly, notMemberOf, json({ status: "none" }), nameless, json({ name: "Nora Quill" }), json({ error: "unauthorized" }, 401)];
+  await open();
+  await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
+  signIn(link("Sign up or log in")!, "", sessionToken(60));
+  await vi.waitFor(() => expect(button("Request to join")).toBeDefined());
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(nameBox()).not.toBeNull());
+  saveAs("Nora Quill");
+  await vi.waitFor(() => expect(again()).toHaveLength(1));
+  const account = document.querySelector<HTMLElement>(".banner .account")!;
+  expect([account.hidden, account.title]).toEqual([false, "Signed in as Nora Quill"]);
+  answers = [notMemberOf, json({ status: "requested" })];
+  signIn(again()[0], "", sessionToken(60, next));
+  await vi.waitFor(() => expect(status()).toBe(REQUESTED));
+  expect(account.hidden).toBe(hidden);
 });
 
 it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {
