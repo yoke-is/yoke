@@ -272,10 +272,11 @@ fn a_maker_who_stops_being_an_admin_of_the_source_ends_the_link_for_good() {
         let mut desk = Desk::new();
         desk.link("ana").unwrap();
         desk.link_back();
-        assert!(desk.reads(), "{way}");
+        let into = desk.links().add(&desk.launch, &desk.plans, "", "Dana");
+        assert!(into.is_ok() && desk.reads(), "{way}");
         out(&mut desk.plans_room);
-        // Ended as it happened, before anything reads the links. The Owner's own stays.
-        assert_eq!(desk.makers(), [""], "{way}");
+        // Ended as it happened, before anything reads the links. The Owner's own stay.
+        assert_eq!(desk.makers(), ["", ""], "{way}");
         assert_eq!(desk.log().last().unwrap()["action"], "end", "{way}");
         // An Admin again: that takes a new link.
         desk.plans_room = open_room(&desk.rig, &desk.plans);
@@ -465,6 +466,9 @@ fn each_change_is_in_the_history_with_its_undo_and_none_is_made_without_it() {
     for setting in ["owner", "owner", "admins"] {
         desk.set(setting).unwrap();
     }
+    assert_eq!(desk.set("everyone"), Err(Refused::No));
+    let missing = desk.links().set("NOSUCHPROJECT", "none", "Dana");
+    assert_eq!(missing, Err(Refused::No));
     desk.link("").unwrap();
     let link = desk.saved()["links"][0].clone();
     let id = link["id"].as_str().unwrap();
