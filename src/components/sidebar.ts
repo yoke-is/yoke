@@ -1,13 +1,14 @@
 import { commandPaletteButton } from "../commandPalette";
 // The symbol with the word to its right, one line, so the header stays short.
 import logoUrl from "../assets/yoke-lockup-line.svg";
+import { History } from "lucide";
 import { catchUpShown, openCatchUp } from "./catchUpView";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, focusKeyed, h, img } from "../dom";
 import { hostedOn, isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, History, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
+import { Bell, ChevronDown, Inbox, Library, LifeBuoy, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -240,7 +241,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   return h("div", { class: "project-switcher" }, trigger, menu);
 }
 
-/** Catch up, People, Library and Memory as the selected project's own pages, grouped under its name. */
+/** People, Library and Memory as the selected project's own pages, grouped under its name. */
 function projectSections(rows: HTMLElement[]): HTMLElement | null {
   if (!rows.length) return null;
   const p = selectedProject();

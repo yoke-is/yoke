@@ -48,9 +48,10 @@ const back = () => document.querySelector<HTMLButtonElement>(".catch-up-back");
 
 beforeAll(async () => { await start(); }, 60_000);
 beforeEach(() => {
+  call.mockImplementation(async () => null);
   vi.resetModules();
   kept = { "yoke.threads-read.p": JSON.stringify({ since: 0, at: {} }) };
-  Object.assign(state, { role: "host", joined: [], view: "catchup", mode: { kind: "view" } });
+  Object.assign(state, { role: "host", joined: [], relayUp: false, view: "catchup", mode: { kind: "view" } });
   call.mockClear();
   document.body.replaceChildren();
 });
@@ -102,7 +103,7 @@ it("lists the tasks that need the Owner, and doesn't say nothing waits before th
   const { chat } = await start([sent("x", 1, "Hi"), answer("x", 2, "Hello.")]);
   chat.beadNeedsYou.delete("p");
   app.render();
-  expect(document.body.textContent).toContain("Reading this project's tasks…");
+  expect(document.body.textContent).toContain("Yoke hasn't read this project's tasks yet");
   expect(document.body.textContent).not.toContain("Nothing waits on you.");
   chat.beadNeedsYou.set("p", new Set(["y-1"]));
   chat.beadMarks.set("p", new Map([["y-1", { epic: false }]]) as never);
@@ -157,6 +158,55 @@ it("gives an invited Admin who hosts nothing their own turn, and their message t
   expect(words("Waiting on others")).toEqual(["Please add a page"]);
   expect(list("Waiting on others")[0].textContent).toContain("Waiting for an Approve");
   expect(words("Decisions and updates")).toEqual([]);
+});
+
+const go = async (row: HTMLElement) => { row.click(); await flush(); };
+
+it("keeps the opened row when something newer pushes it past what is shown", async () => {
+  const many = Array.from({ length: 12 }, (_, i) => sent(`m${i}`, i + 1, `Ask ${i}`));
+  const { chat } = await start(many);
+  expect(words("Waiting on others")[9]).toBe("Ask 2");
+  await go(list("Waiting on others")[9]);
+  chat.threads.set("p", [...many, sent("n", 50, "Newer")] as never);
+  await go(back()!);
+  expect(document.activeElement!.textContent).toContain("Ask 2");
+});
+
+it("comes back to a decision after its thread went on", async () => {
+  const { chat } = await start();
+  await go(list("Decisions and updates")[0]);
+  chat.threads.set("p", [...events, answer("d", 9, "The plan is bought.")] as never);
+  await go(back()!);
+  expect(words("Decisions and updates")).toEqual(["AD: The plan is bought.", "AD: Unblocked task-ab1: I decided to use the small plan."]);
+  expect(document.activeElement).toBe(list("Decisions and updates")[1]);
+});
+
+it("opens a question asked in an Inbox card over the page, which stays", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  await start([sent("c", 1, "About the plan", { context: encodeCardChat({ card: "task|p|y-1", about: "Plan" }) }), answer("c", 2, ASK)]);
+  await go(list("Your turn")[0]);
+  const { inboxCardOverlay } = await import("./inboxCard");
+  expect(inboxCardOverlay()!.textContent).toContain("Ship on Monday?");
+  expect(state).toMatchObject({ view: "catchup", mode: { kind: "view" } });
+  // It goes with the page.
+  app.setView("library");
+  expect(inboxCardOverlay()).toBeNull();
+});
+
+it("never says nothing waits while someone waits to be let in or a message wasn't sent", async () => {
+  await start([sent("x", 1, "Hi"), { type: "delivery", id: "x", at: 2, attempt: 1, state: "refused" }]);
+  expect(words("Your turn")).toEqual(["Hi"]);
+  expect(list("Your turn")[0].textContent).toContain("Not sent");
+  expect(list("Waiting on others")).toEqual([]);
+  const { chat } = await import("../chat");
+  chat.threads.set("p", []);
+  Object.assign(state, { relayUp: true });
+  call.mockImplementation(async (...args: unknown[]) => (args[0] === "room_view" ? { online: true, held: [], members: [{ id: "m1", name: "Sam", admitted: false }], requests: [] } : null));
+  app.render();
+  await flush();
+  const yours = document.querySelector('section[aria-label="Your turn"]')!;
+  expect(yours.textContent).toContain("1 person waits to be let in");
+  expect(yours.textContent).not.toContain("Nothing waits on you.");
 });
 
 it("isn't offered to someone waiting to be let in", async () => {

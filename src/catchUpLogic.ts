@@ -1,6 +1,7 @@
 /** What Catch up lists from a project's messages besides the questions waiting on the viewer, which
  *  are the Inbox's (`inboxOf`). Nothing here is kept: each list is worked out from the thread, so
  *  opening something never takes it off a list, and only what happened to it does. */
+import { isReaction } from "./imageFeedbackLogic";
 import { underRoot, type MyThread } from "./threadLogic";
 import { awaitsAgent, isMine, isQuiet, stripMarkers, type Author, type Turn } from "./thread";
 
@@ -13,9 +14,13 @@ export function decisionIn(text: string): string | null {
 /** One message to go to: `key` is a message id, or a reply's `id#n`. */
 export interface Said { key: string; at: number; text: string; turn: Turn; /** An agent wrote it, not the person whose message `turn` is. */ agent?: true }
 
-/** The viewer's messages that no agent has answered yet, newest first. */
+/** The viewer's messages that no agent has answered yet, newest first. A thumb on a picture asks nothing. */
 export const waitingOnOthers = (turns: readonly Turn[], viewer: Author): Turn[] =>
-  turns.filter((t) => isMine(t, viewer) && awaitsAgent(t)).sort((a, b) => b.at - a.at);
+  turns.filter((t) => isMine(t, viewer) && awaitsAgent(t) && !isReaction(t)).sort((a, b) => b.at - a.at);
+
+/** The viewer's messages that reached no agent, newest first: they go only when the viewer sends them again. */
+export const unsentBy = (turns: readonly Turn[], viewer: Author): Turn[] =>
+  turns.filter((t) => t.notSent && isMine(t, viewer) && awaitsAgent({ ...t, notSent: false }) && !isReaction(t)).sort((a, b) => b.at - a.at);
 
 const answers = (t: Turn): Said[] => t.replies.flatMap((r, n) => (r.isFinal && !r.note && r.text.trim() ? [{ key: `${t.id}#${n}`, at: r.at, text: r.text, turn: t, agent: true as const }] : []));
 

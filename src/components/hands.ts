@@ -1,6 +1,6 @@
 import { call, render, select, setMode, setView, state } from "../app";
 import { chat } from "../chat";
-import { listsPrompts, realPrompts } from "../agentPrompts";
+import { listsPrompts, realPrompts, waitingAgents } from "../agentPrompts";
 import { promptCards } from "./promptCard";
 import { button, h } from "../dom";
 import { connectionsRunning } from "../stopSignal";
@@ -14,6 +14,7 @@ import { leaveInboxFor } from "./inboxArrival";
 import { beadKind, inboxKindIcon } from "./inboxKind";
 import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 import { roleIn } from "../role";
+import type { Project } from "../logic";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean; settled?: string | null; todo?: string | null }
 interface Snapshot { items: HandsItem[]; problem?: string | null }
@@ -115,6 +116,14 @@ function handsRow(item: HandsItem, p: Priority): HTMLElement {
   // A task's item is that task (or epic); any other came from a message in the chat.
   const kind = task ? beadKind(item.project, task) : "chat";
   return h("li", { "data-hands-id": item.id, class: item.done ? "handled" : "" }, h("h3", {}, inboxKindIcon(kind), priorityIcon(p), " ", item.need.title), task ? beadChip(task, item.project, { beforeOpen }) : null, h("p", { class: "muted" }, project), item.done && item.settled ? h("p", { class: "muted hands-settled" }, `Yoke marked this handled: ${item.settled}`) : null, !item.done && item.todo ? h("p", { class: "hands-todo" }, `What to do: ${item.todo}`) : null, h("ol", {}, ...item.need.steps.map(step => h("li", {}, ...markdown(step, decorate, undefined, `hands:${item.id}`, undefined, item.project)))), Object.assign(button(item.done ? "Undo" : "Mark handled", () => void setDone(item)), { disabled: saving }));
+}
+
+/** How many things only the host can do wait in `project`: its unhandled checklist items, less those
+ *  that stand for a task in `listed`, and its agents' open on-screen choices. */
+export function handsWaiting(project: Project, listed: ReadonlySet<string>): number {
+  if (roleIn(project.id) !== "host") return 0;
+  void refreshHands();
+  return pending().filter(i => i.project === project.id && !listed.has(taskOf(i) ?? "")).length + waitingAgents(project).length;
 }
 
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist

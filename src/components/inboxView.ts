@@ -669,17 +669,9 @@ function open(item: InboxItem, answer: boolean) {
   else showInChat(item.project, item.key);
 }
 
-/** Open a question asked inside an Inbox card there, over its project's Inbox. */
-export function openAskCard(item: InboxItem) {
-  const card = cardOf(item);
-  if (!card) return;
-  openInboxFor(item.project);
-  openInboxCard({ kind: "ask", item, card, discuss: () => {} });
-}
-
 /** The Inbox card an item's message was said in, when it was and wasn't taken to the main chat. */
-export function cardOf(item: InboxItem): CardChat | null {
-  const e = savedThread(item.project)?.find((x) => x.type === "sent" && x.id === item.key);
+export function cardOf(item: InboxItem, events = savedThread(item.project)): CardChat | null {
+  const e = events?.find((x) => x.type === "sent" && x.id === item.key);
   const c = e?.type === "sent" ? decodeCardChat(e.context) : null;
   return c && !c.moved ? c : null;
 }

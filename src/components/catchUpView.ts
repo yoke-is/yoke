@@ -3,7 +3,7 @@ import { ArrowLeft } from "lucide";
 import { render, setView, state } from "../app";
 import { landOn } from "../board";
 import { conciergeName } from "../agentLogic";
-import { updatesIn, waitingOnOthers, type Update } from "../catchUpLogic";
+import { updatesIn, unsentBy, waitingOnOthers, type Update } from "../catchUpLogic";
 import { channelOf } from "../channelsLogic";
 import { beadTitle, chat, writableAgents } from "../chat";
 import { controlContext, withContext } from "../context";
@@ -13,14 +13,17 @@ import { hostOnlyMark } from "../imessageLogic";
 import { inboxOf, type InboxItem } from "../inboxLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { decodeReply } from "../replyLogic";
+import { askingToJoin, waitingToJoin } from "../room";
 import { guestShutOut, isGuestIn, joinedIn, viewerIn } from "../role";
 import { stillAsked } from "../taskAsks";
 import { authorName, type ChatEvent, type Turn } from "../thread";
 import { waitingAgentAsks } from "./agentAsks";
 import { channelName, channelsOf, readableTurns, showChannel } from "./channelsPanel";
 import { answererOf, answerKey, chatTurns, lastReplyAt, listedUnread, myThreads, ownHandles, showInChat } from "./chatView";
+import { handsWaiting } from "./hands";
 import { icon } from "./icons";
-import { cardOf, inboxLine, openAskCard, openInboxFor, requestsWaiting, waitingTasks } from "./inboxView";
+import { openInboxCard } from "./inboxCard";
+import { cardOf, inboxLine, openInboxFor, requestsWaiting, waitingTasks } from "./inboxView";
 
 /** How many rows of a list show at first, and how many more each press adds. What waits on the
  *  person always shows whole. */
@@ -72,13 +75,16 @@ function rowOf(p: Project, r: Row): HTMLElement {
 }
 
 /** One list under its heading, or nothing when it is empty. `page`: show it a part at a time. */
-function section(at: Place, title: string, rows: HTMLElement[], page: boolean, ...after: Child[]): HTMLElement | null {
+function section(p: Project, at: Place, title: string, rows: Row[], page: boolean, ...after: Child[]): HTMLElement | null {
+  // The row the person opened stays shown on the way back, however much came in above it.
+  const opened = rows.findIndex((r) => r.key === at.opened?.key) + 1;
+  if (page && opened > (at.more.get(title) ?? PAGE)) at.more.set(title, opened);
   const count = page ? at.more.get(title) ?? PAGE : rows.length;
   if (!rows.length && !after.some(Boolean)) return null;
   const rest = rows.length - count;
   return h("section", { "aria-label": title },
     h("h2", {}, title, rows.length ? h("span", { class: `inbox-count${page ? "" : " catch-up-yours"}` }, String(rows.length)) : null),
-    h("ul", {}, ...rows.slice(0, count)),
+    h("ul", {}, ...rows.slice(0, count).map((r) => rowOf(p, r))),
     rest > 0 ? focusKeyed(button(`Show ${Math.min(PAGE, rest)} more`, () => {
       at.more.set(title, count + PAGE);
       render();
@@ -122,12 +128,17 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   const go = (key: string) => () => showInChat(p.id, key);
   const ask = (i: InboxItem): Row => ({
     key: `ask:${i.key}|${i.at}`, at: i.at, where: i.agent ? "Agents" : channel(i.key), who: i.who, text: line(i.text), unread: unread(i.key), message: i.key,
-    // Asked inside an Inbox card, which the chat leaves out: it opens there.
-    open: cardOf(i) ? () => openAskCard(i) : go(answerKey(i, byId.get(i.key))),
+    // Asked inside an Inbox card, which the chat leaves out: that card opens over this page.
+    open: () => {
+      const card = cardOf(i, events);
+      if (card) openInboxCard({ kind: "ask", item: i, card, discuss: () => {} });
+      else go(answerKey(i, byId.get(i.key)))();
+    },
   });
-  const tasks = guest ? [] : [...new Set(waitingTasks().filter((t) => t.project === p.id).map((t) => t.id))];
-  const task = (id: string): Row => ({
-    key: `task:${id}`, where: "Task", text: beadTitle(p.id, id) ?? id,
+  // Blocked news comes first and has its own title, for when the task list can't be read.
+  const tasks = new Map((guest ? [] : waitingTasks()).filter((t) => t.project === p.id).reverse().map((t) => [t.id, t.news?.title]));
+  const task = ([id, title]: [string, string | undefined]): Row => ({
+    key: `task:${id}`, where: "Task", text: beadTitle(p.id, id) ?? title ?? id,
     open: () => {
       landOn(id, false);
       setView("board");
@@ -135,33 +146,46 @@ function lists(p: Project, at: Place, events: ChatEvent[]): Child[] {
   });
   // An invited person's messages to their own agents, or invited people's to the host's.
   const held = guest ? waitingAgentAsks(p).length : requestsWaiting(p.id);
-  const approvals = held ? button(`${held} ${held === 1 ? "request waits" : "requests wait"} for your Approve`, () => (guest ? setView("chat") : openInboxFor(p.id)), "link catch-up-approvals") : null;
+  const joining = waitingToJoin(p).length + askingToJoin(p).length;
+  const hands = handsWaiting(p, new Set(tasks.keys()));
+  const toChat = () => {
+    left = p.id;
+    setView("chat");
+  };
+  const link = (n: number, one: string, more: string, open: () => void) => (n ? h("p", {}, button(`${n} ${n === 1 ? one : more}`, open, "link catch-up-link")) : null);
+  const links = [
+    link(held, "request waits for your Approve", "requests wait for your Approve", guest ? toChat : () => openInboxFor(p.id)),
+    link(joining, "person waits to be let in", "people wait to be let in", toChat),
+    link(hands, "thing only you can do", "things only you can do", () => openInboxFor(p.id)),
+  ].filter((x) => x !== null);
 
   const waits = (t: Turn): Row => ({ key: `wait:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: `Waiting for ${answererOf(p, t)}`, message: t.id, open: go(t.id) });
+  const failed = (t: Turn): Row => ({ key: `unsent:${t.id}`, at: t.at, where: channel(t.id), text: line(t.text), tag: "Not sent", message: t.id, open: go(t.id) });
   // Not in the thread until the project's own app takes them in.
-  const outbox = guest ? (joinedIn(p.id)?.outbox ?? []).filter((m) => !notSent(m)) : [];
-  const pending = outbox.map((m): Row => ({
-    key: `wait:${m.id}`, at: m.at, where: `#${channelName(p.id, m.channel ?? channelOf(m, view))}`, text: line(m.text), tag: m.ack?.status === "held" ? "Waiting for an Approve" : "Sending…",
+  const outbox = guest ? [...(joinedIn(p.id)?.outbox ?? [])] : [];
+  const pending = (m: (typeof outbox)[number]): Row => ({
+    key: `wait:${m.id}`, at: m.at, where: `#${channelName(p.id, m.channel ?? channelOf(m, view))}`, text: line(m.text), tag: notSent(m) ? "Not sent" : m.ack?.status === "held" ? "Waiting for an Approve" : "Sending…",
     open: () => {
       const above = decodeReply(m.context)?.id;
       if (above) return showInChat(p.id, above, undefined, true);
       setView("chat");
       showChannel(p.id, m.channel ?? channelOf(m, view));
     },
-  }));
+  });
 
   const update = (u: Update): Row => ({
-    key: `new:${u.thread ? u.thread.root.id : u.key}`, at: u.at, where: channel(u.turn.id), who: u.agent ? answererOf(p, u.turn) : authorName(u.turn.author), text: line(u.decision ?? u.text),
+    // A thread keeps its row as it goes on; a decision is that one message.
+    key: u.decision ? `decided:${u.key}` : `new:${u.thread?.root.id ?? u.turn.id}`, at: u.at, where: channel(u.turn.id), who: u.agent ? answererOf(p, u.turn) : authorName(u.turn.author), text: line(u.decision ?? u.text),
     ...(u.decision ? { tag: "Decision" } : {}), unread: !!u.thread && listedUnread(p, u.thread), message: u.turn.id, open: go(u.key),
   });
-  const yours = [...asks.map(ask), ...tasks.map(task)];
-  // Only once the tasks are read too: until then one of them may wait.
+  const yours = [...asks.map(ask), ...[...tasks].map(task), ...outbox.filter(notSent).map(pending), ...unsentBy(turns, viewer).map(failed)];
+  // Without the tasks, read later or not at all, one of them may wait.
   const known = guest || chat.beadNeedsYou.has(p.id);
+  const note = !known ? "Yoke hasn't read this project's tasks yet, so one of them may wait on you too." : yours.length || links.length ? null : "Nothing waits on you.";
   return [
-    section(at, "Your turn", yours.map((r) => rowOf(p, r)), false, approvals,
-      yours.length || held ? null : h("p", { class: "note", role: "status" }, known ? "Nothing waits on you." : "Reading this project's tasks…")),
-    section(at, "Waiting on others", [...pending, ...waitingOnOthers(turns, viewer).map(waits)].map((r) => rowOf(p, r)), true),
-    section(at, "Decisions and updates", updatesIn(turns, threads, viewer, asked).map((u) => rowOf(p, update(u))), true),
+    section(p, at, "Your turn", yours, false, ...links, note ? h("p", { class: "note", role: "status" }, note) : null),
+    section(p, at, "Waiting on others", [...outbox.filter((m) => !notSent(m)).map(pending), ...waitingOnOthers(turns, viewer).map(waits)], true),
+    section(p, at, "Decisions and updates", updatesIn(turns, threads, viewer, asked).map(update), true),
   ];
 }
 
@@ -176,10 +200,4 @@ function comeBack(at: Place) {
   if (!row) return;
   main.scrollTop += row.getBoundingClientRect().top - main.getBoundingClientRect().top - opened.at;
   row.focus({ preventScroll: true });
-}
-
-/** Forget the page's place, for tests. */
-export function resetCatchUp() {
-  place = null;
-  left = null;
 }

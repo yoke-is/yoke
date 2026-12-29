@@ -49,3 +49,8 @@ it("marks as a decision only the Concierge's own words for one", () => {
 it("leaves out the message that waits on the viewer", () => {
   expect(listed([posted("q", 1, "Shall I go on?"), posted("news", 2, "Live.")], ["q#0"])).toEqual([["news#0", "post"]]);
 });
+
+it("doesn't wait for an answer to a thumb on a picture", () => {
+  const up = { ...sent("up", 2, { text: "\u{1F44D}" }), context: encodeReply({ id: "shot", source: "image|shot", from: "AD", text: "words", image: 1 }) };
+  expect(waitingOnOthers(turns([sent("a", 1), up] as never), host).map((t) => t.id)).toEqual(["a"]);
+});
