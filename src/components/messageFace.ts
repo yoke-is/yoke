@@ -7,6 +7,7 @@ import { ownPhoto } from "../profile";
 import { signedInPerson } from "../signin";
 import type { Author } from "../thread";
 import type { Kind } from "../agentLogic";
+import { spelled } from "../spelledName";
 import { kindIcon } from "./kindIcon";
 
 /** `el` as a message's picture. */
@@ -15,8 +16,8 @@ export function asFace(el: HTMLElement): HTMLElement {
   return el;
 }
 
-/** The viewer's name as the project knows it, from their sign-in when there is one; empty when neither says. */
-export const ownName = (author: Author): string => signedInPerson()?.name.trim() || author.name.trim();
+/** The viewer's name as people read it, from their sign-in when there is one; empty when neither says. */
+export const ownName = (author: Author): string => spelled(signedInPerson()?.name.trim() || author.name.trim());
 
 /** The viewer's own picture and name, with "you" beside it so their messages can be told apart in words. */
 export function ownSpeaker(author: Author): Child[] {

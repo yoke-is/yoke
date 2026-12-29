@@ -7,7 +7,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild();
 const out = process.argv[2] ?? 'evidence/web/owner-name';
@@ -26,7 +26,7 @@ const env = {
 };
 
 async function run(engine, name, listed, notice) {
-  const browser = await engine.launch({ headless: true });
+  const browser = await engine.launch({ headless: true, proxy: await noNetwork() });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
@@ -47,7 +47,7 @@ async function run(engine, name, listed, notice) {
       if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects, invites: [] } });
       if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
       if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem`) {
-        projects = [{ project: room, name: 'Arcanist', role: 'owner', admitted: true, host: listed, onServer: false }];
+        projects = [{ project: room, name: 'Lantern', role: 'owner', admitted: true, host: listed, onServer: false }];
         return route.fulfill({ headers: cors, json: { member, name: person.name, role: 'owner', admitted: true } });
       }
       return route.abort();
@@ -81,6 +81,6 @@ async function run(engine, name, listed, notice) {
 
 await mkdir(out, { recursive: true });
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
-  await run(engine, name, 'DROdio', 'DROdio is offline.');
+  await run(engine, name, 'Marlow', 'Marlow is offline.');
   await run(engine, name, '', 'Owner offline.');
 }

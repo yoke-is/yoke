@@ -13,8 +13,8 @@
 //! either; so does one when the boot time can't be read. A boot time that moved by less than
 //! `RESTART_GAP` is a clock change, not a restart. Yoke forgets a kitchen when it suspends one
 //! itself (Stop), so Stop, a restart, then a Resume that leaves that project unticked keeps it
-//! down. A failed reopen stays failed, shown with a Try again, until it is seen running. The
-//! file is read once per run and kept in memory after, so an edit to it while Yoke runs is
+//! down. A failed reopen stays failed until it is seen running: nothing offers another try,
+//! because `open --resume` can replace a saved agent. The file is read once per run and kept in memory after, so an edit to it while Yoke runs is
 //! overwritten.
 
 use crate::bridge::{BridgeError, KitchenBridge, KitchenInfo};
@@ -242,6 +242,9 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
         return;
     }
     let dir = b.store().dir();
+    if !id.is_empty() {
+        keep_id(dir, k, id);
+    }
     // Read fresh when it starts being remembered, or comes back: a boot time kept from before a
     // restart would make the next suspend look like one.
     let running = load(dir)
@@ -281,6 +284,49 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
         }),
     }
     save(dir, &seen);
+}
+
+/// The id each kitchen had when Yoke last saw it running, by host and then by the name its project
+/// has for it. Unlike `FILE`, an entry stays when the kitchen goes down. It decides nothing about
+/// reopening: it is how a start knows the kitchen is still the same one (`agents_start`).
+const IDS_FILE: &str = "kitchen-ids.json";
+type Ids = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
+
+/// `IDS_FILE` as last read or written, by app folder.
+static IDS: Mutex<Option<HashMap<PathBuf, Ids>>> = Mutex::new(None);
+
+fn with_ids<T>(dir: &Path, f: impl FnOnce(&mut Ids) -> T) -> T {
+    let mut all = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    let ids = all
+        .get_or_insert_with(HashMap::new)
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| {
+            std::fs::read(dir.join(IDS_FILE))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        });
+    f(ids)
+}
+
+fn keep_id(dir: &Path, k: &KitchenRef, id: &str) {
+    with_ids(dir, |ids| {
+        let names = ids.entry(k.host.clone()).or_default();
+        if names.get(&k.name).is_some_and(|kept| kept == id) {
+            return;
+        }
+        names.insert(k.name.clone(), id.into());
+        if let Err(e) = crate::store::write_json(&dir.join(IDS_FILE), ids) {
+            eprintln!("yoke: couldn't save which kitchen {} is: {e}", k.name);
+        }
+    });
+}
+
+/// The id `k` had when Yoke last saw it running, whether or not it runs now. One seen before
+/// `IDS_FILE` was kept is only in `FILE`.
+pub fn last_id(dir: &Path, k: &KitchenRef) -> Option<String> {
+    with_ids(dir, |ids| ids.get(&k.host)?.get(&k.name).cloned())
+        .or_else(|| load(dir).into_iter().find(|s| s.is(k))?.id)
 }
 
 /// Yoke is suspending kitchen `id` on `host` (Stop does): it goes down on purpose, so it stays
@@ -407,34 +453,6 @@ pub fn status(
     }
 }
 
-/// The person's Try again on a failed reopen: one more reopen, or why there is none.
-pub fn retry(
-    b: &Arc<KitchenBridge>,
-    stop: &Arc<crate::stop::Stop>,
-    k: &KitchenRef,
-) -> Result<(), String> {
-    if stop.is_stopped() || stop.suspended(k) {
-        return Err("Everything is stopped. Press Resume to start the agents again.".into());
-    }
-    let dir = b.store().dir().to_path_buf();
-    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut seen = load(&dir);
-    let Some(s) = seen.iter_mut().find(|s| s.is(k)) else {
-        // Not remembered any more (suspended or closed meanwhile): nothing to start again.
-        return Err("Yoke isn't starting these agents again: they were stopped or closed.".into());
-    };
-    match s.phase {
-        Phase::Failed { .. } => {}
-        Phase::Reopening { .. } => return Err("These agents are already starting again.".into()),
-        Phase::Running => return Err("These agents are running again.".into()),
-    }
-    let before = std::mem::replace(&mut s.phase, Phase::Reopening { since: now_ms() });
-    let s = s.clone();
-    save(&dir, &seen);
-    reopen_later(b, stop, &s, before, s.boot);
-    Ok(())
-}
-
 /// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
 /// kitchen turn and checks Stop again there, so a Stop pressed meanwhile opens nothing (`s` goes
 /// back to `before` and `boot_before`, so the restart still counts after Resume), and a Stop
@@ -475,7 +493,7 @@ fn reopen_later(
                 k.name, k.host
             );
             if let Some(e) = seen.iter_mut().find(|x| x.is(&k)) {
-                // Only the reopen this thread was asked for: a later Try again's stays.
+                // Only the reopen this thread was asked for: a later one's stays.
                 if e.phase == s.phase {
                     e.phase = before;
                     e.boot = boot_before;
@@ -1064,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_resume_says_so_once_and_try_again_works() {
+    fn a_failed_resume_says_so_and_is_asked_once() {
         for host in ["local", "box"] {
             let f = fake();
             let k = kitchen(host);
@@ -1087,109 +1105,38 @@ mod tests {
                 }
             }
             assert_eq!(f.opens(), 1, "{host}: {:?}", f.calls());
-
-            fs::remove_file(f.path("open-fails")).unwrap();
-            assert_eq!(retry(&f.b, &f.stop, &k), Ok(()));
-            assert_eq!(
-                retry(&f.b, &f.stop, &k),
-                Err("These agents are already starting again.".to_string()),
-                "a reopen already running isn't asked again"
-            );
-            until("Try again reopens it", || f.path("up").exists());
-            read(&f, &k).unwrap();
-            assert_eq!(phase(&f.b, &k), Some(Phase::Running));
-            assert_eq!(f.opens(), 2, "{host}: {:?}", f.calls());
-            assert_eq!(
-                retry(&f.b, &f.stop, &k),
-                Err("These agents are running again.".to_string())
-            );
-            forget(f.b.store().dir(), host, "i1");
-            assert_eq!(
-                retry(&f.b, &f.stop, &k),
-                Err(
-                    "Yoke isn't starting these agents again: they were stopped or closed."
-                        .to_string()
-                )
-            );
-            assert_eq!(f.opens(), 2, "{host}: {:?}", f.calls());
         }
     }
 
     #[test]
-    fn try_again_starts_nothing_while_everything_is_stopped() {
+    fn a_stop_pressed_after_the_decision_opens_nothing() {
         let f = fake();
         let k = kitchen("local");
         f.project("local");
         fs::write(f.path("up"), "").unwrap();
         read(&f, &k).unwrap();
         f.restart();
-        fs::write(f.path("open-fails"), "").unwrap();
+        // Another kitchen job holds the turn, so the reopen waits between the decision and
+        // the open; Stop is pressed then.
+        let turn = f.stop.hold_kitchen_turn();
         assert!(matches!(read(&f, &k), Err(Down::Starting)));
-        until("the reopen fails", || {
-            matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
-        });
-        let stopped = Arc::new(crate::stop::Stop::load(&f.path("other-stop")));
-        stopped.stop("key");
-        fs::remove_file(f.path("open-fails")).unwrap();
-        assert_eq!(
-            retry(&f.b, &stopped, &k),
-            Err("Everything is stopped. Press Resume to start the agents again.".to_string())
-        );
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(f.opens(), 1, "{:?}", f.calls());
-        assert!(matches!(phase(&f.b, &k), Some(Phase::Failed { .. })));
-    }
-
-    #[test]
-    fn a_stop_pressed_after_the_decision_opens_nothing() {
-        for try_again in [false, true] {
-            let f = fake();
-            let k = kitchen("local");
-            f.project("local");
-            fs::write(f.path("up"), "").unwrap();
-            read(&f, &k).unwrap();
-            f.restart();
-            if try_again {
-                fs::write(f.path("open-fails"), "").unwrap();
-                assert!(matches!(read(&f, &k), Err(Down::Starting)));
-                until("the reopen fails", || {
-                    matches!(phase(&f.b, &k), Some(Phase::Failed { .. }))
-                });
-                fs::remove_file(f.path("open-fails")).unwrap();
-            }
-            let opened = f.opens();
-            // Another kitchen job holds the turn, so the reopen waits between the decision and
-            // the open; Stop is pressed then.
-            let turn = f.stop.hold_kitchen_turn();
-            if try_again {
-                assert_eq!(retry(&f.b, &f.stop, &k), Ok(()));
-            } else {
-                assert!(matches!(read(&f, &k), Err(Down::Starting)));
-            }
-            std::thread::sleep(Duration::from_millis(300));
-            f.stop.stop("key");
-            drop(turn);
-            f.stop.wait_for_reopens();
-            until("the stop settles", || f.stop.state().settled);
-            std::thread::sleep(Duration::from_millis(300));
-            f.stop.wait_for_reopens();
-            assert_eq!(f.opens(), opened, "try again {try_again}: {:?}", f.calls());
-            assert!(!f.path("up").exists());
-            // It goes back to what it was, so nothing shows it starting while stopped.
-            match phase(&f.b, &k) {
-                Some(Phase::Failed { .. }) if try_again => {}
-                Some(Phase::Running) if !try_again => {}
-                other => panic!("try again {try_again}: {other:?}"),
-            }
-            if !try_again {
-                // Its boot time from before the restart too, so once resumed the restart
-                // still counts and the swarm is started again.
-                assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
-                f.stop.resume(&[]).unwrap();
-                f.stop.wait_for_reopens();
-                assert!(matches!(read(&f, &k), Err(Down::Starting)));
-            }
-        }
+        f.stop.stop("key");
+        drop(turn);
+        f.stop.wait_for_reopens();
+        until("the stop settles", || f.stop.state().settled);
+        std::thread::sleep(Duration::from_millis(300));
+        f.stop.wait_for_reopens();
+        assert_eq!(f.opens(), 0, "{:?}", f.calls());
+        assert!(!f.path("up").exists());
+        // It goes back to what it was, so nothing shows it starting while stopped, with its boot
+        // time from before the restart, so once resumed the restart still counts and the swarm is
+        // started again.
+        assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+        assert_eq!(load(f.b.store().dir())[0].boot, Some(1766000000));
+        f.stop.resume(&[]).unwrap();
+        f.stop.wait_for_reopens();
+        assert!(matches!(read(&f, &k), Err(Down::Starting)));
     }
 
     #[test]
