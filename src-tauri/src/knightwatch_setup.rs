@@ -177,7 +177,7 @@ pub(crate) fn check(
         }
         Tmux::Absent => missing.push("Install tmux: brew install tmux".into()),
         Tmux::Unsure => {
-            missing.push("tmux, which reviews run in, didn't answer: tmux -V".into());
+            missing.push("Yoke couldn't run tmux, which reviews run in. Refresh, and if this stays, reinstall tmux".into());
         }
     }
     let claude = run("claude auth status --json")
@@ -561,7 +561,7 @@ mod tests {
         assert!(!added_with(true, &run), "one that is there and fails");
         assert_eq!(
             missing_in(home.path(), &shell),
-            ["tmux, which reviews run in, didn't answer: tmux -V"]
+            ["Yoke couldn't run tmux, which reviews run in. Refresh, and if this stays, reinstall tmux"]
         );
         fs::remove_file(bin.join("tmux")).unwrap();
         assert!(added_with(true, &run), "none");
