@@ -43,6 +43,10 @@ npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /ap
                                        # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
+In a test, fake only the clock it needs (`vi.useFakeTimers({ toFake: ["Date"], now })`), and set a date still to come:
+workerd runs a Durable Object's alarm at once when its time is already past, and a faked `setTimeout` also shortens the
+test runtime's own waits.
+
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
 user-content account the hosting plane uses ([hosting/README.md](../hosting/README.md)). When your
 `wrangler login` can see more than one account, every wrangler command run without a prompt fails with
@@ -464,6 +468,17 @@ A deletion that fails is tried again by the room's alarm. After 60 seconds the c
 tries go on, after the project itself is deleted too. A call also ends a minute after the last person leaves. The relay asks
 the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
 answer five times in a row, the call is replaced in the same way.
+
+How long each of these can take:
+
+- Someone out of the team, or gone from Clerk, is noticed after about 5 to 6 minutes, as Clerk's answer is kept for 5 and
+  the relay looks each minute. While Clerk is down they aren't noticed at all.
+- A pass says it is good for 2 minutes and lets someone in for about 3: LiveKit allows 60 seconds more.
+- Until then it isn't used up. Whoever holds it can come in with it again, for as long as its generation lasts.
+- A sign-in has to be good when the pass is made. One that ends during the call doesn't end the call.
+- A room the call server won't delete stays open to old passes until it does: up to 5 minutes after it recovers.
+- While any of the three settings is blank nothing can be deleted. The relay looks every 5 minutes whether they are back,
+  for as long as a call or an old room is left.
 
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.

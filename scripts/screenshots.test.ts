@@ -125,6 +125,38 @@ it("runs only the scenes --scenes names, as a check kept away from the bundled r
   expect(run("--scenes", `${a}, ${b},${a}`, "--out", "x")).toMatch(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);
 
+it("leaves the bundled pictures alone until the last scene, then swaps them, and keeps them when a scene fails", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { replacePictures } = await import("./screenshots/release-features.mjs");
+  const out = mkdtempSync(join(tmpdir(), "bundled-"));
+  const files = () => readdirSync(out).sort();
+  try {
+    writeFileSync(join(out, "old.png"), "old");
+    writeFileSync(join(out, "captures.json"), "{}");
+    let used = "";
+    await expect(replacePictures(out, async (dir: string) => {
+      writeFileSync(join(dir, "one.png"), "1");
+      throw Error("Scene two");
+    })).rejects.toThrow("Scene two");
+    expect(files()).toEqual(["captures.json", "old.png"]);
+    const images = [{ file: "one.png" }, { file: "two.png" }];
+    await expect(replacePictures(out, async (dir: string) => {
+      used = dir;
+      for (const { file } of images) {
+        writeFileSync(join(dir, file), file);
+        expect(files()).toEqual(["captures.json", "old.png"]);
+      }
+      return images;
+    })).resolves.toEqual(images);
+    expect(files()).toEqual(["captures.json", "one.png", "two.png"]);
+    expect(readFileSync(join(out, "two.png"), "utf8")).toBe("two.png");
+    expect(() => readdirSync(used)).toThrow(/ENOENT/);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
 /** Whether a template piece builds a class name: a `class="` attribute still open in the template's
  *  text so far, or the template's value used as a `class`/`className` property, a `.className =`
  *  assignment or a `classList` argument (through parentheses, a ?: branch, `+`, `||` or `??`). */
