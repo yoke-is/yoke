@@ -470,9 +470,11 @@ it("with no project open, says to open one, once it is known that none is", asyn
   try {
     expect(said("host"), "the list is still loading").toBeUndefined();
     expect(said("fresh", 207), "a click").toBeUndefined();
-    expect(said("fresh")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
+    expect(said("fresh")).toBe("Set up this Mac and open a project first. Then drag over any part of Yoke to take a picture of it.");
+    Object.assign(app.state, { loaded: true });
+    expect(said("host")).toBe("Open a project first. Then drag over any part of Yoke to take a picture of it.");
   } finally {
-    Object.assign(app.state, { selected: "p", role: "host" });
+    Object.assign(app.state, { selected: "p", role: "host", loaded: false });
   }
 });
 
@@ -491,6 +493,33 @@ it("in someone else's project, a drag on the rest of the window draws the box, a
     expect(ask.mock.calls[0]?.[2]).not.toContain("my own project");
   } finally {
     app.state.joined = [];
+  }
+});
+
+it("in someone else's project, takes no picture of words that repeat what only the host sees, and tells that project no other words it covers", async () => {
+  await installed();
+  const { chat } = await import("../chat");
+  chat.threads.set("mine", [{ type: "sent", id: "m1", at: 1, to: "mine", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} -->\nBook the clinic on Baker Street' }]);
+  const row = document.createElement("p");
+  document.body.append(row);
+  const box = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(box);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [box] });
+  app.state.joined = [{ room: "p" }];
+  try {
+    row.textContent = "Task: book the clinic on Baker Street";
+    dragOn(row);
+    await vi.waitFor(() => expect(document.querySelector(".yk-box-note")?.textContent).toBe("Only you see some of this, so it can't go in a message"));
+    expect(app.call).not.toHaveBeenCalled();
+    row.textContent = "zqxv launch";
+    dragOn(row);
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    (view.mock.calls[0]?.[2] as { chat: (shown: string) => void }).chat("data:image/png;base64,ZHJhd24=");
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[2]).not.toContain("zqxv");
+  } finally {
+    app.state.joined = [];
+    chat.threads.delete("mine");
   }
 });
 

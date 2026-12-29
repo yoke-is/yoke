@@ -29,7 +29,7 @@ import { contextBlock, intersects, isDrag, mayStartDrag, pick, pressOnText, rect
 const HOST_ONLY_REFUSED = "Only you see some of this, so it can't go in a message";
 
 /** Why a drag draws no box with no project open: its picture's Chat, Help and support are a project's. */
-const NO_PROJECT = "Open a project first. Then drag over any part of Yoke to take a picture of it.";
+const noProject = () => `${state.role === "fresh" ? "Set up this Mac and open" : "Open"} a project first. Then drag over any part of Yoke to take a picture of it.`;
 
 /** In a mixed window, only panes showing the joined project can supply its context. */
 function inAskScope(el: Element | null, project: string | null): boolean {
@@ -68,8 +68,9 @@ export function collect(sel: Rect): YokeContext[] {
 /**
  * Visible text under the box, for a box that covers no described element. A text node
  * counts whole when any of its lines meets the box (the prompt is clipped to MAX_TEXT).
+ * `scoped`: only what a joined project may be told. The picture shows the rest too.
  */
-function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer()): string {
+function visibleText(sel: Rect, max?: number, skip?: string, within: Element = topLayer(), scoped = true): string {
   const runs: { text: string; rects: Rect[] }[] = [];
   const walk = document.createTreeWalker(within, NodeFilter.SHOW_TEXT);
   // Each parent's visible box, or null when it is hidden or nowhere near the selection.
@@ -84,7 +85,7 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
   };
   for (let n = walk.nextNode(); n; n = walk.nextNode()) {
     const parent = n.parentElement;
-    if (!parent || !inAskScope(parent, state.selected) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
+    if (!parent || (scoped && !inAskScope(parent, state.selected)) || !n.textContent?.trim() || (skip && parent.closest(skip))) continue;
     const c = clipOf(parent);
     if (!c) continue;
     const range = document.createRange();
@@ -100,7 +101,7 @@ function visibleText(sel: Rect, max?: number, skip?: string, within: Element = t
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
   const rows = [...document.querySelectorAll(`[${HOST_ONLY}]`)].map(visibleRect);
-  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
+  return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body, false));
 }
 
 /** Say why nothing came of the box, where the person drew it, then clear it. */
@@ -357,7 +358,7 @@ export function installDragToChat(): void {
         swallowClick();
         return;
       }
-      if (unopened && isDrag(unopened, { x: e.clientX, y: e.clientY })) toast(NO_PROJECT);
+      if (unopened && isDrag(unopened, { x: e.clientX, y: e.clientY })) toast(noProject());
       unopened = null;
       if (!start) return;
       if (!box) {

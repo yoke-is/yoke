@@ -89,8 +89,11 @@ async function check(name, engine) {
     await page.locator('main.welcome').waitFor();
     from.splice(0, 2, 40, 800);
     await drag([200, 700], async () => assert.equal(await boxes.count(), 0));
-    await page.locator('.toast', { hasText: 'Open a project first.' }).waitFor();
+    await page.locator('.toast', { hasText: 'Set up this Mac and open a project first.' }).waitFor();
     await page.screenshot({ path: `${out}/drag-first-run-${name}-${tag}.png` });
+    // The host's iMessage has the words of a task the Inbox lists.
+    await page.addInitScript((e) => localStorage.setItem('yoke-mock-thread-01SEEDLOCAL', JSON.stringify([e])),
+      { type: 'sent', id: 'im1', at: 1_000, context: null, text: '<!-- yoke:imessage {"chat":"c","message":"m"} -->\nMock data for the board' });
     // A shared project on a Mac with projects of its own: the sidebar and Settings are outside its panes.
     await page.goto(`${process.env.YOKE_MOCK_URL}?joined&signedin=1&silent=1&update=none`);
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -100,6 +103,11 @@ async function check(name, engine) {
       from.splice(0, 2, 60, 700);
       await drag([160, 640], () => boxed(`a drag on the sidebar beside a shared project's ${kind}`));
     }
+    await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+    const task = await page.locator('main .inbox-item', { hasText: 'Mock data for the board' }).boundingBox();
+    from.splice(0, 2, task.x - 8, task.y + 2);
+    await drag([task.x + task.width - 20, task.y + task.height - 2], async () => assert.equal(await boxes.count(), 1));
+    await page.locator('.yk-box-note', { hasText: 'Only you see some of this' }).waitFor();
     console.log(`${name}: a drag beside a line's end selects it, and one on empty chrome draws the box`);
   } finally {
     await browser.close();
