@@ -146,6 +146,8 @@ function swarmAgents(p: Project): HTMLElement {
     const project = agentCounts(p, ordered);
     const swarms = macs.filter((r) => r.kitchen.host === p.kitchen.host).map(swarmId).filter((id) => id !== swarmId(p));
     const elsewhere = agentsElsewhere(here, swarms);
+    // With the host's Yoke away an invited person's list is the last one sent, which counts nothing now.
+    const away = guest && !joinedIn(p.id)?.host_online;
     for (const g of groups) {
       const person = groups.length > 1 || ownRow || !!macsOf.get(g.key)?.length ? personHead(p, g) : null;
       if (person) ul.append(person);
@@ -183,7 +185,7 @@ function swarmAgents(p: Project): HTMLElement {
       if (!personShut) ul.append(...[...alone, ...theirMacs].map((m) => sharedMacRow(m)));
       // Each Mac's row counts its own agents, whatever project they are in; the person's row counts
       // theirs across their Macs, and not another person's in this project.
-      const theirs = agentCounts(p, g.agents);
+      const theirs = away ? countMarks([]) : agentCounts(p, g.agents);
       const counts = onMacs && elsewhere ? addCounts(theirs, elsewhere) : theirs;
       const onIt = countsBadge(!here?.agents ? counts : elsewhere ? addCounts(project, elsewhere) : project);
       if (mac && onIt) mac.append(onIt);

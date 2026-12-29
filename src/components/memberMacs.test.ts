@@ -110,8 +110,13 @@ it("leaves to a Mac's own row only the agents that row counts", async () => {
 
 it("shows an invited person no counts while the host's Yoke is away, but the Macs and their roles", async () => {
   guest(false);
-  app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs: [{ ...hosts[0], role: "ci" }, ...others] }]]);
+  const macs = [{ ...hosts[0], role: "ci" }, ...others];
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [], macs }]]);
   expect(await tree()).toEqual(["# You", "Sam's Mac Agents unknown", "# Hana", "Studio Runs CI Agents unknown", "# Priya", "Mini Agents unknown"]);
+  // The agents the host last sent stay listed, and are counted for no one.
+  const ben = { ...agent, name: "ben", role: "eng", state: "busy", owner: { name: "Ben", this_mac: false } };
+  app.state.status = new Map([["p", { kitchen_id: "k", agents: [agent, ben], macs }]]);
+  expect(await tree()).toEqual(["# You", "Sam's Mac Agents unknown", "# Hana", "Studio Runs CI", "# Ben", "# Priya", "Mini Agents unknown"]);
 });
 
 it("keeps the others' Macs in the host's panel while the project's agents can't be read", async () => {
