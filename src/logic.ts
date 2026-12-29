@@ -52,6 +52,8 @@ export interface AgentState {
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
   account?: string | null;
+  /** A Claude agent's limits as another Mac last reported them; never sent to a guest. */
+  limits?: { name: string; used_percent: number; resets_at: number }[];
   /** Its autonomy level, and whether that is the host's from Settings; absent for a guest. */
   autonomy?: { level: Level; inherited: boolean };
 }
@@ -59,6 +61,8 @@ export interface AgentState {
 export interface KitchenStatus {
   kitchen_id: string;
   agents: AgentState[];
+  /** They run, but Kitchen hands them no work until someone releases it. The host's window only. */
+  awaiting_release?: true;
   /** In an invited person's copy: the Owners' agents the host approved, each under its person. */
   owner_agents?: SharedOwnerAgent[];
 }

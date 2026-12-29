@@ -9,6 +9,8 @@ targets:
       properties:
         aps-environment: $(YOKE_APS_ENTITLEMENT)
     settings:
+      base:
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
       configs:
         debug:
           YOKE_APNS_ENVIRONMENT: sandbox
