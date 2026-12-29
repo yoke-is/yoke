@@ -958,23 +958,61 @@ fn first_id(a: &Value) -> Option<String> {
     Some(id.as_str()?.into())
 }
 
-/// The first id of this Mac's own agent `name`, if one may still run. An error when more than one
-/// does: which of them its person means can't be told by name.
+/// Why an agent can't be added while this Mac's node doesn't answer.
+pub const NODE_AWAY: &str =
+    "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.";
+
+/// The first id of this Mac's own agent `name`, as [`to_add`] picks it. A node that isn't running
+/// is started first.
 pub fn own_agent_id(home: &Path, name: &str) -> Result<Option<String>, String> {
-    match ask(&contract::dir(home), "agent.list", json!({})) {
+    let list = || ask(&contract::dir(home), "agent.list", json!({}));
+    match list().or_else(|e| if ready(home) { list() } else { Err(e) }) {
         Ok(body) => own_id_of(&body["agents"], name),
-        Err(_) => Ok(None),
+        Err(e) => {
+            eprintln!("yoke: reading this Mac's agents to add one: {e}");
+            Err(NODE_AWAY.into())
+        }
     }
 }
 
+/// This Mac's own agent `name` as [`to_add`] picks it: its name and kind. None when there is none.
+pub fn own_to_add(home: &Path, name: &str) -> Vec<(String, String)> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => to_add_of(&body["agents"], name),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn to_add_of(agents: &Value, name: &str) -> Vec<(String, String)> {
+    let one = to_add(agents, name).ok().flatten();
+    one.and_then(|a| Some((a["name"].as_str()?.into(), a["runtime"].as_str()?.into())))
+        .into_iter()
+        .collect()
+}
+
 fn own_id_of(agents: &Value, name: &str) -> Result<Option<String>, String> {
-    let named = |a: &&Value| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let mut found = own_live(agents).into_iter().filter(named);
-    match (found.next(), found.next()) {
-        (_, Some(_)) => Err(format!(
+    Ok(to_add(agents, name)?.and_then(first_id))
+}
+
+/// The agent its person means by `name`: the one that may still run, or else the one that ended,
+/// which a message wakes. An error when it could be more than one: a name can't tell them apart.
+fn to_add<'a>(agents: &'a Value, name: &str) -> Result<Option<&'a Value>, String> {
+    let named = |a: &&Value| {
+        a["role"] != "concierge"
+            && (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let (gone, live): (Vec<&Value>, Vec<&Value>) = (agents.as_array().into_iter().flatten())
+        .filter(named)
+        .partition(|a| ended(a));
+    match (live.as_slice(), gone.as_slice()) {
+        ([one], _) | ([], [one]) => Ok(Some(one)),
+        ([], []) => Ok(None),
+        ([], _) => Err(format!(
+            "This Mac has had more than one agent named {name}, so Yoke can't tell which one to add. Add an agent with another name instead."
+        )),
+        _ => Err(format!(
             "This Mac runs more than one agent named {name}. Stop the others, then add it."
         )),
-        (one, None) => Ok(one.and_then(first_id)),
     }
 }
 
@@ -1983,6 +2021,28 @@ mod tests {
             own_id_of(&agents, "probe").unwrap_err(),
             "This Mac runs more than one agent named probe. Stop the others, then add it."
         );
+    }
+
+    #[test]
+    fn adding_an_agent_that_ended_takes_it_unless_several_had_its_name() {
+        let agents = json!([
+            {"id": "b", "was": ["a"], "name": "scout", "runtime": "claude", "life": "exited", "project": "one"},
+            {"id": "c", "name": "probe", "runtime": "codex", "life": "stopped", "project": "one"},
+            {"id": "d", "name": "Probe", "runtime": "claude", "life": "exited", "project": "two"},
+            {"id": "e", "name": "AD", "runtime": "claude", "life": "exited", "role": "concierge", "project": "one"}
+        ]);
+        // A message wakes one that ended, so it can be added.
+        assert_eq!(own_id_of(&agents, "Scout"), Ok(Some("a".into())));
+        assert_eq!(
+            to_add_of(&agents, "Scout"),
+            [("scout".to_string(), "claude".to_string())]
+        );
+        assert_eq!(own_id_of(&agents, "AD"), Ok(None));
+        assert_eq!(
+            own_id_of(&agents, "probe").unwrap_err(),
+            "This Mac has had more than one agent named probe, so Yoke can't tell which one to add. Add an agent with another name instead."
+        );
+        assert!(to_add_of(&agents, "probe").is_empty());
     }
 
     #[test]
