@@ -11668,18 +11668,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_shared_project_with_no_agents_running_is_not_an_empty_list() {
-        let open = serde_json::json!({"kitchen_id": "k", "agents": []});
-        assert_eq!(super::shared_status(open.clone()), open);
-        let fern = serde_json::json!([{"name": "fern", "runtime": "codex"}]);
-        let closed = serde_json::json!({"agents": [], "closed": true, "owner_agents": fern});
-        let told = super::shared_status(closed);
-        assert_eq!(told["kind"], "agents_closed");
-        assert_eq!(told["owner_agents"], fern);
-        assert!(told.get("agents").is_none());
-    }
-
-    #[test]
     fn a_kitchen_that_is_down_reaches_the_window_by_kind() {
         use super::{kitchen_revive::Down, BridgeError};
         let kind = |down| super::revive_error(down).kind;
@@ -11692,6 +11680,18 @@ mod tests {
             ],
             ["not_running", "kitchen_closed", "failed"]
         );
+    }
+
+    #[test]
+    fn a_shared_project_with_no_agents_running_is_not_an_empty_list() {
+        let open = serde_json::json!({"kitchen_id": "k", "agents": []});
+        assert_eq!(super::shared_status(open.clone()), open);
+        let fern = serde_json::json!([{"name": "fern", "runtime": "codex"}]);
+        let closed = serde_json::json!({"agents": [], "closed": true, "owner_agents": fern});
+        let told = super::shared_status(closed);
+        assert_eq!(told["kind"], "agents_closed");
+        assert_eq!(told["owner_agents"], fern);
+        assert!(told.get("agents").is_none());
     }
 
     #[test]

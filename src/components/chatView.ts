@@ -525,12 +525,12 @@ export function chatView(p: Project): HTMLElement {
   const col = (s.col ??= h("div", { class: "col" }));
   // The messages are the slow part, made ahead of the change to the page. The rest is made with it:
   // some of it holds fields kept across redraws, which making it takes off the page.
-  const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
+  const messages = [start ? null : historyStart(p), ...windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads)];
   s.pill ??= newMessagesPill(p.id, s);
   const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...(answersInThread(t) ? [] : t.replies.map((r) => r.key))])) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
-    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), start ? null : historyStart(p), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
+    mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
     placeHelpEmails(col);
     redrawListen(col);
     if (s.el.firstChild !== col || s.el.childNodes.length !== 1) s.el.replaceChildren(col);
