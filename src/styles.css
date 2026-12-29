@@ -674,9 +674,11 @@ button.threads-needs-you:hover { text-decoration: underline; }
 .rail:hover .rail-line i, .rail.scrub .rail-line i { opacity: 1; }
 /* Ticks are lighter strengths of the mention blue, so a mention's mark still stands out among them. */
 .rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
-.rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; z-index: 1; }
-/* The current prompt's amber dot slides over the red and blue marks' dots, whose layer comes after it. */
-.rail-answers { background: none; pointer-events: none; }
+.rail-line i.reading { opacity: 1; }
+.rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; z-index: 1; pointer-events: auto; cursor: grab; }
+.rail.scrub i.cur { cursor: grabbing; }
+/* Questions and mentions stay visible over the scroll thumb. */
+.rail-answers { background: none; pointer-events: none; z-index: 2; }
 /* Shifted right so a mark's dot, at the button's right end, is centred on the 2px line and inside the button. */
 .rail-answer { position: absolute; right: -3px; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
