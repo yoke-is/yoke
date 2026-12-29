@@ -557,6 +557,7 @@ const GUEST_SAFE: &[&str] = &[
     // inside their message, and the host's app checks their role when it comes.
     "chat_attach",
     "drawing_save",
+    "dropped_paths",
     "screenshot_access",
     "screenshot_open_settings",
     "screenshot_request_access",
@@ -9857,6 +9858,12 @@ async fn chat_attach(
     .await
 }
 
+/// The paths of the files last dragged on this Mac: the page is told only a dropped file's name.
+#[tauri::command]
+fn dropped_paths() -> Vec<String> {
+    capture::dropped_paths()
+}
+
 /// Pages `from`..`from + count` of the PDF at `path` on this Mac, drawn for the attachment viewer.
 #[tauri::command]
 async fn pdf_pages(
@@ -11657,6 +11664,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_close,
             chat_attach,
+            dropped_paths,
             pdf_pages,
             document_read,
             reveal_file,

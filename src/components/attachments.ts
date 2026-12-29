@@ -21,6 +21,7 @@ import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { UNPLACED, currentChannel, trackUnplaced, wroteIn } from "./channelsPanel";
 import { keepSketchSnapshot } from "./keepInLibrary";
+import { browserGuest } from "../platform";
 import { isGuestIn, joinedIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 import { channelGone, channelName, showChannel, waitingWords } from "./channelsPanel";
@@ -138,6 +139,8 @@ async function add(p: Project, path: string, to: Spot) {
   }
 }
 
+export const isPng = (f: File) => f.type === "image/png" || /\.png$/i.test(f.name);
+const MAX_PNG = 20 * 1024 * 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
 /** A host gives their agents a readable path. An invited member sends the image in the room.
@@ -158,7 +161,7 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
     if (!stillInProject()) return;
     try {
       // Match the native PNG save limit before copying bytes out of the browser.
-      if (file.size > 20 * 1024 * 1024) throw new Error("Screenshots can be up to 20 MB.");
+      if (file.size > MAX_PNG) throw new Error("Screenshots can be up to 20 MB.");
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) throw new Error("That screenshot isn't a readable PNG.");
       if (!stillInProject()) return;
@@ -183,6 +186,34 @@ async function attachPngFilesNow(p: Project, picked: File[], to: Spot) {
     }
   }
   if (failed && stillInProject()) attachError(p, failed.error, to);
+}
+
+/** Attach files dropped on the message box as Attach a file does, by the paths macOS has for the drop.
+ *  A PNG goes as a pasted one: a screenshot dragged as it is taken is gone from its path soon after. */
+export async function attachDropped(p: Project, dropped: File[]) {
+  const to = here(p);
+  const pasted = (f: File) => isPng(f) && f.size <= MAX_PNG;
+  const others = dropped.filter((f) => !pasted(f));
+  // Asked at once: the next drag takes their place.
+  const asked = others.length && !browserGuest ? call<string[]>("dropped_paths").catch(() => []) : [];
+  notes.delete(heldAt(p.id, to.thread));
+  await attachPngFiles(p, dropped.filter(pasted));
+  const failed = [notes.get(heldAt(p.id, to.thread))?.text ?? ""];
+  const paths = await asked;
+  // A slash in a Finder name is a colon on the disk.
+  const plain = (name: string) => name.normalize().replaceAll("/", ":");
+  for (const f of others) {
+    const at = paths.findIndex((path) => plain(path.split("/").pop()!) === plain(f.name));
+    try {
+      if (at < 0) throw new Error(browserGuest ? "Only PNG pictures up to 20 MB can be attached in a browser." : "Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
+      await attach(p, paths.splice(at, 1)[0], to);
+    } catch (e) {
+      failed.push(`Couldn't attach ${f.name}: ${why(e)}`);
+    }
+  }
+  const text = failed.filter(Boolean).join(" ");
+  if (text) notes.set(heldAt(p.id, to.thread), { kind: "error", text });
+  render();
 }
 
 /** Every picture goes in the one room message, so all of an invited member's, kept and `added`,

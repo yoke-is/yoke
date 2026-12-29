@@ -707,6 +707,32 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
     })
 }
 
+/// The paths of the files last dragged on this Mac, which stay readable once they are dropped.
+pub fn dropped_paths() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardNameDrag};
+        // SAFETY: a constant AppKit sets up as it loads.
+        let drag = unsafe { NSPasteboardNameDrag };
+        file_paths(&NSPasteboard::pasteboardWithName(drag))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+fn file_paths(board: &objc2_app_kit::NSPasteboard) -> Vec<String> {
+    // SAFETY: a constant AppKit sets up as it loads.
+    let kind = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+    let items = board.pasteboardItems().map(|i| i.to_vec());
+    let path = |i: objc2::rc::Retained<objc2_app_kit::NSPasteboardItem>| {
+        let url = objc2_foundation::NSURL::URLWithString(&*i.stringForType(kind)?)?;
+        // Finder can name a file by its number on the disk; this gives its path.
+        Some(url.filePathURL()?.path()?.to_string())
+    };
+    items.into_iter().flatten().filter_map(path).collect()
+}
+
 /// Whether macOS lets Yoke capture the screen: "granted", "not_granted", or "unavailable"
 /// off macOS. Only asks; it never shows the system prompt.
 pub fn screen_access() -> &'static str {
@@ -1418,6 +1444,36 @@ mod tests {
         ));
         // On this Mac the file isn't copied, so its size doesn't matter.
         assert!(attach(&rig.bridge, &here, &big).is_ok());
+    }
+
+    /// On a pasteboard of the test's own: the Mac's real one holds what a person last dragged.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_drop_gives_the_paths_of_its_files_and_nothing_else() {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL};
+        use objc2_foundation::{NSArray, NSString, NSURL};
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let (one, two) = (root.join("Plan 1.md"), root.join("b.pdf"));
+        [&one, &two].map(|f| fs::write(f, "x").unwrap());
+        let url = |f: &Path| NSURL::fileURLWithPath(&NSString::from_str(f.to_str().unwrap()));
+        let by_path = url(&one).absoluteString().unwrap();
+        let by_number = url(&two).fileReferenceURL().unwrap();
+        let by_number = by_number.absoluteString().unwrap();
+        let page = NSString::from_str("https://example.com/c.md");
+        let items = [by_path, by_number, page].map(|s| {
+            let item = NSPasteboardItem::new();
+            assert!(item.setString_forType(&s, unsafe { NSPasteboardTypeFileURL }));
+            ProtocolObject::from_retained(item)
+        });
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        board.clearContents();
+        assert!(board.writeObjects(&NSArray::from_retained_slice(&items)));
+        assert_eq!(
+            file_paths(&board),
+            [one, two].map(|f| f.to_string_lossy().into_owned())
+        );
     }
 
     #[test]

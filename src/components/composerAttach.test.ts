@@ -281,6 +281,27 @@ describe("a screenshot from the clipboard or Finder", () => {
   });
 });
 
+it("attaches what is dropped on the box by its path, as Attach a file does, and says why for each it can't",async()=>{
+  vi.resetModules();store.clear();
+  const {composer}=await import("./composer");const at=await import("./attachments");(await import("../stopSignal")).observeStop(false);
+  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+  call.mockReset();call.mockImplementation(async(cmd,a)=>{
+    if(cmd==="dropped_paths")return["/Users/me/b.pdf","/Users/me/Plans","/Users/me/Cafe\u0301.md"];
+    if(cmd!=="chat_attach")return null;
+    if(String(a?.path).endsWith("Plans"))throw{kind:"invalid",message:"Only a file can be attached, not a folder."};
+    return{path:a?.path,name:String(a?.path).split("/").pop()};
+  });
+  const box=document.querySelector<HTMLElement>(".composer-wrap .vc")!;const words=document.querySelector<TextBox>(".vc-text")!;words.value="Look at these";words.dispatchEvent(new Event("input"));
+  const drag=(type:string,names:string[])=>{const e=Object.assign(new Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{files:names.map(n=>new File(["x"],n)),types:["Files"],dropEffect:""}});words.dispatchEvent(e);return e;};
+  drag("dragover",[]);expect(box.classList.contains("drop")).toBe(true);
+  drag("dragleave",[]);expect(box.classList.contains("drop")).toBe(false);
+  drag("dragover",[]);expect(drag("drop",["Caf\u00e9.md","Plans","gone.mov","b.pdf"]).defaultPrevented).toBe(true);expect(box.classList.contains("drop")).toBe(false);
+  await vi.waitFor(()=>expect(at.messageFor("p","").sent.map(f=>f.path)).toEqual(["/Users/me/Cafe\u0301.md","/Users/me/b.pdf"]));
+  await flush();
+  expect(document.querySelector(".attach-note.error")?.textContent).toBe("Couldn't attach Plans: Only a file can be attached, not a folder. Couldn't attach gone.mov: Yoke can't tell where it is on this Mac. Save it, then use Attach a file.");
+  expect(document.querySelector<TextBox>(".vc-text")!.value).toBe("Look at these");
+});
+
 afterEach(()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text");if(box){box.value="";box.dispatchEvent(new Event("input"));}});
 /** A message half written in the box, which a sketch sent to the chat waits beside. */
 const writing=()=>{const box=document.querySelector<HTMLTextAreaElement>(".vc-text")!;box.value="Look at this";box.dispatchEvent(new Event("input"));};
