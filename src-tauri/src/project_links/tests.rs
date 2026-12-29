@@ -1,7 +1,8 @@
 use super::*;
 use crate::bridge::tests::Rig;
 use crate::room::tests::FakeMembers;
-use crate::room::{HostRoom, Member};
+use crate::room::{Ack, Answer, Frame, GuestAsk, HostRoom, Sous, Undelivered};
+use crate::seal::{RoomKey, Sender};
 use crate::store::KitchenRef;
 
 fn member(id: &str, role: RoomRole) -> Member {
@@ -115,7 +116,7 @@ impl Desk {
     }
 
     fn view(&self, project: &str) -> Value {
-        self.links().view(project, false).unwrap()
+        self.links().view(project, "", false).unwrap()
     }
 
     fn log(&self) -> Vec<Value> {
@@ -216,7 +217,7 @@ fn the_window_gets_one_record_seen_from_each_side() {
     // It goes one way, so Plans can still be linked to Notes. Launch refuses, and nothing says so.
     desk.links().set(launch, "none", "Dana").unwrap();
     assert_eq!(
-        desk.links().view(plans, true).unwrap(),
+        desk.links().view(plans, "", true).unwrap(),
         json!({ "on": true, "share_data": "owner", "may_set": true,
             "links": [seen("read_by", notes, "Notes")],
             "offers": [{ "project": notes, "name": "Notes" }], "left_out": "elsewhere" })
@@ -296,6 +297,9 @@ fn while_the_room_cant_say_who_is_in_it_an_admins_link_waits_and_the_owners_hold
     desk.link_back();
     desk.plans_room.lost_track();
     assert!(!desk.reads());
+    let shown = desk.view(&desk.notes)["links"].clone();
+    let paused = [&shown[0]["paused"], &shown[1]["paused"]];
+    assert_eq!(paused, [&json!("offline"), &json!(null)]);
     assert!(desk.links().may_read(&desk.plans, &desk.notes).is_ok());
     desk.plans_room.refresh(&ana_as(RoomRole::Owner)).unwrap();
     assert!(desk.reads(), "it wasn't ended");
@@ -379,7 +383,7 @@ fn a_file_that_cant_be_read_refuses_everything_and_is_left_as_it_is() {
         }
         for refused in [
             grant.answer("rowan", Kind::Task, Vec::new()).err(),
-            desk.links().view(&desk.notes, false).err(),
+            desk.links().view(&desk.notes, "", false).err(),
             desk.links().remove(&desk.notes, "lnk_1", "Dana").err(),
             desk.set("admins").err(),
             desk.link("").err(),
@@ -525,9 +529,13 @@ fn switched_off_nothing_shows_and_everything_is_refused() {
     let id = file["links"][0]["id"].as_str().unwrap();
     let mut off = desk.links();
     off.on = false;
-    let view = off.view(&desk.notes, true).unwrap();
+    let view = off.view(&desk.notes, "", true).unwrap();
     assert_eq!(view.to_string(), r#"{"on":false}"#);
+    let asked = |ask| (off.asked(&desk.notes, &ask, ("ana", "Ana"), |_| Ok(Vec::new()))).err();
+    assert_eq!(asked(OwnerAsk::ProjectLinks), None);
     for refused in [
+        asked(to_link(&desk.plans)),
+        asked(OwnerAsk::UnlinkProject { id: id.into() }),
         off.set(&desk.plans, "none", "Dana").err(),
         off.add(&desk.plans, &desk.notes, "", "Dana").err(),
         off.remove(&desk.notes, id, "Dana").err(),
@@ -536,4 +544,228 @@ fn switched_off_nothing_shows_and_everything_is_refused() {
         assert_eq!(refused, Some(Refused::Off));
     }
     assert_eq!(desk.saved(), file);
+}
+
+/// The Owner's app answering for project `of`; `roster` is the relay's list of any other project.
+struct App<'a> {
+    links: ProjectLinks<'a>,
+    of: &'a str,
+    roster: Result<Vec<Member>, String>,
+}
+
+impl Sous for App<'_> {
+    fn project_links(&self, ask: &OwnerAsk, by: &str, name: &str) -> Result<Value, String> {
+        let done = (self.links).asked(self.of, ask, (by, name), |_| self.roster.clone());
+        done.map_err(|e| e.to_string())
+    }
+    fn send(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: &crate::chat::Author,
+        _: Option<String>,
+    ) -> Result<crate::chat::Event, Undelivered> {
+        panic!("nothing is sent to an agent")
+    }
+    fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
+        Ok(Vec::new())
+    }
+    fn beads(&self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+    fn agents(&self, _: &std::collections::BTreeSet<String>) -> Result<Value, String> {
+        Ok(json!({ "agents": [] }))
+    }
+}
+
+/// `by` asks through `room` as their app does, sealed, with the relay listing Ana there in `role`.
+fn asks(
+    room: &mut HostRoom,
+    app: &App,
+    role: RoomRole,
+    by: &str,
+    ask: OwnerAsk,
+) -> Result<Value, String> {
+    let hello = Frame {
+        v: 1,
+        kind: "hello".into(),
+        from: Some("relay".into()),
+        seq: Some(0),
+        ..Default::default()
+    };
+    room.on_frame(hello, app, &ana_as(role));
+    let (key, reply) = (RoomKey::decode(&room.room.key).unwrap(), RoomKey::random());
+    let id = crate::store::new_id();
+    let body = GuestAsk {
+        ask,
+        reply: reply.encode(),
+    };
+    let frame = Frame {
+        kind: "send".into(),
+        from: Some(by.into()),
+        seq: Some(crate::chat::now_ms()),
+        body: Some(room::guest_body(&key, "r1", &id, &json!(body))),
+        v: 1,
+        ..Default::default()
+    };
+    let out = room.on_frame(frame, app, &ana_as(role));
+    let sealed = out.iter().find(|f| f.kind == "ack").unwrap();
+    let sealed = sealed.body.as_deref().unwrap();
+    let (_, ack) = key.open(Sender::Host, "ack", "r1", sealed).unwrap();
+    let ack: Value = serde_json::from_slice(&ack).unwrap();
+    match serde_json::from_value(ack["ack"].clone()).unwrap() {
+        Ack::Answered { reply: sealed } => {
+            let (_, plain) = (reply.open(Sender::Host, room::ANSWER, "r1", &sealed)).unwrap();
+            match serde_json::from_slice(&plain).unwrap() {
+                Answer::ProjectLinks(view) => Ok(view),
+                other => panic!("{other:?}"),
+            }
+        }
+        Ack::Refused { error } => Err(error),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What Ana's ask in Notes comes to, with the relay listing her in Plans as `there`.
+fn ana_asks(desk: &mut Desk, there: RoomRole, ask: OwnerAsk) -> Result<Value, String> {
+    let links = ProjectLinks {
+        bridge: &desk.rig.bridge,
+        on: true,
+    };
+    let app = App {
+        links,
+        of: &desk.notes,
+        roster: Ok(ana_as(there).0),
+    };
+    asks(&mut desk.notes_room, &app, RoomRole::Owner, "ana", ask)
+}
+
+fn to_link(source: &str) -> OwnerAsk {
+    let source = source.into();
+    OwnerAsk::LinkProject { source }
+}
+
+const NO: &str = "You can't link that project.";
+
+#[test]
+fn an_admin_of_both_projects_links_lists_and_removes_through_the_owners_app() {
+    let mut desk = Desk::new();
+    let (notes, plans) = (desk.notes.clone(), desk.plans.clone());
+    let offers = json!([{ "project": plans, "name": "Plans" }]);
+    // Launch, which Ana isn't in, isn't offered, and its being elsewhere isn't said.
+    let view = ana_asks(&mut desk, RoomRole::Owner, OwnerAsk::ProjectLinks).unwrap();
+    let nothing = json!({ "on": true, "share_data": "admins", "may_set": false, "links": [],
+        "offers": offers, "left_out": null });
+    assert_eq!(view, nothing);
+    let view = ana_asks(&mut desk, RoomRole::Owner, to_link(&plans)).unwrap();
+    let link = desk.saved()["links"][0].clone();
+    assert_eq!([&link["by"], &link["by_name"]], ["ana", "ana"]);
+    let shown = json!([{ "id": link["id"], "way": "reads", "project": plans, "name": "Plans",
+        "by_name": "ana", "at": link["at"], "paused": null, "may_remove": true }]);
+    assert_eq!((&view["links"], &view["offers"]), (&shown, &json!([])));
+    assert!(desk.reads());
+    // From the other project, whose setting has nothing to say of it.
+    desk.set("none").unwrap();
+    let app = App {
+        links: desk.links(),
+        of: &plans,
+        roster: Err("not asked".into()),
+    };
+    let id = link["id"].as_str().unwrap().to_string();
+    let mut room = open_room(&desk.rig, &plans);
+    let unlink = OwnerAsk::UnlinkProject { id };
+    let view = asks(&mut room, &app, RoomRole::Owner, "ana", unlink).unwrap();
+    assert_eq!(view["links"], json!([]));
+    assert_eq!(
+        view["offers"],
+        json!([{ "project": notes, "name": "Notes" }])
+    );
+    assert!(desk.makers().is_empty());
+    assert_eq!(desk.log().last().unwrap()["by"], "ana");
+    // Of a project Ana isn't an Admin of, linked by the Owner, they get the name and no id.
+    let launch = desk.launch.clone();
+    desk.links().add(&notes, &launch, "", "Dana").unwrap();
+    desk.links().add(&launch, &notes, "", "Dana").unwrap();
+    let view = ana_asks(&mut desk, RoomRole::Owner, OwnerAsk::ProjectLinks).unwrap();
+    for i in [0, 1] {
+        let link = &view["links"][i];
+        assert_eq!([&link["name"], &link["project"]], ["Launch", ""]);
+    }
+    assert!(!view.to_string().contains(&launch), "{view}");
+}
+
+#[test]
+fn an_ask_that_isnt_allowed_gets_one_answer_whatever_the_reason() {
+    let mut desk = Desk::new();
+    let (notes, plans, launch) = (desk.notes.clone(), desk.plans.clone(), desk.launch.clone());
+    let (admin, lead) = (RoomRole::Owner, RoomRole::Lead);
+    let refused = |desk: &mut Desk, there: RoomRole, source: &str| {
+        let answer = ana_asks(desk, there, to_link(source));
+        assert_eq!(answer, Err(NO.into()), "{source}");
+        let made = std::fs::read_to_string(desk.dir().join(FILE)).unwrap_or_default();
+        assert!(!made.contains("lnk_"), "{source}");
+    };
+    refused(&mut desk, admin, "NOSUCHPROJECT");
+    // One Ana isn't in, and the project they ask in.
+    refused(&mut desk, admin, &launch);
+    refused(&mut desk, admin, &notes);
+    // Made less in Plans since its room last heard, by the relay's word now.
+    refused(&mut desk, lead, &plans);
+    for setting in ["owner", "none"] {
+        desk.set(setting).unwrap();
+        refused(&mut desk, admin, &plans);
+        let view = ana_asks(&mut desk, admin, OwnerAsk::ProjectLinks).unwrap();
+        assert_eq!(view["offers"], json!([]), "{setting}: nor is it offered");
+    }
+    desk.set("admins").unwrap();
+    // While its room isn't connected.
+    desk.plans_room.lost_track();
+    refused(&mut desk, admin, &plans);
+    desk.plans_room = open_room(&desk.rig, &plans);
+
+    // The relay is asked only about a project Ana is an Admin of, and when it can't say, no.
+    let asked = std::cell::RefCell::new(Vec::new());
+    let down = |p: &str| {
+        asked.borrow_mut().push(p.to_string());
+        Err("relay down".to_string())
+    };
+    for source in ["NOSUCHPROJECT", &launch, &plans] {
+        let answer = (desk.links()).asked(&notes, &to_link(source), ("ana", "Ana"), down);
+        assert_eq!(answer, Err(Refused::No), "{source}");
+    }
+    assert_eq!(*asked.borrow(), [plans.as_str()]);
+    // Only the Owner's own window acts as the Owner.
+    let nameless = (desk.links()).asked(&notes, &to_link(&plans), ("", ""), |_| Ok(Vec::new()));
+    assert_eq!(nameless, Err(Refused::No));
+}
+
+#[test]
+fn whoever_isnt_an_admin_here_now_is_refused_before_any_project_is_looked_up() {
+    let desk = Desk::new();
+    desk.link("").unwrap();
+    let id = desk.saved()["links"][0]["id"].as_str().unwrap().to_string();
+    let plans = desk.plans.clone();
+    for (by, role) in [
+        ("zed", RoomRole::Owner),
+        ("ana", RoomRole::Lead),
+        ("ana", RoomRole::Collaborator),
+    ] {
+        for ask in [
+            OwnerAsk::ProjectLinks,
+            to_link(&plans),
+            to_link("NOSUCHPROJECT"),
+            OwnerAsk::UnlinkProject { id: id.clone() },
+        ] {
+            // The relay says so only now: the room still has Ana as an Admin.
+            let mut room = open_room(&desk.rig, &desk.notes);
+            let app = App {
+                links: desk.links(),
+                of: &desk.notes,
+                roster: Ok(ana_as(RoomRole::Owner).0),
+            };
+            let answer = asks(&mut room, &app, role, by, ask);
+            assert_eq!(answer, Err(room::OWNERS_ASK.into()), "{by} {role:?}");
+        }
+    }
+    assert_eq!(desk.makers(), [""]);
 }
