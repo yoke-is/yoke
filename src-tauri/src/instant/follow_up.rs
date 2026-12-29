@@ -460,7 +460,10 @@ impl Record {
             LeadTicket::Taken => {
                 return format!("Findings are in. {name} has them and hasn't answered yet.")
             }
-            LeadTicket::Queued | LeadTicket::Unknown => {}
+            LeadTicket::Unknown => {
+                return format!("Findings are in. Yoke can't tell whether {name} has them.")
+            }
+            LeadTicket::Queued => {}
         }
         let mut line = format!("Findings are in, waiting for {name}.");
         if waited >= EXPLAIN_AFTER {

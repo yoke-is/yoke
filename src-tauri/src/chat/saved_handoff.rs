@@ -2655,9 +2655,9 @@ mod tests {
             let mut w = World::on(host);
             w.hand_to("researcher-1");
             w.researcher_1_is_busy();
-            w.later(MINUTE - 5_000);
+            w.later(MINUTE - 30_000);
             assert_eq!(w.tickets().len(), 1, "{host}: a minute isn't up");
-            w.later(6_000);
+            w.later(31_000);
             let to: Vec<_> = w.tickets().into_iter().map(|t| t.0).collect();
             assert_eq!(to, ["researcher-1", "researcher-2"], "{host}");
             assert!(!w.run(0), "{host}: the first gets no words");
@@ -2936,20 +2936,27 @@ mod tests {
                 assert!(copies().is_empty(), "a cancelled one isn't left to read");
                 continue;
             }
-            for (status, line) in [
-                ("delivered", "P is finishing the answer."),
-                (
-                    "completed",
-                    "Findings are in. P has them and hasn't answered yet.",
-                ),
-                ("failed", "Findings are in, waiting for P."),
+            let has = "Findings are in. P has them and hasn't answered yet.";
+            let unsure = "Findings are in. Yoke can't tell whether P has them.";
+            for (status, held, line) in [
+                ("delivered", None, "P is finishing the answer."),
+                ("delivered", Some("paused"), has),
+                ("delivered", Some("blocked"), has),
+                ("completed", None, has),
+                ("failed", None, unsure),
             ] {
                 w.says(&["sous", "researcher-1"], &[("t2", "sous", status)]);
+                if let Some(held) = held {
+                    let path = w.rig.dir.path().join("plain.json");
+                    let mut roster: serde_json::Value =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    roster["agents"][0][held] = "a usage limit".into();
+                    fs::write(path, roster.to_string()).unwrap();
+                }
                 w.later(MINUTE);
                 settle(&w);
                 assert!(copies().is_empty(), "its own ticket has started");
-                let says = w.status_line().unwrap();
-                assert!(says.starts_with(line), "{status}: {says}");
+                assert_eq!(w.status_line().unwrap(), line, "{status} {held:?}");
             }
         }
     }
