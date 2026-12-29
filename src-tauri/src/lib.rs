@@ -129,6 +129,7 @@ mod remote_recovery;
 #[cfg(test)]
 mod remote_recovery_tests;
 pub mod replacements;
+mod reply_pictures;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;
@@ -366,6 +367,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_activity",
     "bead_blocked_comments",
     "bead_comments",
+    "bead_create",
     "bead_set_priority",
     "bead_show",
     "bead_write",
@@ -382,6 +384,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_interrupt",
     "claude_pointer_offer",
     "codex_accounts",
+    "codex_limits",
     "concierge_model",
     "dismiss_project_action",
     "ensure_project_swarms",
@@ -2291,13 +2294,18 @@ struct SiteState {
 }
 
 fn preview_project(store: &Store, id: &str) -> R<Project> {
+    Ok(store.get_project(preview_owner(id)?)?)
+}
+
+/// The id of the project preview `id` belongs to.
+fn preview_owner(id: &str) -> R<&str> {
     if !site_deploy::valid_id(id) {
         return Err(UiError {
             kind: "invalid".into(),
             message: "This preview has an invalid ID.".into(),
         });
     }
-    Ok(store.get_project(site_deploy::project_of(id))?)
+    Ok(site_deploy::project_of(id))
 }
 
 #[tauri::command]
@@ -2739,7 +2747,18 @@ fn roll_back_preview(
     logged: impl FnOnce(&site_deploy::Entry),
 ) -> R<site_deploy::Entry> {
     let refused = || stopped_refusal(stop.is_stopped(), "site_roll_back");
-    preview_project(b.store(), id)?;
+    let owner = preview_owner(id)?;
+    let present = || match b.store().get_project(owner) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(UiError {
+            kind: "invalid".into(),
+            message: "This project was removed from Yoke, so nothing was rolled back.".into(),
+        }),
+        Err(_) => Err(failed(
+            "Couldn't read this Mac's projects, so nothing was rolled back. Try again.".into(),
+        )),
+    };
+    present()?;
     if let Some(err) = refused() {
         return Err(err);
     }
@@ -2747,15 +2766,16 @@ fn roll_back_preview(
     let settled = account.settle(relay);
     let by = account.by();
     let _changes = preview_cleanup::changing();
-    let project = preview_project(b.store(), id)?;
-    let write = b.preview_write(&project.id);
+    let write = b.preview_write(owner);
     let _write = write.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(err) = refused() {
         return Err(err);
     }
+    present()?;
+    let refusal = || refused().or_else(|| present().err()).map(|err| err.message);
     let outcome = match settled {
-        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id),
-        Err(e) => site_deploy::not_rolled_back(e),
+        Ok(()) => site_deploy::roll_back_at(relay, &account.token(), id, &refusal),
+        Err(e) => site_deploy::not_settled(e),
     };
     let who = site_deploy::Who {
         by,
@@ -4623,6 +4643,27 @@ async fn idea_undo(b: State<'_, Bridge>, id: String, idea: String) -> R<()> {
 #[tauri::command]
 fn host_name(b: State<'_, Bridge>) -> String {
     b.host_author().name
+}
+
+/// Add a task or epic from the board as the host; returns its id.
+#[tauri::command]
+async fn bead_create(
+    b: State<'_, Bridge>,
+    id: String,
+    title: String,
+    kind: beads::NewKind,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::create(
+            b,
+            &b.store().get_project(&id)?,
+            kind,
+            &title,
+            &actor,
+        )?)
+    })
+    .await
 }
 
 /// Copy logs: Yoke's recent log for the clipboard, with all but what is known to be safe hidden
@@ -6730,7 +6771,8 @@ fn memory_read_for(
             message: auth::READER_CHANGED.into(),
         });
     }
-    Ok(state)
+    // Read again here, so a message deleted while Sparkle was being read counts too.
+    Ok(state.without(&chat::deleted_messages(&t.load(&id)?)))
 }
 
 /// `state` with what the host is still to allow, and whether the agents' sessions couldn't be kept.
@@ -6959,6 +7001,18 @@ async fn accounts_list(
         let views = accounts::list(b.store(), &usage)?;
         let views = accounts::check_sign_ins(b.store(), views, !stopped)?;
         Ok(spend::annotate(views, stopped))
+    })
+    .await
+}
+
+/// The limits of project `id`'s Codex agents on another Mac, by agent; none for this Mac's own.
+#[tauri::command]
+async fn codex_limits(
+    b: State<'_, Bridge>,
+    id: String,
+) -> R<std::collections::BTreeMap<String, accounts::Meter>> {
+    blocking(&b, move |b| {
+        Ok(remote_limits::codex(b, &b.store().get_project(&id)?)?)
     })
     .await
 }
@@ -8347,6 +8401,10 @@ struct AgentLinks {
 /// link is the host's to do.
 const OTHER_LINK: &str = "it already has a link with other settings, or one still being changed. The owner can see and change it from its Secret link button";
 
+/// Said to an agent whose answer stands where another answer to the same message once did, at a
+/// place that has a link.
+const OTHER_ANSWER: &str = "another answer to that message was shown in this one's place, and the link there may open that one. The owner can check it, and revoke it, from the answer's Secret link button";
+
 impl AgentLinks {
     /// What the window would send for the item: who the project's names are now.
     fn words(&self, ask: &chat::LinkAsk) -> ItemShareWords {
@@ -8403,6 +8461,10 @@ impl AgentLinks {
             if let Some(link) = self.shares.get(id, target, &room)? {
                 if !as_asked(&link) {
                     return Err(OTHER_LINK.into());
+                }
+                // Links are kept by place, and this one may have been made for the earlier answer.
+                if ask.answer.as_ref().is_some_and(|a| a.moved) {
+                    return Err(OTHER_ANSWER.into());
                 }
                 existing = true;
                 // It changes nothing for members, but another one would replace an address the
@@ -9195,9 +9257,11 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
         let home = store::home();
         // The node's own pairing, which it read with its signature check: server.json alone
         // could name another of the person's Macs, and Unpair would revoke that one.
-        let (server, node) = node_local::paired(&yoked::contract::dir(&home))
-            .map_err(BridgeError::Refused)?
-            .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
+        let start = || node_local::ensure(&home);
+        let (server, node) =
+            node_local::to_unpair(&yoked::contract::dir(&home), &person.user_id, start)
+                .map_err(BridgeError::Refused)?
+                .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
         if !relay::trusted(&server, &relay::base()) {
             return Err(BridgeError::Invalid(
@@ -9206,7 +9270,8 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
             .into());
         }
         let token = auth::access_token_for(&server).map_err(node_sign_in)?;
-        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Refused)?;
+        node_server::unpair(&server, &token, &home, &node, &person.user_id)
+            .map_err(BridgeError::Refused)?;
         if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
@@ -9228,7 +9293,11 @@ async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
         let base = relay::base();
         let macs = with_node_sign_in(auth::access_token_for(&base), |token| {
-            let this = node_local::this_node(&yoked::contract::dir(&store::home()));
+            let dir = yoked::contract::dir(&store::home());
+            let this = match auth::local_user() {
+                auth::LocalUser::Known(user) => node_local::this_node(&dir, &user),
+                _ => None,
+            };
             node_server::macs(&base, token, this.as_deref())
         })?;
         Ok(macs)
@@ -9382,18 +9451,26 @@ async fn agent_instructions(
 }
 
 /// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
-/// an agent's owner sets how freely it takes others' requests.
+/// an agent's owner sets how freely it takes others' requests. One recorded under an earlier
+/// account of theirs is their own when the usage-limit mover counts it so (`owners::stamp_mine`).
 fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
-    let owners = owners::load(b.store())?;
-    let Some(owner) = owners.projects.get(id).and_then(|p| p.get(cook)) else {
+    let me = owners::current(b);
+    let mut st = bridge::KitchenStatus {
+        kitchen_id: String::new(),
+        agents: vec![bridge::AgentState {
+            name: cook.into(),
+            ..Default::default()
+        }],
+    };
+    owners::stamp_mine(b.store(), id, &mut st)?;
+    let Some(owner) = st.agents.pop().and_then(|a| a.owner) else {
         return Ok(());
     };
-    let me = owners::current(b);
     let mine = me
         .as_ref()
-        .is_some_and(|me| match (&owner.who.user_id, &me.user_id) {
+        .is_some_and(|me| match (&owner.user_id, &me.user_id) {
             (Some(x), Some(y)) => x == y,
-            (None, None) => owner.who.name == me.name,
+            (None, None) => owner.name == me.name,
             _ => false,
         });
     if mine {
@@ -9401,7 +9478,7 @@ fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<
     } else {
         Err(bridge::BridgeError::Refused(format!(
             "Only {}, whose agent {cook} is, can change its autonomy.",
-            owner.who.name
+            owner.name
         )))
     }
 }
@@ -11082,6 +11159,7 @@ pub fn run() {
             bead_activity,
             bead_blocked_comments,
             bead_comments,
+            bead_create,
             bead_set_priority,
             bead_write,
             accountable_list,
@@ -11193,6 +11271,7 @@ pub fn run() {
             set_plow_home,
             set_tool_path,
             accounts_list,
+            codex_limits,
             account_add,
             account_sign_in_again,
             account_remove,
@@ -11474,6 +11553,93 @@ mod tests {
             matches!(&named, BridgeError::Invalid(m) if m.contains("https://my.server")),
             "{named:?}"
         );
+    }
+
+    #[test]
+    fn an_agents_autonomy_is_its_persons_who_may_have_said_an_earlier_account_was_theirs() {
+        use crate::owners::{claim, hired, tests::SIGNED_IN, Who};
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let may = |cook: &str| match super::own_agent(&rig.bridge, "p", cook) {
+            Ok(()) => true,
+            Err(e) => {
+                assert!(e.to_string().contains("can change its autonomy"), "{e}");
+                false
+            }
+        };
+        // `old` is under their earlier account, the same address verified; `named` and `twin` are
+        // under accounts that only go by their address or name.
+        let me = crate::owners::tests::sign_in_again(store, "p", "old", "named");
+        let account = |id: &str| Who {
+            user_id: Some(id.into()),
+            ..me.clone()
+        };
+        hired(store, "p", "now", Some(me.clone())).unwrap();
+        hired(store, "p", "twin", Some(account("user_twin"))).unwrap();
+        let pat = Who {
+            name: "Pat".into(),
+            user_id: Some("user_pat".into()),
+        };
+        hired(store, "p", "pat", Some(pat)).unwrap();
+        let mac = Who {
+            user_id: None,
+            ..me.clone()
+        };
+        hired(store, "p", "mac", Some(mac)).unwrap();
+        assert!(may("now") && may("old") && may("unrecorded"));
+        assert!(!may("pat") && !may("mac"));
+
+        assert!(!may("named"), "not answered yet");
+        let answer = |yours| claim(store, "user_now", "user_other", yours).unwrap();
+        answer(Some(false));
+        assert!(!may("named"), "they said it isn't theirs");
+        // Their no stands though the same address is verified for that account later.
+        let file = store.dir().join("owners.json");
+        let before = crate::owners::load(store).unwrap();
+        let mut verified = before.clone();
+        let address = ("user_other".to_string(), "dro@example.com".to_string());
+        verified.accounts.extend([address]);
+        crate::store::write_json(&file, &verified).unwrap();
+        assert!(may("old") && !may("named"));
+        crate::store::write_json(&file, &before).unwrap();
+        answer(None);
+        assert!(!may("named"), "they took the answer back");
+        answer(Some(true));
+        assert!(may("named"));
+        assert!(!may("twin"), "a yes covers one account");
+        // The record still says which account it was.
+        let kept = crate::owners::load(store).unwrap().projects["p"]["named"].clone();
+        assert_eq!(kept.who.user_id.as_deref(), Some("user_other"));
+
+        // With an unverified address, the shared address proves nothing.
+        let edit = |change: &dyn Fn(&mut crate::auth::Person)| {
+            SIGNED_IN.with(|p| change(p.borrow_mut().as_mut().unwrap()));
+        };
+        edit(&|p| p.email_verified = false);
+        assert!(may("now") && !may("old"));
+
+        // Someone else of the same name signs in here: that yes was the first person's.
+        edit(&|p| {
+            p.user_id = "user_ana".into();
+            p.email = "ana@example.com".into();
+            p.email_verified = true;
+        });
+        assert!(!may("now") && !may("old") && !may("named"));
+        SIGNED_IN.with(|p| *p.borrow_mut() = None);
+
+        // With nobody signed in, only agents recorded so under this Mac's name.
+        for (cook, name) in [
+            ("this-mac", rig.bridge.host_author().name),
+            ("other-mac", "Someone else".into()),
+        ] {
+            let who = Who {
+                name,
+                user_id: None,
+            };
+            hired(store, "p", cook, Some(who)).unwrap();
+        }
+        assert!(may("this-mac") && !may("other-mac"));
+        assert!(!may("now") && !may("named"));
     }
 
     #[test]
@@ -11781,6 +11947,54 @@ mod tests {
         assert!(!log.contains("#k="));
     }
 
+    /// An agent's link to its answer opens that answer's words alone, and is the one the answer's own
+    /// button shows. A link already where another answer stood is never handed out for this one.
+    #[test]
+    fn an_agents_link_to_its_answer_opens_that_answer_alone() {
+        use crate::item_shares::{Kind, Target};
+        let d = LinkDesk::new(&[]);
+        d.say("m1", "How did the launch go?");
+        d.say("m2", "Send me a secret link to your report");
+        let reply = |at: u64, file: &str, is_final: bool, text: &str| {
+            let event = serde_json::json!({
+                "type": "reply", "id": "m1", "at": at, "file": file, "seq": null,
+                "is_final": is_final, "text": text,
+            });
+            let event = serde_json::from_value(event).unwrap();
+            d.threads.append(&d.p.id, &[event]).unwrap();
+        };
+        let now = crate::chat::now_ms();
+        reply(now, "m1.md", true, "The launch went well.");
+        let (link, why) = d.ask("a.md", r#""answer":"m1.md""#);
+        assert_eq!(why, None);
+        let url = link.unwrap().lines().next().unwrap().to_string();
+        let plain = opened_with(&url, &sent_to_relay(&d.request()));
+        assert_eq!(plain["text"], "The launch went well.");
+        assert_eq!(plain["title"], "Message from AD");
+        let target = Target {
+            kind: Kind::Message,
+            id: "m1#0".into(),
+        };
+        let shown = d.shares.get(&d.p.id, &target, &d.room).unwrap().unwrap();
+        assert_eq!(shown.url, url);
+        let (again, _) = d.ask("b.md", r#""answer":"m1.md""#);
+        assert_eq!(again.unwrap().lines().next(), Some(url.as_str()));
+
+        // A late progress note is drawn first, so it takes the place that link was made for.
+        reply(now + 1, "m1.1.md", false, "Counting the sign-ups.");
+        let (note, why) = d.ask("c.md", r#""answer":"m1.1.md""#);
+        assert_eq!(note, None);
+        assert!(why.unwrap().contains("may open that one"));
+        assert!(
+            d.requests.try_recv().is_err(),
+            "nothing more went to the relay"
+        );
+        let (moved, _) = d.ask("d.md", r#""answer":"m1.md""#);
+        let moved = moved.unwrap().lines().next().unwrap().to_string();
+        let plain = opened_with(&moved, &sent_to_relay(&d.request()));
+        assert_eq!(plain["text"], "The launch went well.");
+    }
+
     /// An address the owner has copied, whose item hasn't gone yet, is the one the agent is given,
     /// though the owner had Hide off: it changes nothing for members.
     #[test]
@@ -11966,6 +12180,7 @@ mod tests {
             hide: true,
             author: "Pat".into(),
             text: "Ship it".into(),
+            answer: None,
         };
         let said = links.make(&ask).err();
         let want = "only the project's owner's Mac makes its links";
@@ -12673,6 +12888,103 @@ mod tests {
                     other => panic!("{way}, {after:?}: {other:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_find_goes_from_the_hosts_memory_when_its_message_is_deleted() {
+        use crate::sparkle::MemoryState;
+        let d = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::new(d.path().into());
+        let kitchen = crate::store::KitchenRef {
+            host: "local".into(),
+            name: "k".into(),
+        };
+        let p = store.add_project("Search", "/search", kitchen).unwrap();
+        let find = |id: &str, turns: &[&str]| {
+            serde_json::json!({"id": id, "kind": "decision", "title": null, "text": id,
+                "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": turns})
+        };
+        // Every message was read before anything was deleted, so nothing is new to send.
+        let turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"];
+        let kept = serde_json::json!({"turn_ids": turns, "moments": [
+            find("deleted", &["sent-m1"]),
+            find("standing", &["sent-m2"]),
+            find("both", &["sent-m2", "sent-m1"]),
+            find("one-send-left", &["sent-g1"]),
+            find("every-send-deleted", &["sent-h1"]),
+            find("deleted-and-dismissed", &["sent-m1"]),
+            find("dismissed", &["sent-m2"]),
+        ], "noise": {"fires": {}, "actions": [
+            {"action": 1, "moment": "deleted-and-dismissed", "dismissed": true, "actor": "AD", "at": 2},
+            {"action": 2, "moment": "dismissed", "dismissed": true, "actor": "AD", "at": 2},
+        ]}});
+        let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
+        std::fs::create_dir_all(ana.join("memory")).unwrap();
+        std::fs::write(ana.join(format!("memory/{}.json", p.id)), kept.to_string()).unwrap();
+        let threads = crate::chat::Threads::new(store.dir());
+        let add = |events: Vec<serde_json::Value>| {
+            let events: Vec<crate::chat::Event> = (events.into_iter())
+                .map(|e| serde_json::from_value(e).unwrap())
+                .collect();
+            threads.add_from_server(&p.id, &events).unwrap();
+        };
+        let sent = |id: &str, group: Option<&str>| {
+            serde_json::json!({"type": "sent", "id": id, "at": 5, "text": "Ship it",
+                "to": p.id, "label": "AD", "group_id": group})
+        };
+        add(vec![
+            sent("m1", None),
+            sent("m2", None),
+            sent("g1", Some("g")),
+            sent("g2", Some("g")),
+            sent("h1", Some("h")),
+            sent("h2", Some("h")),
+        ]);
+        let shown = |ai_off: bool| {
+            let mut config = crate::store::Config::default();
+            config.set_sparkle(&p.id, true);
+            config.sparkle_transcript_projects.clear();
+            config.no_ai_enabled = ai_off;
+            store.save_config(&config).unwrap();
+            let b = crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(
+                d.path().into(),
+            ));
+            let stop = crate::stop::Stop::load(d.path());
+            let state = super::memory_read_for(
+                &b,
+                &threads,
+                &stop,
+                p.id.clone(),
+                &|| crate::auth::LocalUser::Known("user_ana".into()),
+                |_, _| Err("nothing is new, so nothing is paid for".into()),
+            )
+            .unwrap();
+            let MemoryState::Ready {
+                moments, feedback, ..
+            } = state
+            else {
+                panic!("{state:?}")
+            };
+            let moments: Vec<String> = moments.into_iter().map(|m| m.id).collect();
+            let feedback: Vec<String> = feedback.into_iter().map(|f| f.moment).collect();
+            (moments, feedback)
+        };
+        assert_eq!(shown(false).0.len(), 7, "nothing is deleted yet");
+        let gone =
+            |id: &str| serde_json::json!({"type": "cancelled", "id": id, "at": 6, "deleted": true});
+        // Cancelled only, a message still shows in the chat.
+        add(vec![
+            gone("m1"),
+            gone("g1"),
+            gone("h1"),
+            gone("h2"),
+            serde_json::json!({"type": "cancelled", "id": "m2", "at": 6}),
+        ]);
+        for ai_off in [false, true] {
+            let (moments, feedback) = shown(ai_off);
+            assert_eq!(moments, ["standing", "one-send-left", "dismissed"]);
+            assert_eq!(feedback, ["dismissed"]);
         }
     }
 
@@ -13518,17 +13830,30 @@ mod tests {
     /// Rolls a preview back behind another change to it, with the sign-in answering `press`
     /// before the wait and `later` after it. The answer, and how many requests were sent.
     fn roll_back_after_a_wait(press: Answer, later: Answer) -> (crate::site_deploy::Entry, usize) {
+        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
+        let account = |base: &str| {
+            account_of(&now, base).named(std::sync::Arc::new(|| {
+                Some(("user_a".into(), "Ana".into()))
+            }))
+        };
+        let (answer, sent) = roll_back_while(account, |_, _, _| *now.lock().unwrap() = later);
+        (answer.unwrap(), sent)
+    }
+
+    /// Rolls a preview back behind another change to it, as the account `account` gives for the relay
+    /// it goes to, with `meanwhile` done while it waits. The answer, and how many requests were sent.
+    fn roll_back_while(
+        account: impl FnOnce(&str) -> crate::site_deploy::DeployAccount,
+        meanwhile: impl FnOnce(&crate::store::Store, &std::sync::Arc<crate::stop::Stop>, &str),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
         let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
         let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
-        let now = std::sync::Arc::new(std::sync::Mutex::new(press));
-        let account = account_of(&now, &base).named(std::sync::Arc::new(|| {
-            Some(("user_a".into(), "Ana".into()))
-        }));
+        let account = account(&base);
         let write = rig.bridge.preview_write(&project.id);
-        let entry = std::thread::scope(|scope| {
+        let answer = std::thread::scope(|scope| {
             let changing = write.lock().unwrap();
             let roll_back = scope.spawn(|| {
                 super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
@@ -13536,12 +13861,12 @@ mod tests {
             eventually("the roll back waits", || {
                 std::sync::Arc::strong_count(&write) == 3
             });
-            *now.lock().unwrap() = later;
+            meanwhile(rig.bridge.store(), &stop, &project.id);
             drop(changing);
-            roll_back.join().unwrap().unwrap()
+            roll_back.join().unwrap()
         });
         let sent = seen.lock().unwrap().len();
-        (entry, sent)
+        (answer, sent)
     }
 
     #[test]
@@ -13560,18 +13885,150 @@ mod tests {
             ))
         };
         let out = || failed(crate::auth::AuthError::SignedOut);
+        let server = "https://not-yoke.invalid".to_string();
+        let not_covered = crate::auth::AuthError::NotCovered(server).to_string();
+        let elsewhere = || Err(not_covered.clone());
         let b = || Ok(token_for("user_b", 1));
         for (press, later, why) in [
             (a(1), b(), "Someone else signed in to Yoke after you pressed Roll back, so nothing was rolled back. Log in with the account that deployed this preview to roll it back."),
             (offline(), b(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
             (a(1), offline(), "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again."),
-            (out(), b(), "Log in to Yoke to roll the preview back."),
+            (out(), b(), "You weren't logged in to Yoke when you pressed Roll back, so nothing was rolled back. Once you're logged in, roll back again."),
             (a(1), out(), "Log in to Yoke to roll the preview back."),
+            (elsewhere(), b(), not_covered.as_str()),
+            (a(1), elsewhere(), not_covered.as_str()),
         ] {
             let (entry, sent) = roll_back_after_a_wait(press, later);
             assert!(!entry.ok, "{entry:?}");
             assert_eq!(entry.reason.as_deref(), Some(why));
             assert_eq!(sent, 0, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_roll_back_stopped_while_it_waits_asks_for_no_token() {
+        let unasked =
+            std::sync::Arc::new(|_: &str| -> Answer { panic!("the sign-in was asked for") });
+        let account = crate::site_deploy::DeployAccount::asking(unasked, || Some("user_a".into()));
+        let (answer, sent) = roll_back_while(
+            |_| account,
+            |_, stop, _| {
+                stop.stop("Ada");
+            },
+        );
+        assert_eq!(answer.unwrap_err().kind, "stopped");
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
+    fn a_roll_back_stopped_while_its_token_is_renewed_sends_nothing() {
+        for renewed in [
+            Ok(crate::site_deploy::tests::token_for("user_a", 2)),
+            Err("sign-in failed: couldn't reach Clerk (Dns)".to_string()),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+            let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+            let pressed = std::sync::Arc::clone(&stop);
+            let renewing = std::sync::Arc::new(move |_: &str| {
+                pressed.stop("Ada");
+                renewed.clone()
+            });
+            let account =
+                crate::site_deploy::DeployAccount::asking(renewing, || Some("user_a".into()));
+            let entry =
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &project.id, |_| {})
+                    .unwrap();
+            assert_eq!(
+                entry.reason.as_deref(),
+                Some("Everything is stopped. Resume to roll a preview back.")
+            );
+            assert_eq!(seen.lock().unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_roll_back_of_a_removed_project_says_it_was_removed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+        let id = project.id.clone();
+        // Removed once the press is under way, then again before it.
+        let source = std::sync::Arc::new(move |_: &str| {
+            store.remove_project(&id).unwrap();
+            Ok(crate::site_deploy::tests::token_for("user_a", 1))
+        });
+        let account = crate::site_deploy::DeployAccount::asking(source, || None);
+        for when in ["while it waits", "before the press"] {
+            let answer = super::roll_back_preview(
+                &rig.bridge,
+                &stop,
+                "http://127.0.0.1:9",
+                &account,
+                &project.id,
+                |_| {},
+            );
+            let said = answer.unwrap_err();
+            assert_eq!(
+                (said.kind.as_str(), said.message.as_str()),
+                (
+                    "invalid",
+                    "This project was removed from Yoke, so nothing was rolled back."
+                ),
+                "{when}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_gone_or_unreadable_by_the_time_it_is_sent_isnt_rolled_back() {
+        const REMOVED: &str = "This project was removed from Yoke, so nothing was rolled back.";
+        let known: fn() -> Option<String> = || Some("user_a".into());
+        let token = |_: &str| Ok(crate::site_deploy::tests::token_for("user_a", 1));
+        let account = crate::site_deploy::DeployAccount::asking(std::sync::Arc::new(token), known);
+        let (answer, sent) = roll_back_while(
+            |_| account,
+            |store, _, id| {
+                store.remove_project(id).unwrap();
+            },
+        );
+        assert_eq!(answer.unwrap_err().message, REMOVED);
+        assert_eq!(sent, 0);
+
+        type Change = fn(&crate::store::Store, &str);
+        let cases: [(Change, &str); 2] = [
+            (|store, id| store.remove_project(id).unwrap(), REMOVED),
+            (
+                |store, _| std::fs::write(store.dir().join("projects.json"), "{").unwrap(),
+                "Couldn't read this Mac's projects, so nothing was rolled back. Try again.",
+            ),
+        ];
+        let signed_out = || Err(crate::auth::AuthError::SignedOut.to_string());
+        let answers: [fn() -> Answer; 2] = [
+            || Ok(crate::site_deploy::tests::token_for("user_a", 2)),
+            signed_out,
+        ];
+        for ((change, why), renewed) in cases.into_iter().flat_map(|c| answers.map(|a| (c, a))) {
+            let rig = crate::bridge::tests::Rig::new();
+            let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+            let project = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let up = ("200 OK", r#"{"url":"https://chef.workers.dev"}"#);
+            let (base, seen) = crate::site_deploy::tests::relay(vec![up]);
+            let store = crate::store::Store::new(rig.bridge.store().dir().to_path_buf());
+            let product = format!("{}.menu", project.id);
+            let renewing = std::sync::Arc::new(move |_: &str| {
+                change(&store, &project.id);
+                renewed()
+            });
+            let account = crate::site_deploy::DeployAccount::asking(renewing, known);
+            let entry =
+                super::roll_back_preview(&rig.bridge, &stop, &base, &account, &product, |_| {})
+                    .unwrap();
+            assert_eq!(entry.reason.as_deref(), Some(why));
+            assert_eq!(seen.lock().unwrap().len(), 0);
         }
     }
 

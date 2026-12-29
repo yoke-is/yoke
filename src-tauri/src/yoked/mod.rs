@@ -260,6 +260,10 @@ pub fn run(
     }
 }
 
+/// Held while the node saves or forgets a pairing, so an unpair's check of whose pairing it is
+/// and its change can't have another account's pairing saved in between.
+static PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// `node.pair`, `node.paired` and `node.unpaired`, with the server unlocked while the person
 /// answers the confirm.
 fn node_pairing(
@@ -267,6 +271,7 @@ fn node_pairing(
     method: &str,
     params: &Map<String, Value>,
 ) -> Result<String, String> {
+    let _one = (method != "node.pair").then(|| PAIRING.lock().unwrap_or_else(|e| e.into_inner()));
     let (key, dir) = {
         let s = shared.lock();
         (s.signer(), s.dir().to_path_buf())
@@ -294,6 +299,23 @@ fn node_pairing(
             Ok(p.node)
         }
         _ => {
+            // Only the account the app unpaired: one that paired this node since keeps it. The
+            // pairing read is the one this key signed, which the node alone can write.
+            let mine = |p: &pairing::Paired| {
+                params
+                    .get("user")
+                    .and_then(Value::as_str)
+                    .is_none_or(|u| u == p.user)
+            };
+            if let Some(saved) = key
+                .as_ref()
+                .ok()
+                .and_then(|k| pairing::Paired::read(&dir, k))
+            {
+                if !mine(&saved) {
+                    return Err(pairing::PAIRED_TO_ANOTHER.into());
+                }
+            }
             // The server revoked the old key, and never takes it again: pairing again needs a
             // new one. It is made first, outside the lock, as the Keychain can be slow: if that
             // fails, the pairing stays, so Unpair can be pressed again. A signature made with the
@@ -683,9 +705,13 @@ fn start_agent(
     drop(s);
     if late || cancelled {
         let (ended, left) = stop_agent(shared, id);
-        // No thread waits for this one: reaped here, so it isn't left a zombie.
-        let _ = sp.child.kill();
-        let _ = sp.child.wait();
+        if ended == State::Failed {
+            stop_again(shared, id.to_string(), sp);
+        } else {
+            // No thread waits for this one: reaped here, so it isn't left a zombie.
+            let _ = sp.child.kill();
+            let _ = sp.child.wait();
+        }
         let why = match ended {
             State::Failed => return (State::Failed, left),
             _ if late => all_stopped,
@@ -743,6 +769,35 @@ fn start_agent(
         let _ = s.record(json!({"kind": "agent.exited", "agent": id2, "name": agent.name, "project": agent.project, "code": code}));
     });
     (State::Done, id.to_string())
+}
+
+/// How long [`stop_again`] waits between Stops.
+const STOP_AGAIN: Duration = Duration::from_secs(1);
+
+/// Go on stopping agent `id`, which was stopped while it started, after a Stop that failed, until
+/// one ends all of it. Its own process may be all that leads to something else it started, so it
+/// isn't killed alone. It was sent nothing to do, and `sp` keeps its pipes open, so it doesn't end by
+/// itself for want of them and leave that behind.
+fn stop_again(shared: &Arc<Shared>, id: String, sp: agents::Spawned) {
+    let shared = shared.clone();
+    shared.lock().ending.insert(id.clone());
+    // one-shot: ends one agent, and with it.
+    std::thread::spawn(move || {
+        // All of it: a closure takes only the fields it names, and the pipes would close.
+        let mut sp = sp;
+        loop {
+            std::thread::sleep(STOP_AGAIN);
+            // One can find nothing, as when a listing leaves the agent out, while it still runs. Its
+            // own process is reaped only after a Stop that didn't fail: until then no other can be
+            // given its pid.
+            if stop_agent(&shared, &id).0 != State::Failed
+                && !matches!(sp.child.try_wait(), Ok(None))
+            {
+                break;
+            }
+        }
+        shared.lock().ending.remove(&id);
+    });
 }
 
 /// `agent.message`: start an agent that ended again, as request `id`, with the message as its next
