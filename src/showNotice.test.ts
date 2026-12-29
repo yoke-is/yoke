@@ -16,7 +16,10 @@ it.each([
   ["the chat beside the agents", '<main class="chat"><div class="notice"></div></main><aside class="panel" data-left="700"></aside>', [], []],
   ["the chat behind another pane", '<main class="chat" inert><div class="notice"></div></main>', plain, news],
   ["the chat under an open thread", '<main class="chat"><div class="notice"></div></main><aside class="side-panel thread-panel" data-left="500"></aside>', plain, news],
-  ["the chat under an open task", '<main class="chat"><div class="notice"></div></main><aside class="task-panel" data-left="500"></aside>', plain, news],
+  ["the chat under an open task", '<main class="chat"><div class="notice"></div></main><div class="task-panel" data-left="0"><aside class="drawer" data-left="500"></aside></div>', plain, news],
+  ["the chat beside a narrow task", '<main class="chat"><div class="notice"></div></main><div class="task-panel" data-left="0"><aside class="drawer" data-left="700"></aside></div>', [], []],
+  ["the chat under a wide panel", '<main class="chat"><div class="notice"></div></main><aside class="side-panel" data-left="500"></aside>', plain, news],
+  ["the chat beside a panel", '<main class="chat"><div class="notice"></div></main><aside class="side-panel" data-left="700"></aside>', [], []],
   // Nothing but task news is said on a page with no line for it.
   ["a page with no line", '<main class="empty web-later"></main>', [], news],
 ] as const)("on %s, a toast says what the page doesn't show", (_, page, said, saidNews) => {

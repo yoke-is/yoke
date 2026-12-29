@@ -268,11 +268,12 @@ export function lastBuildView(): "chat" | "board" {
   return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
-/** Whether something lies over the notice drawn in `main`: another pane in a narrow window, or an
- *  open thread or task, which take the right side of a wide one. */
+/** Whether something lies over the notice drawn in `main`: another pane in a narrow window, or a
+ *  thread, a task or another right-hand panel in a wide one, which can be dragged wide enough to reach it.
+ *  A task's own panel spans the view and lets presses through: its drawer is what covers. */
 function covered(main: HTMLElement, line: Element): boolean {
   const { right } = line.getBoundingClientRect();
-  return main.inert || [...document.querySelectorAll(".window > :is(.thread-panel, .task-panel)")].some((over) => over.getBoundingClientRect().left < right);
+  return main.inert || [...document.querySelectorAll(".window > .side-panel, .window > .task-panel :is(.drawer, .canvas-panel)")].some((over) => over.getBoundingClientRect().left < right);
 }
 
 /** Say `msg` where the chat and the Board show it, and in a toast when that is covered. `lines`: task
