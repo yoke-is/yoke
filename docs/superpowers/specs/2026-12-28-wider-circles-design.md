@@ -81,14 +81,14 @@ The answer is a list of themes. Yoke checks it: a theme that names a comment tha
 |---|---|---|
 | A comment, sealed with the page's key | The relay | Until the host's app has saved it, at most 30 days. Until then its author can still open it on the page |
 | Who sent it (account id and name) and when | The relay, beside it | The same. The id and time stay as long as the link does, for the limits and the blocks |
-| Comments, opened | `page-comments/<project>.jsonl` on the host's Mac, and sealed to people in the project who may read them | Until removed, or the project is forgotten |
+| Comments, opened | `page-comments/<project>.jsonl` on the host's Mac, and sealed to people in the project who may read them | Until their author deletes them, or the project is forgotten. A removed one is kept, hidden, so it can be put back |
 | Addresses for People you name | The relay, readable by it, as it must match them | Until taken off the list or the link is revoked |
 | Comments being summed up | The model provider of the host's own agent | As that provider keeps them |
 
 - After the host's app has saved a comment, the page shows its author "Sent", no longer the words.
 - The relay can't read comments. On a page open to anyone, whoever has the link holds its key, so what keeps comments from other readers is the relay's check of who is asking.
 - An email address is never shown to the project or sent to an agent. A commenter is shown by the name on their account.
-- A commenter who deletes a comment, or their account, removes it from the relay at once and from the host's Mac when it next connects. A summary already made keeps its wording.
+- A commenter who deletes a comment, or their account, removes it from the relay at once and from the host's Mac when it next connects, unless the page was revoked first (section 6). A summary already made keeps its wording.
 - **Stop** ends a summary under way and starts none. Comments wait on the relay until Resume.
 - Building this adds an entry to "What leaves the Mac" in `AGENTS.md`, and a line to the sharing doc saying Viewers may comment on such pages.
 
@@ -111,7 +111,7 @@ The host's app reads what is waiting: `GET /api/rooms/<room>/comments`
  "deleted": [{"share": "s8Qd…", "id": "b7e1…"}]}
 ```
 
-`circle` is `viewer`, `named` or `link`, as the relay checked it when the comment came. Someone who fits two gets the closer one. The app saves them, then confirms with `POST /api/rooms/<room>/comments/taken {"ids": ["c1f0a9e27b3d4c58"], "deleted": ["b7e1…"]}`, and only then does the relay drop them. A comment read twice is saved once.
+This read and the next are the Host's alone. `circle` is `viewer`, `named` or `link`, as the relay checked it when the comment came. Someone who fits two gets the closer one. The app saves them, then confirms with `POST /api/rooms/<room>/comments/taken {"ids": ["c1f0a9e27b3d4c58"], "deleted": ["b7e1…"]}`, and only then does the relay drop them. A comment read twice is saved once.
 
 The session with no tools answers:
 
@@ -120,6 +120,45 @@ The session with no tools answers:
 ```
 
 The numbers are the ones Yoke gave the comments for that summary. It is never given names, ids or circles, so it can't repeat them.
+
+### Shared by every step
+
+Paths below start with `/api/rooms/<room>/shares/<share>`. **Reader** is whoever is signed in on the page and may open it, checked on each request. **Host** is the host's app with its own sign-in: an Admin's press goes to it over the room, as their other actions do. Anyone else gets `401` or `403`, and a revoked page answers `404`.
+
+| Step | Request | Who | Answer |
+|---|---|---|---|
+| 1 | `PUT /comments/open {"open": true}` | Host | `200 {"open": true}`. A new page is closed |
+| 1 | `GET` the page, as today | As today | Today's answer, with `"comments": true` when open, so the page knows to show the box |
+| 1 | `GET /comments` | Reader | Their own comments only (below) |
+| 1 | `DELETE /comments/<id>` | The comment's author, while signed in, also when blocked, off the list or closed | `204`. Someone else's id answers `404`, as an unknown one does |
+| 1 | `GET /comments/blocked` | Host | `200 {"blocked": ["user_2x…"]}` |
+| 1 | `PUT` or `DELETE /comments/blocked/<from>` | Host | `204`: blocks that account on this page, or undoes it |
+| 3 | `GET /people` | Host | `200 {"emails": ["priya@example.com"]}` |
+| 3 | `PUT /people {"emails": ["priya@example.com"]}` | Host | `200` with the list as kept, in lower case with no repeats. It replaces the whole list. `400 bad_emails` for a malformed one or more than 200, and nothing changes |
+| 3 | `PATCH {"visibility": "named"}`, beside today's `anyone` and `members` | Host | As today. The project's members and people on the list may open the page. Someone else signed in gets `403 not_listed` |
+
+**What is inside `sealed`:** `{"comment": "The second step assumes I have a co-author."}`, as UTF-8 JSON, sealed as a page's reply is today: AES-256-GCM with the page's key, a new 12-byte nonce first, then base64url. The field isn't a reply's `text`, and each side refuses any other field, so a comment never opens as a reply, which would go into the chat.
+
+**A reader's own comments:**
+
+```json
+{"open": true, "blocked": false, "comments": [
+  {"id": "c1f0a9e27b3d4c58", "at": 1798502400000, "state": "kept", "sealed": "…"},
+  {"id": "9a7be0142c6d5f31", "at": 1798498800000, "state": "taken"}]}
+```
+
+The relay picks them by the signed-in account alone, and takes no parameter that names another. `taken` means the host's app has it, and the page shows "Sent".
+
+**A line of `page-comments/<project>.jsonl`**, which steps 2 and 4 read:
+
+```json
+{"share": "s8Qd…", "id": "c1f0a9e27b3d4c58", "from": "user_2x…", "name": "Priya N.", "circle": "named", "at": 1798502400000, "comment": "The second step assumes I have a co-author.", "removed": false}
+```
+
+- **Ids** are 16 to 32 letters, digits, `-` or `_`, made by the page and used once in a room. The same author sending one again gets `200 {"status": "kept"}` and nothing new is kept. Anyone else gets `409 id_used`.
+- **Deleting** takes the relay's copy at once and lists the id under `deleted` until the host's app confirms it, even when the host never confirmed the comment. So one deleted while the app was saving it still goes. The app drops that line of the file, and ignores an id it doesn't have.
+- **Remove**, in Yoke, only sets `removed` on the host's Mac, so its undo needs nothing from the relay. A removed comment isn't summed up.
+- **Known limit:** revoking a page drops what the relay still holds for it, so after that an author can't delete a comment the host's app already has. The host still can.
 
 ## 7. Questions
 
@@ -133,7 +172,7 @@ Each has a default this design uses unless you choose otherwise.
 
 Each step works on its own, and each needs an adversarial review: one that tries to get past it.
 
-1. **The relay keeps comments.** The switch, sending, the limits, blocks, deletion and the two host reads, with Viewers and anyone with the link. Done when tests show that someone not signed in, someone blocked and a page with comments off are each refused, and that no one is served another person's comment.
+1. **The relay keeps comments.** Every request in section 6 marked step 1, sending, the limits, and the host's read and confirm, with Viewers and anyone with the link. Done when tests show that someone not signed in, someone blocked and a page with comments off are each refused, that no one is served or can delete another person's comment, and that one deleted between the host's read and its confirm is still listed as deleted.
 2. **The page and the item's list.** The comment box, the switch in Share, the list in Yoke by circle, and Remove, Block and their undo. Needs step 1. Done when a comment from the page shows in the item's list, and tests show that it is in no agent's message, task, Library item or Memory.
 3. **People you name.** The address list and its check on every read. Needs step 1. Done when an unverified address on the list, a verified one off it, and one taken off after opening the page are each refused.
 4. **Sum up comments.** The session with no tools, themes, counts by circle and Ask an agent. Needs step 2. Done when a comment that tells the reader to run a command changes nothing on the Mac, a theme with a made-up comment number is dropped, and nothing reaches an agent until a person presses Send.
