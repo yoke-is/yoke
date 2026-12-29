@@ -915,10 +915,11 @@ client's through. Either way an IPv6 client goes on as its /64 (`2001:db8:aa:1::
 holds whole, so the limits per address count it once (`clientKey`, which the hosted relay uses too). `ROOMS_RL`, `SPEECH_RL` and `LINK_RL` are Cloudflare's, so `selfhost/ratelimit.js` stands in for them: the
 same limits, counted in memory. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd
 takes any `Host` a caller sends, so with it set `front.mjs` answers any other `Host` with 421.
-The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. The redactor isn't in
-the bundle yet, and packaging refuses it until its notices are added.
+The launcher embeds a `.wasm` module as `wasm` and the bundle's other extra modules as `text`. Packaging
+needs Rust, for the redactor (`redact.wasm`) and its notices.
 `THIRD-PARTY-LICENSES.txt` holds the license notices of the packages, lists and icons the bundle includes. npm packages
-are found from the build itself; `noticesFor` lists the rest, and packaging fails on an icon file or `.wasm` module it
+are found from the build itself, and the redactor's crates from Cargo. `COPYRIGHT-library.html`, beside it, holds those of
+Rust's own library, from the toolchain; `noticesFor` lists the rest, and packaging fails on an icon file or `.wasm` module it
 doesn't list. It can't see work pasted into Yoke's own files, so add that there by hand.
 `npm run test:selfhost` packages it, unpacks the tarball and runs it as a self-hoster would.
 
