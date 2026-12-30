@@ -1,13 +1,13 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, Video } from "lucide";
+import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
 import { callOwner } from "../role";
 import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
-import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { iconButton, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
 import { zoomable } from "./viewerZoom";
@@ -31,11 +31,17 @@ export interface ViewerActions {
   download: (picture: string) => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
+  /** Asks Help about the image, and files a support ticket about it. Each closes the viewer first, as Chat does. */
+  help?: (picture: string) => void;
+  bug?: (picture: string) => void;
+  /** Chat and Ask Help wait for an annotation: the image alone has nothing to say about itself. */
   requiresAnnotationToChat?: boolean;
   /** Records the area this image was taken from as a video, once the viewer has closed. */
   video?: () => void;
 }
 
+/** What Get support sends, said before the press that sends it. */
+export const SUPPORT_TITLE = "Get support: sends this picture and its text to Yoke's support team";
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
 const BATCH = 4;
 /** How far below the view the next pages start loading. */
@@ -226,32 +232,46 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = iconButton(CanvasIcon, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const annotate = iconButton(SketchPencilIcon, "Sketch", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
-  const chat = iconButton(MessageSquare, "Chat", () => {
-    if (!canChat()) return;
+  let left = false;
+  /** A button that closes the viewer, then hands the image on, once. */
+  const leaving = (node: Parameters<typeof iconButton>[0], label: string, act: (picture: string) => void, ready = canChat) => iconButton(node, label, () => {
+    if (left || !ready()) return;
+    left = true;
     const picture = image.src;
     close();
-    actions.chat(picture);
+    act(picture);
   }, "viewer-action");
+  const chat = leaving(MessageSquare, "Chat", actions.chat);
+  const asks = [chat, ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
+  // Apart from the rest, since one press sends the picture to Yoke. It needs no words in the image: the picture is the report.
+  const support = actions.bug && leaving(LifeBuoy, "Get support", actions.bug, () => !busy);
+  if (support) support.title = SUPPORT_TITLE;
   const updateChat = () => {
     const available = canChat();
     const explanation = "No text or labeled items in this selection.";
-    chat.title = available ? "Chat" : explanation;
-    if (available) chat.removeAttribute("aria-disabled");
-    else chat.setAttribute("aria-disabled", "true");
+    for (const b of asks) {
+      b.title = available ? b.getAttribute("aria-label")! : explanation;
+      if (available) b.removeAttribute("aria-disabled");
+      else b.setAttribute("aria-disabled", "true");
+    }
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const video = actions.video && iconButton(Video, "Video", () => {
+  const video = actions.video && iconButton(ScreenRecordIcon, "Video", () => {
     if (busy) return;
     close();
     actions.video?.();
   }, "viewer-action viewer-video");
   const camera = video && cameraToggle();
-  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b))), buttons, annotate, updateChat };
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), ...asks];
+  const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b)));
+  const bar = support
+    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": "Support" }, support))
+    : main;
+  return { bar, buttons: [...buttons, ...(support ? [support] : [])], annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {
@@ -298,24 +318,44 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     }
   };
 
-  const open = (label: string, destination: string, url: string, prefill: boolean) => button(label, () => void run(async () => {
+  /** No site takes a picture from a link, so it goes on the clipboard, and a panel over the browser
+   *  says how to add it. `prefill`: the site takes the caption from its link. */
+  const open = (label: string, site: "X" | "LinkedIn" | "Facebook", base: string, prefill: boolean) => button(label, () => void run(async (picture) => {
     const text = caption.value;
     const hasCaption = !!text.trim();
-    const link = new URL(url);
+    try {
+      await copyDisplayedImage(image, picture);
+    } catch {
+      return `Couldn't copy the picture, so ${site} wasn't opened. Try again.`;
+    }
+    // Closing the viewer, or starting a sketch, while the picture is copied calls the browser off.
+    if (!image.isConnected || image.hidden || image.src !== picture) return "";
+    const link = new URL(base);
+    // Yoke pastes only in the post with this mark, never in another draft. LinkedIn takes no paste.
+    if (site !== "LinkedIn") link.hash = `yoke-${crypto.randomUUID().slice(0, 8)}`;
+    const bare = link.href;
     if (prefill && hasCaption) link.searchParams.set("text", text);
     const fits = link.href.length <= MAX_OPEN_URL;
+    const url = fits ? link.href : bare;
     const { call } = await backend();
-    await call("open_url", { url: fits ? link.href : url });
-    if (hasCaption && !fits) return "The caption was too long for the composer link. Use Copy caption to paste it in your post.";
-    if (hasCaption && !prefill) return `Use Copy caption and add the image to your post in ${destination}.`;
-    if (hasCaption && destination === "LinkedIn") return "Add the image to your post. Use Copy caption if LinkedIn leaves the caption blank.";
-    return `Add the image to your post in ${destination}.`;
-  }, `Couldn't open ${destination}. Try again.`));
+    try {
+      await call("open_url", { url });
+    } catch {
+      return `Picture copied, but ${site} couldn't be opened. Try again.`;
+    }
+    // What the link carries is in the post already, so the panel gets only a caption still to add.
+    const left = prefill && fits ? "" : text;
+    const shown = await call("share_hint", { site, picture, caption: left, url }).then(() => true, () => false);
+    if (shown) return "Picture copied. The small Yoke panel over your browser says what's next.";
+    // LinkedIn takes no pasted picture, and only the panel puts it on the clipboard as a file.
+    if (site === "LinkedIn") return "LinkedIn is open. Download the picture here, then add it with the picture icon there.";
+    return `Picture copied. Press ⌘V in your post on ${site}.${left.trim() ? " Then use Copy caption for your caption." : ""}`;
+  }, `Couldn't open ${site}. Try again.`));
 
   const native = button("Share via macOS", () => void run(async (picture) => {
     const { left, top, right, bottom } = trigger.getBoundingClientRect();
     const { call } = await backend();
-    await call("share_image", { picture, rect: { left, top, right, bottom } });
+    await call("share_image", { picture, caption: caption.value, rect: { left, top, right, bottom } });
     return "";
   }, "Couldn't open the macOS share sheet. Try again."));
   const copyCaption = button("Copy caption", () => void run(async () => {
@@ -327,8 +367,10 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   const destinations = [
     open("Open X composer", "X", "https://x.com/intent/tweet", true),
     open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
-    open("Open Facebook", "Facebook", "https://www.facebook.com/", false),
+    open("Open Facebook", "Facebook", "https://www.facebook.com/post/create", false),
   ];
+  const help = h("p", { class: "viewer-share-help", id: "viewer-share-help" }, "These copy the picture too.");
+  for (const destination of destinations) destination.setAttribute("aria-describedby", help.id);
   const copyImage = button("Copy image", () => void run(async (picture) => {
     await copyDisplayedImage(image, picture);
     return "Image copied.";
@@ -336,7 +378,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   const blogs = blogShare(caption, captionField, async () => (await backend()).call, run);
   // Read on each use, since the blogs' controls arrive once their list is read.
   const controls = (): HTMLElement[] => [native, caption, ...blogs.controls, copyCaption, ...destinations, copyImage];
-  panel.append(native, captionField, blogs.section, copyCaption, ...destinations, copyImage);
+  panel.append(native, captionField, blogs.section, copyCaption, ...destinations, help, copyImage);
   return { trigger, panel, controls, dismiss };
 }
 

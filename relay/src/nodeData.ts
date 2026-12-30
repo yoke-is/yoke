@@ -4,7 +4,7 @@
 // event loop with one. It signs in as the control connection does, with the node's key.
 
 import { DurableObject } from "cloudflare:workers";
-import { AUTH_TIMEOUT_MS, b64url, post, PROJECT, serverOrigin, shut, type NodeHub } from "./nodes";
+import { b64url, closeUnlessSignedIn, post, PROJECT, serverOrigin, shut, type NodeHub } from "./nodes";
 import type { Room } from "./room";
 
 export interface NodeDataEnv {
@@ -51,7 +51,7 @@ function outputOf(message: string | ArrayBuffer): Output | null {
   }
 }
 
-interface Attachment { server: string; user: string; node: string; nonce: string; deadline: number; authed?: true; closed?: true }
+interface Attachment { server: string; user: string; node: string; nonce: string; authed?: true; closed?: true }
 
 export class NodeData extends DurableObject<NodeDataEnv> {
   /** The parts taken so far, kept one after another: one sent again must not be overtaken by its first try. */
@@ -64,10 +64,9 @@ export class NodeData extends DurableObject<NodeDataEnv> {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
-    server.serializeAttachment({ server: serverOrigin(request, this.env), user, node, nonce, deadline } satisfies Attachment);
+    server.serializeAttachment({ server: serverOrigin(request, this.env), user, node, nonce } satisfies Attachment);
     post(server, { type: "challenge", nonce });
-    await this.schedule();
+    closeUnlessSignedIn(server, this.env, (att) => !!(att as Attachment).authed);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -127,14 +126,8 @@ export class NodeData extends DurableObject<NodeDataEnv> {
     for (const ws of this.ctx.getWebSockets()) shut(ws, 4003, "revoked");
   }
 
-  /** Closes connections that missed their sign-in deadline, and asks the hub again about the key of
-   *  the one signed in. */
+  /** Asks the hub again about the key of the connection signed in. */
   async alarm(): Promise<void> {
-    const now = Date.now();
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as Attachment;
-      if (!att.authed && !att.closed && att.deadline <= now) shut(ws, 4001, "auth timeout");
-    }
     const hub = this.env.NODES;
     try {
       for (const ws of this.open()) {
@@ -151,18 +144,9 @@ export class NodeData extends DurableObject<NodeDataEnv> {
     }
   }
 
-  /** Wakes for the earliest sign-in deadline, or for the next check of the key while one is signed in.
-   *  An alarm set for sooner is kept. */
+  /** Wakes for the next check of the key while a connection is signed in. An alarm already set is kept. */
   private async schedule() {
-    let next = Infinity;
-    for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as Attachment;
-      if (ws.readyState !== WebSocket.OPEN || att.closed) continue;
-      next = Math.min(next, att.authed ? Date.now() + RECHECK_MS : att.deadline);
-    }
-    const set = await this.ctx.storage.getAlarm();
-    if (set !== null) next = Math.min(next, set);
-    if (next !== Infinity && next !== set) await this.ctx.storage.setAlarm(next);
+    if (this.open().length && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + RECHECK_MS);
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {

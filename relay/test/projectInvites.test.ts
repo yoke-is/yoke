@@ -234,6 +234,22 @@ it("keeps a member's device chain through a leave, and ends it at a removal", as
   expect(await count()).toEqual([0, 0]);
 });
 
+it("deleting an account takes the person out of a project whose creator deleted theirs first, once their list has dropped it", async () => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const held = (table: string) => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE id IN (?, ?) ORDER BY id`, ada.user, bo.user).toArray().map((r) => r.id));
+  const remove = async (who: Someone, erases: string[]) => (await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env)).status;
+  expect(await remove(p.host, [p.room])).toBe(204);
+  expect((await list(ada)).projects).toEqual([]);
+  expect((await list(ada)).projects, "nor the next time").toEqual([]);
+  expect([await held("members"), await held("people")]).toEqual([[ada.user, bo.user], [ada.user, bo.user]]);
+  expect(await remove(ada, [])).toBe(204);
+  expect([await held("members"), await held("people")]).toEqual([[bo.user], [bo.user]]);
+});
+
 it("deleting an account ends the device chain kept in a room the person left, once their list has dropped it", async () => {
   const p = await project();
   const row = (who: Someone) => ({ member: who.user, device: `dev${"0".repeat(19)}`, statement: "T".repeat(300), signature: "G".repeat(86), signer: "S".repeat(22), revoked: null });
@@ -247,6 +263,8 @@ it("deleting an account ends the device chain kept in a room the person left, on
   }
   for (const who of [ada, cy]) {
     expect((await p.api(who, "POST", "/leave")).status).toBe(204);
+    // As if they came in with no name: the log keeps none, so Ada's chain alone is left of them.
+    await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", who.user));
     expect((await list(who)).projects).toEqual([]);
     expect(await directory(who).notedProjects(), "off the list, so it isn't asked again").toEqual([]);
   }
@@ -258,6 +276,21 @@ it("deleting an account ends the device chain kept in a room the person left, on
   expect(await held("device_chain")).toEqual([bo.user]);
   expect(await held("chain_revocations")).toEqual([bo.user]);
   expect(await directory(ada).joinedRooms()).toEqual([]);
+});
+
+it.each(["left", "were removed from"])("deleting an account clears someone's name from the log of a project they %s, once their list has dropped it", async (how) => {
+  const p = await project();
+  const ada = await p.member("ada"), bo = await p.member("bo");
+  const named = () => runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec<{ ref: string }>("SELECT DISTINCT ref FROM events WHERE kind = 'member' AND json_extract(data, '$.name') IS NOT NULL").toArray().map((r) => r.ref).filter((id) => id === ada.user || id === bo.user).sort());
+  for (const who of [ada, bo]) expect((how === "left" ? await p.api(who, "POST", "/leave") : await p.rooms("DELETE", `/members/${who.user}`)).status).toBe(204);
+  for (const time of ["first", "second"]) expect((await list(ada)).projects, time).toEqual([]);
+  expect(await named()).toEqual([ada.user, bo.user]);
+  const gone = await worker.fetch(new Request(`${BASE}/api/account`, {
+    method: "DELETE", headers: { authorization: `Bearer ${ada.token}`, "content-type": "application/json" }, body: JSON.stringify({ erases: [] }),
+  }), { ...env, SPARKLE_PARTNER_KEY: undefined } as Env);
+  expect(gone.status).toBe(204);
+  expect(await named(), "nobody else's").toEqual([bo.user]);
 });
 
 it("lets a member leave, and the creator not", async () => {
