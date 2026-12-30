@@ -562,6 +562,9 @@ describe("a project waiting to let this person in", () => {
       expect(waitingRoom({ id: "in", name: "Apollo" } as never, "board")).toBeNull();
     }
   });
+  it.each([{ connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }])("doesn't say the chat is loading for %o", async (over) => {
+    expect(await said({ admitted: true, ...over })).toBeNull();
+  });
   it("keeps a lost connection's own notice", async () => {
     expect(await said({ connected: false })).toBe(words);
     expect(guestBanner(rocket)?.querySelector("span")?.textContent).toBe("Can't reach the project right now. Messages you send wait here and go when it's back.");
@@ -571,9 +574,7 @@ describe("a project waiting to let this person in", () => {
   });
   it("says the chat is loading once they are let in, until the project's first word", async () => {
     expect(await said({ admitted: true })).toBe("Loading the chat…");
-    for (const over of [{ host_online: false }, { connected: false }, { problem: "Expired" }, { removed: true }, { deleted: true }, { left_org: true }]) {
-      expect(await said({ admitted: true, ...over }), JSON.stringify(over)).toBeNull();
-    }
+    expect(await said({ admitted: true, host_online: false })).toBeNull();
     app.state.status.set("r", { kitchen_id: "k", agents: [] } as never);
     expect(await said({ admitted: true })).toBeNull();
   });
