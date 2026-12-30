@@ -132,6 +132,7 @@ impl Desk {
 
     /// What is left once the front line is gone, going on with message `id`.
     fn world(self, id: String) -> World {
+        self.facts.unwatch(&self.project.id);
         drop((self.all, self.facts, self.node));
         World {
             rig: Rig {

@@ -1986,7 +1986,7 @@ mod tests {
         let d = rig.dir.path().to_path_buf();
         // Whichever is asked first never answers.
         let hook = format!(
-            "if mkdir '{0}/hung' 2>/dev/null; then\nwhile [ ! -e '{0}/go' ]; do sleep 0.05; done\nexit 1\nfi\nexit 99\n",
+            "if [ \"$1\" = status ] && mkdir '{0}/hung' 2>/dev/null; then\nwhile [ ! -e '{0}/go' ]; do sleep 0.05; done\nexit 1\nfi\nexit 99\n",
             d.display()
         );
         std::fs::write(d.join("kitchen-hook"), hook).unwrap();
@@ -2001,7 +2001,15 @@ mod tests {
             assert!(Instant::now() < until, "both wait for one");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(d.join("hung").exists());
+        let waits = |id: &String| {
+            let asking = lock(&facts.asking);
+            asking.get(id).is_some_and(|a| a.strong_count() > 0)
+        };
+        let unheard = ids.iter().find(|id| facts.status(id).is_none()).unwrap();
+        assert!(
+            waits(unheard),
+            "the other was asked only once this one ended"
+        );
         std::fs::write(d.join("go"), "").unwrap();
         governed.halt();
         governed.settle();
