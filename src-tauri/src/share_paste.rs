@@ -43,6 +43,14 @@ pub(crate) fn is_opened(url: &str, opened: &str) -> bool {
     mark(opened).is_some_and(|m| !m.is_empty() && mark(url) == Some(m))
 }
 
+/// The same address with a mark of its own, so that no post opened before is taken for this one.
+pub(crate) fn marked_anew(url: &str) -> String {
+    let mut mark = [0; 4];
+    getrandom::getrandom(&mut mark).expect("the system random source failed");
+    let base = url.split_once('#').map_or(url, |(base, _)| base);
+    format!("{base}#yoke-{:08x}", u32::from_be_bytes(mark))
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) use mac::*;
 
@@ -277,6 +285,10 @@ mod tests {
         ] {
             assert_eq!(is_opened(url, opened), yes, "{url}");
         }
+        let again = marked_anew(opened);
+        assert!(again.starts_with("https://x.com/intent/tweet?text=Look#yoke-"));
+        assert!(is_opened(&again, &again), "{again}");
+        assert!(!is_opened(opened, &again), "{again} is a new post");
         for unmarked in [
             "https://www.facebook.com/post/create",
             "https://www.facebook.com/post/create#yoke-",

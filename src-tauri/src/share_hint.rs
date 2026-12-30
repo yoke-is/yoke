@@ -464,14 +464,6 @@ mod mac {
         answer.recv().await.flatten()
     }
 
-    /// The same address with a mark of its own, so that no post opened before is taken for this one.
-    fn marked_anew(url: &str) -> String {
-        let mut mark = [0; 4];
-        getrandom::getrandom(&mut mark).expect("the system random source failed");
-        let base = url.split_once('#').map_or(url, |(base, _)| base);
-        format!("{base}#yoke-{:08x}", u32::from_be_bytes(mark))
-    }
-
     /// Runs `f` on the main thread with panel `id`, unless it has closed or been replaced.
     fn with_panel<T: Send + 'static>(
         app: &tauri::AppHandle,
@@ -532,7 +524,7 @@ mod mac {
                 opened = if site == Site::LinkedIn {
                     url
                 } else {
-                    marked_anew(&url)
+                    share_paste::marked_anew(&url)
                 };
                 if let Err(e) = crate::links::open(&opened) {
                     crate::applog::write(&format!("Opening the post again: {e}"));
@@ -680,7 +672,8 @@ mod mac {
             allow: allow.clone(),
             png,
             file,
-            ours: Cell::new(0),
+            // No clipboard has the count -1: without the picture on it, nothing there is Yoke's.
+            ours: Cell::new(copied.unwrap_or(-1)),
             stage: Cell::new(Stage::Done),
             site,
             typed,
@@ -729,12 +722,7 @@ mod mac {
             right: 18.0,
         });
         panel.setContentView(Some(&content));
-        if copied == Some(NSPasteboard::generalPasteboard().changeCount()) {
-            hint.put_picture();
-            hint.begin();
-        } else {
-            hint.replaced();
-        }
+        hint.begin();
 
         // Low on the screen, clear of the post boxes, which open at the top or in the middle.
         let screen = NSScreen::mainScreen(main)?.visibleFrame();
