@@ -1853,7 +1853,8 @@ fn guest_canvas_take(g: GuestState<'_>, id: String) -> guest::CanvasTake {
     g.take_canvas(&id)
 }
 
-/// Ask the host to send `bead`'s canvas `canvas` to agents, as this guest.
+/// Ask the host to send `bead`'s canvas `canvas` to agents, as this guest, whose window
+/// `drew` that much of it.
 #[tauri::command]
 async fn guest_canvas_ask(
     b: State<'_, Bridge>,
@@ -1861,9 +1862,13 @@ async fn guest_canvas_ask(
     id: String,
     bead: String,
     canvas: String,
+    drew: Option<String>,
 ) -> R<()> {
     let g = Arc::clone(g.inner());
-    blocking(&b, move |_| from_room(g.ask_canvas(&id, &bead, &canvas))).await
+    blocking(&b, move |_| {
+        from_room(g.ask_canvas(&id, &bead, &canvas, drew))
+    })
+    .await
 }
 
 /// Send canvas parts to the host.

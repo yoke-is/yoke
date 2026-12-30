@@ -341,6 +341,10 @@ pub struct Held {
     /// A guest's Send to agents: the canvas the host's window snapshots, in place of a ticket of `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas: Option<CanvasRef>,
+    /// How far their window's own edits of that canvas went, which the host's window waits to have
+    /// before the snapshot. None from an older Yoke.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drew: Option<String>,
     /// The project's agent the guest asked by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
@@ -496,6 +500,8 @@ pub struct CanvasAsk {
     pub id: String,
     pub bead: String,
     pub canvas: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drew: Option<String>,
 }
 
 /// The ticket that hands a canvas frozen in `dir` to the Concierge.
@@ -1496,6 +1502,9 @@ fn only_spell(
     )
 }
 
+/// The longest `Held::drew`: two numbers and a colon take at most 33 characters.
+const DREW_MAX: usize = 40;
+
 /// What a guest may put in a `send` body. `to`, unless it is `to_people`'s, `role` and
 /// `author` are read and ignored: a room is bound to its project, and who sent it is the relay's
 /// to say (D14). `cook` names one of the project's agents, which the host checks;
@@ -1516,8 +1525,9 @@ struct GuestSend {
     /// An Owner's own agent it is for, in place of the project's agents.
     #[serde(default)]
     agent: Option<OwnerAgentRef>,
-    #[serde(default, rename = "id")]
-    _id: Option<IgnoredAny>,
+    /// Beside `canvas`, `Held::drew`; read and ignored otherwise.
+    #[serde(default)]
+    id: Option<serde_json::Value>,
     #[serde(default)]
     to: Option<serde_json::Value>,
     #[serde(default, rename = "role")]
@@ -2969,6 +2979,7 @@ impl HostRoom {
                 text,
                 context: Some(context),
                 canvas: None,
+                drew: None,
                 cook: None,
                 channel: None,
                 in_private: false,
@@ -3000,7 +3011,7 @@ impl HostRoom {
             cook: None,
             channel: None,
             agent: None,
-            _id: None,
+            id: None,
             to: None,
             _role: None,
             _author: None,
@@ -3229,6 +3240,10 @@ impl HostRoom {
             id: id.clone(),
             text: msg.text,
             context: msg.context,
+            drew: (msg.canvas.as_ref().and(msg.id.as_ref()))
+                .and_then(|v| v.as_str())
+                .filter(|d| d.len() <= DREW_MAX)
+                .map(str::to_string),
             canvas: msg.canvas,
             cook: msg.cook,
             channel: msg.channel,
@@ -3360,6 +3375,7 @@ impl HostRoom {
             text: String::new(),
             context: None,
             canvas: None,
+            drew: None,
             cook: Some(target.into()),
             channel: Some(channel.into()),
             in_private: false,
@@ -3763,6 +3779,7 @@ impl HostRoom {
                         text: text.clone(),
                         context: None,
                         canvas: None,
+                        drew: None,
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
                         in_private: false,
@@ -4173,6 +4190,7 @@ impl HostRoom {
             text: format!("Add a {runtime} agent called {name}"),
             context: None,
             canvas: None,
+            drew: None,
             cook: None,
             in_private: false,
             spell: None,
@@ -4269,6 +4287,7 @@ impl HostRoom {
             ),
             context: None,
             canvas: None,
+            drew: None,
             cook: None,
             in_private: false,
             spell: None,
@@ -5263,6 +5282,7 @@ impl HostRoom {
                     id: h.id.clone(),
                     bead: c.bead.clone(),
                     canvas: c.canvas.clone(),
+                    drew: h.drew.clone(),
                 })
             })
             .ok_or_else(|| "that Send to agents was already answered".into())
@@ -5310,6 +5330,7 @@ impl HostRoom {
                     text: canvas_ticket(bead, &dir, picture),
                     context: None,
                     canvas: None,
+                    drew: None,
                     cook: None,
                     channel: None,
                     ..h
@@ -17644,7 +17665,8 @@ pub(crate) mod tests {
                 name: "Sam".into(),
                 id: "a1".into(),
                 bead: "b-1".into(),
-                canvas: "c1".into()
+                canvas: "c1".into(),
+                drew: None
             }]
         );
         assert!(h.take_canvas().asks.is_empty(), "offered once");
