@@ -165,6 +165,7 @@ mod tests {
                     file: "news.md".into(),
                     text: "Review done.".into(),
                     by_concierge: false,
+                    answers: None,
                 },
             ],
         )
@@ -187,6 +188,21 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_hosts_reaction_to_an_invited_persons_message_is_there_after_a_restart() {
+        let (d, t) = thread();
+        let mut events = t.load("P").unwrap();
+        let Event::Sent { id, author, .. } = &mut events[0] else {
+            panic!("{events:?}")
+        };
+        (*id, *author) = ("m2".into(), Author::guest("u1", "Sam"));
+        t.append("P", &events[..1]).unwrap();
+        t.react("P", "message|m2", "👍", true, Author::default())
+            .unwrap();
+        let r = reactions(&Threads::new(d.path()));
+        assert_eq!((r.len(), r[0].0.as_str(), r[0].2), (1, "message|m2", true));
     }
 
     #[test]
@@ -292,6 +308,7 @@ mod tests {
                 file: "news.md".into(),
                 text: "Review done.".into(),
                 by_concierge: false,
+                answers: None,
             }],
         )
         .unwrap();

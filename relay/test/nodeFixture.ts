@@ -1,5 +1,5 @@
 // A Mac's node for the tests: its key, paired the way the Mac app does it, and its control connection.
-import { SELF } from "cloudflare:test";
+import { SELF, runInDurableObject } from "cloudflare:test";
 import { expect, vi } from "vitest";
 import { BASE, call, type Msg, type Someone } from "./projectFixture";
 import { connecting, pairing } from "../src/nodes";
@@ -20,6 +20,29 @@ export async function nodeKey() {
 }
 export type Key = Awaited<ReturnType<typeof nodeKey>>;
 
+/** How long a connection has to sign in here (AUTH_TIMEOUT_MS in vitest.config.ts). */
+export const SIGN_IN_MS = 1500;
+
+/** What an object has stored: its tables, and its alarm if one is set. */
+export const kept = (stub: DurableObjectStub) => runInDurableObject(stub, async (_, state) => ({
+  tables: state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").toArray().map((t) => t.name),
+  alarm: await state.storage.getAlarm(),
+}));
+
+/** Holds every signature check until `release`. `asked` settles once one is waiting. */
+export function holdVerify() {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const real = crypto.subtle.verify.bind(crypto.subtle);
+  const spy = vi.spyOn(crypto.subtle, "verify").mockImplementation(async (...args: Parameters<SubtleCrypto["verify"]>) => {
+    const ok = await real(...args);
+    if ((args[0] as { name?: string }).name === "Ed25519") await gate;
+    return ok;
+  });
+  const asked = () => vi.waitFor(() => expect(spy.mock.calls.some(([a]) => (a as { name?: string }).name === "Ed25519")).toBe(true), { timeout: 3000, interval: 5 });
+  return { asked, release: () => { release(); spy.mockRestore(); } };
+}
+
 let macs = 0, ips = 0;
 /** A socket from its own address: connecting is limited per address. */
 export const upgrade = () => ({ upgrade: "websocket", "cf-connecting-ip": `203.0.113.${++ips % 250}` });
@@ -31,8 +54,9 @@ export async function pair(who: Someone, k: Key, mac = machine(), signAs = who.u
   return call(who, "POST", "/api/nodes", { key: k.key, machine: mac, name: "Ana's MacBook", nonce, sig: await k.sign(pairing(signAs, nonce, mac, k.key)) });
 }
 
-/** A node's control connection, signed in with `k` as node `node` of `user`, dialed as `server`. */
-export async function connect(user: string, node: string, k: Key, signAs = user, server = BASE) {
+/** A node's control connection, signed in with `k` as node `node` of `user`, dialed as `server`.
+ *  `length` pads the sign-in to that many characters. */
+export async function connect(user: string, node: string, k: Key, signAs = user, server = BASE, length = 0) {
   const res = await SELF.fetch(`${BASE}/api/nodes/connect?user=${user}`, { headers: upgrade() });
   expect(res.status).toBe(101);
   const ws = res.webSocket!;
@@ -47,7 +71,8 @@ export async function connect(user: string, node: string, k: Key, signAs = user,
     return m;
   }, { timeout: 3000, interval: 10 });
   const { nonce } = await until("challenge");
-  ws.send(JSON.stringify({ type: "auth", node, sig: await k.sign(connecting(server, signAs, node, nonce)) }));
+  const auth = JSON.stringify({ type: "auth", node, sig: await k.sign(connecting(server, signAs, node, nonce)) });
+  ws.send(auth.padEnd(length));
   return { ws, got, closed, until, send: (m: Msg) => ws.send(JSON.stringify(m)) };
 }
 

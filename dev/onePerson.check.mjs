@@ -16,7 +16,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?macs&namesake&signedin&firstsignin&update=none&silent=1`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'people' }));
-  await page.locator('section.dir-person', { hasText: 'Mark Ku' }).waitFor();
+  await page.locator('section.dir-person', { hasText: 'Noor Aziz' }).waitFor();
   await page.locator('section.dir-person .dir-agent-count', { hasText: 'agents' }).first().waitFor();
   await page.screenshot({ path: `${out}/one-person-${tag}.png` });
   const people = await page.locator('section.dir-person').evaluateAll((els) => els.map((el) => [
@@ -29,8 +29,8 @@ try {
   const nonmember = 'Not a member of this project; their agents are in it.';
   assert.deepEqual(people, [
     [true, 'Me', '4 agents', 'Owner in Yoke: manages the project and approves what ships'],
-    [false, 'DROdio', '1 agent', nonmember],
-    [false, 'Mark Ku', '2 agents', nonmember],
+    [false, 'Marlow', '1 agent', nonmember],
+    [false, 'Noor Aziz', '2 agents', nonmember],
   ]);
   await page.locator('section.dir-person .dir-agent-count').first().click();
   await page.locator('main.person-page .dir-agent').first().waitFor();

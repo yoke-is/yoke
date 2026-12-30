@@ -2,6 +2,7 @@ import "./agentReference.css";
 import { agentName, kindOf, type Kind } from "../agentLogic";
 import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
+import { repainted } from "../messageReads";
 import { markColor } from "./agentColor";
 import { kindIcon } from "./kindIcon";
 
@@ -68,7 +69,7 @@ export function agentPill(p: Project, agent: AgentState, said: string, open: (pr
   pill.dataset.agent = agent.name;
   pill.dataset.project = p.id;
   pill.dataset.said = said;
-  paint(p, pill, agent);
+  repainted(() => paint(p, pill, agent));
   return pill;
 }
 
