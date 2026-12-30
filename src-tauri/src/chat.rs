@@ -2908,7 +2908,8 @@ impl Threads {
                                 let from = from.as_deref().unwrap_or(agent::chief(project));
                                 let why = format!("Not posted, and shown to no one: {why}.");
                                 let request = (post.file.as_str(), None);
-                                agent::tell_session(bridge, project, from, request, &why, deliver);
+                                let why = (why.as_str(), crate::session_inbox::NOT_SENT);
+                                agent::tell_session(bridge, project, from, request, why, deliver);
                                 files.push(post.file);
                             }
                             continue;

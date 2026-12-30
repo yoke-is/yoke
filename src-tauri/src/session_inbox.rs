@@ -94,14 +94,22 @@ pub(crate) fn leave_answer(
     write(b, project, &message.to.name, &message.id, LEAVE, &file)
 }
 
+/// What a refused request's file says first, when nothing of it arrived.
+pub(crate) const NOT_SENT: &str = "From Yoke, about your own request: it was not sent, or not \
+    delivered, so no answer will come. Read why, then submit a new request file if it still matters.";
+
+/// [`NOT_SENT`] for a thread post that some agents already have.
+pub(crate) const PARTLY_SENT: &str = "From Yoke, about your own thread post: it goes to no one \
+    else. The text says which agents have it. They can still answer, so don't send it to them again.";
+
 /// Tell `session` that its request, the outbox file `outbox_file` saying `words` (none when it
-/// couldn't be read), went nowhere, and `why`: it can't see the note the chat has instead.
+/// couldn't be read), went no further, and `why`: it can't see the note the chat has instead.
 pub(crate) fn leave_refusal(
     b: &KitchenBridge,
     project: &Project,
     session: &str,
     (outbox_file, words): (&str, Option<&str>),
-    why: &str,
+    (why, context): (&str, &str),
 ) -> Result<()> {
     // The same refusal of the same request is one file, however often the outbox is read again;
     // a later request in a file of the same name is another.
@@ -118,8 +126,7 @@ pub(crate) fn leave_refusal(
     let file = json!({
         "type": "refused", "id": id, "at": crate::chat::now_ms(),
         "outbox_file": outbox_file, "request": words, "text": why,
-        "context": "From Yoke, about your own request: it was not sent, or not delivered, so no \
-            answer will come. Read why, then submit a new request file if it still matters.",
+        "context": context,
     });
     write(b, project, session, &id, LEAVE, &file)
 }

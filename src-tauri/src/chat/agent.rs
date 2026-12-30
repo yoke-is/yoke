@@ -2,6 +2,8 @@
 //! names route work; message text is never treated as a shell command.
 
 use super::*;
+use crate::session_inbox::{NOT_SENT, PARTLY_SENT};
+use crate::store::read_json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
@@ -101,22 +103,22 @@ fn project_matches<'a>(
 }
 
 /// Leaves `why` beside the outbox file of request `(outbox file, words)`, and in the inbox of
-/// `from` when it is a session connected to `source`: neither a session nor the project's chief
-/// sees the chat's note. Nothing is written while everything is stopped, and a failed write is
-/// only recorded: either answers false.
+/// `from`, with the context it has there, when it is a session connected to `source`: neither a
+/// session nor the project's chief sees the chat's note. Nothing is written while everything is
+/// stopped, and a failed write is only recorded: either answers false.
 pub(super) fn tell_session(
     bridge: &KitchenBridge,
     source: &Project,
     from: &str,
     request: (&str, Option<&str>),
-    why: &str,
+    why: (&str, &str),
     deliver: &dyn Fn() -> bool,
 ) -> bool {
     if !deliver() {
         return false;
     }
     let mut told = true;
-    if let Err(error) = bridge.note_outbox(source, request.0, OutboxNote::Refused, why) {
+    if let Err(error) = bridge.note_outbox(source, request.0, OutboxNote::Refused, why.0) {
         crate::report::record(&format!("an outbox refusal could not be left: {error}"));
         told = false;
     }
@@ -165,17 +167,9 @@ struct PostRecord {
 
 impl PostRecord {
     /// Whether nothing of the post is left to send, `copies` having gone out.
-    fn over(&self, copies: &[PostCopy]) -> bool {
-        self.refused.is_some() || self.to.iter().all(|to| copies.iter().any(|c| &c.to == to))
+    fn over(&self, copies: &[(String, AgentPeer)]) -> bool {
+        self.refused.is_some() || self.to.iter().all(|to| copies.iter().any(|c| &c.1 == to))
     }
-}
-
-/// A recorded copy of a thread post.
-struct PostCopy {
-    id: String,
-    to: AgentPeer,
-    /// Yoke knows it didn't arrive.
-    missed: bool,
 }
 
 /// The id every copy of thread post `post` carries, so the thread's history holds the post once.
@@ -194,16 +188,6 @@ struct Route {
     /// The recipient's project, and its name in the swarm there: `sous` for the Concierge.
     project: Project,
     cook: String,
-}
-
-/// The agents of `source`. An error is never `Invalid`, which says a request itself is wrong: a
-/// swarm still being prepared can be read later.
-fn roster(bridge: &KitchenBridge, source: &Project) -> Result<Vec<crate::bridge::AgentState>> {
-    match bridge.status(source) {
-        Ok(status) => Ok(status.agents),
-        Err(BridgeError::Invalid(why)) => Err(BridgeError::Refused(why)),
-        Err(error) => Err(error),
-    }
 }
 
 /// Whether `name` is an agent of `source`: an ASCII roster name of the project's Concierge, a
@@ -227,11 +211,13 @@ pub(super) fn member(bridge: &KitchenBridge, source: &Project, name: &str) -> Re
     if crate::session_members::connected(bridge.store(), &source.id, name) {
         return Ok(Member::Session);
     }
-    Ok(if roster(bridge, source)?.iter().any(|a| a.name == name) {
-        Member::Agent
-    } else {
-        Member::Stranger
-    })
+    Ok(
+        if bridge.status(source)?.agents.iter().any(|a| a.name == name) {
+            Member::Agent
+        } else {
+            Member::Stranger
+        },
+    )
 }
 
 /// What `member` found a claimed sender name to be.
@@ -336,7 +322,7 @@ fn given_route<'a>(
     written.sort_unstable_by(|a, b| b.cmp(a));
     written.dedup();
     let projects = bridge.store().load_projects()?.unwrap_or_default();
-    let roster = roster(bridge, source)?;
+    let roster = bridge.status(source)?.agents;
     let agents: Vec<&str> = roster
         .iter()
         .filter(|a| a.role != "sous")
@@ -486,7 +472,9 @@ fn route_to(
         });
     }
     crate::agents::check_cook(handle)?;
-    let agent = roster(bridge, source)?
+    let agent = bridge
+        .status(source)?
+        .agents
         .iter()
         .any(|a| a.name == handle && a.role != "sous");
     // The agent first, so a session never gets what was meant for an agent that shares its name.
@@ -612,10 +600,9 @@ impl Threads {
         let post_id = thread_post_id(post);
         let copies = self.post_copies(&source.id, &post_id)?;
         let started = !copies.is_empty();
-        let mut record = match started {
-            true => self.post_record(&post_id)?,
-            false => None,
-        };
+        // An unreadable record is an error: it may say that no more copies go out.
+        let record = started.then(|| read_json::<PostRecord>(&self.post_path(&post_id)));
+        let mut record = record.transpose()?.flatten();
         let replayed = || {
             self.mark_untold(source, post);
             self.agent_note(
@@ -630,6 +617,10 @@ impl Threads {
                 Some(_) => self.tell_refused(bridge, source, post, record, deliver),
                 None => replayed(),
             };
+        }
+        if started {
+            // While the agents can't be read, the copies still owed wait for a later read.
+            bridge.status(source)?;
         }
         // Ends a post some agents already have: it is never said to be not sent.
         let mut refuse = |why: &str| {
@@ -665,12 +656,11 @@ impl Threads {
         let routed = match parsed {
             Ok(value) => value,
             Err(BridgeError::Invalid(why)) if started => return refuse(&why),
-            // The agents can't be read now: the copies still owed go at a later read.
             Err(error) if started => return Err(error),
             Err(error) => {
                 eprintln!("yoke: agent outbox {}: {error}", source.id);
                 let explanation = match error {
-                    BridgeError::Invalid(message) | BridgeError::Refused(message) => message,
+                    BridgeError::Invalid(message) => message,
                     _ => {
                         "Yoke couldn't check the project's agents. Check that its Mac is connected."
                             .into()
@@ -688,7 +678,7 @@ impl Threads {
                         source,
                         from,
                         (&post.file, field("text")),
-                        &why,
+                        (&why, NOT_SENT),
                         deliver,
                     );
                 }
@@ -714,7 +704,7 @@ impl Threads {
             let events = &seen.events;
             let routes: Vec<_> = routes
                 .into_iter()
-                .filter(|route| !copies.iter().any(|copy| copy.to == route.to))
+                .filter(|route| !copies.iter().any(|copy| copy.1 == route.to))
                 .collect();
             let (posts, since) = agent_posts_in_a_row(events);
             let since = since.unwrap_or("").to_string();
@@ -761,7 +751,7 @@ impl Threads {
                 source,
                 &request.from,
                 (&post.file, Some(&request.text)),
-                &why,
+                (&why, NOT_SENT),
                 deliver,
             );
             return Ok(true);
@@ -816,20 +806,27 @@ impl Threads {
             &format!("Yoke won't send an agent's thread post to anyone else: {refused}."),
         )?;
         let mut all: Vec<&AgentPeer> = record.to.iter().collect();
-        for copy in &copies {
-            if !all.contains(&&copy.to) {
-                all.push(&copy.to);
+        for (_, to) in &copies {
+            if !all.contains(&to) {
+                all.push(to);
             }
         }
+        let missed = self.outbox_index(&source.id, |seen| {
+            let ids = seen.events.iter().filter_map(|e| match e {
+                Event::AgentChat { id, .. } => id.strip_prefix("not-delivered-"),
+                _ => None,
+            });
+            ids.map(String::from).collect::<Vec<_>>()
+        })?;
         const HAS: &str = "It went to";
         const UNSURE: &str = "Yoke couldn't confirm that it reached";
         const MISSED: &str = "It was not delivered to";
         let fate = |to: &AgentPeer| {
             // The host may have sent an agent's copy again, so any copy that arrived counts.
-            let mut own = copies.iter().filter(|copy| &copy.to == to);
-            if own.clone().any(|copy| self.dispatch_confirmed(&copy.id)) {
+            let mut own = copies.iter().filter(|copy| &copy.1 == to);
+            if own.clone().any(|copy| self.dispatch_confirmed(&copy.0)) {
                 HAS
-            } else if own.any(|copy| !copy.missed) {
+            } else if own.any(|copy| !missed.contains(&copy.0)) {
                 UNSURE
             } else {
                 MISSED
@@ -848,17 +845,14 @@ impl Threads {
             serde_json::from_str(post.text[MARKER.len()..].trim()).unwrap_or_default();
         let from = sent["from"].as_str().unwrap_or_default();
         let request = (post.file.as_str(), sent["text"].as_str());
-        Ok(tell_session(bridge, source, from, request, &why, deliver))
+        let why = (why.as_str(), PARTLY_SENT);
+        Ok(tell_session(bridge, source, from, request, why, deliver))
     }
 
-    /// The copies of thread post `post_id` that were recorded, each before it went out.
-    fn post_copies(&self, thread: &str, post_id: &str) -> Result<Vec<PostCopy>> {
+    /// The copies of thread post `post_id` that were recorded, each before it went out: its id and
+    /// who it is to.
+    fn post_copies(&self, thread: &str, post_id: &str) -> Result<Vec<(String, AgentPeer)>> {
         Ok(self.outbox_index(thread, |seen| {
-            let missed = |id: &str| {
-                let note = format!("not-delivered-{id}");
-                (seen.events.iter())
-                    .any(|e| matches!(e, Event::AgentChat { id, .. } if *id == note))
-            };
             let copies = seen.events.iter().filter_map(|e| match e {
                 Event::AgentChat {
                     id,
@@ -866,11 +860,7 @@ impl Threads {
                     thread: Some(post),
                     reply_to: None,
                     ..
-                } if post == post_id => Some(PostCopy {
-                    id: id.clone(),
-                    to: to.clone(),
-                    missed: missed(id),
-                }),
+                } if post == post_id => Some((id.clone(), to.clone())),
                 _ => None,
             });
             copies.collect()
@@ -881,22 +871,11 @@ impl Threads {
         self.dispatch_path(&format!("post-{post_id}"))
     }
 
-    /// An unreadable record is an error, never none: it may say that no more copies go out.
-    fn post_record(&self, post_id: &str) -> Result<Option<PostRecord>> {
-        match fs::read(self.post_path(post_id)) {
-            Ok(kept) => Ok(Some(
-                serde_json::from_slice(&kept).map_err(std::io::Error::from)?,
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     /// Whether outbox file `post` was sent as far as it will be, also before a restart: what is
     /// left is to tell its sender, or to file it. False when that can't be read.
     pub(super) fn nothing_left_to_send(&self, source: &Project, post: &Outgoing) -> bool {
         let post_id = thread_post_id(post);
-        if let Ok(Some(record)) = self.post_record(&post_id) {
+        if let Ok(Some(record)) = read_json::<PostRecord>(&self.post_path(&post_id)) {
             let copies = self.post_copies(&source.id, &post_id);
             return copies.is_ok_and(|copies| record.over(&copies));
         }
@@ -1027,7 +1006,7 @@ impl Threads {
                 source,
                 &request.from,
                 (&post.file, Some(&request.text)),
-                why,
+                (why, NOT_SENT),
                 deliver,
             );
             return Ok(true);
@@ -1121,7 +1100,7 @@ impl Threads {
                             source,
                             &message.from.name,
                             (written, Some(&message.text)),
-                            &why,
+                            (&why, NOT_SENT),
                             deliver,
                         );
                     } else if !message.from.person && resend_of.is_none() {
@@ -1131,7 +1110,7 @@ impl Threads {
                             source,
                             &message.from.name,
                             (&post.file, None),
-                            &undelivered_why(&message.to.name, &error),
+                            (&undelivered_why(&message.to.name, &error), NOT_SENT),
                             deliver,
                         );
                     }
@@ -2202,12 +2181,12 @@ mod tests {
         }
     }
 
-    /// AD's post to eng1, who gets it, eng2, whom it can't reach, and eng3, whose copy Stop holds.
-    /// Yoke is started again before each read.
+    /// `from`'s post to eng1, who gets it, eng2, whom it can't reach, and eng3, whose copy Stop
+    /// holds. Yoke is started again before each read.
     struct CutShort {
         rig: crate::bridge::tests::Rig,
         source: Project,
-        claimed: std::path::PathBuf,
+        from: &'static str,
         going: std::cell::Cell<bool>,
     }
 
@@ -2229,15 +2208,14 @@ mod tests {
     impl CutShort {
         const TEXT: &str = "@eng1 @eng2 @eng3 plan it";
 
-        fn new() -> Self {
+        fn new(from: &'static str) -> Self {
             let (rig, source) = five_engineers();
-            let claimed = claimed(&rig, &source);
-            let going = std::cell::Cell::new(true);
+            crate::session_members::connect(&rig.bridge, &source, "Dragon", "Ana").unwrap();
             let post = CutShort {
                 rig,
                 source,
-                claimed,
-                going,
+                from,
+                going: std::cell::Cell::new(true),
             };
             assert!(!post.read().unwrap());
             assert_eq!(post.copies(), ["eng1", "eng2"]);
@@ -2248,7 +2226,7 @@ mod tests {
             Threads::new(self.rig.bridge.store().dir()).agent_outbox_with_transport(
                 &self.rig.bridge,
                 &self.source,
-                &thread_outgoing("ask.md", "AD", Self::TEXT),
+                &thread_outgoing("ask.md", self.from, Self::TEXT),
                 &|| self.going.get(),
                 self,
             )
@@ -2270,7 +2248,7 @@ mod tests {
         }
 
         fn why(&self) -> Option<String> {
-            fs::read_to_string(self.claimed.join("ask.md.why")).ok()
+            fs::read_to_string(claimed(&self.rig, &self.source).join("ask.md.why")).ok()
         }
 
         fn notes(&self) -> Vec<String> {
@@ -2286,7 +2264,7 @@ mod tests {
 
     #[test]
     fn a_thread_post_some_agents_have_waits_while_the_agents_cant_be_read() {
-        let post = CutShort::new();
+        let post = CutShort::new("AD");
         post.going.set(true);
         post.rig.kitchen_cases("  *) echo no >&2; exit 1 ;;");
         assert!(post.read().is_err(), "it stays claimed");
@@ -2306,8 +2284,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let left = "unknown @agent; use a project's Concierge or an agent here";
         let full = "this project already has 24 unanswered thread posts, counting one for each participant";
-        for reason in [left, full] {
-            let post = CutShort::new();
+        for (from, reason, eng1) in [
+            ("AD", left, "It went to"),
+            ("Dragon", full, "Yoke couldn't confirm that it reached"),
+        ] {
+            let post = CutShort::new(from);
             let t = Threads::new(post.rig.bridge.store().dir());
             if reason == left {
                 // eng1 has it, and has left as well.
@@ -2315,59 +2296,48 @@ mod tests {
             } else {
                 let peer = |name: &str| serde_json::json!({"name": name, "project": "p"});
                 for n in 0..MAX_OPEN_THREAD_COPIES {
-                    let copy = serde_json::json!({"type": "agent_chat", "id": format!("c{n}"),
+                    let copy = serde_json::from_value(
+                        serde_json::json!({"type": "agent_chat", "id": format!("c{n}"),
                         "at": now_ms(), "from": peer("eng4"), "to": peer("eng5"), "text": "hi",
-                        "thread": format!("t{n}")});
-                    let copy = serde_json::from_value(copy).unwrap();
-                    t.append(&post.source.id, &[copy]).unwrap();
+                        "thread": format!("t{n}")}),
+                    );
+                    t.append(&post.source.id, &[copy.unwrap()]).unwrap();
                 }
-                person_says(&t, &post.source, "go", false);
+                // Yoke quit before it kept how eng1's copy ended.
+                let copies = thread_copies(&t, &post.source.id, CutShort::TEXT);
+                fs::remove_file(t.dispatch_path(&copies[0].0)).unwrap();
             }
-            assert!(
-                !post.read().unwrap(),
-                "{reason}: nothing is said while stopped"
-            );
-            assert_eq!((post.why(), post.notes()), (None, vec![]), "{reason}");
+            assert!(!post.read().unwrap(), "{from}: while stopped");
+            assert_eq!((post.why(), post.notes()), (None, vec![]), "{from}");
             post.going.set(true);
-            // Its sender can't be told at first, and what refused it is over by the next read.
-            let mode = |m| fs::set_permissions(&post.claimed, fs::Permissions::from_mode(m));
-            mode(0o555).unwrap();
-            assert!(!post.read().unwrap(), "{reason}: it stays claimed");
-            mode(0o755).unwrap();
+            // Its sender can't be told at first, and no agent is missing by the next read.
+            let sessions = post.rig.dir.path().join(".yoke/sessions");
+            fs::create_dir_all(&sessions).unwrap();
+            let place = match from {
+                "AD" => claimed(&post.rig, &post.source),
+                _ => sessions,
+            };
+            let mode = |m| fs::set_permissions(&place, fs::Permissions::from_mode(m)).unwrap();
+            mode(0o555);
+            assert!(!post.read().unwrap(), "{from}: it stays claimed");
+            mode(0o755);
             post.agents(&["eng1", "eng2", "eng3"]);
-            fs::write(t.path(&post.source.id), {
-                let kept = fs::read_to_string(t.path(&post.source.id)).unwrap();
-                let kept = kept.lines().filter(|l| !l.contains("eng5"));
-                kept.map(|l| format!("{l}\n")).collect::<String>()
-            })
-            .unwrap();
+            let why = format!("Yoke won't send this agent thread post to anyone else: {reason}. {eng1} eng1. It was not delivered to eng2, eng3. Don't send it again to an agent that has it.");
             for _ in 0..2 {
-                assert!(post.read().unwrap(), "{reason}");
-                assert_eq!(post.why().unwrap(), format!("Yoke won't send this agent thread post to anyone else: {reason}. It went to eng1. It was not delivered to eng2, eng3. Don't send it again to an agent that has it.\n"));
+                assert!(post.read().unwrap(), "{from}");
+                assert_eq!(post.why().unwrap(), format!("{why}\n"));
             }
-            assert_eq!(post.copies(), ["eng1", "eng2"], "{reason}: none after");
+            assert_eq!(post.copies(), ["eng1", "eng2"], "{from}: none after");
             // Guests can read the chat, so its note names no agent.
-            assert_eq!(
-                post.notes(),
-                [format!(
-                    "Yoke won't send an agent's thread post to anyone else: {reason}."
-                )]
-            );
+            let note = format!("Yoke won't send an agent's thread post to anyone else: {reason}.");
+            assert_eq!(post.notes(), [note]);
+            let told = inbox(&post.rig, &post.source, "Dragon");
+            assert_eq!(told.len(), usize::from(from == "Dragon"), "{told:?}");
+            for (_, file) in told {
+                assert_eq!(file["text"], why);
+                assert_eq!(file["context"], PARTLY_SENT);
+            }
         }
-    }
-
-    #[test]
-    fn a_refused_thread_post_names_an_agent_yoke_cant_confirm_as_neither_reached_nor_missed() {
-        let post = CutShort::new();
-        // Yoke quit before it kept how eng1's copy ended.
-        let t = Threads::new(post.rig.bridge.store().dir());
-        let copies = thread_copies(&t, &post.source.id, CutShort::TEXT);
-        fs::remove_file(t.dispatch_path(&copies[0].0)).unwrap();
-        post.agents(&[]);
-        post.going.set(true);
-        assert!(post.read().unwrap());
-        let why = post.why().unwrap();
-        assert!(why.contains(" here. Yoke couldn't confirm that it reached eng1. It was not delivered to eng2, eng3. "), "{why}");
     }
 
     #[test]
