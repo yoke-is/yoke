@@ -6,7 +6,7 @@ import { button, h } from "../dom";
 import { closeX } from "./closeX";
 import { CLIP_LENGTHS, UPLOAD_PAGES, clipEnd, clipMessage, type ClipEnd, type ClipLength } from "../shortClipLogic";
 
-type State = { length: ClipLength; recording: boolean; end: ClipEnd | null };
+type State = { length: ClipLength; recording: boolean; end: ClipEnd | null; el?: HTMLElement };
 
 let state: State | null = null;
 
@@ -26,6 +26,7 @@ function close() {
 async function record() {
   const s = state;
   if (!s || s.recording) return;
+  s.el = undefined;
   s.recording = true;
   s.end = null;
   render();
@@ -87,6 +88,11 @@ function result(end: ClipEnd): HTMLElement[] {
 export function shortClipModal(): HTMLElement | null {
   const s = state;
   if (!s || s.recording) return null;
+  // The same element for each redraw: a new one would shut the length list and take the keyboard away.
+  return (s.el ??= dialog(s));
+}
+
+function dialog(s: State): HTMLElement {
   const scrim = h(
     "div",
     { class: "whats-new-scrim" },
