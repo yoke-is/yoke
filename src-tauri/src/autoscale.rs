@@ -1415,8 +1415,10 @@ impl Live<'_> {
                         continue;
                     }
                     let p = matches[0];
-                    let reserved =
+                    let mut reserved =
                         reserved_names(self.b.store(), p, &projects, &roster.agents, &aliases);
+                    // A new agent under a name still kept for one person would be theirs.
+                    reserved.extend((kept.names(&roster.kitchen_id)).map(str::to_ascii_lowercase));
                     let (personal, agents): (Vec<_>, Vec<_>) = (roster.agents.into_iter())
                         .partition(|a| kept.has(&roster.kitchen_id, &a.name));
                     let signed_in = full && self.work_ready(p, false)?;
@@ -2270,6 +2272,9 @@ mod tests {
         let dir = rig.dir.path().join(".yoke/reserved");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("i1.Atlas"), "m1").unwrap();
+        // Kept for one person, and no longer in the swarm; the other swarm's is no matter here.
+        std::fs::write(dir.join("i1.Cedar"), "m1").unwrap();
+        std::fs::write(dir.join("i2.Fern"), "m1").unwrap();
         let mut hosts = live.snapshot(&State::default()).unwrap();
         assert_eq!(hosts[0].count, 2, "it still takes room on its Mac");
         let pool = &mut hosts[0].pools[0];
@@ -2279,6 +2284,7 @@ mod tests {
             pool.reserved.contains("atlas"),
             "no new agent gets its name"
         );
+        assert!(pool.reserved.contains("cedar") && !pool.reserved.contains("fern"));
         // Two tasks and one agent to take them, so another is wanted.
         pool.ready = 2;
         assert_eq!(pool.unmet_builds(), 1);

@@ -11,6 +11,7 @@ use super::{display_name, new_replies, now_ms, private_to_host, Author, Event, R
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Reply, Result, CHIEF_OF_STAFF};
 use crate::preamble::{self, Scope, GUEST};
+use crate::reserved::{Reserved, MESSAGE_WAITS};
 use crate::store::{read_json, write_json, Project};
 
 pub(crate) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
@@ -147,10 +148,18 @@ fn recently_given(b: &KitchenBridge) -> Vec<String> {
 pub(crate) const RESEARCHER: &str = "researcher";
 
 /// Whether `project` has a researcher its lead can hand a message to, not one reserved for one
-/// person; a roster that can't be read has none.
+/// person; one whose agents can't be read, or not soon enough who is reserved, has none.
 pub(super) fn has_researcher(b: &KitchenBridge, project: &Project) -> bool {
-    crate::reserved::others(b, project)
-        .is_ok_and(|roster| roster.agents.iter().any(|a| a.role == RESEARCHER))
+    let Ok(mut roster) = b.status(project) else {
+        return false;
+    };
+    roster.agents.retain(|a| a.role == RESEARCHER);
+    if roster.agents.is_empty() {
+        return false;
+    }
+    let host = &project.kitchen.host;
+    Reserved::read_within(b, host, MESSAGE_WAITS)
+        .is_ok_and(|kept| (roster.agents.iter()).any(|a| !kept.has(&roster.kitchen_id, &a.name)))
 }
 
 /// A researcher that isn't held or paused.
@@ -610,7 +619,7 @@ impl Threads {
         };
         let mut roster = b.status(project)?;
         // One kept for one person takes no one else's message; nor does any while that can't be read.
-        match crate::reserved::Reserved::read(b, &project.kitchen.host) {
+        match Reserved::read_within(b, &project.kitchen.host, MESSAGE_WAITS) {
             Ok(kept) => (roster.agents).retain(|a| !kept.has(&roster.kitchen_id, &a.name)),
             Err(e) => {
                 crate::applog::write(&format!("Handing off msg-{id}: {e}"));
@@ -2031,6 +2040,28 @@ mod tests {
             assert!(tickets_to(&r, "researcher-1").is_empty());
             assert_eq!(tickets_to(&r, "researcher-2").len(), given);
         }
+    }
+
+    #[test]
+    fn a_message_waits_only_briefly_to_learn_who_is_reserved_for_one_person() {
+        let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+        let p = r.project("box", "chef", "/work/chef");
+        assert!(has_researcher(&r.bridge, &p));
+        // The Mac answers everything else at once.
+        let ssh = r.dir.path().join("ssh");
+        let script = fs::read_to_string(&ssh).unwrap();
+        let host = "host=\"$1\"\n";
+        assert_eq!(script.matches(host).count(), 1);
+        // A script comes on stdin: read, then given back.
+        let slow = format!(
+            "{host}said=$(cat); case \"$said\" in *yoke/reserved*) exec sleep 60 ;; esac\nprintf '%s\\n' \"$said\" >\"$0.in\"; exec <\"$0.in\"\n"
+        );
+        fs::write(&ssh, script.replacen(host, &slow, 1)).unwrap();
+        let asked = Instant::now();
+        assert!(!has_researcher(&r.bridge, &p));
+        let took = asked.elapsed();
+        assert!(took >= Duration::from_secs(5), "it was asked: {took:?}");
+        assert!(took < Duration::from_secs(20), "{took:?}");
     }
 
     #[test]

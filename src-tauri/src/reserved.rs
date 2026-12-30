@@ -7,8 +7,9 @@
 //! folder, so one listing says who is reserved or fails: then nobody is given shared work or retired.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result};
+use crate::bridge::{BridgeError, KitchenBridge, KitchenStatus, Result, CALL_TIMEOUT};
 use crate::store::Project;
 
 /// Prints the `SWARM.AGENT` of each reserved agent on this Mac, nothing when there is no such
@@ -16,12 +17,19 @@ use crate::store::Project;
 pub const LIST: &str =
     r#"{ held=~/.yoke/reserved; { [ ! -e "$held" ] && [ ! -L "$held" ]; } || ls -A "$held/"; }"#;
 
+/// How long a person's message waits to learn who is reserved, before it goes on as if all are.
+pub(crate) const MESSAGE_WAITS: Duration = Duration::from_secs(5);
+
 /// Who is reserved on one Mac, as listed just now.
 pub(crate) struct Reserved(BTreeSet<String>);
 
 impl Reserved {
     pub(crate) fn read(b: &KitchenBridge, host: &str) -> Result<Self> {
-        let out = b.run_script(host, LIST)?;
+        Self::read_within(b, host, CALL_TIMEOUT)
+    }
+
+    pub(crate) fn read_within(b: &KitchenBridge, host: &str, timeout: Duration) -> Result<Self> {
+        let out = b.run_script_within(host, LIST, timeout)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "Which agents are reserved for one person can't be read: {}",
@@ -34,6 +42,11 @@ impl Reserved {
     /// Whether `agent` of the swarm with the id `swarm` is kept for one person.
     pub(crate) fn has(&self, swarm: &str, agent: &str) -> bool {
         self.0.contains(&format!("{swarm}.{agent}"))
+    }
+
+    /// Every name kept in the swarm `swarm`, those of agents no longer in it included.
+    pub(crate) fn names<'a>(&'a self, swarm: &'a str) -> impl Iterator<Item = &'a str> {
+        (self.0.iter()).filter_map(move |f| f.strip_prefix(swarm)?.strip_prefix('.'))
     }
 }
 

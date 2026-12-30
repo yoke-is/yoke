@@ -3091,6 +3091,15 @@ impl KitchenBridge {
     }
 
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
+        self.run_script_within(host, script, CALL_TIMEOUT)
+    }
+
+    pub(crate) fn run_script_within(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
             #[cfg(test)]
@@ -3107,11 +3116,11 @@ impl KitchenBridge {
                 cwd: Path::new("/"),
                 path: &local_path(&self.tools(LOCAL)?),
                 stdin: Some(script),
-                timeout: CALL_TIMEOUT,
+                timeout,
             })
             .map_err(|e| exec_error("/bin/sh", e));
         }
-        self.ssh(host, script, CALL_TIMEOUT)
+        self.ssh(host, script, timeout)
     }
 
     /// Worker bootstrap uses the same SSH connection and quoting, with cancellation for Stop.
