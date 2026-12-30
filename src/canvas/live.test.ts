@@ -800,6 +800,40 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
   });
 
+  it.each([[false, "reached the owner"], [true, "was lost with the restart"]])("when an edit of the owner's never reached the sender before the owner's Yoke restarted, and the sender's own, lost: %s, %s", async (lost) => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    const canvas = await m1.room.open("yoke-1/c1");
+    // The owner's Yoke before it restarted.
+    const sent: Part[] = [];
+    const before = new CanvasRoom({ send: async (p) => void sent.push(...p) }, "host", h.s.load);
+    const own = await before.open("yoke-1/c1");
+    const swap = async () => {
+      await before.receive(m1.out.splice(0));
+      await before.flushNow("yoke-1/c1");
+      await m1.room.receive(structuredClone(sent.splice(0)));
+    };
+    await swap();
+    await swap();
+    own.edit([box("img")], {});
+    await before.flushNow("yoke-1/c1");
+    sent.length = 0;
+    // These wait at m1 for the one that got lost, a delete of the first `x` among them.
+    for (const version of [2, 3]) {
+      own.edit([box("x", { version, x: version })], {});
+      await swap();
+    }
+    expect(canvas.doc.store.pendingDs).toBeTruthy();
+    m1.out.length = 0;
+    canvas.edit([box("y")], {});
+    await h.run(1_000, lost);
+    if (lost) m1.out.length = 0;
+    await h.send();
+    await h.run(2_000);
+    await h.answered(1);
+    expect([h.scenes.map(shapes), h.refused]).toEqual([[["x", "y"]], []]);
+  });
+
   const NO_ANSWER = "the owner's Yoke couldn't send it: your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again";
 
   it("or is refused after 10 seconds when the sender is offline, whoever else answers", async () => {
@@ -875,7 +909,9 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     for (const id of ["f1", "f2", "f3"]) canvas.edit([box(id)], image(id));
     await h.run(500, true);
     m1.out.length = 0;
-    await h.send();
+    // It doesn't say what was drawn, so only the count of pieces tells.
+    h.s.asks = [ask];
+    void h.take();
     await h.run(300, true);
     const answer = await h.answer(m1);
     const lost = [...new Set(answer.map((p) => p.id))][1];

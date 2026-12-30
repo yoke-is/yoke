@@ -58,6 +58,8 @@ export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the p
 export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
 export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared live. Large pasted images are usually why.";
+/** Why a guest's Send to agents doesn't go while what they drew was too big to share. */
+export const PARTLY_SHARED = "part of this canvas is too big to share live, so the owner doesn't have your whole drawing. Quit and reopen Yoke to get the owner's copy, then send that";
 
 /** Whether a canvas that couldn't be read for `e` may open in a moment: its Mac doesn't answer yet, or
  *  its project's agents are still being checked. */
@@ -206,6 +208,19 @@ export class SharedCanvas {
   /** How far this window's own edits go, for `has` to look for in a peer's copy. */
   drew(): string {
     return `${this.doc.clientID}:${Y.getState(this.doc.store, this.doc.clientID)}`;
+  }
+
+  /** What this copy holds that `since` lacks, for a peer who asked. Left out is what still waits here for
+   *  an edit that never came: a Collaborator's answer with a delete among that is refused whole. */
+  answer(since: Uint8Array): Uint8Array {
+    const { store } = this.doc;
+    const { pendingDs, pendingStructs } = store;
+    [store.pendingDs, store.pendingStructs] = [null, null];
+    try {
+      return Y.encodeStateAsUpdate(this.doc, since);
+    } finally {
+      [store.pendingDs, store.pendingStructs] = [pendingDs, pendingStructs];
+    }
   }
 
   /** Whether this copy holds every edit `drew` told of; one that can't be read tells of none. */
@@ -520,7 +535,7 @@ export class CanvasRoom {
           continue;
         }
         if (m.op === "sync1") {
-          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG, m.id);
+          this.post(m.doc, "sync2", canvas.answer(m.data), CANVAS_TOO_BIG, TOO_BIG, m.id);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
@@ -625,8 +640,11 @@ export class CanvasRoom {
     e.timer ??= setTimeout(() => this.flush(doc, e), BATCH_MS);
   }
 
+  /** Canvases that hold something too big to share, so nobody else has all of them. */
+  private readonly tooBig = new Set<string>();
+
   /** Send `doc`'s waiting changes now, without the batch delay; settles once the room took them,
-   *  and any batch already on its way. Throws while a guest can't reach the host. */
+   *  and any batch already on its way. Throws while a guest can't reach the host, or can't share it all. */
   async flushNow(doc: string): Promise<void> {
     const e = this.docs.get(doc);
     if (!e) return;
@@ -635,6 +653,7 @@ export class CanvasRoom {
     const before = e.sending;
     await this.flush(doc, e);
     await before;
+    if (this.role === "guest" && this.tooBig.has(doc)) throw Object.assign(new Error(PARTLY_SHARED), { kind: "too_big" }); // A kind of its own, so the person is shown these words.
   }
 
   private flush(doc: string, e: Entry): Promise<void> | undefined {
@@ -655,13 +674,19 @@ export class CanvasRoom {
    *  all in one send so they leave in order. `ask` is the `sync1` it answers. Settles when the room
    *  took it, or not. */
   private post(doc: string, op: Op, data: Uint8Array, tooBig = CHANGE_TOO_BIG, itemTooBig = TOO_BIG, ask?: string): Promise<void> | undefined {
-    const refuse = (m: string) => void this.problem(m);
+    const refuse = (m: string) => {
+      this.tooBig.add(doc);
+      this.problem(m);
+      return undefined;
+    };
     if (data.length > SHARED_MAX) return refuse(tooBig);
     const updates = op === "sync2" || op === "update" ? pieces(data, MAX_BYTES) : [data];
     if (!updates) return refuse(itemTooBig);
     const messages = updates.map((u, i) => split(doc, op, u, ask === undefined ? undefined : answerId(ask, this.window, i + 1, updates.length)));
     if (messages.some((m) => !m)) return refuse(itemTooBig);
     const parts = messages.flatMap((m) => m!);
+    // A whole answer went: nothing here is too big any more.
+    if (op === "sync2") this.tooBig.delete(doc);
     if (op === "sync1") for (const w of this.catching) if (w.doc === doc) w.asks.add(parts[0].id);
     return this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.

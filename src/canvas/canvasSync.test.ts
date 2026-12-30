@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PARTLY_SHARED, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { plainWords } from "../logic";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
@@ -423,6 +424,55 @@ describe("live canvas", () => {
     await settle();
     expect(r.problems).toEqual([TOO_BIG]);
     expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
+  });
+
+  it("a guest's Send says so while what they drew was too big to share, and only then", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    c.edit([el("a", 1)], {});
+    await g.flushNow("yoke-1");
+    c.edit([el("img", 1)], { big: { id: "big", dataURL: "x".repeat(MAX_BYTES + 10) } });
+    const why = await g.flushNow("yoke-1").catch((e: unknown) => e);
+    expect(plainWords(async () => null, why, { from: "the project folder", failed: "something went wrong." })).toBe(PARTLY_SHARED);
+    // Taking the image's shape off leaves its data in what everyone would have to get.
+    c.edit([el("img", 2, { isDeleted: true })], {});
+    await expect(g.flushNow("yoke-1")).rejects.toThrow(PARTLY_SHARED);
+    // Yoke opened again: only what the owner has.
+    const again = r.join("m1");
+    const copy = await again.open("yoke-1");
+    await settle();
+    copy.edit([el("b", 1)], {});
+    await again.flushNow("yoke-1");
+    expect([...(await r.host.open("yoke-1")).elements.keys()].sort()).toEqual(["a", "b"]);
+  });
+
+  it("a Send goes again once a change that was too big at once has gone in an answer", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    const refused = "x".repeat(SHARED_MAX + 10);
+    c.doc.transact(() => c.files.set("big", { id: "big", dataURL: refused }), "local");
+    await expect(g.flushNow("yoke-1")).rejects.toThrow(PARTLY_SHARED);
+    c.doc.transact(() => c.files.delete("big"), "local");
+    g.resync();
+    await settle();
+    await expect(g.flushNow("yoke-1")).resolves.toBeUndefined();
+  });
+
+  it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
+    // Yjs picks by random client ids: over twelve goes, the older one would win at least once.
+    for (let i = 0; i < 12; i++) {
+      const r = room();
+      const g = r.join("m1", true, "owner");
+      const [mine, theirs] = [await r.host.open("yoke-1"), await g.open("yoke-1")];
+      mine.edit([el("box", 5, { x: 5 })], {});
+      theirs.edit([el("box", 1, { x: 1 })], {});
+      await settle();
+      expect(mine.elements.get("box")).toMatchObject({ version: 5, x: 5 });
+    }
   });
 });
 
