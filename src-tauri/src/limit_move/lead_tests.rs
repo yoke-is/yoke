@@ -27,9 +27,9 @@ const STAND_IN: &[Wording] = &[Wording {
 /// Kitchen's lead, in files a test can change: `execution`, `session`, `account`, `phase`, `alive`,
 /// `ready`, `screen`. `on-status` runs at each look with its number in `$n`, and `on-press` after
 /// the key.
-const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}' ;;
+const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-delivery","recover-change"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":true}]}' ;;
   start-delivery) echo '{"code":"released"}' ;;
-  move|status|peek|press|resume-only)
+  move|status|peek|press|recover-change)
   cd "$(dirname "$0")/lead" || exit 1
   marks() { echo "../kitchens/i1/agents/$(cat execution)/mailbox"; }
   fails() { [ "$(cat phase)" = failed ] || { echo failed > phase; echo false > ready; echo false > alive; }; }
@@ -54,7 +54,7 @@ const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-deliver
     press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
       grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
-    resume-only) [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
+    recover-change) [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
       [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
       echo e3 > execution; [ -e no-resume ] && exit 1
       cp old-account account
@@ -189,7 +189,10 @@ impl Stand {
             said.ends_with("It is back on Work with its conversation."),
             "{said}"
         );
-        assert_eq!(self.did().iter().filter(|c| *c == "resume-only").count(), 1);
+        assert_eq!(
+            self.did().iter().filter(|c| *c == "recover-change").count(),
+            1
+        );
         for (file, want) in [
             ("execution", "e3"),
             ("session", "s1"),
@@ -241,6 +244,27 @@ fn to_other(project: &str) -> Move {
         renamed: None,
         at_percent: None,
     }
+}
+
+#[test]
+fn an_engine_without_change_recovery_refuses_before_registering_or_moving() {
+    let s = Stand::new();
+    s.rig.kitchen_cases(&KITCHEN.replace(
+        r#""resume-only","start-delivery","recover-change""#,
+        r#""resume-only","start-delivery""#,
+    ));
+    let account = s.get("account");
+    let session = s.get("session");
+    let result = s.run(s.known());
+    assert!(
+        s.did().is_empty(),
+        "an unsupported mutation must never be sent"
+    );
+    assert_eq!(s.get("registered"), "nothing");
+    assert_eq!(s.get("account"), account);
+    assert_eq!(s.get("session"), session);
+    let error = result.unwrap_err();
+    assert!(error.contains("safely recover"), "{error}");
 }
 
 #[test]
@@ -650,7 +674,7 @@ fn stop_before_the_move_leaves_the_lead_and_after_it_presses_and_starts_nothing(
         let said = s.run(known).unwrap_err();
         assert!(said.starts_with(LEAD_PROBLEM), "{case}: {said}");
         assert!(said.contains("Resume"), "{case}: {said}");
-        assert!(!s.did().contains(&"resume-only".to_string()), "{case}");
+        assert!(!s.did().contains(&"recover-change".to_string()), "{case}");
         assert_eq!(s.get("pressed").is_empty(), allowed == 1, "{case}");
     }
 }
@@ -662,7 +686,10 @@ fn a_copy_kitchen_refuses_brings_the_lead_back_on_its_old_login() {
     let s = Stand::new();
     s.set("on-press", "fails");
     let out = s.run(s.known());
-    assert_eq!(s.did(), ["move", "press", "resume-only", "start-delivery"]);
+    assert_eq!(
+        s.did(),
+        ["move", "press", "recover-change", "start-delivery"]
+    );
     s.assert_went_back(out, "didn't start taking tickets on Other");
 }
 
@@ -710,7 +737,7 @@ fn a_new_session_that_wont_exit_keeps_the_old_lead_from_starting() {
         .unwrap_err();
     assert!(said.contains("didn't start a second lead"), "{said}");
     assert!(said.contains("no working lead"), "{said}");
-    assert!(!s.did().contains(&"resume-only".to_string()));
+    assert!(!s.did().contains(&"recover-change".to_string()));
 }
 
 #[test]
@@ -795,7 +822,7 @@ fn stop_while_the_old_lead_starts_again_says_resume_starts_it() {
     s.set("on-press", "fails");
     s.set("no-resume", "");
     let mut known = s.known();
-    known.stopped = Box::new(|| s.did().contains(&"resume-only".to_string()));
+    known.stopped = Box::new(|| s.did().contains(&"recover-change".to_string()));
     let said = s.run(known).unwrap_err();
     assert!(said.ends_with("Resume starts it again."), "{said}");
     assert!(!said.contains("no working lead"), "{said}");

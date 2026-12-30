@@ -296,6 +296,11 @@ fn restart(
     look: Duration,
 ) -> Result<End> {
     let k = b.kitchen_of(project)?;
+    if !crate::agents_start::can_recover_change(b, &k.host).map_err(|_| {
+        BridgeError::Refused("Yoke couldn't check whether this version can recover a model change. Nothing was changed.".into())
+    })? {
+        return Err(BridgeError::Refused("This version can't safely recover a Concierge model change. Nothing was changed. Update Yoke, then try again.".into()));
+    }
     let mut already = false;
     let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
         Ok(_) => None,
@@ -397,8 +402,7 @@ fn put_back(
 ) -> End {
     let unstopped = stop.unstopped_while_borrowed();
     use crate::agents_start::Started;
-    let asked = match crate::agents_start::bring_back_within(b, stop, k, Some(id), wait, &|| false)
-    {
+    let asked = match crate::agents_start::recover_change_within(b, stop, k, Some(id), wait) {
         Started::Stopped => return End::Stopped,
         Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. } => true,
         Started::Refused { code, .. }
@@ -501,15 +505,22 @@ mod tests {
         std::fs::write(rig.dir.path().join("lead.json"), status).unwrap();
     }
 
+    fn cases(rig: &Rig, body: &str) {
+        rig.kitchen_cases(&format!(r#"{body}
+  ls) echo '{{"operations":["resume-only","start-delivery","recover-change"],"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;"#));
+    }
+
     /// A kitchen whose `lead-model` does `lead_model` and whose status is what [`says`] wrote.
     fn answers(rig: &Rig, lead_model: &str, open: &str) {
-        rig.kitchen_cases(&format!(
-            r#"  lead-model) {lead_model} ;;
-  resume-only) {open}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+        cases(
+            rig,
+            &format!(
+                r#"  lead-model) {lead_model} ;;
+  recover-change) {open}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
   start-delivery) echo '{{"code":"released"}}' ;;
-  ls) echo '{{"operations":["resume-only","start-delivery"],"kitchens":[{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
   status) cat "$(dirname "$0")/lead.json" ;;"#
-        ));
+            ),
+        );
     }
 
     /// Makes the rig's ssh lose the connection after a command that leaves a `drop` file.
@@ -541,6 +552,26 @@ mod tests {
     fn ran(rig: &Rig, sub: &str) -> Vec<Vec<String>> {
         let calls = rig.calls().into_iter();
         calls.filter(|c| c[0] == sub).collect()
+    }
+
+    #[test]
+    fn an_engine_without_change_recovery_refuses_before_model_mutation() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, "null");
+        rig.kitchen_cases(
+            r#"  ls) echo '{"operations":["resume-only","start-delivery"],"kitchens":[]}' ;;
+  lead-model) echo '{}' ;;
+  status) cat "$(dirname "$0")/lead.json" ;;"#,
+        );
+        let result = try_switch(&rig, &p, "opus");
+        assert!(
+            ran(&rig, "lead-model").is_empty(),
+            "an unsupported mutation must never be sent"
+        );
+        assert!(result.unwrap_err().to_string().contains("safely recover"));
+        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+        assert!(logged(&rig, &p).is_empty());
     }
 
     #[test]
@@ -601,7 +632,7 @@ mod tests {
             assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         }
         // Nor is one last seen restarting, once nothing can be read any more.
-        rig.kitchen_cases(
+        cases(&rig,
             "  lead-model) echo '{}' ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; echo garbled > \"$d/lead.json\" ;;",
         );
         says(&rig, "null", true, "null");
@@ -630,7 +661,7 @@ mod tests {
             );
             assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
         }
-        assert!(ran(&rig, "resume-only").is_empty());
+        assert!(ran(&rig, "recover-change").is_empty());
         assert!(logged(&rig, &p).is_empty());
     }
 
@@ -679,7 +710,7 @@ mod tests {
             assert_eq!(try_switch(&rig, &p, "opus"), Ok(Switch::Done));
             choose(rig.bridge.store(), &p, DEFAULT).unwrap();
         }
-        assert!(ran(&rig, "resume-only").is_empty());
+        assert!(ran(&rig, "recover-change").is_empty());
     }
 
     #[test]
@@ -690,7 +721,7 @@ mod tests {
         answers(&rig, "echo '{}'", "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "resume-only").len(), 1);
+        assert_eq!(ran(&rig, "recover-change").len(), 1);
     }
 
     #[test]
@@ -703,7 +734,7 @@ mod tests {
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
-        let opens = ran(&rig, "resume-only");
+        let opens = ran(&rig, "recover-change");
         assert_eq!(opens.len(), 2);
         assert!(opens[1].contains(&"--kitchen-id".to_string()), "{opens:?}");
         assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
@@ -713,7 +744,7 @@ mod tests {
             let e = try_switch(&rig, &p, "opus").unwrap_err();
             assert!(e.to_string().contains("still on the one it had"), "{e}");
         }
-        assert_eq!(ran(&rig, "resume-only").len(), 2);
+        assert_eq!(ran(&rig, "recover-change").len(), 2);
     }
 
     #[test]
@@ -725,7 +756,7 @@ mod tests {
         answers(&rig, r#": > "$(dirname "$0")/drop""#, "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "resume-only").len(), 1);
+        assert_eq!(ran(&rig, "recover-change").len(), 1);
     }
 
     #[test]
@@ -736,7 +767,7 @@ mod tests {
         answers(&rig, "echo '{}'", "echo '{}'");
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("hasn't come back yet"), "{e}");
-        assert_eq!(ran(&rig, "resume-only").len(), 1);
+        assert_eq!(ran(&rig, "recover-change").len(), 1);
         assert!(logged(&rig, &p)[0].ends_with("asked back on the model it had"));
     }
 
@@ -768,7 +799,7 @@ mod tests {
             );
             assert!(is_down(rig.bridge.status(&p).unwrap().sous().unwrap()));
             let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
-            assert!(!ran(&rig, "resume-only").is_empty());
+            assert!(!ran(&rig, "recover-change").is_empty());
             assert!(error.contains("could not be finished safely"), "{error}");
             assert!(error.contains("File a ticket from Help"), "{error}");
             assert!(!error.contains("open --resume"));
@@ -808,7 +839,7 @@ mod tests {
                 ),
                 End::Down
             );
-            assert_eq!(ran(&rig, "resume-only").len(), usize::from(!unreachable));
+            assert_eq!(ran(&rig, "recover-change").len(), usize::from(!unreachable));
         }
     }
 
@@ -824,7 +855,7 @@ mod tests {
         );
         let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
         assert!(error.contains("waiting for attention"), "{error}");
-        assert_eq!(ran(&rig, "resume-only").len(), 1);
+        assert_eq!(ran(&rig, "recover-change").len(), 1);
         assert!(logged(&rig, &p)
             .last()
             .unwrap()
@@ -843,7 +874,7 @@ mod tests {
         let e = switch_within(&rig.bridge, &stop, &p, "opus", wait, look).unwrap_err();
         assert!(e.to_string().contains("everything was stopped"), "{e}");
         assert!(logged(&rig, &p)[0].contains("everything was stopped"));
-        assert!(ran(&rig, "resume-only").is_empty());
+        assert!(ran(&rig, "recover-change").is_empty());
     }
 
     #[test]
@@ -853,7 +884,7 @@ mod tests {
         lossy(&rig);
         answers(&rig, ": > \"$(dirname \"$0\")/drop\"", "exit 1");
         let dropped = r#": > "$(dirname "$0")/drop""#;
-        rig.kitchen_cases(&format!(
+        cases(&rig, &format!(
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ -e \"$d/read\" ] || {{ : > \"$d/read\"; {dropped}; }}; cat \"$d/lead.json\" ;;"
         ));
         says(&rig, r#""opus""#, false, "null");
@@ -865,16 +896,16 @@ mod tests {
             chosen(rig.bridge.store(), &p).unwrap(),
             on("claude", Some("opus"))
         );
-        assert!(ran(&rig, "resume-only").is_empty());
+        assert!(ran(&rig, "recover-change").is_empty());
         // At a permission prompt it is up, so it isn't asked back.
         says_ready(&rig, r#""opus""#, false, ASKS, true);
         let e = try_switch(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unreachable(_)), "{e:?}");
-        assert!(ran(&rig, "resume-only").is_empty());
+        assert!(ran(&rig, "recover-change").is_empty());
         says(&rig, r#""opus""#, false, "null");
         // Seen restarting, it was taken, whether it is still at it or back on its old model.
         std::fs::remove_file(rig.dir.path().join("read")).unwrap();
-        rig.kitchen_cases(&format!(
+        cases(&rig, &format!(
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; cat \"$d/lead.json\"; [ ! -e \"$d/then.json\" ] || mv \"$d/then.json\" \"$d/lead.json\" ;;"
         ));
         let lead = rig.dir.path().join("lead.json");
@@ -887,7 +918,7 @@ mod tests {
         choose(rig.bridge.store(), &p, "opus").unwrap();
         says(&rig, r#""opus""#, false, "null");
         // One look finds it unchanged, then nothing answers: that says nothing either.
-        rig.kitchen_cases(&format!(
+        cases(&rig, &format!(
             "  lead-model) {dropped} ;;\n  status) d=\"$(dirname \"$0\")\"; [ ! -e \"$d/read\" ] || {dropped}; : > \"$d/read\"; cat \"$d/lead.json\" ;;"
         ));
         let e = try_switch(&rig, &p, "fable").unwrap_err();
@@ -897,7 +928,7 @@ mod tests {
             on("claude", Some("opus"))
         );
         // Nothing answers any more, so nobody can say.
-        rig.kitchen_cases(&format!("  lead-model|status) {dropped} ;;"));
+        cases(&rig, &format!("  lead-model|status) {dropped} ;;"));
         let e = try_switch(&rig, &p, "fable").unwrap_err();
         assert!(matches!(e, BridgeError::Unconfirmed(_)), "{e:?}");
         assert!(logged(&rig, &p)

@@ -270,6 +270,11 @@ impl Lead<'_> {
     pub(super) fn run(&self, m: &Move, began: impl FnOnce() -> Result<()>) -> Result<()> {
         self.allowed(m)
             .ok_or_else(|| failed("the lead keeps its account"))?;
+        if !crate::agents_start::can_recover_change(self.b, &self.kitchen.host)? {
+            return Err(failed(
+                "This version cannot safely recover an account change; the lead keeps its account.",
+            ));
+        }
         let before = self
             .look()
             .filter(|l| l.works_on(&m.from) && l.session.is_some())
@@ -531,13 +536,12 @@ impl Lead<'_> {
         }
         // As with the move, what Kitchen then says of the lead is what counts, not this reply.
         if let Some(stop) = self.known.stop {
-            let reopened = crate::agents_start::bring_back_within(
+            let reopened = crate::agents_start::recover_change_within(
                 self.b,
                 stop,
                 self.kitchen,
                 Some(&self.kitchen_id),
                 self.waits.ready,
-                &|| false,
             );
             if matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
             {
