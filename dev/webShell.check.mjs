@@ -134,6 +134,8 @@ async function mockNetwork(context, board = [bead, epic], access = 'viewer', age
       return route.fulfill({ contentType: 'text/html', body: `<meta http-equiv="refresh" content="0;url=${callback.href.replaceAll('&', '&amp;')}">` });
     }
     if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects: [], invites: [] } });
+    // Their own profile, read for the colour they chose.
+    if (url.origin === relay && url.pathname === '/api/account' && request.method() === 'GET') return route.fulfill({ headers: cors, json: { name: person.name, photo: null, ring: null } });
     if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
     if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem` && request.method() === 'POST') {
       calls.redeem++;
