@@ -102,6 +102,7 @@
 //   kwfork=N            pull request N comes from a fork, so Knightwatch refuses it
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
+//   library=draft       the demo items, and a sketch kept as a draft
 //   lifecycle           history from a short-lived agent that is gone
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
@@ -141,6 +142,8 @@
 //                       handover of its tickets to the replacement failed
 //   moveretry           with limitpause: the watcher's move couldn't start; it tries again in 40 minutes
 //   namesakes           with members=N: the second admitted person has the first's name
+//   nameless            with members=N: one more admitted person has no name, and the room says
+//                       they came in by email invite three days ago
 //   needs=N             N more needs-you tasks, for a wide count in the app bar
 //   noauto              automatic updates are off
 //   nobatch             background reads redraw at the next frame (benchmarks)
@@ -235,6 +238,7 @@
 //   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
 //                       picks stay "Me": the app's host_name is the Mac account's name, not the sign-in's
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
+//   signincheck=late    with signedin: who is signed in can't be checked until window.mockSignInReached is set
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   yokesignin=fail     signing in to Yoke fails once the browser has been open a second
@@ -390,7 +394,7 @@ const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }], ...(params.has("domains") ? { left_domain: [{ id: "user_kim", name: "Kim", domain: "ibm.com" }] } : {}) });
+  rooms.set("01SEEDLOCAL", { online: true, held: [], channel_readers: names.slice(0, n).map((_, i) => `m${i}`).filter((id) => !params.has("oldyoke") || id !== "m1"), members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }, ...(params.has("nameless") ? [{ id: "mn", name: "Someone with no name", admitted: true }] : [])], ...(params.has("nameless") && { came: { mn: { by: "address", at: Date.now() - 3 * 86_400_000 } } }), ...(params.has("domains") ? { left_domain: [{ id: "user_kim", name: "Kim", domain: "ibm.com" }] } : {}) });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -1166,7 +1170,7 @@ const macsAgents: KitchenStatus["agents"] = [
 ];
 /** `?ownerask`: agents only a matching name links to the person, or with `=mac` added while nobody was signed in, until `agent_owner_claim` answers. */
 let ownerClaim: boolean | null = null;
-const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
+const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : { not_mine: "user_mock" }) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
@@ -1932,7 +1936,13 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
+    const carried = (file: string) => {
+      const events = thread(a.id);
+      const gone = new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
+      return events.some((e) => e.type === "sent" && e.author?.role !== "guest" && !gone.has(e.id) && e.text.split("\n").some((l) => l.startsWith("- /") && l.endsWith(file)));
+    };
+    const library = params.get("library");
+    const opts = { carried, demo: library === "demo" || library === "draft", draft: library === "draft", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -1972,7 +1982,7 @@ mockIPC(async (cmd, args) => {
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
     // `?signincheck=fail`: the saved sign-in can't be checked (offline at launch), until Sign in.
     case "auth_person":
-      if (params.get("signincheck") === "fail" && !person) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+      if (params.get("signincheck") === "late" ? !("mockSignInReached" in window) : params.get("signincheck") === "fail" && !person) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
       return person;
     case "auth_available":
       return !params.has("nosignin");
@@ -2069,7 +2079,7 @@ mockIPC(async (cmd, args) => {
     case "guest_join": {
       await new Promise((r) => setTimeout(r, 400));
       const code = params.get("joinerror");
-      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the owner for a new link." };
+      if (code) throw { kind: code === "name_needed" ? code : "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the owner for a new link." };
       const room = String(a.link).includes(SECOND) ? SECOND : INVITED;
       joined = [...joined.filter((id) => id !== room), room];
       rejoined = true;

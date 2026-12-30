@@ -349,12 +349,12 @@ impl Stop {
     }
 
     #[cfg(test)]
-    fn set_reopen_waits(&self, waits: &[Duration]) {
+    pub(crate) fn set_reopen_waits(&self, waits: &[Duration]) {
         *self.reopen_waits.lock().unwrap() = waits.to_vec();
     }
 
     /// Sleep for `d`, or less when everything is stopped meanwhile. False when stopped.
-    fn wait_unless_stopped(&self, d: Duration) -> bool {
+    pub(crate) fn wait_unless_stopped(&self, d: Duration) -> bool {
         let end = std::time::Instant::now() + d;
         loop {
             if self.is_stopped() {
@@ -970,6 +970,19 @@ impl Stop {
     /// it tells anyone, so a piece that waits here in `settle` runs after that Resume's reopens.
     pub fn wait_for_reopens(&self) {
         drop(self.kitchen_turn.hold());
+    }
+
+    /// Whether Resume still has `k` to reopen: it waits its turn, is being opened, or is on a Mac
+    /// that couldn't be reached and is tried again. Not one whose reopen failed, or one left from
+    /// a run of Yoke that quit.
+    pub fn is_reopening(&self, k: &KitchenRef) -> bool {
+        let owed = |r: &KitchenStop| r.names(k) && r.problem.is_none();
+        let busy = *self
+            .kitchen_turn
+            .busy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        busy && self.reopening().iter().any(owed)
     }
 
     /// Run `f`, a kitchen job on `k` outside Stop's own (reopening a kitchen that went down by
