@@ -9,6 +9,7 @@ import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
+import { onProjectReadable, projectReadable } from "./app";
 import { isRemote, refusedWhilePreparing, withoutAgents, type Project, type UiError } from "./logic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
@@ -282,9 +283,16 @@ const chatShown = new Map<string, number>();
 
 /** A guest's message or a room change: show the thread and room as they are now. */
 export function watchRooms() {
-  // A guest's canvas edit: only the canvas code takes it in, loaded with the first.
+  // Guests' canvas edits and Sends: only the canvas code takes them in, loaded with the first take.
   // A take that fails leaves the parts in Rust for the next one.
-  void listen<string>("room-canvas", (e) => void import("./canvas/live").then((m) => m.hostTake(e.payload, call)).catch(() => {}));
+  const take = (id: string) => void import("./canvas/live").then((m) => m.hostTake(id, call)).catch(() => {});
+  void (async () => {
+    // Left in Rust until the project can be read: taken sooner, edits are lost and a guest's Send to
+    // agents can be neither sent nor refused.
+    await listen<string>("room-canvas", (e) => { if (projectReadable(e.payload)) take(e.payload); });
+    // What came before that, or before this listened, a Send kept over a restart included.
+    onProjectReadable(take);
+  })();
   void listen<string>("room-changed", async (e) => {
     const id = e.payload;
     const change = ++changes;

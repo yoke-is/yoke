@@ -30,6 +30,7 @@ mod block_starts;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
+pub mod build_cleanup;
 pub mod builder_index;
 pub mod builder_index_report;
 pub mod builder_index_usage;
@@ -220,6 +221,7 @@ const HOST_ONLY: &[&str] = &[
     "bd_mirror_now",
     "bd_mirror_seen",
     "bead_field_changes",
+    "build_cleanup_state",
     "capacity_estimate",
     "channel_add",
     "channel_agents",
@@ -5446,6 +5448,29 @@ async fn autoscale_undo(
     .await
 }
 
+/// Whether finished worktrees' build output is cleaned up now, and each folder's latest run.
+#[tauri::command]
+async fn build_cleanup_state(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<build_cleanup::Shown> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        use build_cleanup::World;
+        let saved = build_cleanup::Live(b)
+            .projects()
+            .map_err(BridgeError::Failed)?;
+        build_cleanup::shown(
+            &build_cleanup::BUSY,
+            s.is_stopped(),
+            b.store().dir(),
+            &saved,
+        )
+        .map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
     blocking(&b, |b| Ok(capacity::read(b)?)).await
@@ -6180,6 +6205,7 @@ async fn set_sparkle_key(key: String) -> R<()> {
 #[tauri::command]
 async fn library_list(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
 ) -> R<Vec<library::Shown>> {
@@ -6196,10 +6222,29 @@ async fn library_list(
         })
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
-        Ok(shown(project_library(b, &id)?.list()?, true))
+        Ok(shown_here(&t, &id, project_library(b, &id)?.list()?))
     })
     .await
+}
+
+/// This Mac's items for the window, each with whether a sent message carries it.
+fn shown_here(t: &Threads, id: &str, items: Vec<library::Item>) -> Vec<library::Shown> {
+    let copies = items.iter().any(|i| i.copied_from.is_some());
+    let mut out = shown(items, true);
+    if copies {
+        match t.load(id) {
+            Ok(events) => library::mark_attached(&mut out, &events),
+            Err(e) => eprintln!("yoke: couldn't read which Library items messages carry: {e}"),
+        }
+    }
+    out
+}
+
+/// One item as [`shown_here`] gives it.
+fn one_shown_here(t: &Threads, id: &str, item: library::Item) -> library::Shown {
+    shown_here(t, id, vec![item]).remove(0)
 }
 
 /// Items for the window; see [`library::Item::shown`].
@@ -6325,9 +6370,8 @@ async fn library_add_attachment(
         }
         let library = project_library(b, &id)?;
         let by = b.host_author().name;
-        Ok(library
-            .add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?
-            .shown(true))
+        let item = library.add_attachment(&t.load(&id)?, &msg, &path, &by, chat::now_ms())?;
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -6409,6 +6453,7 @@ async fn library_download(b: State<'_, Bridge>, id: String, item: String) -> R<S
 #[tauri::command]
 async fn library_edit(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
     item: String,
@@ -6426,11 +6471,11 @@ async fn library_edit(
         };
         return library_change_in_room(&b, &g, id, ask, payload).await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        Ok(project_library(b, &id)?
-            .edit(&item, change, &host, chat::now_ms())?
-            .shown(true))
+        let item = project_library(b, &id)?.edit(&item, change, &host, chat::now_ms())?;
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -6439,6 +6484,7 @@ async fn library_edit(
 #[tauri::command]
 async fn library_remove(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
     item: String,
@@ -6447,11 +6493,11 @@ async fn library_remove(
         return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
             .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        Ok(project_library(b, &id)?
-            .remove(&item, &host, chat::now_ms())?
-            .shown(true))
+        let item = project_library(b, &id)?.remove(&item, &host, chat::now_ms())?;
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -6460,6 +6506,7 @@ async fn library_remove(
 #[tauri::command]
 async fn library_restore(
     b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
     item: String,
@@ -6475,15 +6522,16 @@ async fn library_restore(
         )
         .await;
     }
+    let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let lib = project_library(b, &id)?;
         let host = b.host_author().name;
         let now = chat::now_ms();
-        Ok(match edit {
+        let item = match edit {
             Some(edit) => lib.undo_edit(&item, edit, &host, now, false)?,
             None => lib.restore(&item, &host, now)?,
-        }
-        .shown(true))
+        };
+        Ok(one_shown_here(&t, &id, item))
     })
     .await
 }
@@ -7837,6 +7885,7 @@ async fn room_canvas_take(r: RoomsState<'_>, id: String) -> R<room::HostTake> {
 async fn room_canvas_send_for(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     member: String,
     ask: String,
@@ -7844,6 +7893,17 @@ async fn room_canvas_send_for(
     png: Option<String>,
     brief: String,
 ) -> R<()> {
+    // First, as the ticket is tried only once: at launch and at Resume the window can come before
+    // the project's kitchen is up again.
+    let (bridge, stop, project) = (Arc::clone(b.inner()), Arc::clone(s.inner()), id.clone());
+    let up = blocking(&b, move |b| {
+        let project = b.store().get_project(&project)?;
+        Ok(kitchen_revive::wait_until_up(&bridge, &stop, &project))
+    })
+    .await?;
+    if let Some(refused) = stopped_refusal(!up, "room_canvas_send_for") {
+        return Err(refused);
+    }
     let rooms = Arc::clone(r.inner());
     let asked = from_room(rooms.with(&id, |h, _, _| (h.asked(&member, &ask), Vec::new())))?;
     let project = id.clone();
@@ -9353,16 +9413,10 @@ async fn node_agent_start(
             &unstopped,
         )
         .map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
-        let mut fact = audit::Fact::new(
-            yoked::log::now_secs(),
+        let mut fact = audit::Fact::by_host(
+            b.store().dir(),
             "start",
             format!("Started {name} on this Mac's node; Stop it ends it"),
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
         );
         fact.agent = Some(name.clone());
         fact.workspace = Some(folder.to_string());
@@ -9566,16 +9620,10 @@ async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<S
     blocking(&b, move |b| {
         let outcome =
             node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
-        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The owner".into());
-        let mut fact = audit::Fact::new(
-            yoked::log::now_secs(),
+        let mut fact = audit::Fact::by_host(
+            b.store().dir(),
             "stop",
             format!("Stopped an agent on this Mac's node ({outcome})"),
-            audit::Actor {
-                name: host,
-                kind: "person".into(),
-                id: None,
-            },
         );
         fact.link = Some(format!("node-agent:{agent}"));
         if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
@@ -10688,6 +10736,23 @@ pub fn run() {
             }
         })
     };
+    let build_cleanup_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(build_cleanup::EVERY, move || {
+            let dir = b.store().dir();
+            let paused =
+                || host_work_paused(&s, &g) || build_cleanup::pause(s.is_stopped(), dir).is_some();
+            if let Err(e) = build_cleanup::tick(
+                &build_cleanup::BUSY,
+                &build_cleanup::Live(&b),
+                dir,
+                limit_move::now_secs(),
+                &paused,
+            ) {
+                applog::write(&format!("Clearing finished build output: {e}"));
+            }
+        })
+    };
     // The host's iMessages into the thread and to the Concierge, once each, while turned on.
     let imessage_watch = {
         let (b, g) = (Arc::clone(&bridge), Arc::clone(&guest));
@@ -11162,6 +11227,21 @@ pub fn run() {
             imessage_watch.start();
             stop.govern(Arc::clone(&autoscale_watch) as Arc<dyn stop::Halt>);
             autoscale_watch.start();
+            stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
+            // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
+            let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
+                Ok(left) if !left.is_empty() => {
+                    // one-shot: ends once each is told, or an hour on
+                    std::thread::spawn(move || {
+                        let live = build_cleanup::Live(&cleaned);
+                        build_cleanup::end(left, &live, cleaned.store().dir())
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => applog::write(&format!("Clearing finished build output: {e}")),
+            }
+            build_cleanup_watch.start();
             let review = Arc::clone(&knightwatch_runner);
             stop.set_cleanup(move || stop::Halt::halt(review.as_ref()));
             stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
@@ -11422,6 +11502,7 @@ pub fn run() {
             get_settings,
             capacity_estimate,
             autoscale_state,
+            build_cleanup_state,
             autoscale_set,
             autoscale_kept,
             autoscale_undo,
@@ -12747,6 +12828,80 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["(terminal session)\nin the new swarm"]);
+    }
+
+    #[test]
+    fn a_project_back_in_a_swarm_it_left_sends_none_of_its_sessions_again() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = crate::store::Config::default();
+        config.set_sparkle("p1", true);
+        let api = RecordingSparkle::default();
+        let look = |swarm: &str, screen: Option<&[&str]>, now| {
+            if let Some(lines) = screen {
+                let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+                let read = vec![("eng1".to_string(), lines)];
+                crate::transcripts::capture(d.path(), "p1", swarm, read, now).unwrap();
+            }
+            let (events, _) = super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|change| change(),
+                &|| config.clone(),
+                swarm,
+                || Err("just read".into()),
+            );
+            super::memory_read_in(
+                &api,
+                &Vec::new,
+                None,
+                d.path(),
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                &|| true,
+                &|change| change(),
+            );
+            std::mem::take(&mut *api.0.lock().unwrap())
+        };
+        assert_eq!(
+            look("i1", Some(&["one"]), 1_000),
+            ["(terminal session)\none"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two"]), 61_000),
+            ["(terminal session)\ntwo"]
+        );
+        assert_eq!(
+            look("i1", Some(&["one", "three"]), 121_000),
+            ["(terminal session)\nthree"]
+        );
+        assert_eq!(
+            look("i2", Some(&["two", "four"]), 181_000),
+            ["(terminal session)\nfour"]
+        );
+        // A read while the log can't be read forgets nothing either.
+        let log = d.path().join("memory/transcripts-p1.json");
+        let aside = d.path().join("aside.json");
+        std::fs::rename(&log, &aside).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        assert_eq!(look("i1", None, 182_000), [] as [&str; 0]);
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&aside, &log).unwrap();
+        assert_eq!(look("i1", None, 183_000), [] as [&str; 0]);
+        assert_eq!(look("i2", None, 184_000), [] as [&str; 0]);
+        // A piece the log no longer holds is forgotten here too.
+        std::fs::write(&log, "{}").unwrap();
+        look("i1", None, 300_000);
+        let kept = std::fs::read_to_string(d.path().join("memory/p1.json")).unwrap();
+        assert!(
+            kept.contains(r#""turn_ids":[]"#) || kept.contains(r#""turn_ids": []"#),
+            "{kept}"
+        );
     }
 
     #[test]
@@ -15157,6 +15312,7 @@ mod tests {
         "lib.rs autoscale_undo host_work_paused",
         "lib.rs run/item_share_refresh !host_work_paused",
         "lib.rs run/autoscale_watch host_work_paused",
+        "lib.rs run/build_cleanup_watch host_work_paused",
         "lib.rs run/limit_watch != Host",
         "lib.rs run/knightwatch_loop != Host",
         "lib.rs run/knightwatch_loop host_work_paused",
@@ -15324,6 +15480,7 @@ mod tests {
             "memory_",
             "presence_",
             "autoscale_",
+            "build_cleanup_",
             "account_",
             "bead_",
             "session_",

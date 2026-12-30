@@ -40,6 +40,7 @@ import { invitationWords, uncountedWords, type Invitation } from "./serverProjec
 import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
+import { followDms } from "./components/dmPanel";
 import { waitingRoom } from "./components/waitingRoom";
 import { TOAST_MS } from "./components/toast";
 import { icon } from "./components/icons";
@@ -712,6 +713,11 @@ async function rereadRooms() {
   const came = m.rooms.filter((v) => !joinedIn(v.room));
   if (!gone.length && !came.length) return;
   const from = gone.find((v) => v.room === state.selected)?.room;
+  for (const { room } of gone) {
+    // Only when it can't be another project's: direct messages are for one person there.
+    const to = m.rooms.find((v) => v.moved_from?.includes(room)) ?? (gone.length === 1 && came.length === 1 ? came[0] : undefined);
+    if (to) followDms(room, to.room);
+  }
   for (const v of gone) forgetGuestRoom(v.room);
   for (const v of came) becomeGuest(v);
   // It moved to a room this Mac was already in, or to a new one.
@@ -888,6 +894,8 @@ const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked 
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
+/** Ends the keeping once the toast is over. */
+let toldTimer: ReturnType<typeof setTimeout> | undefined;
 /** Why leaves of that kind failed, told with the notes but not kept: each is tried again. */
 let leaveFailures: { project: string; why: string }[] = [];
 /** The rooms this window is leaving on its own now, so refreshes meanwhile don't start another
@@ -955,7 +963,9 @@ function tellNotes() {
   leaveFailures = [];
   if (!text) return;
   toast(text, { lines: true });
-  setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
+  // This toast took the place of the last one, and shows its lines again: they stay kept as long.
+  clearTimeout(toldTimer);
+  toldTimer = setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
 }
 
 /** At the window's start, show the notes kept from before it reloaded, once. A project still joined
@@ -1090,7 +1100,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
     return h(
       "div",
       { class: "msg spoken me pending" },
-      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
+      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id), p), h("span", { class: "who-at" }, time(m.at))),
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,

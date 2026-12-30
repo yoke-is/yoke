@@ -1353,6 +1353,18 @@ impl KitchenBridge {
         timeout: Duration,
         attempt: &mut SshAttempt<'_>,
     ) -> Result<(Output, String)> {
+        self.ssh_reaching(host, timeout, false, attempt)
+    }
+
+    /// `ssh_resolving`. With `once`, an attempt that may have connected is never followed by
+    /// another: what it started can still be running on that Mac.
+    fn ssh_reaching(
+        &self,
+        host: &str,
+        timeout: Duration,
+        once: bool,
+        attempt: &mut SshAttempt<'_>,
+    ) -> Result<(Output, String)> {
         self.no_guest()?;
         let started = Instant::now();
         let remaining = || {
@@ -1383,6 +1395,12 @@ impl KitchenBridge {
             if out.stderr.contains("Host key verification failed") {
                 let why = host_key_unconfirmed(host, &tailnet, Some(&key));
                 return Err(BridgeError::Unreachable(format!("{host}: {why}")));
+            }
+            if once && !never_reached(&out.stderr) {
+                let why = out.stderr.trim();
+                return Err(BridgeError::Unreachable(format!(
+                    "{host}: the connection dropped. {why}"
+                )));
             }
         }
         let mut alias = self.ssh_key_alias(host);
@@ -1992,11 +2010,14 @@ impl KitchenBridge {
             &project.id,
             &threads,
             false,
+            false,
         )
     }
 
     /// Preserve recovery activity in the project that initiated the message. With `hand_off`,
-    /// the lead's preamble says how to hand a slow question to one of its researchers.
+    /// the lead's preamble says how to hand a slow question to one of its researchers. With
+    /// `card_discussion`, the message is a person's post in a card's Discussion, and its
+    /// preamble says how to grill or brainstorm the card there.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_ticket_in_thread(
         &self,
@@ -2009,6 +2030,7 @@ impl KitchenBridge {
         thread: &str,
         threads: &crate::chat::Threads,
         hand_off: bool,
+        card_discussion: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
@@ -2016,7 +2038,16 @@ impl KitchenBridge {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         self.send_ticket_id_with(
-            project, agent, id, text, context, author, thread, threads, hand_off,
+            project,
+            agent,
+            id,
+            text,
+            context,
+            author,
+            thread,
+            threads,
+            hand_off,
+            card_discussion,
         )
     }
 
@@ -2056,6 +2087,7 @@ impl KitchenBridge {
             &author,
             &project.id,
             threads,
+            false,
             false,
         )
     }
@@ -2203,11 +2235,13 @@ impl KitchenBridge {
         thread: &str,
         threads: &crate::chat::Threads,
         hand_off: bool,
+        card_discussion: bool,
     ) -> Result<(String, Option<u64>)> {
         let text = with_library(self.store.dir(), project, thread, author, text);
         let text = self.guest_images_for(project, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.card_discussion = card_discussion;
         scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
@@ -2272,6 +2306,7 @@ impl KitchenBridge {
         thread: &str,
         threads: &crate::chat::Threads,
         hand_off: bool,
+        card_discussion: bool,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -2305,7 +2340,16 @@ impl KitchenBridge {
             }
         };
         let (body, read) = self.message_body(
-            project, agent, id, text, context, author, thread, threads, hand_off,
+            project,
+            agent,
+            id,
+            text,
+            context,
+            author,
+            thread,
+            threads,
+            hand_off,
+            card_discussion,
         )?;
         let person = matches!(author.role, Role::Host | Role::Guest);
         if project.kitchen.host != LOCAL {
@@ -3179,26 +3223,86 @@ impl KitchenBridge {
 
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
-            let args = vec!["-s".to_string()];
-            #[cfg(test)]
-            let script = &match &self.local_home {
-                Some(home) => format!(
-                    "HOME={}; export HOME\n{script}",
-                    sh_quote(&home.to_string_lossy())
-                ),
-                None => script.to_string(),
-            };
-            return exec::run(Spec {
+            return self
+                .local_script(script, CALL_TIMEOUT, &|| false)
+                .map(|out| out.expect("never cancelled"));
+        }
+        self.ssh(host, script, CALL_TIMEOUT)
+    }
+
+    /// `run_script` with a time limit of its own, ended once `cancelled`: `None` then. Ending it
+    /// closes the connection to another Mac, where a command already running may go on. For the
+    /// same reason the script is never sent again after a connection that dropped.
+    pub(crate) fn run_script_until(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Output>> {
+        self.no_guest()?;
+        if host == LOCAL {
+            return self.local_script(script, timeout, cancelled);
+        }
+        let ssh = self.ssh_program();
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let script = login_script(script);
+        let ended = std::cell::Cell::new(false);
+        let out = self.ssh_reaching(host, timeout, true, &mut |address, alias, timeout| {
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some(&script),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|e| match e {
+                ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
+                other => BridgeError::Unreachable(format!("{host}: {other}")),
+            })?
+            .ok_or_else(|| {
+                ended.set(true);
+                BridgeError::Failed("Everything is stopped.".into())
+            })
+        });
+        match out {
+            Err(_) if ended.get() => Ok(None),
+            other => other.map(|(out, _)| Some(out)),
+        }
+    }
+
+    fn local_script(
+        &self,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Output>> {
+        let args = vec!["-s".to_string()];
+        #[cfg(test)]
+        let script = &match &self.local_home {
+            Some(home) => format!(
+                "HOME={}; export HOME\n{script}",
+                sh_quote(&home.to_string_lossy())
+            ),
+            None => script.to_string(),
+        };
+        exec::run_until(
+            Spec {
                 program: "/bin/sh",
                 args: &args,
                 cwd: Path::new("/"),
                 path: &local_path(&self.tools(LOCAL)?),
                 stdin: Some(script),
-                timeout: CALL_TIMEOUT,
-            })
-            .map_err(|e| exec_error("/bin/sh", e));
-        }
-        self.ssh(host, script, CALL_TIMEOUT)
+                timeout,
+            },
+            cancelled,
+        )
+        .map_err(|e| exec_error("/bin/sh", e))
     }
 
     /// Worker bootstrap uses the same SSH connection and quoting, with cancellation for Stop.
@@ -3580,6 +3684,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         waiting: None,
         names_thread: false,
         hand_off: false,
+        card_discussion: false,
         owner: false,
         next_task_script: false,
     }
@@ -4167,6 +4272,15 @@ fn not_found_advice(name: &str, tailscale_runs: bool) -> String {
              or turn on Tailscale on both Macs"
         )
     }
+}
+
+/// Whether ssh says it never reached the other end, so nothing it was given can have run there.
+/// Stricter than `never_connected`, which finds its words anywhere: this output can hold a script's
+/// own errors, and "Permission denied" from one that ran must not get it sent again.
+fn never_reached(stderr: &str) -> bool {
+    stderr.lines().any(|l| {
+        l.starts_with("ssh: connect to host ") || l.starts_with("ssh: Could not resolve hostname ")
+    })
 }
 
 /// SSH aliases, authentication failures and qualified addresses must keep
@@ -5933,6 +6047,43 @@ exec /bin/sh -s
     }
 
     #[test]
+    fn a_script_whose_connection_dropped_is_never_sent_twice() {
+        let run = |rig: &Rig, end: &str| {
+            let runs = rig.dir.path().join("runs");
+            let _ = fs::remove_file(&runs);
+            let script = format!("echo ran >> {}; {end}", sh_quote(runs.to_str().unwrap()));
+            let out =
+                rig.bridge
+                    .run_script_until("mini", &script, Duration::from_secs(20), &|| false);
+            (fs::read_to_string(runs).unwrap_or_default(), out)
+        };
+        let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
+        // Reached at its tailnet address, which is remembered; its own name answers again too.
+        assert!(run(&rig, "true").1.is_ok());
+        fs::write(rig.dir.path().join("home"), "").unwrap();
+        let (runs, out) = run(&rig, "exit 255");
+        assert_eq!(runs, "ran\n");
+        assert!(matches!(out, Err(BridgeError::Unreachable(_))), "{out:?}");
+
+        // Nor one whose own errors read like ssh's when it can't sign in.
+        fs::remove_file(rig.dir.path().join("home")).unwrap();
+        assert!(run(&rig, "true").1.is_ok());
+        fs::write(rig.dir.path().join("home"), "").unwrap();
+        let (runs, out) = run(&rig, "echo 'rm: target: Permission denied' >&2; exit 255");
+        assert_eq!(runs, "ran\n");
+        assert!(matches!(out, Err(BridgeError::Unreachable(_))), "{out:?}");
+
+        // One that never connected ran nothing, so the Mac's name is tried.
+        fs::remove_file(rig.dir.path().join("home")).unwrap();
+        assert!(run(&rig, "true").1.is_ok());
+        fs::write(rig.dir.path().join("home"), "").unwrap();
+        fs::write(rig.dir.path().join("ts-down"), "").unwrap();
+        let (runs, out) = run(&rig, "true");
+        assert_eq!(runs, "ran\n");
+        assert!(out.is_ok(), "{out:?}");
+    }
+
+    #[test]
     fn tailnet_reaches_a_mac_away_from_home_under_its_saved_host_key() {
         let rig = tailnet_rig("mini", Some(TAILNET_WITH_MINI));
         assert!(rig.bridge.list_kitchens("mini").is_ok());
@@ -7364,6 +7515,28 @@ esac
         assert_eq!(
             without_minute(&before),
             "(said by Pat, MINUTE, yoke message 01JOBS) on 2026-12-19"
+        );
+    }
+
+    #[test]
+    fn an_agents_request_naming_a_card_carries_no_card_discussion_brief() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let agent = Author {
+            role: Role::Agent,
+            name: "otter".into(),
+            ..Author::default()
+        };
+        // Words a person could post in a card's Discussion; only the chat says one did.
+        let text = "@sous re: task-7k2 please check the migration";
+        rig.bridge
+            .send_ticket_with_id(&p, "sous", text, None, &agent, &store::new_id())
+            .unwrap();
+        let ticket = rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone();
+        assert!(ticket.contains("please check the migration"), "{ticket}");
+        assert!(
+            !ticket.contains("posted in a card's Discussion"),
+            "{ticket}"
         );
     }
 
