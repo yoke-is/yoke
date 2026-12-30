@@ -31,6 +31,14 @@ try {
     assert.deepEqual(await rows.locator('.inbox-who').allInnerTexts(), ['Bob Reyes', 'Eve Larsen']);
     assert.deepEqual(await rows.locator('.inbox-text').allInnerTexts(), ['Buy my course on agents!', 'No messages kept']);
     assert.equal(await page.locator('section[aria-label="Yoke team messages"]').count(), 0);
+    const wide = await rows.first().evaluate((row) => {
+      const text = row.querySelector('.inbox-text'), kept = text.textContent;
+      text.textContent = 'Buy my course on agents! '.repeat(7).slice(0, 160);
+      const over = row.scrollWidth - row.clientWidth;
+      text.textContent = kept;
+      return over;
+    });
+    assert.ok(wide <= 0, `a long message runs ${wide}px past a blocked person's row`);
     await page.locator('section[aria-label="People you blocked"]').evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
     await page.screenshot({ path: `${out}/support-dm-blocked-1-inbox${tag}.png` });
     const panel = page.locator('.support-dm-panel');
