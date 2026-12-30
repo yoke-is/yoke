@@ -1,0 +1,50 @@
+name: Claim merge integration checks
+on:
+  push:
+    branches: [researcher/5y9vq-shared-claims]
+permissions:
+  contents: read
+concurrency:
+  group: claim-merge-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preamble-progress:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: default features
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache/restore@v4
+        id: tmux
+        with:
+          path: src-tauri/binaries/tmux-*
+          key: tmux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-tmux.sh') }}
+      - if: steps.tmux.outputs.cache-hit != 'true'
+        run: scripts/build-tmux.sh
+      - name: Preamble and progress pictures
+        working-directory: src-tauri
+        run: >-
+          cargo test --locked --lib --features dev-tools,update-e2e --
+          --test-threads=4 --nocapture preamble:: progress_pictures::
+      - name: Native clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
+      - name: Isolated command roundtrip
+        working-directory: src-tauri
+        run: cargo run --locked --features dev-tools,update-e2e --bin yoke-roundtrip -- --isolated
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Affected UI and script wrappers
+        run: npm run test:affected -- --base 6a08aeb4e90558ba1afa9defc86690c39ff3f6cf --ui

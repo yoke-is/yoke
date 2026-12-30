@@ -10,6 +10,7 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  showNotice: vi.fn(),
   inboxShown: () => app.state.mode.kind === "inbox",
 }));
 vi.mock("../app", () => app);
@@ -42,13 +43,14 @@ vi.mock("./inboxCard", () => card);
 const logOpen = vi.hoisted(() => ({ for: null as string | null }));
 vi.mock("./agentChatLogPanel", () => ({ agentChatLogOpen: (p: string) => logOpen.for === p }));
 const room = vi.hoisted(() => ({
-  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string }; who: string; admitted: boolean }[],
+  held: [] as { project: { id: string; name: string }; held: { member: string; id: string; text: string; cook?: string; hire?: unknown; approved?: unknown; held_at?: number }; who: string; admitted: boolean }[],
+  added: [] as { project: { id: string; name: string }; who: string; added: { member: string; id: string; name: string; at: number } }[],
   answerHeld: vi.fn(async (_x: unknown, _approve: boolean): Promise<string | null> => null),
 }));
 const lights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 const wholeLights = vi.hoisted(() => new Map<string, { color: string; why: string }>());
 vi.mock("../statusLights", () => ({ lightOf: (p: { id: string }) => wholeLights.get(p.id) ?? null, lightBesidesInbox: (p: { id: string }) => lights.get(p.id) ?? null }));
-vi.mock("../room", () => ({ roomMembers: () => [], heldRequests: () => room.held, answerHeld: room.answerHeld }));
+vi.mock("../room", () => ({ roomMembers: () => [], heldRequests: () => room.held, addedHires: () => room.added, answerHeld: room.answerHeld }));
 
 const events: ChatEvent[] = [
   { type: "sent", id: "s1", at: 10, text: "Ship it", to: "p", label: "AD" },
@@ -60,6 +62,7 @@ beforeEach(async () => {
   // The filter is kept in the module across draws, so each test starts with none.
   (await import("./inboxView")).clearInboxFilter();
   room.held = [];
+  room.added = [];
   room.answerHeld.mockReset();
   room.answerHeld.mockImplementation(async () => null);
   localStorage.clear();
@@ -806,6 +809,32 @@ it("an Owner's new agent waits under Requests to your agents as the agent to add
   expect(room.answerHeld.mock.calls).toEqual([[mark, true]]);
 });
 
+it("an approved agent says it is queued, starting, failed or added, and only one that needs the host is counted", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const before = [inboxBadge(), inboxUnreadCount()];
+  const show = (more: { approved?: unknown; start?: unknown }) => {
+    const hire = { name: "eng2", backend: "codex", ...(more.start ? { start: more.start } : {}) };
+    room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire, approved: more.approved, held_at: Date.now() }, who: "Nadia", admitted: true }];
+    const el = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents']")!;
+    return {
+      note: el.querySelector(".inbox-hire-note")?.textContent ?? null,
+      buttons: [...el.querySelectorAll("button")].map((b) => b.textContent),
+      count: el.querySelector(".inbox-count")?.textContent ?? null,
+      counted: [inboxBadge() - before[0], inboxUnreadCount() - before[1]],
+    };
+  };
+  expect(show({})).toEqual({ note: null, buttons: ["Approve", "Deny"], count: "1", counted: [1, 1] });
+  expect(show({ approved: { state: "approved_by", name: "Omar" } })).toEqual({
+    note: "Queued. New agents start one at a time, and this one starts by itself when it's its turn.", buttons: ["Deny"], count: null, counted: [0, 0],
+  });
+  expect(show({ start: { state: "starting" } })).toEqual({ note: "Starting eng2…", buttons: [], count: null, counted: [0, 0] });
+  expect(show({ start: { state: "failed", error: "This Mac has no room." } })).toEqual({ note: "Failed: This Mac has no room.", buttons: ["Retry", "Deny"], count: "1", counted: [1, 1] });
+  room.held = [];
+  room.added = [{ project: { id: "p", name: "Yoke" }, who: "Nadia", added: { member: "m1", id: "a1", name: "eng2", at: Date.now() } }];
+  const done = inboxView().querySelector("section[aria-label='Requests to your agents']")!;
+  expect([done.querySelector(".inbox-hire-added")!.textContent, done.querySelector(".inbox-count"), inboxBadge() - before[0]]).toEqual(["Added eng2.", null, 0]);
+});
+
 it("counts and lists a held request beside what only you can do and the tasks that need you", async () => {
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const unread = inboxUnreadCount();
@@ -960,6 +989,67 @@ it("marks a row about the host's iMessage as only theirs, and no other", async (
   ]);
   const only = inboxView().querySelectorAll("li[data-host-only]");
   expect([...only].map((li) => li.querySelector(".inbox-text")!.textContent)).toEqual(["Tuesday?"]);
+});
+
+it("lists support tickets with news, opens one's page in the browser and lets it go only once it opened", async () => {
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
+  const s = await import("../supportTickets");
+  const at = new Date().toISOString();
+  s.setTicketAccount(() => "user_ada");
+  const calls = app.call as unknown as ReturnType<typeof vi.fn>;
+  const before = [inboxBadge(), inboxUnreadCount()];
+  let browser = false;
+  calls.mockImplementation(async (cmd: string) => {
+    if (cmd === "open_url" && !browser) throw { kind: "failed", message: "no browser" };
+    return cmd === "support_ticket_updates" ? { member: true, more: true, tickets: [
+      { number: 143, kind: "new", subject: "Board is empty", message: 9, body: "It worked yesterday.", created_at: at, url: "https://yoke.is/admin#t143" },
+      { number: 131, kind: "reply", subject: "Invite", message: 4, body: "Make a new one.", created_at: at, url: "https://yoke.is/support/t/#x" },
+    ] } : "DROdio";
+  });
+  try {
+    await s.refreshTickets();
+    expect(sections(inboxView())["Support tickets"]).toEqual([
+      expect.stringMatching(/^#143 · NewBoard is empty: It worked yesterday\./),
+      expect.stringMatching(/^#131 · AnswerInvite: Make a new one\./),
+    ]);
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual(before.map((n) => n + 2));
+    const state = app.state as unknown as Record<string, unknown>;
+    const mine = app.state.projects;
+    state.projects = [...mine, { id: "r", name: "Garden", chief: "", kitchen: { host: "x" } }];
+    state.joined = [{ room: "r", agent_asks: [{ id: "a1", agent: "finch", text: "Check the page", name: "Kim", at: Date.now(), waiting: true }] }];
+    try {
+      expect([inboxBadge(), inboxUnreadCount()]).toEqual(before.map((n) => n + 3));
+      expect(inboxView().querySelector("section[aria-label='Requests to your agents'] .inbox-count")?.textContent).toBe("1");
+      expect(inboxView().querySelectorAll("section[aria-label='Support tickets'] .inbox-item")).toHaveLength(2);
+    } finally {
+      state.projects = mine;
+      state.joined = undefined;
+    }
+    const view = inboxView();
+    expect([...view.querySelectorAll(".inbox-sum-part")].map((p) => p.textContent)).toContain("Support tickets 2");
+    expect(view.querySelector(".inbox-sum")?.firstElementChild?.textContent).toBe(`${before[0] + 2} waiting:`);
+    const press = async () => {
+      inboxView().querySelector<HTMLButtonElement>("section[aria-label='Support tickets'] .inbox-item")!.click();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await press();
+    expect(app.showNotice).toHaveBeenCalledWith("Couldn't open ticket #143 in your browser. Try again.");
+    expect(s.unreadTickets()).toHaveLength(2);
+    browser = true;
+    await press();
+    expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin#t143" });
+    expect(s.unreadTickets().map((t) => t.number)).toEqual([131]);
+    [...inboxView().querySelectorAll("button")].find((b) => b.textContent === "Mark all read")!.click();
+    // The site has more than it listed: the section stays to say where they are.
+    expect(sections(inboxView())["Support tickets"]).toEqual([]);
+    expect(inboxView().querySelector("section[aria-label='Support tickets']")!.textContent).toBe("Support ticketsOlder tickets aren't listed here. See them all on yoke.is");
+    inboxView().querySelector<HTMLButtonElement>(".ticket-more button")!.click();
+    expect(calls).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is/admin" });
+    expect([inboxBadge(), inboxUnreadCount()]).toEqual(before);
+  } finally {
+    s.setTicketAccount(() => null);
+    calls.mockImplementation(async () => "DROdio");
+  }
 });
 
 it("says how long a task labelled needs-you has been blocked, on its row", async () => {
