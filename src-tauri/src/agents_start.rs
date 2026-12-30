@@ -674,7 +674,27 @@ fn run(
     if cancelled() {
         return setup_cancelled();
     }
-    let started = match resume_only(b, &k.host, &target.kitchen.id, operation) {
+    let mut started = resume_only(b, &k.host, &target.kitchen.id, operation);
+    if operation == RESUME_ONLY
+        && target.can_recover_change
+        && matches!(&started, Started::Refused { code, .. } if code == "binding_unknown")
+    {
+        if !unstopped() {
+            return Started::Stopped;
+        }
+        if cancelled() {
+            return setup_cancelled();
+        }
+        // An interrupted lead change is recoverable only through the new operation.
+        // Older supervisors retain the original refusal, never a legacy open fallback.
+        let recovered = resume_only(b, &k.host, &target.kitchen.id, RECOVER_CHANGE);
+        if !matches!(&recovered, Started::Unsupported)
+            && !matches!(&recovered, Started::Refused { code, .. } if code == "version_unsupported")
+        {
+            started = recovered;
+        }
+    }
+    let started = match started {
         // Kitchen refuses a start that a Stop suspended while it was under way.
         Started::Refused { .. } | Started::Failed { .. } if !unstopped() => Started::Stopped,
         started => started,
@@ -1002,6 +1022,8 @@ mod tests {
   resume-only|recover-change)
     root=$(dirname "$0")
     case " $* " in *" --check "*) if [ -e "$root/old-supervisor" ]; then echo '{"code":"version_unsupported"}'; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
+    if [ -e "$root/unfinished-change" ] && [ "$1" = resume-only ]; then echo '{"code":"binding_unknown","text":"An unfinished model or account change."}'; exit 0; fi
+    if [ -e "$root/old-supervisor" ] && [ "$1" = recover-change ]; then echo '{"code":"version_unsupported"}'; exit 0; fi
     if [ -e "$root/elsewhere" ]; then rm "$root/elsewhere"; : > "$root/up"; echo '{"code":"busy","text":"t"}'; exit 0; fi
     if [ -e "$root/says" ]; then code=$(cat "$root/says"); : > "$root/refused"; text="Kitchen's words."; [ -e "$root/words" ] && text=$(cat "$root/words"); echo "{\"code\":\"$code\",\"text\":\"$text\"}"; exit 0; fi
     if ! mkdir "$root/lock" 2>/dev/null; then echo '{"code":"starting","text":"t","attempt":"a1"}'; exit 0; fi
@@ -1010,7 +1032,7 @@ mod tests {
     while [ -e "$root/block" ]; do sleep 0.05; done
     if [ -e "$root/paused" ]; then rm "$root/paused"; rmdir "$root/lock"; echo '{"code":"suspended","text":"Suspended."}'; exit 0; fi
     if [ -e "$root/fails" ]; then rmdir "$root/lock"; echo '{"code":"start_timed_out","text":"No check-in."}'; exit 0; fi
-    : > "$root/up"; rmdir "$root/lock"
+    : > "$root/up"; rm -f "$root/unfinished-change"; rmdir "$root/lock"
     echo '{"code":"resumed","text":"t","attempt":"a1"}'; exit 0 ;;
   open) root=$(dirname "$0"); rm -f "$root/says"; : > "$root/up"; exit 0 ;;
   start-delivery)
@@ -1134,6 +1156,31 @@ echo "Connection to box closed by remote host." >&2; exit 255
     fn up() -> Started {
         Started::Up {
             attempt: Some("a1".into()),
+        }
+    }
+
+    #[test]
+    fn start_recovers_an_interrupted_change_only_when_the_engine_supports_it() {
+        for limitation in [None, Some("no-recover-change"), Some("old-supervisor")] {
+            let f = Fake::on("local");
+            f.set("unfinished-change");
+            if let Some(limitation) = limitation {
+                f.set(limitation);
+            }
+            let started = press(&f.b, &f.stop, &f.id);
+            if limitation.is_none() {
+                assert_eq!(started, up());
+                assert_eq!(f.leads(), 1);
+                assert_eq!(f.asked("start-delivery"), 1);
+                assert!(!f.has("unfinished-change"));
+            } else {
+                assert!(
+                    matches!(started, Started::Refused { code, .. } if code == "binding_unknown")
+                );
+                assert_eq!(f.leads(), 0);
+                assert_eq!(f.asked("start-delivery"), 0);
+            }
+            assert_eq!(f.asked("open"), 0);
         }
     }
 
