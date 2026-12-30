@@ -311,6 +311,16 @@ pub fn under_way(b: &KitchenBridge, k: &KitchenRef) -> bool {
     (coming_back.as_ref()).is_some_and(|all| all.contains_key(&key))
 }
 
+#[cfg(test)]
+pub(crate) fn participants(b: &KitchenBridge, k: &KitchenRef) -> usize {
+    UNDER_WAY
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|all| all.get(&key(b, k)))
+        .map_or(0, |slot| Arc::strong_count(slot).saturating_sub(1))
+}
+
 /// Run `attempt` on `k`, or join the one already under way in this Yoke.
 fn joined(b: &KitchenBridge, k: &KitchenRef, attempt: impl FnOnce(&Key) -> Started) -> Started {
     let key = key(b, k);

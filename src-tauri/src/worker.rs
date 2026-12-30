@@ -4462,8 +4462,20 @@ esac
     /// Saved ownership still identifies that swarm across Disconnect, Cancel, and a failed Start.
     #[test]
     fn start_disconnect_start_resumes_the_owned_swarm_without_its_folder_in_ls() {
+        reconnect_owned_swarm(false);
+    }
+
+    #[test]
+    fn cancelling_worker_reconnect_keeps_an_independent_start_agents_running() {
+        reconnect_owned_swarm(true);
+    }
+
+    fn reconnect_owned_swarm(independent: bool) {
         use std::os::unix::fs::PermissionsExt;
         for nothing_saved in [false, true] {
+            if independent && nothing_saved {
+                continue;
+            }
             let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
             let folder = dir.path().join("project");
             std::fs::create_dir(&folder).unwrap();
@@ -4494,7 +4506,7 @@ start-delivery) echo '{{"code":"released"}}' ;;
 status) [ -f {engine} ] || exit 44; if [ -e "$HOME/blocked-supervisor" ]; then printf '%s\n' {blocked}; elif [ -f {hired} ]; then printf '%s\n' {both}; else printf '%s\n' {alone}; fi ;;
 hire) case "$*" in *--help*) ;; *) touch {hired} ;; esac ;;
 clock-out) rm -f {hired} ;;
-suspend) [ ! -e "$HOME/ignore-suspend" ] || exit 1; rm -f {engine} ;;
+suspend) [ ! -e "$HOME/ignore-suspend" ] || exit 1; if [ -e "$HOME/wait-for-independent" ]; then while [ ! -e "$HOME/independent-up" ]; do sleep 0.02; done; fi; rm -f {engine} ;;
 esac
 "#,
             log = path("actions"),
@@ -4571,6 +4583,21 @@ esac
             }
             let saved = std::fs::read(dir.path().join("saved.conversation")).unwrap();
             std::fs::write(dir.path().join("resume-block"), "").unwrap();
+            let project = independent.then(|| {
+                let project = b
+                    .store()
+                    .add_project(
+                        "Saved worker",
+                        &target.folder,
+                        KitchenRef {
+                            host: target.host.clone(),
+                            name: "mine".into(),
+                        },
+                    )
+                    .unwrap();
+                std::fs::write(dir.path().join("wait-for-independent"), "").unwrap();
+                project
+            });
             std::thread::scope(|scope| {
                 let start = scope.spawn(|| run(Action::Start));
                 let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -4579,12 +4606,44 @@ esac
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 let entered = dir.path().join("resuming").exists();
+                let other = project.as_ref().map(|p| {
+                    let other = scope.spawn(|| crate::agents_start::press(&b, &stop, &p.id));
+                    wait_until("both reconnect and Start agents joined", 20, || {
+                        crate::agents_start::participants(&b, &p.kitchen) == 2
+                    });
+                    other
+                });
                 let cancelled = run(Action::Cancel);
                 std::fs::remove_file(dir.path().join("resume-block")).unwrap();
+                if let Some(other) = other {
+                    let answer = other.join().unwrap();
+                    let running = dir.path().join("engine.started").exists();
+                    // Even the broken cleanup waits for the independent press to finish, so
+                    // this exercises suspension after success rather than a lucky retry.
+                    std::fs::write(dir.path().join("independent-up"), "").unwrap();
+                    assert_eq!(
+                        answer,
+                        crate::agents_start::Started::Up {
+                            attempt: Some("a1".into())
+                        }
+                    );
+                    assert!(running, "Start agents really brought the supervisor back");
+                }
                 assert!(start.join().unwrap().is_err());
                 assert!(entered);
                 assert!(cancelled.is_ok());
             });
+            if independent {
+                assert!(
+                    dir.path().join("engine.started").exists(),
+                    "worker cancellation must not suspend the independent successful start"
+                );
+                assert_eq!(
+                    std::fs::read(dir.path().join("saved.conversation")).unwrap(),
+                    saved
+                );
+                continue;
+            }
             assert!(!dir.path().join("engine.started").exists());
             std::fs::write(dir.path().join("blocked-supervisor"), "").unwrap();
             assert!(run(Action::Start).is_err());
