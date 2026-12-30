@@ -276,7 +276,7 @@ const handler = {
     if (m) {
       // Every reader comment request can ask Clerk, before the per-person submission quota applies.
       if (env.ROOMS_RL && ["GET", "POST", "DELETE"].includes(request.method) && /^\/shares\/[0-9a-f]{32}\/comments(?:\/[A-Za-z0-9_-]{16,32})?$/.test(m[2])) {
-        const key = `page-comment:${senderAddress(request)}`;
+        const key = `page-comment:${request.method}:${senderAddress(request)}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
