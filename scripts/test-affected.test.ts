@@ -166,6 +166,13 @@ it("names the changed files it found no test for", () => {
   expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
 });
 
+it("checks the self-hosted package when text rules or relay client scripts change", () => {
+  for (const f of ["relay/wrangler.toml", "relay/src/new-client.js", "relay/src/nested/client.js", "relay/scripts/package-selfhost.mjs", "relay/scripts/selfhost-local.mjs", "relay/selfhost/front.mjs"])
+    expect(picked(f).selfhost, f).toBe(true);
+  for (const f of ["relay/src/room.ts", "relay/test/room.test.ts", "src/cart.ts"])
+    expect(picked(f).selfhost, f).toBe(false);
+});
+
 describe("the browser checks a change may break", () => {
   const opens = "await page.goto(process.env.YOKE_MOCK_URL);";
   const checks: Record<string, string> = {
@@ -196,9 +203,79 @@ describe("the browser checks a change may break", () => {
   it("don't use a file they name only in a comment or a label, or one with the same name in another folder", () => {
     for (const f of ["src/noted.ts", "AGENTS.md", "src/room.ts", "web/app.ts"]) expect(found("", f), f).toEqual([]);
   });
+  it("include one that finds a control on a changed line by a pattern", () => {
+    checks["dev/pattern.check.mjs"] = `${opens} page.getByRole('button', { name: /^Open the box/ });`;
+    expect(found(diffOf("src/side.ts", '-  button("Open the box…")', '+  ready ? button("Open the box…") : null'))).toEqual([{ check: "dev/pattern.check.mjs", why: ["/^Open the box/"] }]);
+  });
+  it("that still name a label or class the change took out of src/ are told apart, whatever way they name it", () => {
+    const pressing: Record<string, string> = {
+      "src/side.ts": 'button("Zap", open, "zap-row"); button("Undo the box"); const drawer = 1; say("Open the drawer"); // drawer\nel.classList.add("sheet"); h("i", { class: `row ${on ? "lit" : ""}` });',
+      "src/side.css": ".drawer { color: red }",
+      "src/side.test.ts": 'getByText("Zip it all"); // zip-row',
+      "dev/whole.check.mjs": "page.getByText('Zip it all');",
+      "dev/part.check.mjs": "page.getByRole('button', { name: 'Zip it' });",
+      "dev/pattern.check.mjs": "page.getByRole('button', { name: /^zip/i });",
+      "dev/kept.check.mjs": "page.getByText('Zap'); page.getByText('Undo the box'); page.getByText(/the box/); page.getByText('Undo'); page.locator('.sheet .lit'); // Zip it all",
+      "dev/odd.check.mjs": "page.getByText(/[^/]+ it all$/); page.getByText(/(?<bad/); page.locator('.drawer');",
+      "scripts/check-first-run.mjs": "page.locator('.zip-row');",
+      "scripts/check-web-build.test.mjs": "page.locator('.zip-row');",
+      "scripts/screenshots/release-scenes.mjs": "page.getByLabel('Zip it all');",
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/many${n}.check.mjs`, "page.getByText('Zip it all');"])),
+    };
+    const diff = diffOf("src/side.ts", '-button("Zip it all", open, "zip-row"); button("Undo the box"); button("Open the box"); h("i", { class: "drawer sheet lit" });', '+button("Zap", open, "zap-row"); button("Undo the box");');
+    const named = left(pressing, diff, ["src/side.ts", "dev/whole.check.mjs"]);
+    expect(named.filter(({ check }) => !check.startsWith("dev/many"))).toEqual([
+      { check: "dev/whole.check.mjs", why: ["Zip it all"] },
+      { check: "dev/part.check.mjs", why: ["Zip it"] },
+      { check: "dev/pattern.check.mjs", why: ["/^zip/i"] },
+      { check: "dev/odd.check.mjs", why: [".drawer", "/[^/]+ it all$/"] },
+      { check: "scripts/check-first-run.mjs", why: [".zip-row"] },
+      { check: "scripts/screenshots/release-scenes.mjs", why: ["Zip it all"] },
+    ]);
+    expect(named).toHaveLength(14);
+  });
+  const left = (texts: Record<string, string>, diff: string, changed: string[] = [], sinceFork = diff) => pick(Object.keys(texts), (f: string) => texts[f] ?? "", changed, diff, sinceFork).leftBehind;
+  it("are found by a label inside a selector", () => {
+    const by = ['.box button:has-text("Send it")', 'button:text-is("Send it")', "text=Send it", ".box >> text=Send it", '[title="Send it"]', '[placeholder^="Send"]', '[aria-label$="end it"]'];
+    const texts = { "src/side.ts": 'button("Post"); button("Keep it");', "dev/kept.check.mjs": `page.locator('button:has-text("Keep it")');`, ...Object.fromEntries(by.map((selector, n) => [`dev/by${n}.check.mjs`, `page.locator('${selector}');`])) };
+    const why = ["Send it", "Send it", "Send it", "Send it", "Send it", "Send", "end it"].map((label, n) => ({ check: `dev/by${n}.check.mjs`, why: [label] }));
+    expect(left(texts, diffOf("src/side.ts", '-button("Send it"); button("Keep it");', '+button("Post"); button("Keep it");'))).toEqual(why);
+  });
+  it("aren't those of a class whose style alone was edited, or that the code builds from a value", () => {
+    const texts = { "src/side.ts": 'h("i", { class: `count count-${color}` });', "src/side.css": ".html-only { color: blue }", "dev/a.check.mjs": "page.locator('.count-red'); page.locator('.html-only'); page.locator('.really-gone');" };
+    expect(left(texts, diffOf("src/side.css", "-.count-red { color: red }", "-.html-only { color: red }", "+.html-only { color: blue }", "-.really-gone { color: red }"))).toEqual([{ check: "dev/a.check.mjs", why: [".really-gone"] }]);
+  });
+  it("include a changed one that names what the branch took away, though main had only just added it", () => {
+    const texts = { "src/side.ts": 'button("Post");', "dev/a.check.mjs": "page.getByText('Send it');" };
+    expect(left(texts, diffOf("src/side.ts", '-button("Send it");', '+button("Post");'), ["dev/a.check.mjs"], "")).toEqual([{ check: "dev/a.check.mjs", why: ["Send it"] }]);
+  });
+  it("include one whose class the code wrote out in full, though it builds something else that starts the same", () => {
+    const texts = { "src/side.ts": 'h("nav", { class: "trail", "data-key": `page-${name}` });', "dev/a.check.mjs": "page.locator('.page-breadcrumb');" };
+    expect(left(texts, diffOf("src/side.ts", '-h("nav", { class: "page-breadcrumb" });'))).toEqual([{ check: "dev/a.check.mjs", why: [".page-breadcrumb"] }]);
+  });
+  it("read a label whole, with the apostrophe or bracket in it", () => {
+    const texts = { "src/side.ts": 'button("What else");', "dev/a.check.mjs": `page.locator('[aria-label="What\\'s new (all)"]');` };
+    expect(left(texts, diffOf("src/side.ts", '-button("What\'s new (all)");'))).toEqual([{ check: "dev/a.check.mjs", why: ["What's new (all)"] }]);
+  });
+  it("include one whose label was removed between the ends of two longer texts", () => {
+    const texts = { "src/side.ts": "", "dev/a.check.mjs": "page.getByText('Send it');" };
+    expect(left(texts, diffOf("src/side.ts", "-end of one`);", '-button("Send it");', "-say(`start of another"))).toEqual([{ check: "dev/a.check.mjs", why: ["Send it"] }]);
+  });
+  it("aren't those whose label is still there after an odd quote, or in text over two lines", () => {
+    const texts = { "src/side.ts": 'say(`Two\nlines`);\nconst odd = /`/;\nbutton("Send it", open, "send-row");\nsay(`done`);', "dev/a.check.mjs": "page.getByText('Send it'); page.locator('.send-row'); page.getByText(/^Two/);" };
+    expect(left(texts, diffOf("src/side.ts", '-if (old) button("Send it", open, "send-row"); say("Two lines");', '+button("Send it", open, "send-row");'))).toEqual([]);
+  });
+  it("leave out scripts that open no browser", () => {
+    expect(left({ "src/side.ts": "", "scripts/check-web-build.mjs": "say('Send it');" }, diffOf("src/side.ts", '-button("Send it");'))).toEqual([]);
+  });
   it("come with the command that runs each", () => {
+    expect(checkCommand("scripts/screenshots/release-scenes.mjs", "export const SCENES = {};")).toBe('python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"');
     expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
+    expect(checkCommand("dev/a.check.mjs", `${opens} page.screenshot({ path: process.argv[2] })`)).toBe('python3 scripts/check-ui.py -- node dev/a.check.mjs "$(mktemp -d)/shot.png"');
+    const ci = "run: python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs\nrun: python3 scripts/check-ui.py --timeout 900 -- node dev/b.check.mjs";
+    expect(checkCommand("dev/a.check.mjs", opens, ci)).toBe("python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs");
+    expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 400 -- node dev/a.check.mjs\n${opens}`, ci)).toContain("--timeout 400 ");
     for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
   });
 });
@@ -228,6 +305,30 @@ describe("on a real checkout", () => {
   }
   const script = fileURLToPath(new URL("./test-affected.mjs", import.meta.url));
   const list = (dir: string, base = "main") => spawnSync("node", [script, "--list", "--base", base], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+
+  it("fails affected checks when the self-hosted package fails, and leaves it out under --ui", () => {
+    const dir = checkout({
+      "package.json": '{"scripts":{"test":"echo ui:"}}',
+      "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-refused; exit 7"}}',
+      "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html"]\n',
+      "scripts/slot.sh": '#!/bin/sh\nshift\nexec "$@"\n',
+    });
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html", "**/new-client.js"]\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    const bad = run();
+    expect(bad.stdout).toContain("package-refused");
+    expect(bad.stdout).toContain("Failed: self-hosted server");
+    expect(bad.status).toBe(1);
+    const onlyUi = run("--ui");
+    expect(onlyUi.stdout).not.toContain("package-refused");
+    expect(onlyUi.status).toBe(0);
+    write(dir, { "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-ok"}}' });
+    const good = run();
+    expect(good.stdout).toContain("package-ok");
+    expect(good.stdout).toContain("Everything picked passed");
+    expect(good.status).toBe(0);
+  }, 60_000);
 
   it("counts committed, staged, unstaged, new and deleted files, and not what main changed since", () => {
     const dir = checkout();
@@ -595,10 +696,37 @@ describe("on a real checkout", () => {
   it("names at most six browser checks, and how many more there are", () => {
     const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, "process.env.YOKE_MOCK_URL; page.locator('.share-badge');"])) });
     expect(list(dir).stdout).not.toContain("Browser checks");
-    write(dir, { "src/side.ts": "" });
+    write(dir, { "src/side.ts": 'button("share-badge", open);\n' });
     const { stdout } = list(dir);
     expect(stdout.match(/^  \.share-badge: python3 scripts\/check-ui\.py -- node dev\/side\d\.check\.mjs$/gm)).toHaveLength(6);
-    expect(stdout).toContain("(1 more share less with it)");
+    expect(stdout).toContain("(1 more share less with it: side7)");
+    write(dir, { ".github/workflows/ci.yml": "run: node dev/side7.check.mjs" });
+    expect(list(dir).stdout).toContain("-- node dev/side7.check.mjs  (CI runs it)");
+  });
+  it("names every check that presses a button the branch took away, with the command, and none twice", () => {
+    const presses = (name: string) => `process.env.YOKE_MOCK_URL; page.getByRole('button', { name: '${name}' }).click();`;
+    const numbers = [1, 2, 3, 4, 5, 6, 7];
+    const dir = checkout({ "src/side.ts": 'button("Zap it all");\n', "src/assets/notes.json": '{ "alt": "Old notes" }', "dev/notes.check.mjs": presses("Old notes"), "scripts/check-first-run.mjs": presses("Zap it all"), ...Object.fromEntries(numbers.map((n) => [`dev/zap${n}.check.mjs`, presses("Zap it all")])) });
+    write(dir, { "src/side.ts": 'button("Begin");\n', "src/assets/notes.json": '{ "alt": "New notes" }' });
+    const { stdout } = list(dir);
+    expect(stdout).toContain("  scripts/check-first-run.mjs names Zap it all: python3 scripts/check-ui.py -- node scripts/check-first-run.mjs\n");
+    for (const n of numbers) expect(stdout.split(`node dev/zap${n}.check.mjs`)).toHaveLength(2);
+    expect(stdout).not.toContain("that use or name what you did");
+    expect(stdout).not.toContain("dev/notes.check.mjs");
+  });
+  it("after merging main, names the branch's own check that presses a button main took away", () => {
+    const dir = checkout({ "src/side.ts": 'button("Zap it all");\n' });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    commit("own", { "dev/zap.check.mjs": "process.env.YOKE_MOCK_URL; page.getByText('Zap it all');" });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/side.ts": 'button("Begin");\n', "dev/old.check.mjs": "page.getByText('Zap it all');" });
+    git(dir, "switch", "-q", "work");
+    expect(list(dir).stdout).not.toContain("no longer has");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "main");
+    expect(list(dir).stdout).toContain("dev/zap.check.mjs names Zap it all:");
+    git(dir, "commit", "-q", "--no-edit");
+    expect(list(dir).stdout).toContain("dev/zap.check.mjs names Zap it all:");
+    expect(list(dir).stdout).not.toContain("dev/old.check.mjs");
   });
 
   it("stops, and says what to do, when there is nothing to compare with", () => {

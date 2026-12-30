@@ -335,13 +335,8 @@ mod tests {
         let full = DownloadError::Disk(std::io::ErrorKind::StorageFull.into());
         assert!(plain(&full).contains("Free up 1 GB"));
         let dir = tempfile::tempdir().unwrap();
-        // Nothing listens on a port that was just let go.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .unwrap()
-            .port();
-        let base = format!("http://127.0.0.1:{port}");
-        let got = fetch(&base, &[VAD], dir.path(), &|_| {});
+        // A fixed port no test listens on: a free one that was let go can go to another test's server.
+        let got = fetch("http://127.0.0.1:9", &[VAD], dir.path(), &|_| {});
         assert!(got.unwrap_err().contains("Check your internet connection"));
     }
 
