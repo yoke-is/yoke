@@ -1,5 +1,5 @@
 /* Under a thread's message box: whether the reply also goes to the channel. */
-.also-channel { display: flex; width: fit-content; align-items: center; gap: 6px; margin: 8px 12px 12px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.also-channel { display: flex; width: fit-content; align-items: center; gap: 6px; margin: 8px 12px 0; font-size: 12px; color: var(--muted); cursor: pointer; }
 .also-channel[hidden] { display: none; }
 .also-channel input { margin: 0; accent-color: var(--amber); }
 /* Over a reply also sent to the channel: the thread it is in. */

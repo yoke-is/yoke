@@ -717,7 +717,9 @@ describe("the thread panel", () => {
     const { to } = await start();
     const offered = () => !document.querySelector<HTMLElement>(".also-channel")!.hidden;
     expect(offered(), "the channel's own box").toBe(false);
-    await to("a");
+    const opened = to("a");
+    expect(offered(), "at once, so the thread opens at its end").toBe(true);
+    await opened;
     expect(document.querySelector(".also-channel")!.textContent).toBe("Also send to channel");
     expect([offered(), also().checked]).toEqual([true, false]);
     also().click();
@@ -1890,6 +1892,18 @@ describe("the thread panel", () => {
     expect(list.children.length).toBe(rows);
     await vi.waitFor(() => expect(list.scrollTop).toBe(500), 2000);
     expect(offer()).toBeNull();
+  });
+
+  it("doesn't count as hidden a reply also sent to the channel, but does what answers it", async () => {
+    const attention = await import("../attention");
+    const from = vi.spyOn(attention, "channelsFrom");
+    const { chat, draw } = await start();
+    const { folded } = from.mock.calls.at(-1)![0];
+    const mine = sent("b", 3, "Nice", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
+    const post = (id: string, more = {}) => ({ type: "posted", id, at: 6, file: `${id}.md`, text: "It is live.", answers: "a", ...more });
+    chat.threads.set("p", [events[0], events[1], mine, answer("b", 4, "Thanks."), post("f", { also_channel: true }), post("g")] as never);
+    draw();
+    expect(([["b", false], ["b", true], ["f", true], ["g", true]] as const).map(([id, reply]) => folded!("p")(id, reply))).toEqual([false, true, false, true]);
   });
 
   it("counts as hiding the replies of a thread until it is open, and never the channel's own messages", async () => {

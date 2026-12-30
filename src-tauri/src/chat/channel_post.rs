@@ -156,9 +156,9 @@ fn who(cook: Option<&str>) -> String {
     cook.map_or("the project's lead".into(), |cook| format!("@{cook}"))
 }
 
-/// The id of the channel that the message `answer` names, of the chat `events`, is in (none for General), for a
-/// post by `cook` that answers it, or why it isn't posted. The rule is `find`'s: an agent posts
-/// only in a channel that holds it, and never in answer to a message only the host sees
+/// The id of the channel (none for General) that the message a post answers is in, of the chat
+/// `events`, for a post by `cook`, or why it isn't posted. The rule is `find`'s: an agent posts only
+/// in a channel that holds it, and never in answer to a message only the host sees
 /// (`private_to_host`). The reason names only the message, as the sender did.
 pub(super) fn answered<'a>(
     view: &'a View,

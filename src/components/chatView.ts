@@ -302,7 +302,8 @@ channelsFrom({
       const group = groups.find((g) => g.some((t) => t.id === id));
       if (!group) return false;
       const root = threads.top(id);
-      const inThread = root !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
+      // One also sent to the channel shows there itself; what answers it doesn't.
+      const inThread = threads.shown(id) !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
       return inThread && open !== root;
     };
   },

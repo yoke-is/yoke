@@ -627,9 +627,12 @@ alsoTick.addEventListener("change", () => { if (current) choosesAlso(current, al
 
 function showAlso(b: Built, p: Project) {
   if (!b.wrap.contains(alsoLabel)) b.vc.el.after(alsoLabel);
+  // By where the box is drawn, which it can still be on its way to: the thread's messages make room
+  // for this as it opens.
+  const at = shown ?? p;
   // The server a project is on, joined or moved there, has no threads: everyone else reads every
   // reply in the channel.
-  alsoLabel.hidden = !placeOf(p.id) || !!onServer(p.id) || !!channelsOf(p.id).moved;
+  alsoLabel.hidden = !shownPlace || !!onServer(at.id) || !!channelsOf(at.id).moved;
   alsoTick.checked = alsoChannel.has(p.id);
   // Until the box has moved, a tick would be for the place it is leaving.
   alsoTick.disabled = switching;
