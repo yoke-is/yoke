@@ -7,6 +7,7 @@ run fails. Setup and what it sends: docs/tracker-sync-watch.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import json
 import os
@@ -53,12 +54,21 @@ def run(args, limit, cwd=None):
             p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True)
         except OSError as e:
             raise Failed(f"couldn't start {args[0]}: {e.strerror}") from e
-        try:
-            code = p.wait(limit)
-        except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
-            raise Failed(f"no answer in {limit} s") from None
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                code = p.wait(max(0, deadline - time.monotonic()))
+                break
+            except subprocess.TimeoutExpired:
+                # Python 3.15.0 to 3.15.3 on macOS can raise this early, just as the child exits
+                # (python/cpython#162438).
+                if time.monotonic() < deadline:
+                    continue
+                # macOS answers PermissionError for a child that has exited but isn't reaped yet.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+                raise Failed(f"no answer in {limit} s") from None
         out.seek(0)
         err.seek(0)
         said = out.read().decode(errors="replace")

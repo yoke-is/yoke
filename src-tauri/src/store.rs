@@ -173,6 +173,10 @@ pub struct Config {
     /// Off switch for counting this Mac's agent sessions on the Shipped chart (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_agent_sessions: bool,
+    /// Allow looking through this Mac's agent conversations for the commits of the projects' pull
+    /// requests, once an hour (off by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_sessions: bool,
     /// Whether prepared replies may go to the natural-voice provider, once the person has chosen.
     /// Until then it is off, except for an account the relay turns it on for.
     #[serde(default, skip_serializing_if = "Option::is_none")]

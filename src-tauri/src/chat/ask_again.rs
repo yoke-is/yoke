@@ -1028,13 +1028,29 @@ mod tests {
     }
 
     fn ask(s: &Swarm) -> Result<Event> {
-        s.threads.ask_again(
+        let from = now_ms();
+        let asked = s.threads.ask_again(
             &s.rig.bridge,
             &s.project.id,
             "m1",
             "Fix the login page",
             None,
-        )
+        );
+        if let Ok(Event::AskedAgain { at, .. }) = &asked {
+            assert!((from..=now_ms()).contains(at), "recorded when pressed");
+        }
+        asked
+    }
+
+    /// How long after the message was sent it was last asked for again, in ms. A press and a poll go
+    /// by the real clock, so what comes after one is counted from here, however long the test takes.
+    fn last_asked(s: &Swarm) -> u64 {
+        (s.threads.load(&s.project.id).unwrap().iter().rev())
+            .find_map(|e| match e {
+                Event::AskedAgain { at, .. } => Some(at - s.sent),
+                _ => None,
+            })
+            .unwrap()
     }
 
     /// How many times the thread records the message as sent: once, however often it is asked again.
@@ -1061,7 +1077,7 @@ mod tests {
             // Yoke's word about the message, not the person's new ask.
             assert!(sent[0].contains("This message is from Yoke,"), "{status}");
             assert!(
-                sent[0].contains("Reminder: msg-m1, sent 60 min ago, is still waiting for your answer. This is that same message, not a new request"),
+                sent[0].contains(&format!("Reminder: msg-m1, sent {} min ago, is still waiting for your answer. This is that same message, not a new request", last_asked(&s) / MINUTE)),
                 "{status}: {}",
                 sent[0]
             );
@@ -1601,7 +1617,10 @@ mod tests {
         // The poll will read the first one, and refuse it: there is no researcher.
         hand_on(1);
         assert_eq!(went(&s, [10]), Vec::<u64>::new());
+        let from = now_ms();
         s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        // It made the first retry, which has been due for an hour.
+        assert!((from..=now_ms()).contains(&(s.sent + last_asked(&s))));
         assert!(!to.join(format!("{id}.1.md")).exists());
         // Written again, as if Yoke quit before its receipt reached the thread, it is still read.
         let thread = s.threads.path(&s.project.id);
@@ -1610,14 +1629,18 @@ mod tests {
         assert_ne!(unread, all);
         fs::write(&thread, unread).unwrap();
         hand_on(1);
-        assert_eq!(went(&s, [3650]), Vec::<u64>::new());
+        // The next retry is due, and held for 30 seconds from this look.
+        let due = last_asked(&s) / 1000 + 50;
+        assert_eq!(went(&s, [due]), Vec::<u64>::new());
         s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
         assert!(!to.join(format!("{id}.1.md")).exists());
         hand_on(2);
         s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
         assert!(to.join(format!("{id}.2.md")).exists());
-        // The poll made a retry of its own, an hour after the message.
-        assert_eq!(went(&s, [3700]), vec![3700]);
+        // Each poll can have made a retry of its own, up to the third, and the fourth comes within
+        // 80 seconds of that.
+        let next = last_asked(&s) / 1000 + 100;
+        assert_eq!(went(&s, [next]), vec![next]);
     }
 
     #[test]
@@ -2765,11 +2788,12 @@ mod tests {
         failed(&s);
         let fails = s.rig.dir.path().join("ticket-fails");
         fs::write(&fails, "ERR_KITCHEN unknown cook sous").unwrap();
-        // The next try would come at 5110; the press is an hour after the message, as is now.
+        // The next try would come at 5110; the press is about an hour after the message.
         assert_eq!(retries(&s, 0, 3590).last(), Some(&2550));
         fs::remove_file(&fails).unwrap();
         ask(&s).unwrap();
-        assert_eq!(retries(&s, 3620, 3620), vec![3620]);
+        let next = last_asked(&s).div_ceil(1000) + 10;
+        assert_eq!(went(&s, [next]), vec![next]);
     }
 
     #[test]
