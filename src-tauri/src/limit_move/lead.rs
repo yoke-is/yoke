@@ -543,7 +543,8 @@ impl Lead<'_> {
                 Some(&self.kitchen_id),
                 self.waits.ready,
             );
-            if matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
+            if matches!(&reopened, crate::agents_start::Started::Unsupported)
+                || matches!(&reopened, crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "binding_unknown" | "still_exiting"))
             {
                 return format!("Its change of account remains unfinished, so the project has no working lead. {START_IT}");
             }

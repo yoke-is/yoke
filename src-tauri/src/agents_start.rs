@@ -956,7 +956,16 @@ fn text(v: &serde_json::Value) -> Option<String> {
 fn resume_only(b: &KitchenBridge, host: &str, id: &str, operation: &str) -> Started {
     let args = [operation, "--kitchen-id", id];
     match b.kitchen_call_within(host, "", &args, START_TIMEOUT) {
-        Ok(answer) => read_answer(&answer),
+        Ok(answer) => {
+            let started = read_answer(&answer);
+            if operation == RECOVER_CHANGE
+                && matches!(&started, Started::Refused { code, .. } if code == "version_unsupported")
+            {
+                Started::Unsupported
+            } else {
+                started
+            }
+        }
         Err(e) => {
             let problem = e.to_string();
             let unconfirmed = match &e {
@@ -1202,6 +1211,10 @@ echo "Connection to box closed by remote host." >&2; exit 255
         f.unset("no-recover-change");
         f.set("old-supervisor");
         assert!(!can_recover_change(&f.b, &k).unwrap());
+        assert_eq!(
+            recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
+            Started::Unsupported
+        );
         assert_eq!(f.leads(), 0, "capability probes must never start a lead");
         f.unset("old-supervisor");
         assert!(can_recover_change(&f.b, &k).unwrap());
@@ -1209,7 +1222,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
             recover_change_within(&f.b, &f.stop, &k, Some("i1"), Duration::from_secs(2)),
             up()
         );
-        assert_eq!(f.asked("recover-change"), 3);
+        assert_eq!(f.asked("recover-change"), 4);
         assert_eq!(f.asked("resume-only"), 0);
         assert_eq!(f.asked("start-delivery"), 1);
     }
