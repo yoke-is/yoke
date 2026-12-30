@@ -241,7 +241,7 @@ fn failed_lately(b: &KitchenBridge, host: &str) -> bool {
 /// `k` answered its status as kitchen `id`: it runs, and a later outage after its Mac restarts is
 /// one to reopen.
 pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
-    if k.name.is_empty() {
+    if !k.is_named() {
         return;
     }
     let dir = b.store().dir();
@@ -1081,7 +1081,10 @@ mod tests {
             name: "docs".into(),
         };
         seen_running(&f.b, &docs, "i2");
+        // A project without agents answers its status too, and has no swarm to remember.
+        seen_running(&f.b, &KitchenRef::no_swarm("g"), "");
         let seen = load(f.b.store().dir());
+        assert_eq!(seen.len(), 2);
         let boot = |name: &str| seen.iter().find(|s| s.name == name).unwrap().boot;
         assert_eq!(boot("chef"), Some(1766000000));
         assert_eq!(boot("docs"), Some(1766003600));

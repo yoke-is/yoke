@@ -250,7 +250,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (later) main = laterView(later);
   else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, ...guestAddProject(() => startHosting(loadProjects())))
-    : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
+    : h("main", { class: "form-view" }, ...addOrJoin(state.mode.kind === "add" && state.mode.withoutAgents ? cachedForm("add-without-agents", () => addForm(true)) : cachedForm("add", () => addForm())));
   else if (state.mode.kind === "inbox" && state.role !== "guest") main = inboxView();
   else if (state.mode.kind === "people" && (state.role !== "guest" || featuresIn(state.selected).people)) main = directoryView();
   else if (!p)
@@ -258,9 +258,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
+      state.loaded && !browserGuest ? h("p", { class: "note" }, "You don't need agents to make a project.") : null,
       state.loaded ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
-      state.loaded && !browserGuest ? button("Set up this Mac", () => void startSetup(), "link") : null,
+      state.loaded && !browserGuest ? button("Bring your own agents", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && !guest) main = deployView(p);
   else if (state.view === "shipped" && !guest) main = shippedView(p);

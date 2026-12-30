@@ -122,6 +122,8 @@ it("says when a Mac that can't be reached was last seen, with no error text of s
 it("does not infer an outage from empty, exited or loading agent records", async () => {
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [] })).toMatchObject({ label: "No agents in swarm", connected: true });
+  // A project made without agents has nothing to check.
+  expect(remoteProblem(p, { kitchen_id: "", agents: [], without_agents: true })).toBeNull();
   expect(remoteProblem(p, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "exited", active: null }] })).toBeNull();
   expect(remoteProblem(p, "loading")).toBeNull();
 });

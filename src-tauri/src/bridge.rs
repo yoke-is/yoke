@@ -37,6 +37,9 @@ const NO_CWD: i32 = 97;
 const REMOTE_255: i32 = 254;
 /// Exit code the remote wrapper uses when the cached program path isn't executable.
 const STALE_TOOL: i32 = 96;
+/// What a project made without agents says to whoever asks one.
+pub(crate) const NO_AGENTS_YET: &str = "This project has no agents yet. Invite someone who brings theirs, or set up agents on this Mac.";
+
 /// Least time between two on-demand lookups of a missing local tool.
 const RELOOKUP_EVERY: Duration = Duration::from_secs(60);
 
@@ -426,6 +429,9 @@ pub struct KitchenBridge {
     /// under, tried first until it stops answering, so a Mac away from home doesn't wait on a
     /// `.local` lookup that can't succeed before every call. Kept in memory only.
     tailnet_routes: Mutex<HashMap<String, (String, String)>>,
+    /// Whether this Mac has what an agent runs in, besides the swarm engine
+    /// (`setup::runtime_here`); always so in tests, whatever the Mac running them has.
+    pub(crate) runtime_here: fn() -> bool,
     /// In tests, the HOME this Mac's own scripts run with, so a fixture never reads or writes
     /// the real ~/.yoke.
     #[cfg(test)]
@@ -509,6 +515,11 @@ impl KitchenBridge {
                 crate::nearby::TAILSCALE.iter().map(PathBuf::from).collect()
             }),
             tailnet_routes: Mutex::new(HashMap::new()),
+            runtime_here: if cfg!(test) {
+                || true
+            } else {
+                crate::setup::runtime_here
+            },
             #[cfg(test)]
             local_home: None,
         }
@@ -683,7 +694,7 @@ impl KitchenBridge {
         self.guest.load(Ordering::SeqCst)
     }
 
-    fn no_guest(&self) -> Result<()> {
+    pub(crate) fn no_guest(&self) -> Result<()> {
         if self.guest.load(Ordering::SeqCst) {
             return Err(BridgeError::Failed(
                 "Only the owner's Mac can run these tools.".into(),
@@ -1747,11 +1758,14 @@ impl KitchenBridge {
     ) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
         let mut problems: Vec<String> = Vec::new();
         let mut unasked: Vec<String> = Vec::new();
-        let projects = self
+        // One made without agents has no swarm to stop.
+        let (bare, projects): (Vec<Project>, Vec<Project>) = self
             .store
             .load_projects()
             .map_err(|e| format!("Couldn't read the projects to find their swarms: {e}"))?
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .partition(Project::without_agents);
         let mut out: Vec<KitchenRef> = Vec::new();
         let pending = self
             .pending_swarms
@@ -1840,13 +1854,18 @@ impl KitchenBridge {
             Vec::new()
         });
         for action in actions {
-            if action.kind == crate::store::ActionKind::OwnTeam
-                && projects.iter().any(|p| p.id == action.project)
-            {
-                if let Some(before) = action.before.filter(|k| !k.name.is_empty()) {
-                    if !out.contains(&before) {
-                        out.push(before);
-                    }
+            if action.kind != crate::store::ActionKind::OwnTeam {
+                continue;
+            }
+            // Undone in a project made without agents, the swarm it was given may still run.
+            let other = match action.project {
+                id if projects.iter().any(|p| p.id == id) => action.before,
+                id if bare.iter().any(|p| p.id == id) => Some(action.after),
+                _ => None,
+            };
+            if let Some(other) = other.filter(KitchenRef::is_named) {
+                if !out.contains(&other) {
+                    out.push(other);
                 }
             }
         }
@@ -1906,7 +1925,15 @@ impl KitchenBridge {
             .collect()
     }
 
+    /// The status of a project without agents ([`Project::without_agents`]) lists none.
     pub fn status(&self, project: &Project) -> Result<KitchenStatus> {
+        if project.without_agents() {
+            return Ok(KitchenStatus {
+                kitchen_id: String::new(),
+                agents: Vec::new(),
+                awaiting_release: None,
+            });
+        }
         let k = self.kitchen_of(project)?;
         let status = parse_status(&self.kitchen_call(&k.host, &k.name, &["status"])?)?;
         let names = status.agents.iter().map(|a| a.name.clone()).collect();
@@ -2877,7 +2904,7 @@ impl KitchenBridge {
         };
         let mut scope = scope_of(project, &projects);
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
-        let concierge = projects.first().is_some_and(|c| c.id == scope.id);
+        let concierge = crate::store::concierge_of(&projects).is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
             scope.plow = crate::bots::for_sous(self);
         }
@@ -3391,6 +3418,11 @@ impl KitchenBridge {
             .unwrap_or_else(|| "/usr/bin/ssh".into())
     }
 
+    /// Whether this Mac lacks something its agents need: the swarm engine, Claude Code or tmux.
+    pub(crate) fn cant_run_agents(&self) -> bool {
+        !(self.runtime_here)() || self.tool(LOCAL, "kitchen").is_err()
+    }
+
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if self
@@ -3402,6 +3434,9 @@ impl KitchenBridge {
             return Err(BridgeError::Invalid(
                 "This project's swarm is not ready. Check its folder and setup, then retry.".into(),
             ));
+        }
+        if project.without_agents() {
+            return Err(BridgeError::Invalid(NO_AGENTS_YET.into()));
         }
         if !project.kitchen.name.is_empty() {
             return Ok(project.kitchen.clone());
@@ -3607,7 +3642,7 @@ impl crate::stop::Kitchens for KitchenBridge {
     }
 }
 
-/// The preamble's view of `project` among `projects`. The first project is the
+/// The preamble's view of `project` among `projects`. The first project with agents is the
 /// concierge: its sous also learns the other projects that have their own kitchen on
 /// its machine, so it can hand their work on.
 pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
@@ -3616,13 +3651,13 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         .iter()
         .find(|p| p.id == project.id)
         .unwrap_or(project);
-    let peers = match projects.first() {
+    let peers = match crate::store::concierge_of(projects) {
         Some(c) if c.id == me.id => projects
             .iter()
             .filter(|p| {
                 p.id != me.id
                     && p.kitchen.host == me.kitchen.host
-                    && !p.kitchen.name.is_empty()
+                    && p.kitchen.is_named()
                     && p.kitchen.name != me.kitchen.name
             })
             .map(|p| preamble::Peer {
@@ -6630,6 +6665,23 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             .unwrap();
         }
 
+        /// Make this Mac one that can't run agents: no swarm engine, Claude Code or tmux.
+        pub(crate) fn take_agent_tools(&mut self) {
+            self.bridge.runtime_here = || false;
+            self.bridge.config.lock().unwrap().tools.kitchen = None;
+            // Never found again on the Mac running the tests.
+            *self.bridge.last_lookup.lock().unwrap() =
+                Some(Instant::now() + Duration::from_secs(3600));
+        }
+
+        /// Undo `take_agent_tools`, as Host setup does by installing them.
+        pub(crate) fn give_agent_tools(&mut self) {
+            self.bridge.runtime_here = || true;
+            let kitchen = self.dir.path().join("kitchen");
+            self.bridge.config.lock().unwrap().tools.kitchen =
+                Some(kitchen.to_str().unwrap().into());
+        }
+
         /// From here until the returned call, a remote Mac answers everything but a ticket: ssh
         /// can't connect to send one.
         pub(crate) fn unreachable_for_tickets(&self) -> impl FnOnce() {
@@ -8292,6 +8344,13 @@ esac
             assert!(s.peers.is_empty(), "{}", p.id);
             assert_eq!(s.name, p.id.to_uppercase());
         }
+        // One made without agents ahead of them has no lead to be it, and isn't a swarm to hand to.
+        let mut bare = proj("garden", LOCAL, "", "/g");
+        bare.kitchen = KitchenRef::no_swarm("garden");
+        let with_bare = [vec![bare], all.to_vec()].concat();
+        assert_eq!(scope_of(&all[0], &with_bare).peers, s.peers);
+        assert!(scope_of(&with_bare[0], &with_bare).peers.is_empty());
+        assert!(scope_of(&all[1], &with_bare).peers.is_empty());
         // A copy loaded before its folder was discovered gets the stored folder.
         let stale = proj("site", LOCAL, "site", "");
         assert_eq!(scope_of(&stale, &all).folder, "/s");
