@@ -691,7 +691,12 @@ function roleChoice(p: Project): HTMLElement {
   return h("fieldset", { class: "share-roles" }, h("legend", {}, "They join as"), ...ROLE_CARDS.map(({ role, label, can }) => {
     const pick = h("input", { type: "radio", name: `share-role-${p.id}`, value: role }) as HTMLInputElement;
     pick.checked = role === picked;
-    pick.addEventListener("change", () => (inviteRoles.set(p.id, role), render()));
+    pick.addEventListener("change", () => {
+      inviteRoles.set(p.id, role);
+      // The person's own pick now, so the next open keeps it.
+      sharedAs.delete(p.id);
+      render();
+    });
     return h("label", { class: "share-role" }, focusKeyed(pick, `share-role-${p.id}-${role}`), h("span", { class: "share-role-name" }, label), h("span", { class: "share-role-can" }, can));
   }));
 }
@@ -919,7 +924,6 @@ const preparing = new Set<string>();
 const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || awaitsSignIn(sharing(p));
 /** What Share draws until the room is known: its cards, with nobody in it yet. */
 const NOT_YET: RoomView = { online: true, members: [], held: [] };
-/** The Invite people action resumes the same project after sign-in. */
 /** The projects whose Share a button opened on a role of its own choosing (`shareAs`). */
 const sharedAs = new Set<string>();
 /** Open project `id`'s Share on `role`. With none, a role an earlier button chose is forgotten, so it
@@ -933,6 +937,7 @@ export function shareAs(id: string, role: RoomRole | null) {
   }
 }
 
+/** The Invite people action resumes the same project after sign-in. */
 export async function prepareInvite(p: Project) {
   copied.delete(p.id);
   lastCopied.delete(p.id);

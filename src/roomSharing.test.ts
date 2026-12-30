@@ -190,7 +190,9 @@ it("opens on the role a button asks for, for the link and the email alike, and o
   shareAs(p.id, null);
   app.render();
   expect(picked()).toBe("collaborator");
-  // A role the person picked is theirs: opening Share the usual way keeps it.
+  // A role the person picked is theirs, over a button's too: opening Share the usual way keeps it.
+  shareAs(p.id, "owner");
+  app.render();
   pickRole("viewer");
   shareAs(p.id, null);
   app.render();
