@@ -136,6 +136,11 @@ export function deletesKnown(doc: Y.Doc, update: Uint8Array): boolean {
   return true;
 }
 
+/** The elements `update` carries. */
+function elementsIn(update: Uint8Array): El[] {
+  return Y.decodeUpdate(update).structs.flatMap((s) => (s instanceof Y.Item && s.content instanceof Y.ContentAny ? s.content.arr.filter((v) => isElement(v)) : []));
+}
+
 /** One canvas's document. */
 export class SharedCanvas {
   readonly doc = new Y.Doc();
@@ -198,6 +203,19 @@ export class SharedCanvas {
     return JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", elements, appState: this.appState, files });
   }
 
+  /** A peer's update. Of two edits to one element made apart, Yjs keeps either, so the one that `wins`
+   *  is put back, as an editor showing the canvas would. */
+  apply(update: Uint8Array, origin: string) {
+    const held = [...this.elements.entries()].filter(([k, e]) => isElement(e, k)).map(([, e]) => e);
+    this.doc.transact(() => {
+      Y.applyUpdate(this.doc, update, origin);
+      for (const e of [...held, ...elementsIn(update)]) {
+        const now = this.elements.get(e.id);
+        if (isElement(now, e.id) && wins(e, now)) this.elements.set(e.id, e);
+      }
+    }, origin);
+  }
+
   /** A peer's update that may add and change but not delete: in the same transaction, whatever
    *  it deleted comes back with a version above the delete, so every peer takes it back too. */
   applyKeeping(update: Uint8Array, origin: string) {
@@ -207,7 +225,7 @@ export class SharedCanvas {
     const live = new Map([...this.elements.entries()].filter(([k, e]) => isElement(e, k) && !e.isDeleted));
     const files = new Map(this.files.entries());
     this.doc.transact(() => {
-      Y.applyUpdate(this.doc, update, origin);
+      this.apply(update, origin);
       for (const [id, was] of live) {
         const now = this.elements.get(id);
         if (isElement(now, id) && !now.isDeleted) continue;
@@ -254,11 +272,16 @@ function messageId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => abc[x % abc.length]).join("");
 }
 
+/** The id of piece `n` of `of` of the answer to the `sync1` with id `ask`, so whoever asked can tell
+ *  which request it answers and when it is whole. An id takes 40 characters at most, so a longer
+ *  `ask` than any Yoke makes isn't named. */
+const answerId = (ask: string, n: number, of: number) => (/^[a-zA-Z0-9]{1,24}$/.test(ask) ? `re-${ask}-${n}-${of}` : undefined);
+const ANSWER = /^re-([a-zA-Z0-9]+)-(\d+)-(\d+)$/;
+
 /** A message as the parts that carry it, or null when it is over MAX_BYTES. */
-export function split(doc: string, op: Op, data: Uint8Array): Part[] | null {
+export function split(doc: string, op: Op, data: Uint8Array, id = messageId()): Part[] | null {
   if (data.length > MAX_BYTES) return null;
   const b64 = toBase64(data);
-  const id = messageId();
   const parts = Math.max(1, Math.ceil(b64.length / PART_CHARS));
   return Array.from({ length: parts }, (_, part) => ({ doc, op, id, part, parts, data: b64.slice(part * PART_CHARS, (part + 1) * PART_CHARS) }));
 }
@@ -268,8 +291,8 @@ export class Assembler {
   private open = new Map<string, string[]>();
 
   /** The whole message once its last part is in. */
-  add(p: Part, from = ""): { doc: string; op: Op; data: Uint8Array } | null {
-    if (p.parts === 1) return { doc: p.doc, op: p.op, data: fromBase64(p.data) };
+  add(p: Part, from = ""): { doc: string; op: Op; id: string; data: Uint8Array } | null {
+    if (p.parts === 1) return { doc: p.doc, op: p.op, id: p.id, data: fromBase64(p.data) };
     const key = `${from}/${p.id}`;
     // A first part starts the message over, even one seen before (a replay after a reconnect).
     const got = p.part === 0 ? [] : (this.open.get(key) ?? []);
@@ -286,7 +309,7 @@ export class Assembler {
       return null;
     }
     this.open.delete(key);
-    return { doc: p.doc, op: p.op, data: fromBase64(got.join("")) };
+    return { doc: p.doc, op: p.op, id: p.id, data: fromBase64(got.join("")) };
   }
 }
 
@@ -314,7 +337,7 @@ interface Entry {
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
 export const CHECK_MS = 5000;
-/** How long guests have to send back what the host lacks once a canvas opens. */
+/** How long guests have to send back what the host lacks, once a canvas opens and before a Send of it. */
 export const SYNCING_MS = 10_000;
 export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the shared project keeps its own copy.`;
 
@@ -466,6 +489,50 @@ export class CanvasRoom {
    *  until they send what the host lacks. */
   readonly unsynced = new Map<string, Set<string>>();
 
+  /** Host: who is waited for to send what the host lacks of a canvas, and the requests made since. */
+  private readonly catching = new Set<{ doc: string; from: string; asks: Set<string>; done: () => void }>();
+  /** Host: how many pieces of each guest's answer have been taken in, while more are to come. */
+  private readonly answering = new Map<string, number>();
+
+  /** Host: ask for what this canvas lacks, and wait until guest `from` has sent all of theirs; false
+   *  when they haven't within SYNCING_MS. */
+  async caughtUp(doc: string, from: string): Promise<boolean> {
+    const canvas = await this.open(doc);
+    return new Promise((resolve) => {
+      const settle = (whole: boolean) => {
+        clearTimeout(timer);
+        this.catching.delete(wait);
+        resolve(whole);
+      };
+      const wait = { doc, from, asks: new Set<string>(), done: () => settle(true) };
+      const timer = setTimeout(() => settle(false), SYNCING_MS);
+      this.catching.add(wait);
+      this.sync(doc, canvas);
+    });
+  }
+
+  /** Host: guest `from`'s `sync2` with this id was taken in. Once its answer is whole, nobody waits for it. */
+  private answered(doc: string, from: string, id: string) {
+    const [, ask, n, of] = ANSWER.exec(id) ?? [];
+    // A Yoke from before answers named their request: what it sends is taken as the whole answer.
+    if (ask) {
+      const key = `${from}/${ask}`;
+      const before = n === "1" ? 0 : this.answering.get(key);
+      this.answering.delete(key);
+      // One went missing: the rest don't make it whole.
+      if (before !== Number(n) - 1) return;
+      if (Number(n) < Number(of)) {
+        this.answering.set(key, Number(n));
+        if (this.answering.size > ASSEMBLING_MAX) this.answering.delete(this.answering.keys().next().value!);
+        return;
+      }
+    }
+    const waiting = this.unsynced.get(doc);
+    if (waiting?.delete(from) && !waiting.size) this.unsynced.delete(doc);
+    // One that answers an earlier request may be from before their last edit.
+    for (const w of [...this.catching]) if (w.doc === doc && w.from === from && (!ask || w.asks.has(ask))) w.done();
+  }
+
   /** Parts from the relay, in the order they came. One that can't be read is
    *  dropped on its own: the next sync brings its canvas back in step. */
   async receive(parts: (Part | Incoming)[]) {
@@ -485,13 +552,13 @@ export class CanvasRoom {
           continue;
         }
         if (m.op === "sync1") {
-          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
+          this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG, m.id);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
         } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
+        else if (this.role === "host") canvas.apply(m.data, REMOTE);
         else Y.applyUpdate(canvas.doc, m.data, REMOTE);
-        const waiting = this.unsynced.get(m.doc);
-        if (m.op === "sync2" && "from" in p && waiting?.delete(p.from) && !waiting.size) this.unsynced.delete(m.doc);
+        if (m.op === "sync2" && "from" in p) this.answered(m.doc, p.from, m.id);
       } catch (e) {
         const from = "from" in p ? p.from : "the owner";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
@@ -566,15 +633,17 @@ export class CanvasRoom {
   }
 
   /** Send a message; an update over MAX_BYTES goes as several smaller updates,
-   *  all in one send so they leave in order. Settles when the room took it, or not. */
-  private post(doc: string, op: Op, data: Uint8Array, tooBig = CHANGE_TOO_BIG, itemTooBig = TOO_BIG): Promise<void> | undefined {
+   *  all in one send so they leave in order. `ask` is the `sync1` it answers. Settles when the room
+   *  took it, or not. */
+  private post(doc: string, op: Op, data: Uint8Array, tooBig = CHANGE_TOO_BIG, itemTooBig = TOO_BIG, ask?: string): Promise<void> | undefined {
     const refuse = (m: string) => void this.problem(m);
     if (data.length > SHARED_MAX) return refuse(tooBig);
     const updates = op === "sync2" || op === "update" ? pieces(data, MAX_BYTES) : [data];
     if (!updates) return refuse(itemTooBig);
-    const messages = updates.map((u) => split(doc, op, u));
+    const messages = updates.map((u, i) => split(doc, op, u, ask === undefined ? undefined : answerId(ask, i + 1, updates.length)));
     if (messages.some((m) => !m)) return refuse(itemTooBig);
     const parts = messages.flatMap((m) => m!);
+    if (op === "sync1") for (const w of this.catching) if (w.doc === doc) w.asks.add(parts[0].id);
     return this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);

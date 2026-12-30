@@ -211,9 +211,15 @@ function inTurn(canvas: string, f: () => Promise<void>): Promise<void> {
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
   const doc = `${a.bead}/${a.canvas}`;
   const canvas = await room.open(doc);
+  const mayLack = () => {
+    if (room.lost.has(doc)) throw new Error("some of what was drawn while it couldn't read the canvas may be missing. Check the canvas, then send it again");
+  };
+  mayLack();
+  // What the sender drew last may not be here: a restart or a Stop drops edits this window hadn't taken in.
+  if (!(await room.caughtUp(doc, a.member))) throw new Error("your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again");
   // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
   while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
-  if (room.lost.has(doc)) throw new Error("some of what was drawn while it couldn't read the canvas may be missing. Check the canvas, then send it again");
+  mayLack();
   const scene = canvas.text();
   if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
   const brief = canvasBrief(scene, a.bead, a.canvas);

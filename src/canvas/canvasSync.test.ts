@@ -189,6 +189,19 @@ describe("live canvas", () => {
     expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
   });
 
+  it("keeps the newer of two edits to one element made apart, whichever Yjs would, for every role", () => {
+    for (const take of ["apply", "applyKeeping"] as const)
+      for (const [mine, theirs] of [[1, 2], [2, 1]])
+        for (const [held, came] of [[1, 5], [5, 1]]) {
+          const host = new Shared(), guest = new Shared();
+          [host.doc.clientID, guest.doc.clientID] = [mine, theirs];
+          host.edit([el("box", held, { x: held })], {});
+          guest.edit([el("box", came, { x: came })], {});
+          host[take](Y.encodeStateAsUpdate(guest.doc), "remote");
+          expect([take, mine, held, host.elements.get("box")]).toMatchObject([take, mine, held, { version: 5, x: 5 }]);
+        }
+  });
+
   it("puts back an image's data a Collaborator deletes", () => {
     const host = new Shared();
     host.edit([el("img", 1)], { f1: { id: "f1", dataURL: "data:image/png;base64,AA", mimeType: "image/png" } } as never);
@@ -198,6 +211,17 @@ describe("live canvas", () => {
     guest.getMap("files").delete("f1");
     host.applyKeeping(Y.encodeStateAsUpdate(guest, sv), "remote");
     expect(host.files.get("f1")).toMatchObject({ id: "f1" });
+  });
+
+  it("an answer names no request whose id is too long to fit in its own, so the room still takes it", async () => {
+    const r = room();
+    const sent: Part[] = [];
+    r.onHostSend((parts) => sent.push(...parts));
+    const ask = (id: string): Incoming => ({ doc: "yoke-1", op: "sync1", id, part: 0, parts: 1, data: "AA==", from: "m1" });
+    await r.host.receive([ask("a".repeat(16)), ask("b".repeat(40))]);
+    const ids = sent.filter((p) => p.op === "sync2").map((p) => p.id);
+    expect(ids[0]).toBe("re-aaaaaaaaaaaaaaaa-1-1");
+    expect(ids[1]).toMatch(/^[a-zA-Z0-9]{16}$/);
   });
 
   it("brings a late joiner up to date through sync1 and sync2", async () => {

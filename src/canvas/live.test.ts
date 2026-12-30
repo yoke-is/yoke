@@ -16,6 +16,10 @@ import { guestPanel, guestTake, guestViewer, hostClosed, hostPanel } from "./liv
 /** A bead whose comments name canvas `c1` as added to it. */
 const added = { comments: [{ text: "Canvas: .yoke/canvas/yoke-1/c1.excalidraw (drawn in Yoke)" }] };
 
+/** Guest m1's answers to the host asking, in `parts`, for what it lacks: nothing (an empty Yjs update). */
+const nothingNew = (parts: Part[]): Incoming[] =>
+  parts.filter((p) => p.op === "sync1").map((p) => ({ ...p, op: "sync2", id: `re-${p.id}-1-1`, data: "AAA=", from: "m1", role: "collaborator" }));
+
 describe("a guest's live canvas tab", () => {
   it("draws what the host sent after the tab read the canvas but before the editor was listening", async () => {
     const box: El = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
@@ -288,11 +292,16 @@ describe("a guest's Send to agents, on the host", () => {
   const box: El = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
   const ask = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
 
-  function host(file: string) {
+  function host(live: typeof import("./live"), id: string, file: string) {
     const calls: [string, Record<string, unknown>][] = [];
+    const parts: Incoming[] = [];
     const call = async (cmd: string, a: Record<string, unknown> = {}) => {
       calls.push([cmd, a]);
-      if (cmd === "room_canvas_take") return { parts: [], cursors: [], asks: [ask] };
+      if (cmd === "room_canvas_take") return { parts: parts.splice(0), cursors: [], asks: [ask] };
+      if (cmd === "room_canvas_send") {
+        parts.push(...nothingNew(a.parts as Part[]));
+        if (parts.length) void live.hostTake(id, call as never);
+      }
       if (cmd === "canvas_load") return file;
       if (cmd === "bead_show") return added;
       return null;
@@ -303,7 +312,7 @@ describe("a guest's Send to agents, on the host", () => {
   it("snapshots the host's live copy and hands it to Rust as the guest's", async () => {
     vi.resetModules();
     const live = await import("./live");
-    const h = host(scene([box]));
+    const h = host(live, "p7", scene([box]));
     const took = live.hostTake("p7", h.call);
     await vi.waitFor(() => expect(drawing.held.size).toBeGreaterThan(0));
     for (const go of drawing.held.values()) go();
@@ -320,7 +329,7 @@ describe("a guest's Send to agents, on the host", () => {
   it("tells the guest why when there's nothing on the canvas", async () => {
     vi.resetModules();
     const live = await import("./live");
-    const h = host(scene([]));
+    const h = host(live, "p8", scene([]));
     await live.hostTake("p8", h.call);
     expect(h.calls.map((c) => c[0])).not.toContain("room_canvas_send_for");
     expect(h.calls.find((c) => c[0] === "room_canvas_refuse")![1]).toEqual({
@@ -366,7 +375,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     vi.resetModules();
     const live = await import("./live");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
-    const mac = { away: { kind, message: "can't reach imac" } as { kind: string; message: string } | null, stopped: false, asks: [ask] as unknown[], parts: [] as unknown[], sending: async (_: string) => {} };
+    const mac = { away: { kind, message: "can't reach imac" } as { kind: string; message: string } | null, stopped: false, answers: true, asks: [ask] as unknown[], parts: [] as unknown[], sending: async (_: string) => {} };
     const answers: string[] = [];
     const scenes: string[] = [];
     const posted: string[] = [];
@@ -381,7 +390,13 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
         scenes.push(a.scene!);
         await mac.sending(a.ask!);
       }
-      if (cmd === "room_canvas_send") posted.push(...a.parts!.map((p) => p.op));
+      if (cmd === "room_canvas_send") {
+        posted.push(...a.parts!.map((p) => p.op));
+        if (mac.answers && !mac.stopped) {
+          mac.parts.push(...nothingNew(a.parts!));
+          void Promise.resolve().then(() => live.hostTake("far", call));
+        }
+      }
       if (cmd === "room_canvas_send_for" || cmd === "room_canvas_refuse") answers.push(`${cmd} ${a.ask}`);
       return null;
     }) as never;
@@ -428,6 +443,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
 
   it("goes with what a guest who asked for the canvas meanwhile had drawn", async () => {
     const { live, mac, call, answers, scenes, posted, back } = await away("unreachable");
+    mac.answers = false;
     const [asked, ...edits] = await drew("y");
     mac.parts = [asked];
     const took = live.hostTake("far", call);
@@ -451,7 +467,8 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
 
   it("is refused once when a guest who asked for the canvas meanwhile never answers", async () => {
     const { live, mac, call, answers, back } = await away("unreachable");
-    mac.parts = (await drew("y")).slice(0, 1);
+    // One the sender isn't: the Send says its own drawing is whole.
+    mac.parts = (await drew("y")).slice(0, 1).map((p) => ({ ...(p as object), from: "m2" }));
     const took = live.hostTake("far", call);
     await vi.advanceTimersByTimeAsync(1_000);
     await back(took);
@@ -483,6 +500,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
 
   it("is left for Resume when everything is stopped while it waits for a guest's answer", async () => {
     const { live, mac, call, answers, posted, back } = await away("unreachable");
+    mac.answers = false;
     mac.parts = (await drew("y")).slice(0, 1);
     mac.asks = [];
     await live.hostTake("far", call);
@@ -500,6 +518,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
     // Resume offers it again.
     await vi.advanceTimersByTimeAsync(11_000);
     mac.stopped = false;
+    mac.answers = true;
     mac.asks = [ask];
     await back(live.hostTake("far", call));
     expect(answers).toEqual(["room_canvas_send_for a1"]);
@@ -525,7 +544,7 @@ describe("a guest's Send to agents while the project can't be read yet", () => {
       log.push(`end ${id}`);
       if (id === "a1") throw { kind: "failed", message: "It didn't go." };
     };
-    mac.asks = [ask, { ...ask, member: "m2", id: "b1" }];
+    mac.asks = [ask, { ...ask, id: "b1" }];
     const first = live.hostTake("far", call);
     await vi.advanceTimersByTimeAsync(1_000);
     mac.asks = [{ ...ask, id: "a2" }];
@@ -608,8 +627,14 @@ describe("a guest's Send to agents when everything is stopped before it goes", (
     vi.resetModules();
     const live = await import("./live");
     const calls: string[] = [];
-    const call = (async (cmd: string) => {
+    const parts: Incoming[] = [];
+    const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
       calls.push(cmd);
+      if (cmd === "room_canvas_take") return { parts: parts.splice(0), cursors: [] };
+      if (cmd === "room_canvas_send") {
+        parts.push(...nothingNew(a.parts!));
+        void live.hostTake("p7", call);
+      }
       if (cmd === "canvas_load") return JSON.stringify({ type: "excalidraw", elements: [{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 }], files: {} });
       if (cmd === "bead_show") return added;
       if (cmd === "room_canvas_send_for") throw { kind, message: "It didn't go." };
@@ -631,7 +656,13 @@ describe("an ask offered again while the host is still snapshotting it", () => {
     const live = await import("./live");
     let finish: () => void = () => {};
     const sends: unknown[] = [];
-    const call = (async (cmd: string) => {
+    const parts: Incoming[] = [];
+    const call = (async (cmd: string, a: { parts?: Part[] } = {}) => {
+      if (cmd === "room_canvas_take") return { parts: parts.splice(0), cursors: [] };
+      if (cmd === "room_canvas_send") {
+        parts.push(...nothingNew(a.parts!));
+        void live.hostTake("p5", call);
+      }
       if (cmd === "canvas_load") return JSON.stringify({ type: "excalidraw", elements: [{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5 }], files: {} });
       if (cmd === "bead_show") return added;
       if (cmd === "room_canvas_send_for") {
@@ -657,5 +688,204 @@ describe("an ask offered again while the host is still snapshotting it", () => {
     await vi.waitFor(() => expect(sends).toHaveLength(2));
     finish();
     await again;
+  });
+});
+
+describe("a guest's Send to agents carries what its sender last drew", () => {
+  const box = (id: string, extra: Partial<El> = {}): El => ({ id, version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 5, height: 5, ...extra });
+  const ask = { member: "m1", name: "Sam", id: "a1", bead: "yoke-1", canvas: "c1" };
+  const elements = (scene: string) => (JSON.parse(scene) as { elements: El[] }).elements;
+  const shapes = (scene: string) => elements(scene).map((e) => e.id).sort();
+  afterEach(async () => {
+    vi.useRealTimers();
+    await new Promise((done) => setTimeout(done, 50));
+    drawing.held.clear();
+  });
+
+  /** A host's window as after a launch, its file holding `x`, and guests whose windows are real rooms. */
+  async function setup() {
+    vi.resetModules();
+    const live = await import("./live");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const s = { parts: [] as Incoming[], asks: [] as unknown[], load: async () => JSON.stringify({ type: "excalidraw", elements: [box("x")], files: {} }) as string | null };
+    const scenes: string[] = [];
+    const refused: string[] = [];
+    const guests: { room: CanvasRoom; out: Incoming[]; online: boolean }[] = [];
+    const call = (async (cmd: string, a: { scene?: string; error?: string; parts?: Part[] } = {}) => {
+      if (cmd === "room_canvas_take") return { parts: s.parts.splice(0), cursors: [], asks: s.asks.splice(0) };
+      if (cmd === "bead_show") return added;
+      if (cmd === "canvas_load") return s.load();
+      if (cmd === "room_canvas_send") for (const g of guests) if (g.online) void g.room.receive(structuredClone(a.parts!));
+      if (cmd === "room_canvas_send_for") scenes.push(a.scene!);
+      if (cmd === "room_canvas_refuse") refused.push(a.error!);
+      return null;
+    }) as never;
+    const join = (from: string) => {
+      const out: Incoming[] = [];
+      const g = { out, online: true, room: new CanvasRoom({ send: async (p) => void out.push(...p.map((x): Incoming => ({ ...structuredClone(x), from, role: "collaborator" }))) }, "guest") };
+      guests.push(g);
+      return g;
+    };
+    const take = () => live.hostTake("p1", call);
+    /** Runs `ms`, handing the host what guests sent every 100 ms unless `held`. */
+    const run = async (ms: number, held = false) => {
+      for (let t = 0; t < ms; t += 100) {
+        await vi.advanceTimersByTimeAsync(100);
+        // Hashes and pictures take real time.
+        await new Promise((next) => setImmediate(next));
+        for (const go of drawing.held.values()) go();
+        drawing.held.clear();
+        if (held) continue;
+        for (const g of guests) s.parts.push(...g.out.splice(0));
+        if (s.parts.length) void take();
+      }
+    };
+    const send = () => {
+      s.asks = [ask];
+      void take();
+    };
+    return { s, scenes, refused, join, take, run, send };
+  }
+
+  it("after the host's Yoke restarted and lost an edit it hadn't saved", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    (await m1.room.open("yoke-1/c1")).edit([box("y")], {});
+    await h.run(500, true);
+    // Everything m1 sent went to the Yoke that quit.
+    m1.out.length = 0;
+    h.send();
+    await h.run(2_000);
+    expect(h.refused).toEqual([]);
+    expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
+  });
+
+  it("when the edit and the Send are taken while the canvas is first being opened", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    (await m1.room.open("yoke-1/c1")).edit([box("y")], {});
+    await h.run(500, true);
+    let open!: () => void;
+    const file = await h.s.load();
+    h.s.load = () => new Promise((r) => (open = () => r(file)));
+    h.s.parts = m1.out.splice(0).filter((p) => p.op === "update");
+    void h.take();
+    await h.run(200, true);
+    h.send();
+    await h.run(200, true);
+    open();
+    await h.run(2_000);
+    expect(h.refused).toEqual([]);
+    expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
+  });
+
+  const NO_ANSWER = "the owner's Yoke couldn't send it: your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again";
+
+  it("or is refused after 10 seconds when the sender is offline, whoever else answers", async () => {
+    const h = await setup();
+    const [m1, m2] = [h.join("m1"), h.join("m2")];
+    m1.online = false;
+    h.send();
+    await h.run(9_500);
+    expect(m2.room).toBeTruthy();
+    expect([h.scenes, h.refused]).toEqual([[], []]);
+    await h.run(1_000);
+    expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
+    // Back, and sent again: it goes.
+    m1.online = true;
+    h.send();
+    await h.run(2_000);
+    expect([h.scenes.length, h.refused.length]).toEqual([1, 1]);
+  });
+
+  it("and an answer to an earlier request doesn't count", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    const canvas = await m1.room.open("yoke-1/c1");
+    // The host asks m1 for what it lacks; the answer is still on its way when m1 draws more, which is lost.
+    h.s.parts = m1.out.splice(0);
+    void h.take();
+    await h.run(500, true);
+    const early = m1.out.splice(0).filter((p) => p.op === "sync2");
+    expect(early.length).toBeGreaterThan(0);
+    canvas.edit([box("y")], {});
+    await h.run(500, true);
+    m1.out.length = 0;
+    m1.online = false;
+    h.send();
+    await h.run(300, true);
+    h.s.parts = early;
+    void h.take();
+    await h.run(11_000, true);
+    expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
+  });
+
+  it("and an answer in several pieces counts once its last piece is in", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    const canvas = await m1.room.open("yoke-1/c1");
+    const image = (id: string) => ({ [id]: { id, dataURL: id.repeat(300_000) } });
+    for (const id of ["f1", "f2", "f3"]) canvas.edit([box(id)], image(id));
+    await h.run(500, true);
+    m1.out.length = 0;
+    h.send();
+    await h.run(300, true);
+    const answer = m1.out.splice(0).filter((p) => p.op === "sync2");
+    const messages = [...new Set(answer.map((p) => p.id))];
+    expect(messages.length).toBeGreaterThan(2);
+    for (const id of messages) {
+      expect([h.scenes, h.refused]).toEqual([[], []]);
+      h.s.parts = answer.filter((p) => p.id === id);
+      void h.take();
+      await h.run(300, true);
+    }
+    expect(h.scenes.map(shapes)).toEqual([["f1", "f2", "f3", "x"]]);
+  });
+
+  it("and an answer missing a piece doesn't count", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    const canvas = await m1.room.open("yoke-1/c1");
+    const image = (id: string) => ({ [id]: { id, dataURL: id.repeat(300_000) } });
+    for (const id of ["f1", "f2", "f3"]) canvas.edit([box(id)], image(id));
+    await h.run(500, true);
+    m1.out.length = 0;
+    h.send();
+    await h.run(300, true);
+    const answer = m1.out.splice(0).filter((p) => p.op === "sync2");
+    const lost = [...new Set(answer.map((p) => p.id))][1];
+    h.s.parts = answer.filter((p) => p.id !== lost);
+    void h.take();
+    await h.run(11_000, true);
+    expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
+  });
+
+  it("from a Yoke too old to say which request it answers, whose answer is taken as it comes", async () => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    (await m1.room.open("yoke-1/c1")).edit([box("y")], {});
+    await h.run(500, true);
+    m1.out.length = 0;
+    h.send();
+    await h.run(300, true);
+    h.s.parts = m1.out.splice(0).filter((p) => p.op === "sync2").map((p) => ({ ...p, id: "Ab3dEf6hIj9kLm2n" }));
+    void h.take();
+    await h.run(500, true);
+    expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
+  });
+
+  it("with a shape as its sender last moved it, not as the host's file has it", async () => {
+    // Yjs picks between the two by random client ids: over ten goes, the older one wins at least once.
+    for (let i = 0; i < 10; i++) {
+      const h = await setup();
+      const m1 = h.join("m1");
+      (await m1.room.open("yoke-1/c1")).edit([box("x", { version: 2, x: 70 })], {});
+      await h.run(500, true);
+      m1.out.length = 0;
+      h.send();
+      await h.run(1_500);
+      expect(h.scenes.map((t) => elements(t).map((e) => e.x))).toEqual([[70]]);
+      vi.useRealTimers();
+    }
   });
 });
