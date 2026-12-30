@@ -35,7 +35,8 @@ async function run(type) {
         const was = await page.evaluateHandle(([sel, i]) => { const el = document.querySelectorAll(sel)[i]; el.focus(); return el; }, [pills, i]);
         await page.evaluate(async () => (await import('/src/app.ts')).render());
         await page.waitForFunction((el) => !el.isConnected, was);
-        if (!await page.locator(pills).nth(i).evaluate((el) => document.activeElement === el)) lost.push(`${place}, pill ${i + 1}: focus is on ${await page.evaluate(() => document.activeElement.tagName)}`);
+        // Found and compared in one step, since another redraw can come between two.
+        if (!await page.evaluate(([sel, i]) => document.activeElement === document.querySelectorAll(sel)[i], [pills, i])) lost.push(`${place}, pill ${i + 1}: focus is on ${await page.evaluate(() => document.activeElement.tagName)}`);
       }
     };
     // Once its state is read, the pill keeps focus from the first redraw on.
