@@ -7,6 +7,8 @@ import { lineCount, summarize } from "../pasteLogic";
 import { dismissible } from "./dismiss";
 import { icon, iconButton } from "./icons";
 import { modal } from "./modal";
+import { state } from "../app";
+import { guestHere } from "../role";
 import "../pastedPill.css";
 
 export interface PillActions {
@@ -69,6 +71,9 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
     h("div", { class: "paste-actions" }, regular, copy),
     body,
   );
+  // Outside every pane, so it says for itself which project its words are from (`inAskScope`).
+  const project = from?.closest<HTMLElement>("[data-ask-project]")?.dataset.askProject ?? (guestHere() ? null : state.selected);
+  if (project) dialog.dataset.askProject = project;
   const scrim = h("div", { class: "paste-scrim" }, dialog);
   dismissible(scrim, { close: () => close() });
   const release = modal(dialog, { from });

@@ -9,7 +9,7 @@ const out = process.argv[2] ?? '.';
 const kind = process.argv[3] ?? 'chromium';
 const P = '01SEEDLOCAL';
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-const SMALL = 440, MEDIUM = 524, LARGE = 680, FULL = 960;
+const SMALL = 440, MEDIUM = 524, LARGE = 680;
 
 const dialogs = (fn, ...args) => (p) => p.evaluate(async ([fn, args]) => void (await import('/src/components/dialogs.ts'))[fn](...args), [fn, args]);
 const run = (path, body) => (p) => p.evaluate(`import('${path}').then((m) => { ${body} })`);
@@ -27,7 +27,7 @@ const drawBox = async (p) => {
 const answer = (p, title, yes) => p.locator('dialog.confirm-dialog', { hasText: title }).locator(yes ? '.confirm-dialog-yes' : '.confirm-dialog-cancel').click();
 
 /** Escape in the real canvas: it ends a tool, a menu or text being typed there, and otherwise leaves. */
-async function canvasEscape(p, dialog, title = 'Throw this drawing away?') {
+async function canvasEscape(p, dialog, title) {
   const stays = async (what) => {
     await p.keyboard.press('Escape');
     await p.waitForTimeout(200);
@@ -58,7 +58,7 @@ async function canvasEscape(p, dialog, title = 'Throw this drawing away?') {
 /** Annotating a picture: Escape leaves the canvas as above, and an annotation applied with Done isn't lost unasked. */
 async function annotateEscape(p, dialog) {
   const annotate = async () => {
-    await dialog.locator('[aria-label="Annotate"]').click();
+    await dialog.locator('[aria-label="Sketch"]').click();
     await p.locator('.excalidraw canvas.interactive').waitFor();
     await dialog.getByRole('button', { name: 'Done', exact: true }).and(p.locator(':enabled')).waitFor();
     await p.waitForTimeout(400);
@@ -80,7 +80,7 @@ async function annotateEscape(p, dialog) {
 
 /** While the browser page is open, leaving the Sign in step asks first, and Cancel keeps it waiting. */
 async function signInEscape(p, dialog) {
-  const waits = dialog.getByRole('button', { name: 'Waiting for your browser…' });
+  const waits = dialog.getByText('on the page Yoke opened in your browser');
   await dialog.getByRole('button', { name: 'Sign up' }).click();
   await waits.waitFor();
   await p.keyboard.press('Escape');
@@ -111,14 +111,15 @@ const scenes = [
   ['whats-new', () => {}, '.release-notes', LARGE, null, { release: JSON.parse(readFileSync(new URL('./whatsNewReleaseFixture.json', import.meta.url), 'utf8')).version }],
   ['pasted', run('/src/components/pastedPill.ts', "m.showPasted('one\\ntwo', 1, () => {})"), '.paste-dialog', LARGE],
   ['picture', run('/src/components/attachmentViewer.ts', `m.openViewer({ name: 'a.png', picture: '${PNG}' })`), '.image-dialog', null],
-  // Its own dialog only where there is no message box to draw above.
-  ['canvas', run('/src/app.ts', `m.setView('board'); return import('/src/components/attachments.ts').then((a) => void a.draw(m.state.projects.find((p) => p.id === '${P}')))`), '.draw-dialog', FULL, null, {}, canvasEscape],
   ['annotate', run('/src/components/attachmentViewer.ts', `const c = document.createElement('canvas'); c.width = 400; c.height = 300; m.openViewer({ name: 'a.png', picture: c.toDataURL() }, null, { copy: async () => {}, download: async () => true, chat() {} })`), '.image-dialog', null, null, {}, annotateEscape],
   ['stop', run('/src/components/emergencyStop.ts', 'm.confirmEmergencyStop(() => {})'), 'dialog.emergency-stop', SMALL],
   ['question', run('/src/components/confirmDialog.ts', "m.confirmDialog({ title: 'Forget it?', yes: 'Forget', from: null, act() {} })"), 'dialog.confirm-dialog', SMALL],
   ['blocked', run('/src/components/blockedDialog.ts', "const el = document.createElement('p'); el.textContent = 'Marked blocked'; m.blockedDialog({ title: 'What blocks task-1', detail: { el, drawn: '' }, from: document.body, closed() {} })"), 'dialog.blocked-dialog', MEDIUM],
   ['join-name', run('/src/components/joinName.ts', 'void m.askJoinName(async () => null)'), 'dialog.join-name', SMALL, 'input'],
-  ['sync', run('/src/components/boardView.ts', `const b = m.syncButton({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } }); (b.matches('button') ? b : b.querySelector('button')).click()`), 'dialog.project-registry', SMALL],
+  ['sync', run('/src/components/boardView.ts', `const b = m.syncButton({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } }); (b.matches('button') ? b : b.querySelector('button')).click()`), 'dialog.project-dialog', SMALL],
+  ['usage', run('/src/usage.ts', 'm.openUsage()'), 'dialog.usage-dialog', MEDIUM, null, { usage: 'on' }],
+  ['new-chat', run('/src/components/newChat.ts', `void m.openNewChat({ id: '${P}', name: 'Yoke', folder: '/y', kitchen: { host: 'local', name: 'y' } })`), 'dialog.new-chat-dialog', MEDIUM],
+  ['troubleshoot', run('/src/components/troubleshoot.ts', 'm.openTroubleshoot({ failed: false, otherMac: false })'), '.troubleshoot', MEDIUM],
   ['secret-link', run('/src/components/secretShare.ts', "m.openSecretShare({ kind: 'message', id: 'm', title: 'A message', projectName: 'Yoke' }, { loadLinks: async () => [], createLink: async () => ({}) })"), 'dialog.secret-share-dialog[open]', MEDIUM],
 ];
 
@@ -168,7 +169,6 @@ async function check([name, open, box, width, field, flags = {}, more]) {
     if (!await gone('A click outside')) return;
     if (more) {
       await shown();
-      if (name === 'canvas') await page.locator('.excalidraw canvas.interactive').waitFor();
       await page.waitForTimeout(400);
       await more(page, dialog);
       if (!await gone('The last answer')) return;

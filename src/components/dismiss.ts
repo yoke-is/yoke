@@ -137,6 +137,12 @@ function onKey(e: KeyboardEvent) {
   if (!e.repeat) escape(layer);
 }
 
+/** Hears Escape on the window too, ahead of what listens there later: a sketch's search, once open,
+ *  stops it before the document. Called after the person card and drag-to-chat, which may be over a dialog. */
+export function installDismiss() {
+  window.addEventListener("keydown", onKey, true);
+}
+
 // Listening from the start and in capture: before the window's own Escape, which would go on to
 // close what is under the dialog. Code run without a page has nothing to listen to.
 if (typeof document !== "undefined") {

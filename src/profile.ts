@@ -8,7 +8,7 @@ import { toast } from "./components/toast";
 import { button, focusKeyed, h } from "./dom";
 import { centredSquare } from "./photoLogic";
 import { avatar, picture, type Picture } from "./photos";
-import { accountFailure, personEdited, rereadPerson, shownName, signedInPerson, type Person } from "./signin";
+import { accountFailure, personEdited, rereadPerson, recordedName, signedInPerson, type Person } from "./signin";
 import { stop } from "./stop";
 
 /** The longest name Yoke shows (NAME_MAX in src-tauri/src/chat.rs). */
@@ -53,7 +53,7 @@ export function openProfile() {
   if (!p || draft) return;
   const name = h("input", { type: "text", maxlength: String(NAME_MAX), autocomplete: "off", spellcheck: "false" });
   const file = h("input", { type: "file", accept: "image/*", hidden: "", "aria-hidden": "true" });
-  const d: Draft = { owner: p.user_id, before: shownName(p), name, file, photo: undefined, busy: null, error: null };
+  const d: Draft = { owner: p.user_id, before: recordedName(p), name, file, photo: undefined, busy: null, error: null };
   name.value = d.before;
   focusKeyed(name, NAME);
   file.addEventListener("change", () => void choose(d));
@@ -137,7 +137,7 @@ async function save(d: Draft) {
     if (typed !== d.before) {
       const after = await edit("auth_set_name", { name: typed });
       personEdited(after);
-      if (shownName(after) === d.before) d.error = "Your name couldn't be changed. Try another.";
+      if (recordedName(after) === d.before) d.error = "Your name couldn't be changed. Try another.";
       else if (after.name !== typed) toast(`Your name was saved as ${after.name}`);
     }
   } catch (e) {

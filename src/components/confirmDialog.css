@@ -8,6 +8,8 @@
 .confirm-dialog-actions button { font: inherit; border-radius: 6px; padding: 8px 16px; background: var(--ink); color: var(--white); }
 .confirm-dialog-actions .confirm-dialog-yes { background: var(--danger); font-weight: 600; }
 .join-name { margin: auto; padding: 0; border: 1px solid var(--line); border-radius: var(--dialog-radius); width: min(var(--dialog-small), calc(100vw - 40px)); max-height: var(--dialog-height); overflow: auto; color: var(--ink); background: var(--white); box-shadow: var(--dialog-shadow); }
+/* Focused itself when it opens unasked: a ring round the whole dialog would point at nothing. */
+.join-name:focus-visible { outline: none; }
 .join-name::backdrop { background: var(--dialog-shade); }
 .join-name-card { position: relative; padding: 22px 26px 24px; }
 .join-name h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 28px 8px 0; }

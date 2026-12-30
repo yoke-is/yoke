@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dismissible, holdsUnsaved, keptField, type Leaving } from "./dismiss";
+import { dismissible, holdsUnsaved, installDismiss, keptField, type Leaving } from "./dismiss";
 
 const asked = () => document.querySelector<HTMLDialogElement>("dialog.confirm-dialog");
 const answer = (yes: boolean) => asked()!.querySelector<HTMLButtonElement>(yes ? ".confirm-dialog-yes" : ".confirm-dialog-cancel")!.click();
@@ -129,6 +129,24 @@ it("leaves Escape to what is open inside it, to an Ask window over it and to wha
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("takes Escape before what listens on the window later, and after what listened there first", () => {
+  const card = vi.fn((e: Event) => e.preventDefault());
+  window.addEventListener("keydown", card, { capture: true, once: true });
+  installDismiss();
+  const search = vi.fn((e: Event) => e.stopPropagation());
+  window.addEventListener("keydown", search, true);
+  try {
+    const { close } = layer("shade");
+    escape();
+    expect([card.mock.calls.length, close.mock.calls.length]).toEqual([1, 0]);
+    search.mockClear();
+    escape();
+    expect([search.mock.calls.length, close.mock.calls.length]).toEqual([0, 1]);
+  } finally {
+    window.removeEventListener("keydown", search, true);
+  }
+});
+
 it("does nothing on Discard once the dialog has gone some other way", () => {
   const { shade, close, field } = layer("shade");
   type(field, "typed");
@@ -233,16 +251,17 @@ describe("the list of dialogs", () => {
     expect(names(true)).toEqual([
       "commandPalette.ts: command-palette",
       "components/attachmentViewer.ts: v.pdf ? image-dialog viewer pdf : image-dialog viewer",
-      "components/attachments.ts: whats-new dialog draw-dialog",
       "components/blockedDialog.ts: blocked-dialog",
       "components/blockedDialog.ts: modal of el",
-      "components/boardView.ts: project-registry",
+      "components/boardView.ts: project-dialog",
       "components/copyLogs.ts: modal of box",
       "components/dialogs.ts: whats-new dialog",
       "components/docLink.ts: modal of dialog",
       "components/inboxCard.ts: whats-new dialog hands inbox-card",
       "components/joinName.ts: join-name",
-      "components/memoryStorage.ts: project-registry",
+      "components/memoryStorage.ts: project-dialog",
+      "components/newChat.ts: blocked-dialog new-chat-dialog",
+      "components/newChat.ts: modal of el",
       "components/pageDeploy.ts: page-deploy-dialog",
       "components/pagePreview.ts: aria-modal on this.viewer",
       "components/pagePreview.ts: page-live-layer",
@@ -253,11 +272,13 @@ describe("the list of dialogs", () => {
       "components/secretShare.ts: secret-share-dialog",
       "components/secretShare.ts: secret-share-dialog",
       "components/shortClip.ts: whats-new short-clip",
+      "components/troubleshoot.ts: modal of box",
       "components/versionLabel.ts: whats-new release-notes",
       "profile.ts: whats-new dialog signin edit-profile",
       "shortcuts.ts: whats-new shortcut-sheet",
       "signin.ts: modal of box",
       "signin.ts: whats-new dialog signin account-confirm",
+      "usage.ts: usage-dialog",
     ]);
   });
 });

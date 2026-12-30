@@ -3,6 +3,12 @@
 .command-search { display: flex; align-items: center; gap: 12px; padding: 16px; border-bottom: 1px solid var(--rule); }
 .command-search input { flex: 1; min-width: 0; border: 0; border-radius: 4px; padding: 2px; box-shadow: none; font: 16px var(--text); outline-offset: 3px; }
 .command-palette kbd, .command-launch kbd { flex: none; border: 1px solid var(--rule); border-radius: 4px; padding: 2px 5px; font-size: 11px; color: var(--muted); }
+.command-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--rule); }
+.command-filter { min-height: 24px; padding: 2px 8px; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: none; color: var(--ink); font-size: 12px; cursor: pointer; }
+.command-filter:hover { background: var(--side); }
+.command-filter[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--white); }
+.command-filter-clear { min-height: 24px; padding: 2px 4px; font-size: 12px; }
+.command-hint { margin-left: auto; }
 .command-results { overflow-y: auto; padding: 4px; min-height: 70px; }
 .command-group + .command-group { border-top: 1px solid var(--rule); margin-top: 4px; padding-top: 4px; }
 .command-option { width: 100%; display: flex; align-items: flex-start; text-align: left; gap: 8px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); line-height: 1.3; cursor: pointer; }

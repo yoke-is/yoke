@@ -101,7 +101,7 @@ it("leaves the keys to the editor while annotating, and keeps the annotated pict
   const msg = message(shot(1), shot(2));
   const actions = { copy: vi.fn(), download: vi.fn(), chat: vi.fn() };
   openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), actions);
-  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
   expect(press("ArrowRight").defaultPrevented).toBe(false);
   expect(now()).toEqual(["1.png", "1 of 2"]);
   finish(png(7));
@@ -114,7 +114,7 @@ it("leaves the keys to the editor while annotating, and keeps the annotated pict
 it("asks before closing over a picture annotated and then stepped away from, and the keys stay with the question", () => {
   const msg = message(shot(1), shot(2), shot(3));
   openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
-  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
   finish(png(7));
   press("ArrowRight");
   press("Escape");
@@ -133,7 +133,7 @@ it("asks before closing over a picture annotated and then stepped away from, and
 it("says so when closing loses work on the picture on screen and on one stepped away from", () => {
   const msg = message(shot(1), shot(2));
   openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
-  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
   finish(png(7));
   press("ArrowRight");
   const caption = dialog()!.querySelector("textarea")!;
@@ -146,7 +146,7 @@ it("says so when closing loses work on the picture on screen and on one stepped 
 it("doesn't open a picture that arrives while it asks about an annotated one", async () => {
   const msg = message(shot(1), messageImage(ref(9), "far.png", "p"));
   openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
-  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
   finish(png(7));
   press("ArrowRight");
   press("Escape");
@@ -249,7 +249,7 @@ it("stays on a picture whose caption or annotation was begun while the next one 
   const msg = message(shot(1), messageImage(ref(7), "far.png", "p"));
   openViewer({ name: "1.png", picture: png(1) }, msg.querySelector<HTMLElement>(".message-image"), { copy: vi.fn(), download: vi.fn(), chat: vi.fn() });
   press("ArrowRight");
-  dialog()!.querySelector<HTMLElement>('[aria-label="Annotate"]')!.click();
+  dialog()!.querySelector<HTMLElement>('[aria-label="Sketch"]')!.click();
   await arrive(7, png(2));
   expect(now()).toEqual(["1.png", "1 of 2"]);
   finish();
@@ -289,7 +289,7 @@ describe("a captured screenshot the room keeps as a JPEG", () => {
     decoded.resolve();
     await settle();
     expect(now()).toEqual(["Screenshot.png", "2 of 3"]);
-    expect(dialog()!.querySelector('[aria-label="Annotate"]')).not.toBeNull();
+    expect(dialog()!.querySelector('[aria-label="Sketch"]')).not.toBeNull();
   });
 
   it("doesn't open when the viewer closed first", async () => {

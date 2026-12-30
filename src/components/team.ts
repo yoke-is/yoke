@@ -4,7 +4,7 @@
 import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { withoutAgents, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { sharingNote, undoHint, type ProjectAction } from "../teamLogic";
 
@@ -125,7 +125,7 @@ export function teamLine(p: Project): HTMLElement | null {
     );
   }
   const chose = shared.get(p.id);
-  if (chose) {
+  if (chose && !withoutAgents(p)) {
     const label = working === p.id ? "Preparing…" : "Give it its own swarm";
     return h(
       "div",
