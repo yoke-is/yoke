@@ -12,6 +12,12 @@ const open = async (q, scheme = "light") => {
   await p.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   return p;
 };
+// The Inbox can draw a row again while its picture is taken: take it again then.
+const shoot = async (of, path) => {
+  for (let tries = 5; out; tries--) {
+    try { return void (await of.screenshot({ path })); } catch (e) { if (tries === 1 || !/not attached/.test(e.message)) throw e; }
+  }
+};
 try {
   for (const scheme of ["light", "dark"]) {
     const p = await open("?members&relay=up&startedhire&calm&silent=1&update=none", scheme);
@@ -20,10 +26,10 @@ try {
     await row.waitFor();
     assert.match(await row.innerText(), /a new agent[\s\S]*Added wren 4 min ago, without asking you\. It runs on your Mac and your agent login\./);
     await row.getByRole("button", { name: "Retire" }).waitFor();
-    if (out) await row.screenshot({ path: `${out}/inbox-started-${scheme}.png` });
+    await shoot(row, `${out}/inbox-started-${scheme}.png`);
     await row.getByRole("button", { name: "Retire" }).click();
     await row.getByText("Retire wren?").waitFor();
-    if (out) await row.screenshot({ path: `${out}/inbox-retire-${scheme}.png` });
+    await shoot(row, `${out}/inbox-retire-${scheme}.png`);
     await row.getByRole("button", { name: "Cancel" }).click();
     await row.getByRole("button", { name: "Dismiss" }).click();
     await row.waitFor({ state: "detached" });
@@ -34,10 +40,10 @@ try {
   const dialog = admin.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.locator(".agent-there summary").click();
   await dialog.locator('input[name="cook"]').fill("helper");
-  await dialog.locator('button[type="submit"]').click();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
   await dialog.getByText("helper starts by itself on Marlow's Mac.").waitFor();
   await dialog.getByText("helper starts on Marlow's Mac when it's its turn.").waitFor();
-  if (out) await dialog.screenshot({ path: `${out}/admin-add-agents.png` });
+  await shoot(dialog, `${out}/admin-add-agents.png`);
   console.log("PASS");
 } finally {
   await b.close();

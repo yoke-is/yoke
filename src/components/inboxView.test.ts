@@ -856,7 +856,7 @@ it("lists an agent that started unasked with Retire and Dismiss, and counts noth
   // Once it has left, an agent by its name is another one: there is nothing to retire here.
   room.added = [{ ...room.added[0], added: { ...added, left: true } }];
   expect(row().querySelector(".inbox-hire-added")!.textContent).toBe("Added eng2 5 min ago, without asking you. It has left since.");
-  expect([...row().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Dismiss"]);
+  expect([...row().querySelectorAll("button")].map((b) => [b.textContent, b.title])).toEqual([["Dismiss", "Take this off your Inbox"]]);
   room.added = [{ ...room.added[0], added }];
   // Retire asks first, then takes the row away too.
   app.call.mockClear();

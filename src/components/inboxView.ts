@@ -450,7 +450,7 @@ function addedActions({ project, added }: ReturnType<typeof addedHires>[number])
     return e ? `Couldn't retire ${added.name}: ${e.message}` : dismissAdded(project, added);
   }), "Retire");
   const dismiss = button("Dismiss", () => void settle(() => dismissAdded(project, added)), "link");
-  dismiss.title = `Take this off your Inbox; ${added.name} goes on working`;
+  dismiss.title = added.left ? "Take this off your Inbox" : `Take this off your Inbox; ${added.name} goes on working`;
   const why = requestErrors.get(key);
   return [h("span", { class: "inbox-request-actions" }, added.left ? null : retire, dismiss), ...(why ? [h("p", { class: "room-note", role: "alert" }, why)] : [])];
 }
