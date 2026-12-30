@@ -1236,6 +1236,8 @@ function rosterOf(p: Project): AgentState[] {
   return status && typeof status === "object" && "agents" in status ? status.agents : [];
 }
 
+const leadOf = (p: Project): AgentState | undefined => rosterOf(p).find((a) => a.role === "sous");
+
 /** A project by its id, with its roster: for an agent pill of another project's agent. */
 function projectRoster(id: string): [Project, AgentState[]] | undefined {
   const q = state.projects.find((x) => x.id === id);
@@ -1969,7 +1971,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? read(() => readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : [])) : null;
-    const agent = agentFor(target ?? p, t, r.from);
+    const agent = r.front ? leadOf(target ?? p) : agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
       { class: `msg spoken${loud ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${named}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
@@ -2015,7 +2017,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     f.append(...nodes);
   }
   const partial = beingWritten(t);
-  if (partial !== undefined) f.append(writingNow(p, t, name, partial, agentFor(target ?? p, t, undefined)));
+  if (partial !== undefined) f.append(writingNow(p, t, target ?? p, partial));
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
   if (ticket && !isGuestIn(p.id) && !filedUnsaid(t)) f.append(helpCard(p, t, ticket));
@@ -2354,10 +2356,12 @@ function receivedLine(p: Project): HTMLElement {
   return h("div", { class: "received", title: `Saved ${where}` }, icon(Check, 13), "Received");
 }
 
-/** The front line's reply as it is written. The thread has its own copy once it is whole. */
-function writingNow(p: Project, t: Turn, name: string, text: string, agent: AgentState | undefined): HTMLElement {
-  return h("div", { class: "msg spoken under-ask being-written", "aria-busy": "true" },
-    h("div", { class: "who" }, agentFace(kindOf(agent?.backend)), h("b", {}, name), h("span", { class: "who-at" }, time(Date.now()))),
+/** The front line's reply as it is written, in the lead's name, whoever the message names. The thread
+ *  has its own copy once it is whole. */
+function writingNow(p: Project, t: Turn, target: Project, text: string): HTMLElement {
+  const loud = speaksToPerson(text, () => namesYou(p, stripMarkers(text), false, true) !== "");
+  return h("div", { class: `msg spoken under-ask being-written${loud ? " needs-person" : ""}`, "aria-busy": "true" },
+    h("div", { class: "who" }, agentFace(kindOf(leadOf(target)?.backend)), h("b", {}, conciergeName(target)), h("span", { class: "who-at" }, time(Date.now()))),
     h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
 }
 
@@ -2373,11 +2377,15 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const active = roster.find((a) => a.role === "sous")?.active;
   // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
   const long = slow && isLate(t, line, Date.now()) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
-  const words = handoffWords(line, conciergeName(target), to, active, time, blocked) + (long ? " · no answer after 10 minutes" : "");
+  // It takes no more tickets. An empty roster is one not read yet.
+  const gone = !!line.to && line.to !== "sous" && roster.length > 0 && !has && ["sent", "picked_up", "unconfirmed"].includes(line.stage);
+  const words = (gone ? `${to} isn't in this project's swarm any more` : handoffWords(line, conciergeName(target), to, active, time, blocked)) + (long && !gone ? " · no answer after 10 minutes" : "");
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
   // While the lead's own request to answer from the findings may still be in its queue, Yoke says when to ask.
-  const ask = (line.ask || (long && !line.given && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
+  // Words in a ticket can't be taken back from an agent that left, so only the person can go on.
+  const stuck = gone && line.unseen;
+  const ask = stuck ? (own ? cancelLink(p, t, name, grouped) : null) : (line.ask || (long && !line.given && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
   const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
   return h("div", { class: "working handoff" }, waitingDots(cancel && withContext(cancel, controlContext("Cancel this message", p))), h("span", {}, words), ask,

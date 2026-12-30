@@ -176,7 +176,7 @@ pub struct Handoff {
     /// this attempt. Only the file in `taken` says it worked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
-    /// When Yoke saw that the agent has it.
+    /// When its agent took it, by its file, or else when Yoke saw that it had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken_at: Option<u64>,
     /// Where it goes next, saved before its file is withdrawn.

@@ -623,6 +623,8 @@ struct Reach<'a> {
     last: Option<Record>,
     /// The swarm's agents, read once; none when it can't be read.
     roster: Option<Option<KitchenStatus>>,
+    /// How long ago the file last looked at on another Mac was taken.
+    taken_ago: std::cell::Cell<Option<u64>>,
 }
 
 impl<'a> Reach<'a> {
@@ -647,6 +649,7 @@ impl<'a> Reach<'a> {
             asked: false,
             last: None,
             roster: None,
+            taken_ago: Default::default(),
         }
     }
 
@@ -705,7 +708,10 @@ impl<'a> Reach<'a> {
         }
         let script = format!("set -- {op} {to} {name}\n{}", files::REMOTE);
         match self.bridge.run_script(&self.project.kitchen.host, &script) {
-            Ok(out) if out.success() => files::place(&out.stdout),
+            Ok(out) if out.success() => {
+                self.taken_ago.set(files::taken_ago(&out.stdout));
+                files::place(&out.stdout)
+            }
             Ok(out) => {
                 eprintln!("yoke: {op} of {name}: {}", out.stderr.trim());
                 Place::Unknown
@@ -1026,6 +1032,13 @@ impl Hands for Reach<'_> {
                     || r.decision.choice == Some(Choice::Answer))
         });
         let by_itself = ends && r.is_some_and(|r| r.reply.written);
+        // It speaks as the lead, also on a message the person sent to another agent.
+        let from = r.filter(|r| r.settled && r.target.name != LEAD).map(|_| {
+            match self.project.chief.trim() {
+                "" => "Concierge".into(),
+                chief => chief.into(),
+            }
+        });
         let channel = r.map(|r| r.scope.channel.clone()).unwrap_or_default();
         let dir = self.bridge.store().dir();
         let name = (by_itself.then(|| crate::channels::view(dir, &self.project.id).ok()))
@@ -1064,7 +1077,7 @@ impl Hands for Reach<'_> {
             seq: None,
             is_final: ends,
             text: text.into(),
-            from: None,
+            from,
         };
         self.threads.append(self.thread, &[e])
     }
@@ -1125,6 +1138,13 @@ impl Hands for Reach<'_> {
         match self.local() {
             Some(files) => files.look(to, id, n).unwrap_or(Place::Unknown),
             None => self.remote("look", to, n),
+        }
+    }
+
+    fn taken_ago(&mut self, to: &str, id: &str, n: u32) -> Option<u64> {
+        match self.local() {
+            Some(files) => files.taken_ago(to, id, n),
+            None => self.taken_ago.get(),
         }
     }
 
@@ -1508,12 +1528,17 @@ mod tests {
         }
 
         fn message_saying(&self, text: &str, to: &str, session: bool) {
+            self.message_named(text, to, session, false);
+        }
+
+        /// `named`: the person named `to`.
+        fn message_named(&self, text: &str, to: &str, session: bool, named: bool) {
             let m = NewMessage {
                 text,
                 context: None,
                 channel: None,
                 target: target(to),
-                settled: false,
+                settled: named,
                 id: Some(self.id.clone()),
             };
             self.threads
@@ -2236,6 +2261,10 @@ mod tests {
             says(State::Unconfirmed, n, n, n, n),
             Some((Unconfirmed, y, n, y))
         );
+        assert_eq!(
+            says(State::Unconfirmed, n, n, n, y),
+            Some((Unconfirmed, y, y, y))
+        );
         assert_eq!(says(State::Taken, n, n, y, n), Some((PickedUp, y, n, n)));
         assert_eq!(says(State::Taken, y, n, y, n), Some((PickedUp, y, n, y)));
         assert_eq!(
@@ -2357,6 +2386,10 @@ mod tests {
     }
 
     /// A usage limit moved ticket `from` to `cook`, as `to`.
+    fn handoff_of(w: &World) -> Handoff {
+        w.record().unwrap().handoff.unwrap()
+    }
+
     fn moves(w: &World, from: &str, to: &str, cook: &str, at: u64) {
         let route = crate::limit_move::TicketRoute {
             ticket: to.into(),
@@ -2424,6 +2457,49 @@ mod tests {
                 &serde_json::Value::Null
             )
         );
+    }
+
+    #[test]
+    fn a_pickup_before_a_usage_limit_moved_the_ticket_is_not_the_new_agents() {
+        for host in [LOCAL, "box"] {
+            let mut w = World::on(host);
+            w.hand_to("eng1");
+            w.agents_run();
+            let taken = now_ms();
+            // Yoke first looks after the move.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let moved = now_ms();
+            moves(&w, "t1", "t7", "eng2", moved);
+            w.says(&["sous", "eng1", "eng2"], &[("t7", "eng2", "queued")]);
+            w.word(|r, h| r.tick(h));
+            assert!(handoff_of(&w).taken_at.unwrap() <= taken, "{host}");
+            let l = line(&w);
+            assert_eq!(
+                serde_json::json!([l["stage"], l["to"], l["at"], l["since"]]),
+                serde_json::json!(["picked_up", "eng2", null, moved]),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_front_line_writes_as_the_lead_on_a_message_to_another_agent() {
+        let lead = Some("Concierge");
+        for (to, named, from) in [
+            ("eng1", true, lead),
+            ("eng1", false, None),
+            ("sous", true, None),
+        ] {
+            let w = World::on(LOCAL);
+            w.message_named(WORDS, to, true, named);
+            w.word(|r, h| r.line(FL, Line::Handoff(target("eng1")), h).map(|_| ()));
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            let said = w.events().into_iter().find_map(|e| match e {
+                Event::Reply { file, from, .. } if file == reply_file(&w.id) => Some(from),
+                _ => None,
+            });
+            assert_eq!(said, Some(from.map(String::from)), "{to}");
+        }
     }
 
     #[test]

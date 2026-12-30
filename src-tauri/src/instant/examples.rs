@@ -558,6 +558,10 @@ impl Hands for World {
         }
     }
 
+    fn taken_ago(&mut self, to: &str, id: &str, n: u32) -> Option<u64> {
+        self.files.taken_ago(to, id, n)
+    }
+
     fn withdraw(&mut self, to: &str, id: &str, n: u32, after_turn: bool) -> Place {
         match self.reachable {
             true => self.files.withdraw(to, id, n, after_turn).unwrap(),
