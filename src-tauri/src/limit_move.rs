@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 mod remote;
-pub(crate) use remote::folder_account;
+pub(crate) use remote::{folder_account, per_kitchen};
 pub use remote::{remote_accounts, remote_hosts, Remote};
 
 const LOG: &str = "limit-moves.jsonl";
@@ -760,6 +760,10 @@ pub trait Mover {
     fn signed_in(&self, _to: &AccountView) -> Option<SignIn> {
         None
     }
+    /// [`Mover::signed_in`] for `own`, the account `c` is on, where `c` runs.
+    fn still_signed_in(&self, _c: &Cook, own: &AccountView) -> Option<SignIn> {
+        self.signed_in(own)
+    }
     /// Record that `m` wasn't made because its account's sign-in has expired or couldn't be checked.
     fn log_refused(&self, m: &Move, _why: SignIn) -> Result<()> {
         self.log(m, REFUSED)
@@ -899,7 +903,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key);
         let own = accts.iter().find(|a| a.view.account.id == account_of(c));
-        if own.is_some_and(|a| !matches!(m.signed_in(&a.view), None | Some(SignIn::In))) {
+        if own.is_some_and(|a| !matches!(m.still_signed_in(c, &a.view), None | Some(SignIn::In))) {
             continue;
         }
         match m.release(c) {

@@ -22,11 +22,19 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
 const KITCHEN_JSON: &str =
     r#"cat "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json" 2>/dev/null || true"#;
 
-/// Runs a launcher in the folder that Mac's Kitchen keeps for the account `$0`, its path with links
-/// resolved as Kitchen has it. A name that leads out of Kitchen's folder isn't asked about.
-const IN_KITCHENS_FOLDER: &str = r#"case "/$0/" in //*|*/../*) exit 1 ;; esac
-home=$(cd "${KITCHEN_HOME:-$HOME/.kitchen}" && pwd -P) || exit 1
-exec env "CLAUDE_CONFIG_DIR=$home/accounts/$0" "$@""#;
+/// Runs a launcher in the folder that Mac's kitchen `$YOKE_KITCHEN` keeps for the account `$0`, named
+/// as Kitchen names it. With no such kitchen or folder it runs as it is: Claude would make the folder
+/// and say it is signed out.
+const IN_KITCHENS_FOLDER: &str = r#"case "/$YOKE_KITCHEN/$0/" in *//*|*/../*) ;; *)
+  dir=$(CDPATH= cd -- "${KITCHEN_HOME:-$HOME/.kitchen}" && pwd -P)/kitchens/$YOKE_KITCHEN/accounts/$0
+  [ -d "$dir" ] && export CLAUDE_CONFIG_DIR="$dir" ;;
+esac
+exec "$@""#;
+
+/// Whether each kitchen there can have its own login for the account `launcher` starts.
+pub(crate) fn per_kitchen(launcher: &[String]) -> bool {
+    launcher.get(2).is_some_and(|s| s == IN_KITCHENS_FOLDER)
+}
 
 /// The accounts a Mac's Kitchen can launch, each with how full its agents report it is, and the
 /// command line each starts Claude with there. `kitchen_json` is that Mac's `kitchen.json` (empty
@@ -143,6 +151,8 @@ pub struct Remote<'a> {
     /// As [`Live::threads`].
     pub threads: Option<&'a crate::chat::Threads>,
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
+    /// The id of each project's kitchen there, as last read.
+    kitchens: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'a> Remote<'a> {
@@ -159,6 +169,7 @@ impl<'a> Remote<'a> {
             me,
             threads: None,
             launchers: RefCell::default(),
+            kitchens: RefCell::default(),
         }
     }
 
@@ -176,6 +187,18 @@ impl<'a> Remote<'a> {
             stop: self.stop,
             threads: self.threads,
         }
+    }
+
+    /// `claude auth status` there, as `to` launches in `kitchen`; unchecked when it can't be asked.
+    fn ask(&self, to: &AccountView, kitchen: &str) -> Option<SignIn> {
+        let launcher = self.launchers.borrow().get(&to.account.id).cloned()?;
+        let line: Vec<String> = launcher.iter().map(|a| quote(a)).collect();
+        let (kitchen, line) = (quote(kitchen), line.join(" "));
+        let script = format!("YOKE_KITCHEN={kitchen} {line} auth status");
+        Some(match self.sh(script, SIGN_IN_TIMEOUT) {
+            Ok(out) => accounts::auth_status_signed_in(&out.stdout),
+            Err(_) => SignIn::Unchecked,
+        })
     }
 
     fn sh(&self, script: String, timeout: Duration) -> Result<crate::exec::Output> {
@@ -262,6 +285,7 @@ impl Mover for Remote<'_> {
             crate::owners::stamp_mine(store, &p.id, &mut st)?;
             named_by_kitchen(&mut st);
             statuses.push(raw);
+            (self.kitchens.borrow_mut()).insert(p.id.clone(), st.kitchen_id.clone());
             for a in st.agents {
                 let lead = a.role == "sous";
                 let paused = a.paused.as_deref().is_some_and(is_limit_pause);
@@ -296,15 +320,13 @@ impl Mover for Remote<'_> {
         self.live().log_failure(m, error)
     }
 
-    /// `claude auth status` there, as the account launches; unchecked when it can't be asked.
     fn signed_in(&self, to: &AccountView) -> Option<SignIn> {
-        let launcher = self.launchers.borrow().get(&to.account.id).cloned()?;
-        let line: Vec<String> = launcher.iter().map(|a| quote(a)).collect();
-        let script = format!("{} auth status", line.join(" "));
-        Some(match self.sh(script, SIGN_IN_TIMEOUT) {
-            Ok(out) => accounts::auth_status_signed_in(&out.stdout),
-            Err(_) => SignIn::Unchecked,
-        })
+        self.ask(to, "")
+    }
+
+    fn still_signed_in(&self, c: &Cook, own: &AccountView) -> Option<SignIn> {
+        let kitchens = self.kitchens.borrow();
+        self.ask(own, kitchens.get(&c.project).map_or("", |k| k))
     }
 
     fn log_refused(&self, m: &Move, why: SignIn) -> Result<()> {
@@ -370,7 +392,7 @@ mod tests {
         assert_eq!(used("spare"), Some(20.0));
         assert_eq!(used("claude-default"), None);
         assert_eq!(accts[1].view.account.label, "imac: spare");
-        assert!(launchers["spare"].ends_with(&["/opt/claude-spare".into(), "claude".into()]));
+        assert_eq!(launchers["spare"][4..], ["/opt/claude-spare", "claude"]);
         assert_eq!(launchers["work"], ["env", "CLAUDE_CONFIG_DIR=/w", "claude"]);
         assert_eq!(launchers["token"][0], "/y/yoke-claude-account");
         assert_eq!(launchers["claude-default"], ["claude"]);
@@ -474,7 +496,7 @@ mod tests {
         let config = serde_json::json!({"accounts": {
             "in": {"launcher": ["/usr/bin/env"], "config_dir": "/logins/in"},
             "launcher-wins": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/logins/in"], "config_dir": "/logins/out"},
-            "signed-out": {"launcher": ["/usr/bin/env"], "config_dir": "/pat's logins/out"}}});
+            "out": {"launcher": ["/usr/bin/env"], "config_dir": "/pat's logins/out"}}});
         fs::write(
             rig.dir.path().join(".kitchen/kitchen.json"),
             config.to_string(),
@@ -493,43 +515,9 @@ mod tests {
                 ("claude-default", Some(SignIn::In)),
                 ("in", Some(SignIn::In)),
                 ("launcher-wins", Some(SignIn::In)),
-                ("signed-out", Some(SignIn::Out)),
+                ("out", Some(SignIn::Out)),
             ]
         );
-    }
-
-    #[test]
-    fn an_account_with_no_folder_named_there_is_asked_about_in_the_one_kitchen_keeps_for_it() {
-        let (rig, _) = remote_rig(true);
-        register(&rig, &[]);
-        let d = rig.dir.path().canonicalize().unwrap();
-        let claude = "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR\" >\"$HOME/asked\"\necho '{\"loggedIn\": true}'\n";
-        fs::write(d.join("claude"), claude).unwrap();
-        fs::create_dir(d.join("real")).unwrap();
-        std::os::unix::fs::symlink(d.join("real"), d.join("pat's link")).unwrap();
-        let stop = crate::stop::Stop::load(&d.join("stop"));
-        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
-        let asked = |home: &str, name: &str| {
-            let config = serde_json::json!({"accounts": {name: {"launcher": ["/usr/bin/env"]}}});
-            fs::write(d.join(home).join("kitchen.json"), config.to_string()).unwrap();
-            let _ = fs::remove_file(d.join("asked"));
-            let (_, accts, _) = remote.read().unwrap();
-            let said = remote.signed_in(&accts[1].view);
-            let folder = fs::read_to_string(d.join("asked")).ok();
-            assert_eq!(said == Some(SignIn::In), folder.is_some(), "{said:?}");
-            folder.map(|f| f.trim_end().replace(d.to_str().unwrap(), ""))
-        };
-        for name in ["plain", "pat's \"own\" $(login)", "team/one"] {
-            let folder = format!("/.kitchen/accounts/{name}");
-            assert_eq!(asked(".kitchen", name), Some(folder));
-        }
-        for name in ["/logins/in", "..", "../up", "team/../../up"] {
-            assert_eq!(asked(".kitchen", name), None, "{name}");
-        }
-        let ssh = fs::read_to_string(d.join("ssh")).unwrap();
-        let set = "export KITCHEN_HOME=\"$(dirname \"$0\")/pat's link\"";
-        fs::write(d.join("ssh"), ssh.replace("unset KITCHEN_HOME", set)).unwrap();
-        assert_eq!(asked("pat's link", "in"), Some("/real/accounts/in".into()));
     }
 
     /// It keeps its account and its conversation, so once the limit resets it can just go on.
@@ -558,6 +546,50 @@ mod tests {
         };
         assert!(released("resumed", "/logins/in"));
         assert!(!released("signed-out", "/logins/out"), "signed out there");
+    }
+
+    /// eng1 is in kitchen `i1`. Claude is signed in only in `login`, whose `own` is that Mac's own.
+    #[test]
+    fn an_agent_there_is_resumed_by_the_login_in_its_own_kitchens_folder() {
+        let (ours, theirs) = ("i1/accounts/work", "i2/accounts/work");
+        let (odd, there) = ("pat's $(login)", "i1/accounts/pat's $(login)");
+        let up = "../../i2/accounts/work";
+        // A relative Kitchen folder (from /), through a link, where `cd` prints the path it finds.
+        let link = "export KITCHEN_HOME=\"${PWD#/}/a link\" CDPATH=/";
+        for (host, name, folder, login, env, resumes) in [
+            ("kept", "work", ours, ours, ":", true),
+            ("kept-out", "work", ours, "own", ":", false),
+            ("kept-odd", odd, there, there, ":", true),
+            ("kept-link", "work", ours, ours, link, true),
+            // With no folder there, or a name that leads out, that Mac's own login answers.
+            ("kept-none", "work", theirs, "own", ":", true),
+            ("kept-up", up, theirs, "own", ":", true),
+        ] {
+            let now = super::super::now_secs();
+            let status = status(now + 60).replace("work", name);
+            let (rig, _) = remote_rig_on(host, true, &status);
+            register(&rig, &[]);
+            let d = rig.dir.path().canonicalize().unwrap();
+            let kitchens = d.join(".kitchen/kitchens");
+            fs::create_dir_all(kitchens.join(folder)).unwrap();
+            std::os::unix::fs::symlink(d.join(".kitchen"), d.join("a link")).unwrap();
+            let config = serde_json::json!({"accounts": {name: {"launcher": ["/usr/bin/env"]}}});
+            fs::write(d.join(".kitchen/kitchen.json"), config.to_string()).unwrap();
+            let (k, login) = (kitchens.display(), quote(login));
+            let claude = format!("#!/bin/sh\n[ \"${{CLAUDE_CONFIG_DIR:-{k}/own}}\" = {k}/{login} ] && in=true\necho '{{\"loggedIn\": '${{in:-false}}'}}'\n");
+            fs::write(d.join("claude"), claude).unwrap();
+            let ssh = fs::read_to_string(d.join("ssh")).unwrap();
+            let env = format!("\ncd '{}'; {env}\nHOME=", d.display());
+            fs::write(d.join("ssh"), ssh.replace("\nHOME=", &env)).unwrap();
+            rig.bridge.set_move_paused(true).unwrap();
+            let stop = crate::stop::Stop::load(&d.join("stop"));
+            let remote = Remote::new(&rig.bridge, &stop, host, Some(me()));
+            for at in [now, now + 61] {
+                super::super::move_next(&remote, at, "auto").unwrap();
+            }
+            let released = rig.calls().iter().any(|c| c[0] == "release");
+            assert_eq!(released, resumes, "{host}");
+        }
     }
 
     /// The log's lines, parsed.
