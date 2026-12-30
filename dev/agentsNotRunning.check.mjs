@@ -115,9 +115,12 @@ try {
     await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
     const acts = page.locator('aside.panel .restart-acts');
     const [ticket, fix] = [acts.getByRole('button', { name: 'File a ticket' }), acts.getByRole('button', { name: 'Troubleshoot in Claude Code' })];
-    await fix.waitFor();
-    assert.equal(await ticket.evaluate((b) => getComputedStyle(b).backgroundColor), 'rgb(255, 178, 0)', 'File a ticket is amber');
-    const [a, b] = [await ticket.boundingBox(), await fix.boundingBox()];
+    // Measured in one step, once both are there: a poll's redraw replaces the buttons between two.
+    const { color, a, b } = await (await page.waitForFunction(() => {
+      const [ticket, fix] = ['File a ticket', 'Troubleshoot in Claude Code'].map((name) => [...document.querySelectorAll('aside.panel .restart-acts button')].find((el) => el.textContent === name && el.checkVisibility()));
+      return ticket && fix && { color: getComputedStyle(ticket).backgroundColor, a: ticket.getBoundingClientRect().toJSON(), b: fix.getBoundingClientRect().toJSON() };
+    }, null, { timeout: 10_000 })).jsonValue();
+    assert.equal(color, 'rgb(255, 178, 0)', 'File a ticket is amber');
     assert.ok(Math.abs(a.y - b.y) < 2 && b.x >= a.x + a.width, `Troubleshoot is to its right: ${JSON.stringify([a, b])}`);
     await fix.click();
     const trouble = page.getByRole('dialog', { name: 'Troubleshoot' });
