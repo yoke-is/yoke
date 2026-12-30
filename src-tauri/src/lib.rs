@@ -5932,6 +5932,7 @@ async fn usage_problem(
 /// The window is in use. It says which agents it lists, whether someone is signed in and whether
 /// voice is on; the rest is read here.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn usage_day(
     b: State<'_, Bridge>,
     r: RoomsState<'_>,
