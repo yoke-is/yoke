@@ -127,22 +127,23 @@ export const SCENES = {
     alt: 'A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook',
     steps: [
       { text: 'Write a caption to go with the picture.', at: '.viewer-share-options textarea' },
-      { text: 'Pick a site; Yoke copies the picture and opens a new post.', at: '.viewer-share-options button[aria-label="Open X composer"]' },
+      { text: 'Pick a site; Yoke copies the picture and opens a new post.', at: '.viewer-share-options button:text-is("Open X composer")' },
     ],
     run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 1100 });
       await page.evaluate(async () => {
         const { openViewer } = await import('/src/components/attachmentViewer.ts');
         const canvas = document.createElement('canvas');
-        canvas.width = 640; canvas.height = 360;
+        canvas.width = 480; canvas.height = 240;
         const c = canvas.getContext('2d');
-        c.fillStyle = '#e1eee4'; c.fillRect(0, 0, 640, 360);
-        c.fillStyle = '#315f46'; c.font = '32px sans-serif'; c.fillText('The garden is open', 100, 150);
-        c.font = '22px sans-serif'; c.fillText('Saturday · Come and grow with us', 100, 210);
+        c.fillStyle = '#e1eee4'; c.fillRect(0, 0, 480, 240);
+        c.fillStyle = '#315f46'; c.font = '28px sans-serif'; c.fillText('The garden is open', 70, 100);
+        c.font = '18px sans-serif'; c.fillText('Saturday · Come and grow with us', 70, 150);
         openViewer({ name: 'Garden opening.png', picture: canvas.toDataURL('image/png') });
       });
       await page.getByRole('button', { name: 'Share', exact: true }).click();
       await page.locator('.viewer-share-options textarea').fill('Come to our garden open day this Saturday.');
-      return { selector: '.viewer', pad: 0 };
+      return { selector: '.viewer-share-options', pad: 40 };
     },
   },
   'search-filters': {
@@ -160,15 +161,16 @@ export const SCENES = {
   },
   'project-without-agents': {
     alt: 'A new project without agents, ready for messages and inviting someone with agents',
-    query: 'mode=fresh&relay=up&signedin=1&silent=1&update=none',
+    query: 'calm&relay=up&signedin=1&silent=1&update=none',
     steps: [
       { text: 'Write to the people in the project without setting up agents.', at: '.vc-text' },
       { text: 'Invite someone who can bring their own agents.', at: '.no-agents button:text-is("Invite someone with agents")' },
     ],
     run: async ({ page }) => {
-      await page.getByRole('button', { name: 'Start a project', exact: true }).click();
-      await page.getByRole('button', { name: 'Make a project without agents', exact: true }).click();
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.keyboard.press('Meta+n');
       await page.locator('main input[name=name]').fill('Garden');
+      await page.getByRole('checkbox', { name: 'Make it without agents', exact: true }).check();
       await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
       await page.locator('.no-agents').waitFor();
       return { selector: '.window', pad: 0 };
@@ -195,6 +197,13 @@ export const SCENES = {
       { text: 'Answer Works, or explain what is still wrong with Not yet.', at: '.shipped-row button:text-is("Not yet")' },
     ],
     run: async ({ page }) => {
+      await page.evaluate(async () => {
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        const { noteBeads } = await import('/src/chat.ts');
+        HOOLI_BEADS.push({ ...HOOLI_BEADS[0], id: 'garden-shipped', title: 'Stop recording with Escape', status: 'closed', issue_type: 'task', parent: null,
+          description: 'Yoke msg-01MADK2QG7A1B2C3D4E5F6G7H8', closed_at: new Date(Date.now() - 20 * 60_000).toISOString(), close_reason: 'Merged in #213 (c38c9287)' });
+        noteBeads('01SEEDLOCAL', HOOLI_BEADS.map((b) => ({ description: '', priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b })));
+      });
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
       await page.locator('.shipped-row').waitFor();
       return { selector: '.shipped-row', pad: 50 };
@@ -208,6 +217,15 @@ export const SCENES = {
       { text: 'Nothing is lowered until you press this.', at: 'button:text-is("Lower 4 to High")' },
     ],
     run: async ({ page }) => {
+      await page.evaluate(async () => {
+        const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
+        const { noteBeads } = await import('/src/chat.ts');
+        const titles = ['Say why a sign-in failed', 'Retry a dropped upload', 'Keep the draft when the window closes', "Show the host's local time"];
+        for (let i = 0; i < 12; i++) {
+          HOOLI_BEADS.push({ ...HOOLI_BEADS[0], id: `yoke-u${i + 1}`, title: titles[i] ?? `Check garden note ${i + 1}`, status: i === 2 ? 'in_progress' : 'open', assignee: i === 2 ? 'eng1' : null, issue_type: 'task', priority: 0, labels: [], dependencies: [], parent: null });
+        }
+        noteBeads('01SEEDLOCAL', HOOLI_BEADS.map((b) => ({ description: '', priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b })));
+      });
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
       await page.getByRole('button', { name: 'Lower 4 to High', exact: true }).waitFor();
       return { selector: 'section[aria-label$="Urgent tasks"]', pad: 30 };
@@ -221,11 +239,17 @@ export const SCENES = {
       { text: 'Check who will get a DM, and untick anyone you like.', at: '.inline-sketch .sketch-dm-people' },
     ],
     run: async ({ page }) => {
-      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.setViewportSize({ width: 1200, height: 675 });
       await view(page, 'chat');
       await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
       const sketch = page.locator('.inline-sketch');
       await sketch.locator('.excalidraw').waitFor();
+      await sketch.locator('label:has([data-testid="toolbar-rectangle"])').click();
+      const canvas = await sketch.locator('canvas').last().boundingBox();
+      await page.mouse.move(canvas.x + canvas.width * 0.35, canvas.y + canvas.height * 0.3);
+      await page.mouse.down();
+      await page.mouse.move(canvas.x + canvas.width * 0.65, canvas.y + canvas.height * 0.65, { steps: 6 });
+      await page.mouse.up();
       await sketch.getByLabel('Sketch note', { exact: true }).fill('A sign for the garden entrance');
       await sketch.getByRole('button', { name: 'or Send as a DM', exact: true }).click();
       await sketch.getByRole('group', { name: 'Groups' }).getByRole('checkbox', { name: 'Engineering, 3 of 4 people' }).check();
@@ -233,14 +257,15 @@ export const SCENES = {
     },
   },
   'viewer-channels': {
-    alt: 'A Viewer reading a public channel, with Leave available in the channel header',
-    query: 'mode=guest&access=viewer&demochannels',
+    alt: 'A Viewer reading a public channel, with Join available beside its name',
+    query: 'mode=guest&access=viewer&demochannels&joinchannel',
     steps: [
-      { text: 'Choose a public channel to read its messages.', at: '.channels [data-channel="c-design"]' },
+      { text: 'Choose a public channel to read its messages.', at: '.channels [data-channel="c-engineering"]' },
       { text: 'Viewers can join or leave a public channel.', at: '.channel-leave, .channel-join' },
     ],
     run: async ({ page }) => {
-      await page.getByRole('navigation', { name: 'Channels' }).locator('[data-channel="c-design"]').click();
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.getByRole('navigation', { name: 'Channels' }).locator('[data-channel="c-engineering"]').click();
       await page.locator('.channel-leave, .channel-join').first().waitFor();
       return { selector: '.window', pad: 0 };
     },
