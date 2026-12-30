@@ -559,22 +559,30 @@ mod tests {
 
     #[test]
     fn an_engine_without_change_recovery_refuses_before_model_mutation() {
-        let rig = Rig::new();
-        let p = rig.project("local", "chef", "/work/chef");
-        says(&rig, "null", false, "null");
-        rig.kitchen_cases(
-            r#"  ls) echo '{"operations":["resume-only","start-delivery"],"kitchens":[]}' ;;
-  lead-model) echo '{}' ;;
-  status) cat "$(dirname "$0")/lead.json" ;;"#,
-        );
-        let result = try_switch(&rig, &p, "opus");
-        assert!(
-            ran(&rig, "lead-model").is_empty(),
-            "an unsupported mutation must never be sent"
-        );
-        assert!(result.unwrap_err().to_string().contains("safely recover"));
-        assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
-        assert!(logged(&rig, &p).is_empty());
+        for client_supports in [false, true] {
+            let rig = Rig::new();
+            let p = rig.project("local", "chef", "/work/chef");
+            says(&rig, "null", false, "null");
+            let operations = if client_supports {
+                r#"["resume-only","start-delivery","recover-change"]"#
+            } else {
+                r#"["resume-only","start-delivery"]"#
+            };
+            rig.kitchen_cases(&format!(
+                r#"  ls) echo '{{"operations":{operations},"kitchens":[]}}' ;;
+  recover-change) echo '{{"code":"version_unsupported"}}' ;;
+  lead-model) echo '{{}}' ;;
+  status) cat "$(dirname "$0")/lead.json" ;;"#
+            ));
+            let result = try_switch(&rig, &p, "opus");
+            assert!(
+                ran(&rig, "lead-model").is_empty(),
+                "an unsupported mutation must never be sent"
+            );
+            assert!(result.unwrap_err().to_string().contains("safely recover"));
+            assert_eq!(chosen(rig.bridge.store(), &p).unwrap(), None);
+            assert!(logged(&rig, &p).is_empty());
+        }
     }
 
     #[test]

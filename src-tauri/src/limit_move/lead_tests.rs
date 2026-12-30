@@ -54,7 +54,7 @@ const KITCHEN: &str = r#"  ls) echo '{"operations":["resume-only","start-deliver
     press) for a; do case "$a" in --expect=*) want=${a#--expect=} ;; esac; key=$a; done
       grep -qxF -e "$want" screen || { echo "expected text not found" >&2; exit 1; }
       echo "$key" >> pressed; [ -e on-press ] && . ./on-press ;;
-    recover-change) case " $* " in *" --check "*) echo '{"code":"supported"}'; exit 0 ;; esac
+    recover-change) case " $* " in *" --check "*) if [ -e old-supervisor ]; then echo '{"code":"version_unsupported"}'; else echo '{"code":"supported"}'; fi; exit 0 ;; esac
       [ ! -e refuses-resume ] || { printf '{"code":"%s","text":"The change was not finished. kitchen open --resume finishes it."}\n' "$(cat refuses-resume)"; exit 0; }
       [ "$(cat alive)" = true ] && { echo two >> two-leads; exit 1; }
       echo e3 > execution; [ -e no-resume ] && exit 1
@@ -252,23 +252,29 @@ fn to_other(project: &str) -> Move {
 
 #[test]
 fn an_engine_without_change_recovery_refuses_before_registering_or_moving() {
-    let s = Stand::new();
-    s.rig.kitchen_cases(&KITCHEN.replace(
-        r#""resume-only","start-delivery","recover-change""#,
-        r#""resume-only","start-delivery""#,
-    ));
-    let account = s.get("account");
-    let session = s.get("session");
-    let result = s.run(s.known());
-    assert!(
-        s.did().is_empty(),
-        "an unsupported mutation must never be sent"
-    );
-    assert_eq!(s.get("registered"), "nothing");
-    assert_eq!(s.get("account"), account);
-    assert_eq!(s.get("session"), session);
-    let error = result.unwrap_err();
-    assert!(error.contains("safely recover"), "{error}");
+    for client_supports in [false, true] {
+        let s = Stand::new();
+        if client_supports {
+            s.set("old-supervisor", "");
+        } else {
+            s.rig.kitchen_cases(&KITCHEN.replace(
+                r#""resume-only","start-delivery","recover-change""#,
+                r#""resume-only","start-delivery""#,
+            ));
+        }
+        let account = s.get("account");
+        let session = s.get("session");
+        let result = s.run(s.known());
+        assert!(
+            s.did().is_empty(),
+            "an unsupported mutation must never be sent"
+        );
+        assert_eq!(s.get("registered"), "nothing");
+        assert_eq!(s.get("account"), account);
+        assert_eq!(s.get("session"), session);
+        let error = result.unwrap_err();
+        assert!(error.contains("safely recover"), "{error}");
+    }
 }
 
 #[test]
