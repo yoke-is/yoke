@@ -162,6 +162,12 @@ by renaming it, checks live ownership again, then removes that exact artifact; a
 restores it. JSON reports logical bytes removed, which can be more than the disk gains (APFS clones may
 share blocks), and, after `--apply`, the free disk before and after.
 
+The app runs the same script by itself once a day ([docs/build-cleanup.md](build-cleanup.md)), with
+`--project FOLDER` in place of `--root`: it looks in every checkout the project's agents work in, and
+a worktree belongs to every task the commits it adds to its base branch cite, whatever its name. All
+of them must be closed, and each must be in the project's tracker or one in a folder beside it. With
+`--apply`, `--project` also needs `--only WORKTREE`.
+
 For a headless UI check, run `python3 scripts/check-ui.py --timeout 120 -- <command> <args>`.
 It starts its own Vite server on a free localhost port and passes the dev-mock URL to the
 command in `YOKE_MOCK_URL`. On a Mac it first takes one of the heavy-work slots that agents share
@@ -175,6 +181,6 @@ else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.
 
 ### Exploring project memory
 
-Memory opens on the project: Rules, Decisions, Preferences, People and Work in flight surround its name, with factual memories in Memories. Compact titles keep the map readable; selecting one brings it to the center and shows its full text and attribution beside the map. Back retraces your path, and the project button returns to the overview. Group colors identify categories; wording-based grouping helps browsing and does not change the original record.
+**Timeline | Graph**, beside the page's name, shows one view at a time. Timeline is first: every saved and found memory, newest first. Graph puts Rules, Decisions, Preferences, People and Memories around the project's name; wording-based grouping helps browsing and does not change the original record. Either way, selecting a memory shows its full text and attribution in a panel beside the view, and closing the panel returns to where you were. **Everyone** narrows both views to who created a memory, and **All kinds** to one kind. Tasks, and finds that ask for work, are the Board's and don't show here.
 
-Use **+N more** to explore a group's remaining titles. Larger neighborhoods have Previous/Next title pages. Source-chat, attribution and task-context labels describe the recorded connections. Motion respects the system's reduced-motion setting. The timeline below remains available for the complete saved and found history.
+Coming back to Memory shows what it had and refreshes behind it. In Graph, use **+N more** to explore a group's remaining titles; larger neighborhoods have Previous/Next title pages. Motion respects the system's reduced-motion setting.

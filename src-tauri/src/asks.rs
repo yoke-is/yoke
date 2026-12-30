@@ -103,6 +103,17 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// Whether `later`, read from the same screen since, is this prompt still: only the excerpt,
+    /// which holds the screen as it was with any countdown, may differ.
+    pub fn is_still(&self, later: &Prompt) -> bool {
+        let excerpt = later.excerpt.clone();
+        *later
+            == Prompt {
+                excerpt,
+                ..self.clone()
+            }
+    }
+
     /// This prompt as it may be offered, with no options when what it asks about may start
     /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
     /// off; Codex draws none, so only its prompts keep their options then. `backend` (asked only
@@ -131,6 +142,19 @@ fn ticking(line: &str) -> bool {
         ]
     });
     hint.is_match(line) || spinner.is_match(line)
+}
+
+/// Claude Code's own countdown in a permission prompt, wrapped or not: "⚠ Claude Code will
+/// automatically block this request in 1:58, to avoid holding up an unattended session". Only the
+/// whole sentence on lines of its own counts, so a command that quotes part of it stays as it is.
+fn countdown() -> &'static Regex {
+    static SHAPE: OnceLock<Regex> = OnceLock::new();
+    SHAPE.get_or_init(|| {
+        let words = |s: &str| s.replace(' ', r"\s+");
+        let before = words("⚠ Claude Code will automatically block this request in ");
+        let after = words(", to avoid holding up an unattended session");
+        Regex::new(&format!(r"(?m)^({before})\d[\d:hms ]*({after})$")).expect("valid")
+    })
 }
 
 /// A line drawn across the screen to open a prompt that has no side bars. Claude Code's
@@ -326,16 +350,24 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
+    // The same prompt a second later is still the same one.
+    let subject = countdown().replace_all(&subject, "$1…$2").into_owned();
     // The longest line inside the prompt's own box, past its header ("Bash
     // command", "Edit file"), wins: "Do you want to proceed?" asks about every
     // command, but the command's line is on screen only for its prompt. Lines
     // above the box may be old output, so without a box (or with nothing past
-    // the header) the question is the anchor.
-    let anchor = top
+    // the header) the question is the anchor. A countdown never is: it has changed by the press.
+    let own = top
         .map_or(&screen[first..first], |t| &screen[t + 1..first])
         .iter()
         .map(|l| inner(l))
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let own = countdown().replace_all(&own, "");
+    let anchor = own
+        .lines()
+        .filter(|l| !l.is_empty())
         .skip(1)
         .filter(|l| *l != question)
         .max_by_key(|l| l.chars().count())
@@ -508,6 +540,50 @@ Proceed with the deploy?
             prompt(&lines(&again)).unwrap().anchor,
             "git push origin main"
         );
+    }
+
+    /// A Bash prompt for `command` with Claude Code's countdown at `left`, wrapped or not.
+    fn counting(command: &str, left: &str, wrapped: bool) -> Vec<String> {
+        let gap = if wrapped { "\n " } else { " " };
+        lines(&format!(
+            "────────────────────\n Bash command\n\n   {command}\n   Tidy up\n\n \
+             ⚠ Claude Code will automatically block this request in{gap}{left}, to avoid holding \
+             up{gap}an unattended session\n\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No"
+        ))
+    }
+
+    #[test]
+    fn a_countdown_in_a_prompt_doesnt_make_it_another_prompt() {
+        for wrapped in [false, true] {
+            let read = |command: &str, left: &str| {
+                let p = prompt(&counting(command, left, wrapped)).unwrap();
+                assert_eq!(
+                    p.anchor, command,
+                    "what a press waits for must still be there"
+                );
+                (prompt_ask("p", "cook", &p), p.subject)
+            };
+            let (first, subject) = read("rm notes.txt", "1:58");
+            assert!(subject.contains("automatically block"), "{subject}");
+            for left in ["1:57", "0:02", "58s"] {
+                assert_eq!(read("rm notes.txt", left).0.id, first.id, "{left}");
+            }
+            assert_ne!(read("rm other.txt", "1:58").0.id, first.id);
+        }
+    }
+
+    #[test]
+    fn a_command_that_quotes_the_countdown_keeps_its_own_words() {
+        let id = |left: &str| {
+            let quoted = format!(
+                "echo ⚠ Claude Code will automatically block this request in {left}, to avoid \
+                 holding up an unattended session"
+            );
+            let p = prompt(&counting(&quoted, "1:58", false)).unwrap();
+            assert_eq!(p.anchor, quoted);
+            prompt_ask("p", "cook", &p).id
+        };
+        assert_ne!(id("1:58"), id("1:57"));
     }
 
     /// A Bash prompt whose command, `first`, is followed by more lines than the old window kept.

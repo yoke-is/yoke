@@ -13,6 +13,7 @@ import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { domainAt, invitedAt } from "./projects";
 import { DOMAINS_MAX, sharingDomain } from "./emailDomain";
+import { countRoom, countsHours, type HourEnv } from "./hourCounts";
 import { webAppForRelay } from "./join";
 import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
 import { readCallAsk } from "../../src/callFormats";
@@ -214,6 +215,8 @@ interface Attachment {
   issuer?: string;
   /** The relay closed this socket: whatever its client sends from now on is ignored. */
   closed?: true;
+  /** On a socket the relay closed: it was let in until then. Only `countInUse` asks; it gives no access. */
+  wasIn?: true;
   /** This guest had HELD_MAX key asks, or HELD_MAX other frames, in the backlog: the seq of the one
    *  whose leaving puts them under the cap. While it is still there, another is refused without
    *  counting the backlog again. */
@@ -223,7 +226,7 @@ interface Attachment {
   log?: "behind" | "live";
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, CallServerEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv, HourEnv, CallServerEnv {
   AUTH_TIMEOUT_MS?: string;
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
@@ -340,6 +343,8 @@ export class Room extends DurableObject<RoomEnv> {
   private lapsed = new Map<string, { asked: string | undefined; at: number }>();
   /** Whose request to join is being noted (`noteAsked`): another of theirs waits, as it may be dropped. */
   private noting = new Map<string, Promise<boolean>>();
+  /** The hour this room last counted itself as in use (`countInUse`). */
+  private countedHour = "";
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
   /** The deletion under way, if any: no project may finish moving here meanwhile. */
@@ -802,12 +807,12 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** The verified user behind a request's bearer token, if they are a current member of the room's org. */
-  private async caller(request: Request): Promise<{ user: string; person: Person } | Response> {
+  private async caller(request: Request, fresh = false): Promise<{ user: string; person: Person } | Response> {
     const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
     const token = await verifyToken(bearer, this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      const person = await this.person(token.user, token.issuer);
+      const person = await this.person(token.user, token.issuer, fresh);
       return person ? { user: token.user, person } : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
@@ -819,7 +824,8 @@ export class Room extends DurableObject<RoomEnv> {
    *  goes by their username, which that list leaves out. When that can't be looked up they are told to
    *  try again, whatever their app can ask: let in now, they would stay without the name they have. */
   private async teamCaller(request: Request): Promise<{ user: string; person: Person } | Response> {
-    const caller = await this.caller(request);
+    // Coming in asks Clerk now, not the last answer.
+    const caller = await this.caller(request, true);
     if (caller instanceof Response || caller.user === this.meta("owner") || !this.newNameless(caller.user, caller.person)) return caller;
     try {
       const found = await profile(this.env, caller.user, caller.person.issuer);
@@ -1727,7 +1733,10 @@ export class Room extends DurableObject<RoomEnv> {
       const { status, body } = method === "GET"
         ? this.readProject(path, caller.user, role, new URL(request.url).searchParams)
         : this.writeProject(method, path, caller.user, role, read?.body);
-      if (method !== "GET") await this.schedule();
+      if (method !== "GET") {
+        this.countInUse();
+        await this.schedule();
+      }
       return json(body, status);
     } catch (e) {
       if (e instanceof Refused) return json({ error: e.code, ...(e.task && { task: e.task }) }, e.status);
@@ -2689,6 +2698,7 @@ export class Room extends DurableObject<RoomEnv> {
       ws.serializeAttachment(att);
       this.hello(ws, att);
       this.replay(ws, att);
+      this.countInUse(true);
       this.greetCalls(ws, att);
     }
     this.callRole(member, had);
@@ -2900,6 +2910,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
+      this.countInUse(true, att.admitted);
       this.greetCalls(ws, att);
       await this.schedule();
       if (!owner) await this.listFor(token.user);
@@ -2978,6 +2989,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Forward as ordinary, unstored presence so older guests can still read their own replies.
     const frame: Frame = { v: 1, from: att.member!, ...(device && { device }), type: type === LIBRARY_REPLY ? "presence" : type, body: msg.body, ...(typeof to === "string" && { to }) };
     this.forward(frame, ws);
+    if (att.admitted) this.countInUse();
     // A host's `notify` is the one thing that wakes the owner's phone (the relay only lets the host send
     // it); only a control room can hold devices.
     if (type === "notify") this.ctx.waitUntil(this.push(frame.seq!));
@@ -3043,11 +3055,35 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
+    const { member, admitted, closed, wasIn } = ws.deserializeAttachment() as Attachment;
     try {
       ws.close(code === 1005 ? 1000 : code, "bye");
     } catch {
       // Already closed.
     }
+    if (member || closed) this.countInUse(true, !!(admitted || wasIn));
+  }
+
+  /** Counts a project's room as in use this hour, with how many people are connected: at the hour's
+   *  first frame or change over HTTP, and each time someone comes or goes (`changed`). Someone not `letIn` doesn't
+   *  make a room count, but may be why its number is due again. Nothing waits for it. */
+  private countInUse(changed = false, letIn = true) {
+    if (!countsHours(this.env)) return;
+    const hour = String(Math.floor(Date.now() / 3_600_000));
+    if (!changed && this.countedHour === hour) return;
+    if (!this.exists() || this.meta("kind") !== "project") return;
+    // Kept, as a room forgets the field above each time it hibernates.
+    const counted = this.meta("counted_hour") === hour;
+    if (counted) this.countedHour = hour;
+    if (counted && !changed) return;
+    const people = new Set<string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (ws.readyState === WebSocket.OPEN && att.member && att.admitted) people.add(att.member);
+    }
+    if (!counted && !letIn) return;
+    if (!counted) this.setMeta("counted_hour", hour);
+    this.ctx.waitUntil(countRoom(this.env, this.ctx.id.toString(), people.size));
   }
 }
 
@@ -3057,7 +3093,8 @@ const hearsCalls = (to: Attachment) => !!to.member && !!to.admitted && to.role !
 /** Closes a socket from the relay's side. Its identity goes with it, so a client that withholds its
  *  close reply can neither send nor receive in the meantime. */
 function shut(ws: WebSocket, code: number, reason: string) {
-  ws.serializeAttachment({ deadline: 0, closed: true } satisfies Attachment);
+  const { admitted, wasIn } = ws.deserializeAttachment() as Attachment;
+  ws.serializeAttachment({ deadline: 0, closed: true, ...((admitted || wasIn) && { wasIn: true }) } satisfies Attachment);
   ws.close(code, reason);
 }
 
