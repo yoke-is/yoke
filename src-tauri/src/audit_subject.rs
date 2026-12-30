@@ -25,7 +25,7 @@ use crate::accountable::{self, name_key, MemberNames};
 use crate::arci_lists::Entry;
 use crate::beads::Bead;
 use crate::chat::{Author, Event, Role, Threads};
-use crate::room::Member;
+use crate::room::{Member, Room};
 
 /// Written in place of a task or a person the records don't give. A person who goes by these words
 /// has their room id beside them.
@@ -243,6 +243,7 @@ fn about<'b>(said: &Said, beads: Option<&'b [Bead]>) -> About<'b> {
 
 /// What a project's records say of its people.
 struct People {
+    /// Empty when their name can't be read, which leaves out only what turns on it.
     host: String,
     chosen: BTreeMap<String, Entry>,
     members: Vec<Member>,
@@ -250,14 +251,15 @@ struct People {
 }
 
 impl People {
-    /// None when a file can't be read: who is Accountable would be a guess.
-    fn read(app_dir: &Path, project: &str) -> Option<People> {
-        let room = crate::room::HostRoom::load(app_dir, project).ok()?;
-        let (members, names) = room
-            .map(|h| (h.room.members, h.room.member_names))
-            .unwrap_or_default();
+    /// Its open `room`'s people, or else the saved room's. None when a file can't be read: who is
+    /// Accountable would be a guess.
+    fn read(app_dir: &Path, project: &str, room: Option<&Room>) -> Option<People> {
+        let (members, names) = match room {
+            Some(r) => (r.members.clone(), r.member_names.clone()),
+            None => crate::room::saved_people(app_dir, project).ok()?,
+        };
         Some(People {
-            host: crate::audit::host_name(app_dir)?,
+            host: crate::audit::host_name(app_dir).unwrap_or_default(),
             chosen: accountable::saved(app_dir, project).ok()?,
             members,
             names,
@@ -322,10 +324,13 @@ impl People {
         if let Some(found) = epic.and_then(|e| self.own(e, beads, authors, seen)) {
             return Some(found);
         }
-        // bd records only a name. One no person has is an agent's.
+        // bd records only a name. One no person has is an agent's, or the host's when theirs isn't
+        // known.
         let creator = bead.created_by.as_deref().unwrap_or_default();
         if !name_key(creator).is_empty()
-            && (name_key(creator) == name_key(&self.host) || self.invited(creator))
+            && (self.host.is_empty()
+                || name_key(creator) == name_key(&self.host)
+                || self.invited(creator))
         {
             return Some(Named::unknown());
         }
@@ -386,6 +391,8 @@ const FEW: usize = 8;
 pub struct Reader<'a> {
     app_dir: &'a Path,
     project: &'a str,
+    /// The project's room, when it is open.
+    room: Option<&'a Room>,
     threads: Threads,
     /// Whether there are too many entries to look each message up by itself.
     many: bool,
@@ -396,10 +403,16 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(app_dir: &'a Path, project: &'a str, entries: usize) -> Reader<'a> {
+    pub fn new(
+        app_dir: &'a Path,
+        project: &'a str,
+        room: Option<&'a Room>,
+        entries: usize,
+    ) -> Reader<'a> {
         Reader {
             app_dir,
             project,
+            room,
             threads: Threads::new(app_dir),
             many: entries > FEW,
             people: HashMap::new(),
@@ -484,7 +497,9 @@ impl<'a> Reader<'a> {
                 None => return Subject::unknown(),
             },
             (None, None) => Said {
-                task: (link.and_then(|l| l.strip_prefix("task:"))).map(str::to_string),
+                task: link
+                    .and_then(|l| l.strip_prefix("task:").or_else(|| l.strip_prefix("epic:")))
+                    .map(str::to_string),
                 by: actor.cloned(),
                 ..Said::default()
             },
@@ -507,7 +522,9 @@ impl<'a> Reader<'a> {
         }
         let on = words.to.clone().unwrap_or_else(|| self.project.into());
         // Taken out while the messages are read, and put back.
-        let people = (self.people.remove(&on)).unwrap_or_else(|| People::read(self.app_dir, &on));
+        let room = self.room.filter(|_| on == self.project);
+        let people =
+            (self.people.remove(&on)).unwrap_or_else(|| People::read(self.app_dir, &on, room));
         let named = words.task.is_some()
             || [&words.text, &words.context]
                 .iter()
@@ -865,6 +882,40 @@ mod tests {
     }
 
     #[test]
+    fn a_link_to_an_epic_is_about_that_epic() {
+        let (d, _t) = project();
+        let mut f = Fact::new(
+            1,
+            "secret_link",
+            "oak made a link".into(),
+            Actor::agent("oak"),
+        );
+        f.link = Some("epic:yoke-big".into());
+        record(d.path(), "P", &[f]).unwrap();
+        assert_eq!(last(d.path()), ["epic-big", "Ana m-ana", "Ana m-ana"]);
+    }
+
+    #[test]
+    fn the_open_rooms_people_count_before_its_file_does() {
+        let (d, _t) = project();
+        let d = d.path();
+        pick(d, json!({"": {"id": "m-cy", "name": "Cy"}}));
+        let f = || [Fact::new(1, "post", "Posted".into(), Actor::agent("oak"))];
+        record(d, "P", &f()).unwrap();
+        assert_eq!(last(d)[1], "DROdio", "the saved room has no Cy");
+        let mut open = HostRoom::load(d, "P").unwrap().unwrap().room;
+        open.members.push(Member {
+            id: "m-cy".into(),
+            name: "Cy".into(),
+            admitted: true,
+            role: RoomRole::Owner,
+            ..Default::default()
+        });
+        crate::audit::record_in_room(d, "P", &f(), &open).unwrap();
+        assert_eq!(last(d)[1], "Cy m-cy");
+    }
+
+    #[test]
     fn a_change_on_the_board_is_about_the_task_changed() {
         let (d, _t) = project();
         let d = d.path();
@@ -898,6 +949,28 @@ mod tests {
         )
         .unwrap();
         read_tasks_with(d, move |_| Some(vec![bead.clone()]));
+    }
+
+    #[test]
+    fn with_no_name_for_the_host_only_people_known_by_room_id_are_named() {
+        let (d, t) = project();
+        let d = d.path();
+        std::fs::remove_file(d.join("config.json")).unwrap();
+        assert_eq!(
+            entered(d, &t, sent("m1", "Hello", guest("m-megan", "Megan"))),
+            ["Not known", "Not known", "Megan m-megan"]
+        );
+        pick(d, json!({"": {"id": "m-ben", "name": "Ben"}}));
+        assert_eq!(
+            entered(d, &t, sent("m2", "Hello", host())),
+            ["Not known", "Ben m-ben", "Not known"]
+        );
+        // Its creator, whom no one invited is called, may be the host.
+        only_task(d, Some("DROdio"), "From msg-01MEGAN.");
+        assert_eq!(
+            entered(d, &t, sent("m3", "Do task-ex1", host())),
+            ["task-ex1", "Not known", "Megan m-megan"]
+        );
     }
 
     #[test]

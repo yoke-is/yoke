@@ -1,7 +1,7 @@
 // Scroll containers rebuilt by the desktop render. Other scrolled descendants (including
 // embedded editors) are restored by element identity when their DOM is retained.
 const BOXES = [
-  "main", ".side-lists", ".panel", ".lane-cards", ".drawer", ".task-meta", ".task-chat", ".task-people-options", ".rank-menu",
+  "main", ".side-lists", ".panel", ".lane-cards", ".drawer", ".task-scroll", ".task-people-options", ".rank-menu",
   ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
   ".whats-new .notes", ".chat-picks", ".diagnostics", ".demo-zoom", ".term-tabs",
   "pre", "textarea", "input", ".vc-text",
@@ -68,7 +68,7 @@ export function keepingScroll(root: HTMLElement, render: () => void) {
 
 /** The scrolled boxes of a view, remembered between visits. What is scrolled inside one message or
  *  field, or in a dialog, starts again each time it is opened. */
-const VIEW_BOXES = ["main", ".lane-cards", ".task-panel-content", ".mem-saved", ".mem-timeline", ".mem-plex-viewport"];
+const VIEW_BOXES = ["main", ".lane-cards", ".mem-saved", ".mem-timeline", ".mem-plex-viewport"];
 /** How long a returning view has to load what it was scrolled over. */
 const RETURN_MS = 10_000;
 /** Where each view's boxes were when last on the page, for this session. */

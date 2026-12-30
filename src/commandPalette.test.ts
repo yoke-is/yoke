@@ -15,7 +15,7 @@ vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
 const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
-vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {} }));
+vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), showChannel: channels.choose, onLeaving: () => {}, onOpened: () => {} }));
 const people = vi.hoisted(() => ({ known: [] as any[] }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
@@ -51,6 +51,14 @@ it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores fo
   key("Tab"); expect(document.activeElement?.getAttribute("aria-label")).toBe("Close command palette"); key("Tab", { shiftKey: true }); expect(document.activeElement).toBe(input());
   key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
   key("k", { ctrlKey: true }); expect(input()).toBeNull();
+});
+it("closes on Escape before a listener added to the window later, as a sketch's search adds one", () => {
+  const behind = vi.fn((e: KeyboardEvent) => e.stopPropagation()); window.addEventListener("keydown", behind, true);
+  try {
+    openCommandPalette(); key("Escape");
+    expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(behind).not.toHaveBeenCalled();
+    key("Escape"); expect(behind).toHaveBeenCalledOnce();
+  } finally { window.removeEventListener("keydown", behind, true); }
 });
 it("searches both projects' task titles and opens the task after switching projects", async () => {
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Remote repair"));
@@ -272,6 +280,48 @@ it("keeps a chosen task visible when later tasks move it into overflow", async (
     expect(scroll.mock.contexts.at(-1)).toBe(document.querySelector('[aria-selected="true"]'));
   } finally { scroll.mockRestore(); }
 });
+it("leaves the list where the person scrolled it when later tasks don't move the chosen result", async () => {
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string, args: { id?: string } = {}) => cmd !== "beads_list" ? [] : args.id === "remote" ? pending : Array.from({ length: 3 }, (_, n) => ({ id: `yoke-local-${n}`, title: `Repair ${n}`, issue_type: "task", status: "open" })));
+  const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+  try {
+    openCommandPalette();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Repair 2"));
+    const list = document.querySelector<HTMLElement>(".command-results")!;
+    const chosen = () => document.querySelector('[aria-selected="true"]')!.textContent;
+    search("repair"); key("ArrowDown");
+    const before = chosen();
+    scroll.mockClear();
+    list.scrollTop = 500;
+    finish([{ id: "yoke-remote", title: "Discuss repair", issue_type: "task", status: "open" }]);
+    await vi.waitFor(() => expect(list.textContent).toContain("Discuss repair"));
+    expect(chosen()).toBe(before);
+    expect(scroll).not.toHaveBeenCalled();
+    expect(list.scrollTop).toBe(500);
+  } finally { scroll.mockRestore(); }
+});
+it("goes back to the top with the highlight when the chosen message is no longer listed", async () => {
+  const thread = Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-old-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }));
+  chat.threads = new Map([["local", thread]]);
+  let finish!: (tasks: object[]) => void;
+  const pending = new Promise<object[]>((resolve) => { finish = resolve; });
+  app.call.mockImplementation(async (cmd: string, args: { id?: string } = {}) => cmd !== "beads_list" ? [] : args.id === "remote" ? pending : [{ id: "yoke-local", title: "Repair first", issue_type: "task", status: "open" }]);
+  openCommandPalette();
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Repair first"));
+  const list = document.querySelector<HTMLElement>(".command-results")!;
+  const chosen = () => list.querySelector('[aria-selected="true"]')!;
+  search("repair");
+  // Up from the first: the Inbox search, then the oldest message listed.
+  key("ArrowUp"); key("ArrowUp");
+  expect(chosen().closest('[role="group"]')!.getAttribute("aria-label")).toBe("Messages");
+  list.scrollTop = 500;
+  thread.push({ type: "sent", id: "m-new", at: 99, text: "repair notes", to: "local", label: "AD" });
+  finish([{ id: "yoke-remote", title: "Discuss repair", issue_type: "task", status: "open" }]);
+  await vi.waitFor(() => expect(list.textContent).toContain("Discuss repair"));
+  expect(chosen()).toBe(list.querySelector(".command-option"));
+  expect(list.scrollTop).toBe(0);
+});
 it("shows the first result's group heading after a new query", async () => {
   chat.threads = new Map([["local", Array.from({ length: 50 }, (_, n) => ({ type: "sent", id: `m-scroll-${n}`, at: n, text: "repair notes", to: "local", label: "AD" }))]]);
   openCommandPalette();
@@ -353,7 +403,7 @@ it("Open Chat closes an open sketch with its drawing kept", () => {
 });
 it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palette", () => {
   const b = commandPaletteButton(); document.body.append(b);
-  expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "Meta+K", "Search (⌘K)", "⌘K", true]);
+  expect([b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts"), b.title, b.querySelector("kbd")!.textContent, b.querySelector("svg") !== null]).toEqual(["Search", "F Meta+K", "Search (F or ⌘K)", "⌘K", true]);
   b.click();
   expect(input()).not.toBeNull();
 });
@@ -396,6 +446,11 @@ it("offers the open project's people and chats, and opens a person's page or the
   openCommandPalette(); search("design");
   expect(document.querySelector('[aria-label="Chats"] .command-option-label')!.textContent).toBe("#Design-review");
   key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
+});
+it("spells a person's name as they do, and finds them by it", () => {
+  people.known = [{ handle: "drodio", label: "drodio", project: "local", person: { id: "u2", name: "drodio", self: false } }];
+  openCommandPalette(); search("drodio");
+  expect(document.querySelector('[aria-label="People"] .command-option-label')!.textContent).toBe("DROdio");
 });
 it("leaves people out of a project this Mac joined", () => {
   app.state.selected = "remote"; (app.state as any).joined = [{ room: "remote" }];
