@@ -28,7 +28,8 @@
 #
 # Before building, the release gate (scripts/ci/release-gate.mjs) lists the user-visible changes
 # since the last release and stops the release when the docs, the yoke.is Features page or the
-# changelog didn't catch up. It also lists the relay and Clerk changes since that release and
+# changelog didn't catch up, or when the notes picture fewer new features than the changelog
+# lists. It also lists the relay and Clerk changes since that release and
 # stops until they are checked against the release's scope (--waive switches=…).
 # --waive KEY=REASON (repeatable) lets one gap through; the reason goes into the gate's
 # report, kept as bundle/release-gate.log. Test builds skip the gate.
@@ -112,6 +113,16 @@ if [ -z "$YOKE_CLERK_ISSUER" ] || [ -z "$YOKE_CLERK_CLIENT_ID" ]; then
   echo "release-local: this build can't sign in, so rooms won't work" >&2
 fi
 
+# Where the app sends anonymous usage (src-tauri/src/usage.rs). Without it the app counts and sends
+# none. It holds no PostHog key: yoke.is adds that.
+[ -n "${YOKE_EVENTS_URL:-}" ] || YOKE_EVENTS_URL="$(repo_var YOKE_EVENTS_URL)"
+export YOKE_EVENTS_URL
+case "$YOKE_EVENTS_URL" in
+  '') echo "release-local: WARNING: no YOKE_EVENTS_URL (environment or repository variable): this build can't share anonymous usage" >&2 ;;
+  https://?*) ;;
+  *) echo "release-local: YOKE_EVENTS_URL isn't an https:// address" >&2; exit 1 ;;
+esac
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 [ -n "$identity" ] || die "set APPLE_SIGNING_IDENTITY to your \"Developer ID Application: NAME (TEAMID)\" identity"
 [[ "$identity" =~ ^Developer\ ID\ Application:\ .+\ \(([A-Z0-9]{10})\)$ ]] || die "APPLE_SIGNING_IDENTITY must look like \"Developer ID Application: NAME (TEAMID)\""
@@ -148,7 +159,7 @@ if [ -z "$test_build" ]; then
   echo "==> Release gate: docs, Features page and changelog…"
   mkdir -p "$bundle"
   rm -f "$bundle/release-gate.log"
-  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${waivers[@]+"${waivers[@]}"} \
+  node scripts/ci/release-gate.mjs --log "$bundle/release-gate.log" ${notes:+--notes "$notes"} ${waivers[@]+"${waivers[@]}"} \
     || die "the release gate stopped this release (see above; a report, if it ran, is in $bundle/release-gate.log)"
 fi
 

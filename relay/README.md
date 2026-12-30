@@ -27,7 +27,12 @@ ends are upgraded.
 The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
-`rustup target add wasm32-unknown-unknown`.
+`rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
+says so and stops, without waiting for a Rust build slot.
+
+Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
+can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and
+with `--ignore-scripts`, which skips that same build (`npm run deploy:staging --ignore-scripts`), as CI does.
 
 ```sh
 npm ci
@@ -42,6 +47,10 @@ npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /ap
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /m/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /.well-known/apple-app-site-association, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
+
+In a test, fake only the clock it needs (`vi.useFakeTimers({ toFake: ["Date"], now })`), and set a date still to come:
+workerd runs a Durable Object's alarm at once when its time is already past, and a faked `setTimeout` also shortens the
+test runtime's own waits.
 
 Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
 user-content account the hosting plane uses ([hosting/README.md](../hosting/README.md)). When your
@@ -186,6 +195,31 @@ midnight UTC. Three rules keep that from happening again:
 Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
 Think again if production needs a spending limit, or if staging's use starts to cost real money.
 
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret, the relay adds up each hour's requests and sends PostHog the totals once
+the hour is over (`src/hourCounts.ts`, one Durable Object). Without it, nothing is counted, kept or sent; the
+self-hosted server doesn't take the setting at all. The hosting dispatcher does the same with its own copy and secret.
+
+| Event | What it holds |
+|---|---|
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
+| `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
+
+Each also says `source` (`relay` or `hosted`), the hour it covers, and `whole_hour`: false for the hour counting began in.
+A count of zero is left out of `hosting_hour`, and an event with nothing to say isn't sent. No id, address, path, name,
+message or error text is in them. To count a room once, the object keeps a hash of its id mixed with the hour, and
+deletes it when the hour ends; the hash is never sent.
+
+The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
+first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
+10 minutes for a day, under the same event ids.
+
+Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
+once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
+don't act on these numbers alone.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -204,7 +238,8 @@ teams which one to use, since Clerk's consent screen, where that question is oth
 off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and, for the room's creator and members, caches the
-answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. For anyone
+answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. Opening an invite link, or
+asking to join from a shared item, always asks Clerk again. For anyone
 else on the team it uses an answer held in memory for as long at most (it is gone when the room goes idle, and isn't
 held for someone with no name, so Clerk is asked again), and stores nothing. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -225,8 +260,14 @@ token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } 
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
 reads the account from Clerk's Backend API and adds the addresses that count for
 an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
-the primary one when it is among them (`email`) and the name; a banned,
-locked or deleted account is then signed out. RPC has no URL, so this adds
+the primary one when it is among them (`email`), the name and, for someone who
+linked GitHub, GitHub's numeric id for them (`github`, a string); a banned,
+locked or deleted account is then signed out. `github` is there only when Clerk
+calls the link verified, it was made by signing in at GitHub, exactly one is
+linked, and the sign-in's issuer is in `CLERK_DOMAIN_ISSUERS`. It says who the
+person is on GitHub and nothing of what they may do there. To link one, send
+them to `/sign-in/connect-github` (`?from=admin` adds a button back to `/admin`
+on the same host). RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP
@@ -276,8 +317,9 @@ through the project's domain keeps the id they had.
 
 `GET /m/<project id>/<message id>` names one message by its two ids (Yoke's 26-character ULIDs) and
 nothing else: no room key, invite secret or token. The page reads nothing about either id and stores
-nothing, so it is the same whether or not the project or message exists and whoever opens it. On a
-phone or tablet it says to open the link on a Mac; elsewhere its button opens
+nothing, so it is the same whether or not the project or message exists and whoever opens it. On an
+iPhone whose Yoke claims these links (`applinks`, under Push) the app opens instead of the page. On a
+phone that loads the page it says to open the link in Yoke; elsewhere its button opens
 `yoke://message?project=<id>&id=<id>`, and Yoke opens the message when that Mac holds the project
 (`src/messageLinkPage.ts`). An id of any other shape gets a bare 404.
 
@@ -465,6 +507,17 @@ tries go on, after the project itself is deleted too. A call also ends a minute 
 the call server who is there each minute, as an app that quits says nothing. If it has lost the call's room, or doesn't
 answer five times in a row, the call is replaced in the same way.
 
+How long each of these can take:
+
+- Someone out of the team, or gone from Clerk, is noticed after about 5 to 6 minutes, as Clerk's answer is kept for 5 and
+  the relay looks each minute. While Clerk is down they aren't noticed at all.
+- A pass says it is good for 2 minutes and lets someone in for about 3: LiveKit allows 60 seconds more.
+- Until then it isn't used up. Whoever holds it can come in with it again, for as long as its generation lasts.
+- A sign-in has to be good when the pass is made. One that ends during the call doesn't end the call.
+- A room the call server won't delete stays open to old passes until it does: up to 5 minutes after it recovers.
+- While any of the three settings is blank nothing can be deleted. The relay looks every 5 minutes whether they are back,
+  for as long as a call or an old room is left.
+
 The call server learns a random name for each person in each generation, never an account's id or name.
 `LIVEKIT_BIN=… npm run test:calls` runs a removal and a demotion against a real one, as CI does.
 
@@ -508,7 +561,8 @@ refuses it. Alerts for one room replace each other on the phone
 
 `GET /.well-known/apple-app-site-association` names the same team and app under
 `webcredentials`, which is how Apple lets the iPhone app claim an https address on
-this host for its sign-in. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
+this host for its sign-in, and under `applinks` for `/m/*` alone, so a tapped message
+link opens in the app. It answers 404 until `APNS_TEAM_ID` and `APNS_TOPIC`
 are set. That address is `/signed-in/iphone`: iOS hands it to the app, so its page
 shows only when that didn't happen, and asks the person to log in again.
 
@@ -540,7 +594,7 @@ shows only when that didn't happen, and asks the person to log in again.
 | `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs), which also carry a Viewer's joins and leaves of channels, go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
@@ -684,7 +738,7 @@ deleted room (404 `no_room`).
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
-| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
+| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. An id used again after it was forgotten names several messages: the caller's all go, with one event for each channel. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled` from them, or from whoever sent it while it waits. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
@@ -710,7 +764,7 @@ Sent again by the same person it answers as it first did and does nothing; from 
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
 `message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
 client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
-or null when they are no longer let in. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
+or null when they are no longer let in. A project moved here by an older relay gets one for each person already let in, the first time it wakes on this one. `domain`: `ref` is the domain and `data` is `{role}` when the creator opens the
 project to it, or `{role: null, removed}` when they close it, `removed` counting the people it took out. `lease.taken`, `lease.takeover`, `lease.ended`, `lease.done`, `stop` and `stop.lifted`: `ref` is the task
 ([below](#leases-takeover-and-stop)). What the server does by itself has `by` `server`.
 
@@ -814,7 +868,7 @@ everyone who can read the channel gets:
 A client shows the last two as they are, never as done. `to` must name the creator or an admitted member who isn't a Viewer
 and can read the channel (409 `no_agent`), and an agent the channel holds (409 `agent_not_in_channel`); the server
 doesn't know which agents exist. Ids are always remembered as long as a request can last, waiting then taken: `PROJECT_ID_DAYS` set
-under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log.
+under twice the wait counts as twice the wait. A settled request is forgotten as long after it was taken (or, never taken, sent) as ids are kept, and until then a resend of its id is refused (409 `id_used`); its message and events stay in the log, unless its writer deletes the message.
 
 ### Leases, takeover and Stop
 
@@ -863,7 +917,7 @@ Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder 
 
 `npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
 bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
-start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the eight Durable Object
 classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
 and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
 start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses

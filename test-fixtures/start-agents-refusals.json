@@ -1,0 +1,21 @@
+[
+  "disk_full",
+  "stopped",
+  "suspended",
+  "closed",
+  "nothing_saved",
+  "folder_missing",
+  "runtime_missing",
+  "conversation_missing",
+  "conversation_unreadable",
+  "not_signed_in",
+  "binding_mismatch",
+  "binding_unknown",
+  "version_unsupported",
+  "survivor_unknown",
+  "start_timed_out",
+  "still_exiting",
+  "lead_blocked",
+  "lead_paused",
+  "lead_not_ready"
+]

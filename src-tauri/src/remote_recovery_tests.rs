@@ -127,6 +127,42 @@ fn changed_prompt_is_not_pressed() {
 }
 
 #[test]
+fn a_prompt_that_only_counted_down_is_declined_and_another_command_is_not() {
+    for (command, declined) in [("touch protected.txt", true), ("touch other.txt", false)] {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let screen = |file: &str, command: &str, left: &str| {
+            let countdown = format!("⚠ Claude Code will automatically block this request in {left}, to avoid holding up an unattended session");
+            let path = rig.dir.path().join(file);
+            let lines = json!([
+                "─────────────────────",
+                "Bash command",
+                command,
+                countdown,
+                "Do you want to proceed?",
+                "❯ 1. Yes",
+                "  2. No, and tell Claude what to do differently (esc)"
+            ]);
+            let read = json!({"agent": "sous", "state": "blocked", "lines": lines});
+            fs::write(&path, read.to_string()).unwrap();
+            crate::quote::sh_quote(path.to_str().unwrap())
+        };
+        let first = screen("first.json", "touch protected.txt", "1:58");
+        let then = screen("then.json", command, "1:57");
+        // The first read shows one screen, the reads after it the other, until Escape.
+        rig.kitchen_cases(&format!(
+            "  peek) if [ -e {first} ]; then cat {first}; rm -f {first}; exit 0; fi; [ -e {then} ] && exec cat {then}; echo '{{\"agent\":\"sous\",\"state\":\"idle\",\"lines\":[\"ready\"]}}' ;;\n  press) rm -f {then}; echo '{{\"ok\":true}}' ;;"
+        ));
+        let sent = Threads::new(rig.bridge.store().dir()).send(&rig.bridge, &p.id, &p, "continue");
+        assert_eq!(sent.is_ok(), declined, "{command}: {sent:?}");
+        for call in ["press", "ticket"] {
+            let made = rig.calls().iter().any(|c| c[0] == call);
+            assert_eq!(made, declined, "{command}: {call}");
+        }
+    }
+}
+
+#[test]
 fn an_unrecognized_blocked_screen_is_not_treated_as_clear() {
     let rig = Rig::new();
     let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());

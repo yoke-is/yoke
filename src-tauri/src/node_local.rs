@@ -48,7 +48,8 @@ const LOOK: Duration = Duration::from_millis(50);
 /// one is there.
 static NODE: Mutex<()> = Mutex::new(());
 
-/// The starts this app is waiting on a node to answer. One is added only while [`NODE`] is held.
+/// The starts and messages this app is waiting on a node to answer. One is added only while
+/// [`NODE`] is held.
 static AT_NODE: Mutex<Vec<Waiting>> = Mutex::new(Vec::new());
 
 struct Waiting {
@@ -123,6 +124,23 @@ pub(crate) fn new_id(what: &str) -> String {
     .replace('.', "-")
 }
 
+/// How long a start's answer is waited for. The node can check the runtime's sign-in and then wait
+/// for the person's confirm, so it gets the prompt's time on top.
+const START_ANSWER: Duration = ASK_TIMEOUT.saturating_add(crate::yoked::confirm::WAIT);
+
+/// How long one sending of a message waits. It can be sent again for the same answer, and until this
+/// returns the joined project's other messages wait, and the host's Stop with them.
+const MESSAGE_ANSWER: Duration = Duration::from_secs(5);
+
+/// How long the app waits for the node's answer to `method`.
+fn answer_within(method: &str) -> Duration {
+    match method {
+        "agent.start" => START_ANSWER,
+        "agent.message" => MESSAGE_ANSWER,
+        _ => ASK_TIMEOUT,
+    }
+}
+
 /// What sending a request to a node once came to.
 pub enum Sent {
     /// The node's response, which may say to send it again (`retry: true`).
@@ -135,7 +153,10 @@ pub enum Sent {
 
 /// How often a request that starts something is sent again, and for how long: past the time a
 /// node being replaced takes no starts, and past one answer that never came.
-const RESEND: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(90));
+const RESEND: (Duration, Duration) = (
+    Duration::from_secs(1),
+    START_ANSWER.saturating_add(contract::REPLACING_FOR),
+);
 
 /// `send` `ask` until a node answers it for good. Every sending is the same request, id and all,
 /// so a node that took one that seemed lost answers for that one and runs nothing twice. Once
@@ -211,7 +232,7 @@ fn send(dir: &Path, m: &Message) -> Sent {
 /// [`send`], giving up after `limit` when that is sooner.
 fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    let Message::Request { id, .. } = m else {
+    let Message::Request { id, method, .. } = m else {
         unreachable!("only requests are sent")
     };
     let conn = match UnixStream::connect(dir.join(contract::CALL_SOCKET)) {
@@ -222,7 +243,7 @@ fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
         Err(e) => return Sent::NotTaken(format!("Can't reach this Mac's Yoke node: {e}")),
     };
     // One deadline for the whole answer: the node's pings don't extend it.
-    let until = Instant::now() + ASK_TIMEOUT;
+    let until = Instant::now() + answer_within(method);
     let mut out = match conn.try_clone() {
         Ok(out) => out,
         Err(e) => return Sent::NotTaken(e.to_string()),
@@ -362,14 +383,21 @@ enum Found {
     OlderBusy,
 }
 
+/// Whether the app replaces a node that says `status` of itself: an older one, and for a released
+/// app any development build, which never asks for Touch ID.
+fn outdated(status: &Map<String, Value>, released: bool) -> bool {
+    let version = status.get("node").and_then(Value::as_str).unwrap_or("");
+    crate::machines::older(version, VERSION)
+        || released && status.get("development") == Some(&Value::Bool(true))
+}
+
 fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
     let status = match ask(dir, "node.status", json!({})) {
         Ok(s) => s,
         Err(e) if e == NOT_RUNNING => return Ok(Found::Missing),
         Err(e) => return Err(e),
     };
-    let version = status.get("node").and_then(Value::as_str).unwrap_or("");
-    if !crate::machines::older(version, VERSION) || !bundled.is_file() {
+    if !outdated(&status, !crate::yoked::confirm::DEVELOPMENT) || !bundled.is_file() {
         return Ok(Found::Current);
     }
     Ok(if idle(dir) {
@@ -740,6 +768,25 @@ fn answered(dir: &Path, wait: Duration) -> Result<(), String> {
     Err(DIDNT_START.into())
 }
 
+/// Whether a start, or a message that wakes an agent, with `params` may go to the node in `dir`.
+/// One from before starts asked for a confirm can still run, while agents run on it: it would
+/// start any level without asking. A node refuses a start with no level itself.
+fn may_send_start(dir: &Path, params: &Value) -> Result<(), String> {
+    use crate::risk::Autonomy;
+    let level = serde_json::from_value::<Autonomy>(params["autonomy"].clone());
+    let Some(level) = level.ok().filter(|l| *l != Autonomy::Intern) else {
+        return Ok(());
+    };
+    let status = ask(dir, "node.status", json!({}))?;
+    if status.get("confirms_starts") == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    Err(format!(
+        "Agents are still running on an older version of this Mac's Yoke node, which can't ask you to confirm {}. Once they have ended, or you stop them, start this one again.",
+        level.name()
+    ))
+}
+
 /// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id. It is asked
 /// for, and asked for again ([`resend`]), only while `go_on` says so.
 #[allow(clippy::too_many_arguments)]
@@ -811,6 +858,7 @@ fn start_from(
         // Every sending is under this one id, which is also its agent's.
         let id = new_id("start");
         let start = Message::request(&id, "agent.start", params.clone());
+        may_send_start(&dir, &params)?;
         // Whether the node may have taken it: it did, can't say, or never answered.
         let mut taken = false;
         let said = resend(&start, RESEND, go_on, &mut |m| {
@@ -906,6 +954,29 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// Refuses `agent` unless it is one of this Mac's node agents in `project`, by its id now or one it
+/// had before a message woke it.
+pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String> {
+    match list_agents(home, project)?
+        .iter()
+        .any(|a| goes_by(a, agent))
+    {
+        true => Ok(()),
+        false => Err("That agent isn't one of yours in this project.".into()),
+    }
+}
+
+/// The ids and names of this Mac's node agents in `project` that may still run, or why the node
+/// didn't say, as [`live_agents`] tells it.
+pub fn running_in(home: &Path, project: &str) -> Result<Vec<(String, String)>, String> {
+    let text = |a: &Value, key: &str| a[key].as_str().unwrap_or_default().to_string();
+    Ok(live_agents(home)?
+        .iter()
+        .filter(|a| a["project"] == project)
+        .map(|a| (text(a, "id"), text(a, "name")))
+        .collect())
+}
+
 /// This Mac's node agents that may still run, across its projects, as `agent.list` gives them, or
 /// why the node didn't say. A Mac with no node runs none, but agents can outlive a node that died.
 pub fn live_agents(home: &Path) -> Result<Vec<Value>, String> {
@@ -943,11 +1014,15 @@ pub fn own_run(home: &Path, pinned: &str) -> Option<Result<(String, String), Str
     Some(own_run_of(&body["agents"], pinned))
 }
 
+/// Whether `id` is `a`'s id, or one it had before a message woke it.
+fn goes_by(a: &Value, id: &str) -> bool {
+    a["id"] == id || (a["was"].as_array()).is_some_and(|w| w.iter().any(|x| x == id))
+}
+
 /// Never by name: someone else's words must not reach an agent its person didn't add.
 fn own_run_of(agents: &Value, pinned: &str) -> Result<(String, String), String> {
-    let was = |a: &Value| (a["was"].as_array()).is_some_and(|w| w.iter().any(|x| x == pinned));
     (agents.as_array().into_iter().flatten())
-        .filter(|a| a["role"] != "concierge" && (a["id"] == pinned || was(a)))
+        .filter(|a| a["role"] != "concierge" && goes_by(a, pinned))
         .find_map(|a| Some((a["id"].as_str()?.into(), a["project"].as_str()?.into())))
         .ok_or_else(|| "it's no longer on its owner's Mac.".into())
 }
@@ -958,23 +1033,77 @@ fn first_id(a: &Value) -> Option<String> {
     Some(id.as_str()?.into())
 }
 
-/// The first id of this Mac's own agent `name`, if one may still run. An error when more than one
-/// does: which of them its person means can't be told by name.
+/// Why an agent can't be added while this Mac's node doesn't answer.
+pub const NODE_AWAY: &str =
+    "The part of Yoke that runs your agents on this Mac isn't answering. Try again in a minute.";
+
+/// The first id of this Mac's own agent `name`, as [`to_add`] picks it. A node that isn't running
+/// is started first.
 pub fn own_agent_id(home: &Path, name: &str) -> Result<Option<String>, String> {
-    match ask(&contract::dir(home), "agent.list", json!({})) {
+    own_agent_id_from(home, name, || ready(home))
+}
+
+/// [`own_agent_id`], with what starts the node passed in.
+fn own_agent_id_from(
+    home: &Path,
+    name: &str,
+    start: impl FnOnce() -> bool,
+) -> Result<Option<String>, String> {
+    let list = || ask(&contract::dir(home), "agent.list", json!({}));
+    match list().or_else(|e| if start() { list() } else { Err(e) }) {
         Ok(body) => own_id_of(&body["agents"], name),
-        Err(_) => Ok(None),
+        Err(e) => {
+            eprintln!("yoke: reading this Mac's agents to add one: {e}");
+            Err(NODE_AWAY.into())
+        }
     }
 }
 
+/// This Mac's own agent `name` as [`to_add`] picks it: its name and kind. None when there is none.
+pub fn own_to_add(home: &Path, name: &str) -> Vec<(String, String)> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => to_add_of(&body["agents"], name),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn to_add_of(agents: &Value, name: &str) -> Vec<(String, String)> {
+    let one = to_add(agents, name).ok().flatten();
+    one.and_then(|a| Some((a["name"].as_str()?.into(), a["runtime"].as_str()?.into())))
+        .into_iter()
+        .collect()
+}
+
 fn own_id_of(agents: &Value, name: &str) -> Result<Option<String>, String> {
-    let named = |a: &&Value| (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name));
-    let mut found = own_live(agents).into_iter().filter(named);
-    match (found.next(), found.next()) {
-        (_, Some(_)) => Err(format!(
+    Ok(to_add(agents, name)?.and_then(first_id))
+}
+
+/// The agent its person means by `name`: the one that may still run, or else the one that ended
+/// with a conversation a message can go on with. An error when it could be more than one, which a
+/// name can't tell apart, or when none that ended has such a conversation.
+fn to_add<'a>(agents: &'a Value, name: &str) -> Result<Option<&'a Value>, String> {
+    let named = |a: &&Value| {
+        a["role"] != "concierge"
+            && (a["name"].as_str()).is_some_and(|n| n.eq_ignore_ascii_case(name))
+    };
+    let (gone, live): (Vec<&Value>, Vec<&Value>) = (agents.as_array().into_iter().flatten())
+        .filter(named)
+        .partition(|a| ended(a));
+    let wakes: Vec<&Value> = (gone.iter().copied())
+        .filter(|a| a["session"].is_string())
+        .collect();
+    match (live.as_slice(), wakes.as_slice()) {
+        ([one], _) | ([], [one]) => Ok(Some(one)),
+        ([], []) if gone.is_empty() => Ok(None),
+        ([], []) => Err(format!(
+            "{name} ended before it began a conversation, so no message can reach it. Start it again, then add it."
+        )),
+        ([], _) => Err(format!(
+            "This Mac has had more than one agent named {name}, so Yoke can't tell which one to add. Add an agent with another name instead."
+        )),
+        _ => Err(format!(
             "This Mac runs more than one agent named {name}. Stop the others, then add it."
         )),
-        (one, None) => Ok(one.and_then(first_id)),
     }
 }
 
@@ -1004,15 +1133,38 @@ pub fn message_agent(
     level: crate::risk::Autonomy,
     go_on: &dyn Fn() -> bool,
 ) -> Taken {
-    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
-    if !ready_held(home) || !go_on() {
+    let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    if !ready_held(home) {
         return Taken::Later;
     }
     let params = json!({"agent": agent, "text": text, "autonomy": level});
-    taken(send(
-        &contract::dir(home),
-        &Message::request(run, "agent.message", params),
-    ))
+    message_from(held, &contract::dir(home), run, params, go_on)
+}
+
+/// Send the message once the node in `dir` runs. It lets go of [`NODE`] as a start does.
+fn message_from(
+    held: MutexGuard<'static, ()>,
+    dir: &Path,
+    run: &str,
+    params: Value,
+    go_on: &dyn Fn() -> bool,
+) -> Taken {
+    let _at = AtNode::new(dir);
+    drop(held);
+    if !go_on() {
+        return Taken::Later;
+    }
+    send_message(dir, run, params)
+}
+
+/// Send `agent.message` with `params` to the node in `dir`, once, as the run `run`. The person takes
+/// longer over the node's prompt than this waits: the same message sent again gets their one answer.
+fn send_message(dir: &Path, run: &str, params: Value) -> Taken {
+    // One that can't ask them stays until no agent runs on it.
+    if may_send_start(dir, &params).is_err() {
+        return Taken::Later;
+    }
+    taken(send(dir, &Message::request(run, "agent.message", params)))
 }
 
 fn taken(sent: Sent) -> Taken {
@@ -1028,11 +1180,19 @@ fn taken(sent: Sent) -> Taken {
                 Taken::Later
             } else if unsure(&body) {
                 Taken::No("its Mac's node ended before it could say whether it started.".into())
-            } else {
+            } else if why == crate::yoked::confirm::NOT_CONFIRMED {
+                // The node says it to the person; this goes to everyone who reads the thread.
+                Taken::No("its owner didn't confirm it with Touch ID or their password.".into())
+            } else if [crate::yoked::CANCELLED, crate::yoked::ALL_STOPPED].contains(&why) {
                 Taken::No(why.into())
+            } else {
+                // It can name a folder or a file on this Mac: that stays here.
+                eprintln!("yoke: this Mac's node didn't wake an agent: {why}");
+                Taken::No("it ran into a problem on its owner's Mac.".into())
             }
         }
-        Sent::NotTaken(_) | Sent::Unanswered(_) => Taken::Later,
+        Sent::NotTaken(_) => Taken::Later,
+        Sent::Unanswered(_) => Taken::Waiting,
     }
 }
 
@@ -1369,13 +1529,83 @@ fn follow(
     }
 }
 
+/// A stand-in node in `home` that refuses what one caller asks.
+#[cfg(test)]
+pub(crate) fn stand_in_refusing(home: &Path) {
+    let dir = contract::dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    let _ = std::fs::remove_file(dir.join(contract::CALL_SOCKET));
+    tests::stand_in(&dir, |id| Message::error(id, "not now"));
+}
+
+/// A stand-in node in `home` that lists `agents` to one caller.
+#[cfg(test)]
+pub(crate) fn stand_in_listing(home: &Path, agents: Value) {
+    let dir = contract::dir(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    tests::stand_in(&dir, move |id| Message::ok(id, json!({"agents": agents})));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
 
+    #[test]
+    fn a_node_that_cant_ask_the_person_is_sent_no_start_that_must() {
+        use crate::risk::Autonomy;
+        let older = tempfile::tempdir().unwrap();
+        stand_in(older.path(), |id| Message::ok(id, json!({"node": "0.1.0"})));
+        assert_eq!(
+            may_send_start(older.path(), &json!({"autonomy": Autonomy::Intern})),
+            Ok(())
+        );
+        let why =
+            may_send_start(older.path(), &json!({"autonomy": Autonomy::Teammate})).unwrap_err();
+        assert!(why.contains("can't ask you to confirm Teammate"), "{why}");
+        let newer = tempfile::tempdir().unwrap();
+        stand_in(newer.path(), |id| {
+            Message::ok(id, json!({"confirms_starts": true}))
+        });
+        assert_eq!(
+            may_send_start(newer.path(), &json!({"autonomy": Autonomy::Yolo})),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_released_app_replaces_a_development_node_of_any_version() {
+        for version in [VERSION, "999.0.0"] {
+            let node = json!({"node": version, "development": true});
+            let node = node.as_object().unwrap();
+            assert!(outdated(node, true), "{version}");
+            assert!(!outdated(node, false), "{version}: another one may stay");
+        }
+        assert!(!outdated(
+            json!({"node": VERSION}).as_object().unwrap(),
+            true
+        ));
+    }
+
+    #[test]
+    fn a_start_is_sent_again_after_one_answer_that_never_came() {
+        let (every, wait) = RESEND;
+        assert!(
+            wait > answer_within("agent.start") + every,
+            "given up after {wait:?}, before a second sending"
+        );
+    }
+
+    #[test]
+    fn a_starts_answer_is_waited_for_past_the_persons_prompt() {
+        // The node checks the runtime's sign-in, which can take 30 s, before it asks them.
+        let prompt = crate::yoked::confirm::WAIT;
+        assert!(answer_within("agent.start") > prompt + Duration::from_secs(30));
+        assert_eq!(answer_within("agent.stop"), ASK_TIMEOUT);
+    }
+
     /// A stand-in node that answers `connect`, then answers each other request with `answer`.
-    fn stand_in(dir: &Path, answer: fn(&str) -> Message) {
+    pub(super) fn stand_in(dir: &Path, answer: impl Fn(&str) -> Message + Send + 'static) {
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         // one-shot: a test's stand-in node, for one connection.
         std::thread::spawn(move || {
@@ -1394,6 +1624,50 @@ mod tests {
                 writeln!(out, "{}", m.to_line()).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_shared_projects_agents_are_only_those_started_for_it() {
+        let listed = |id: &str| {
+            Message::ok(
+                id,
+                json!({"agents": [
+                    {"id": "a1", "was": ["a0"], "name": "scout", "life": "running", "project": "shared"},
+                    {"id": "a2", "name": "probe", "life": "unconfirmed", "project": "shared"},
+                    {"id": "a3", "name": "old", "life": "exited", "project": "shared"},
+                    {"id": "b1", "name": "atlas", "life": "running", "project": "own"},
+                ]}),
+            )
+        };
+        let home = || {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+            stand_in(&contract::dir(d.path()), listed);
+            d
+        };
+        // By its id now, or the one a list drawn before a message woke it still has.
+        for agent in ["a1", "a0"] {
+            assert_eq!(must_be_in(home().path(), "shared", agent), Ok(()));
+        }
+        for (project, agent) in [("shared", "b1"), ("own", "a0"), ("shared", "")] {
+            let e = must_be_in(home().path(), project, agent).unwrap_err();
+            assert!(e.contains("isn't one of yours"), "{project} {agent}: {e}");
+        }
+        assert_eq!(
+            running_in(home().path(), "shared").unwrap(),
+            [("a1".into(), "scout".into()), ("a2".into(), "probe".into())]
+        );
+        // With no node running there are none.
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(running_in(none.path(), "shared"), Ok(Vec::new()));
+        // One that died can have left some running.
+        let dead = tempfile::tempdir().unwrap();
+        let h = dead.path();
+        std::fs::create_dir_all(contract::dir(h)).unwrap();
+        drop(UnixListener::bind(contract::dir(h).join(contract::CALL_SOCKET)).unwrap());
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "").unwrap();
+        assert_eq!(running_in(h, "shared"), Err(NOT_RUNNING.into()));
     }
 
     #[test]
@@ -1986,6 +2260,61 @@ mod tests {
     }
 
     #[test]
+    fn adding_an_agent_that_ended_takes_it_unless_several_had_its_name() {
+        let agents = json!([
+            {"id": "b", "was": ["a"], "name": "scout", "runtime": "claude", "life": "exited", "session": "s1", "project": "one"},
+            {"id": "f", "name": "scout", "runtime": "codex", "life": "exited", "project": "two"},
+            {"id": "c", "name": "probe", "runtime": "codex", "life": "stopped", "session": "s2", "project": "one"},
+            {"id": "d", "name": "Probe", "runtime": "claude", "life": "exited", "session": "s3", "project": "two"},
+            {"id": "g", "name": "finch", "runtime": "claude", "life": "exited", "project": "one"},
+            {"id": "e", "name": "AD", "runtime": "claude", "life": "exited", "role": "concierge", "project": "one"}
+        ]);
+        // A message wakes one that ended, so it can be added.
+        assert_eq!(own_id_of(&agents, "Scout"), Ok(Some("a".into())));
+        assert_eq!(
+            to_add_of(&agents, "Scout"),
+            [("scout".to_string(), "claude".to_string())]
+        );
+        assert_eq!(own_id_of(&agents, "AD"), Ok(None));
+        assert_eq!(
+            own_id_of(&agents, "probe").unwrap_err(),
+            "This Mac has had more than one agent named probe, so Yoke can't tell which one to add. Add an agent with another name instead."
+        );
+        assert!(to_add_of(&agents, "probe").is_empty());
+        // One that never began a conversation can't be woken.
+        assert_eq!(
+            own_id_of(&agents, "finch").unwrap_err(),
+            "finch ended before it began a conversation, so no message can reach it. Start it again, then add it."
+        );
+    }
+
+    #[test]
+    fn adding_an_agent_starts_a_node_that_isnt_running_or_says_it_isnt_answering() {
+        let mac = Mac::running(
+            VERSION,
+            json!([{"id": "a", "name": "scout", "runtime": "claude", "life": "running", "project": "one"}]),
+        );
+        let home = mac.home.path();
+        let sock = contract::dir(home).join(contract::CALL_SOCKET);
+        let away = sock.with_extension("away");
+        std::fs::rename(&sock, &away).unwrap();
+        assert_eq!(
+            own_agent_id_from(home, "scout", || false).unwrap_err(),
+            NODE_AWAY
+        );
+        let start = || std::fs::rename(&away, &sock).is_ok();
+        assert_eq!(
+            own_agent_id_from(home, "scout", start),
+            Ok(Some("a".into()))
+        );
+        // One that answers isn't started again.
+        assert_eq!(
+            own_agent_id_from(home, "scout", || panic!("started again")),
+            Ok(Some("a".into()))
+        );
+    }
+
+    #[test]
     fn what_the_node_says_of_a_message_and_its_run_is_read_without_its_macs_details() {
         let no = |body: Value| Sent::Answer {
             ok: false,
@@ -2000,7 +2329,20 @@ mod tests {
         assert_eq!(taken(Sent::NotTaken("x".into())), Taken::Later);
         let older = "This Mac's Yoke node doesn't take \"agent.message\".";
         assert_eq!(taken(no(json!({"error": older}))), Taken::Later);
-        assert_eq!(taken(no(json!({"error": "No."}))), Taken::No("No.".into()));
+        let why = |error: &str| taken(no(json!({"error": error})));
+        assert_eq!(
+            why("/Users/sam/secret-plan isn't a folder on this Mac."),
+            Taken::No("it ran into a problem on its owner's Mac.".into())
+        );
+        let stopped = "It was stopped while it was starting.";
+        assert_eq!(why(stopped), Taken::No(stopped.into()));
+        assert_eq!(taken(Sent::Unanswered("x".into())), Taken::Waiting);
+        // Everyone who reads the thread sees why, so "your password" would be the wrong person's.
+        let unconfirmed = json!({"error": "Not confirmed with Touch ID or your password."});
+        assert_eq!(
+            taken(no(unconfirmed)),
+            Taken::No("its owner didn't confirm it with Touch ID or their password.".into())
+        );
 
         let said = |v: Value| said_of(v.as_object().unwrap());
         let done = |outcome: &str, text: &str| {
@@ -2583,6 +2925,90 @@ mod tests {
     fn start_on(h: &Path, go_on: &dyn Fn() -> bool) -> Result<Map<String, Value>, String> {
         let none = h.join("none");
         start_from(h, &none, &none, Duration::from_secs(5), json!({}), go_on)
+    }
+
+    #[test]
+    fn a_start_that_must_ask_never_reaches_an_older_node() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let (open, gate) = std::sync::mpsc::channel();
+        drop(open);
+        let (seen, _) = node_without_count(h, gate, "not_found");
+        let none = h.join("none");
+        let start = |level: &str| {
+            let params = json!({"autonomy": level});
+            start_from(h, &none, &none, Duration::from_secs(5), params, &|| true)
+        };
+        let e = start("teammate").unwrap_err();
+        assert!(e.contains("can't ask you to confirm Teammate"), "{e}");
+        assert!(seen.lock().unwrap().is_empty());
+        start("intern").unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_message_that_must_ask_waits_for_a_node_that_can_ask() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let (_open, gate) = std::sync::mpsc::channel();
+        let (seen, _) = node_without_count(h, gate, "not_found");
+        let message = |level: &str| {
+            let params = json!({"agent": "a1", "text": "hi", "autonomy": level});
+            send_message(&contract::dir(h), "m1", params)
+        };
+        assert_eq!(message("teammate"), Taken::Later);
+        assert!(seen.lock().unwrap().is_empty(), "it reached the older node");
+        assert_eq!(message("intern"), Taken::Yes);
+        assert_eq!(*seen.lock().unwrap(), ["agent.message"]);
+    }
+
+    #[test]
+    fn a_message_its_person_is_asked_about_holds_up_no_start_and_soon_lets_go() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = contract::dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let (asked, heard) = std::sync::mpsc::channel();
+        // one-shot: a test's stand-in node, whose person never answers its prompt.
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let asked = asked.clone();
+                // one-shot: one connection to it.
+                std::thread::spawn(move || {
+                    let mut out = c.try_clone().unwrap();
+                    for line in BufReader::new(c).lines().map_while(Result::ok) {
+                        match Message::parse(&line) {
+                            Ok(Message::Request { method, .. }) if method == "agent.message" => {
+                                asked.send(()).unwrap();
+                            }
+                            Ok(Message::Request { id, .. }) => {
+                                let ok = Message::ok(&id, json!({"confirms_starts": true}));
+                                let _ = writeln!(out, "{}", ok.to_line());
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        let at = dir.clone();
+        let sent = std::thread::spawn(move || {
+            let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+            let params = json!({"agent": "a1", "text": "hi", "autonomy": "teammate"});
+            let began = Instant::now();
+            (
+                message_from(held, &at, "m1", params, &|| true),
+                began.elapsed(),
+            )
+        });
+        heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        // The lock a start needs is free while the prompt is open, and the node isn't taken away.
+        let held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(starting(&dir), "it held up every start until it let go");
+        drop(held);
+        let (taken, took) = sent.join().unwrap();
+        assert_eq!(taken, Taken::Waiting);
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     #[test]
