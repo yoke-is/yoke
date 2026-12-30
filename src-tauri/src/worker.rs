@@ -1181,19 +1181,29 @@ fn supervisor_wait() -> Duration {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SupervisorStart {
+    Existing,
+    Opened(Option<u64>),
+}
+
 /// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
 /// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
 /// without `--no-wait`, so its open has already waited: its listed sous counts as ready. A sous
 /// kitchen marks blocked at or after `open_began` (the worker's clock) fails at once with kitchen's
 /// reason; an older block (a resumed swarm's) is left to clear, and with no start time read none
-/// counts.
+/// counts. An existing supervisor at a prompt or pause is reported immediately.
 fn wait_for_supervisor(
     mut status: impl FnMut() -> Result<String>,
     cancelled: impl Fn() -> bool,
-    open_began: Option<u64>,
+    start: SupervisorStart,
     pause: Duration,
     wait: Duration,
 ) -> Result<()> {
+    let open_began = match start {
+        SupervisorStart::Existing => None,
+        SupervisorStart::Opened(at) => at,
+    };
     let deadline = std::time::Instant::now() + wait;
     loop {
         if cancelled() {
@@ -1207,7 +1217,7 @@ fn wait_for_supervisor(
         {
             return Err(supervisor_blocked_error(&reason));
         }
-        if open_began.is_none() {
+        if matches!(start, SupervisorStart::Existing) {
             if let Some(a) = status
                 .as_ref()
                 .and_then(|v| v["agents"].as_array())
@@ -1814,7 +1824,7 @@ pub fn act(
                     wait_for_supervisor(
                         || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
                         cancelled,
-                        open_started(&opened.stdout),
+                        SupervisorStart::Opened(open_started(&opened.stdout)),
                         Duration::from_secs(1),
                         supervisor_wait(),
                     )?;
@@ -1825,7 +1835,7 @@ pub fn act(
                     wait_for_supervisor(
                         || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
                         cancelled,
-                        Some(0),
+                        SupervisorStart::Existing,
                         Duration::from_secs(1),
                         supervisor_wait(),
                     )?;
@@ -2414,7 +2424,7 @@ mod tests {
         wait_for_supervisor(
             || Ok(old.to_string()),
             || false,
-            None,
+            SupervisorStart::Opened(None),
             Duration::ZERO,
             Duration::ZERO,
         )
@@ -2437,7 +2447,7 @@ mod tests {
                 replies.next().unwrap()
             },
             || false,
-            None,
+            SupervisorStart::Opened(None),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2449,7 +2459,7 @@ mod tests {
         let err = wait_for_supervisor(
             || sous(false),
             || false,
-            None,
+            SupervisorStart::Opened(None),
             Duration::from_millis(1),
             Duration::from_millis(30),
         )
@@ -2470,7 +2480,7 @@ mod tests {
                 Ok(blocked.to_string())
             },
             || false,
-            Some(5),
+            SupervisorStart::Opened(Some(5)),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2489,7 +2499,7 @@ mod tests {
         wait_for_supervisor(
             || replies.next().unwrap(),
             || false,
-            Some(10),
+            SupervisorStart::Opened(Some(10)),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2498,6 +2508,10 @@ mod tests {
     #[test]
     fn no_reason_or_no_start_time_keeps_waiting_for_the_supervisor() {
         let cases = [
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
+                None,
+            ),
             (
                 r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":null}]}"#,
                 Some(1),
@@ -2512,7 +2526,7 @@ mod tests {
             wait_for_supervisor(
                 || replies.next().unwrap(),
                 || false,
-                began,
+                SupervisorStart::Opened(began),
                 Duration::ZERO,
                 Duration::from_secs(5),
             )
@@ -2529,7 +2543,7 @@ mod tests {
             let error = wait_for_supervisor(|| {
                 reads += 1;
                 Ok(format!(r#"{{"agents":[{{"name":"sous","role":"sous","state":"idle","ready":true,{held}}}]}}"#))
-            }, || false, None, Duration::ZERO, Duration::from_secs(5)).unwrap_err();
+            }, || false, SupervisorStart::Existing, Duration::ZERO, Duration::from_secs(5)).unwrap_err();
             assert_eq!(reads, 1);
             assert!(error.to_string().contains("running but"));
             assert!(error.to_string().contains("then retry"));
@@ -2546,7 +2560,7 @@ mod tests {
                 sous(false)
             },
             || true,
-            None,
+            SupervisorStart::Opened(None),
             Duration::ZERO,
             Duration::from_secs(5),
         )

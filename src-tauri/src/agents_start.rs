@@ -157,9 +157,14 @@ pub fn start(b: &KitchenBridge, stop: &Arc<Stop>, id: &str) -> Started {
         }
     };
     let k = &project.kitchen;
-    joined(b, k, |key| {
-        run(b, stop, k, key, || find(b, &project), &|| false)
-    })
+    loop {
+        let started = joined(b, k, |key| {
+            run(b, stop, k, key, || find(b, &project), &|| false)
+        });
+        if !matches!(&started, Started::Refused { code, .. } if code == "setup_cancelled") {
+            return started;
+        }
+    }
 }
 
 /// Whether the Kitchen on `host` can bring agents back without replacing any, and then hand them
@@ -207,6 +212,7 @@ pub(crate) fn bring_back_within(
         ) || matches!(s, Started::Refused { code, .. } if matches!(code.as_str(), "still_exiting" | "lead_not_ready" | "setup_cancelled"))
     };
     let mut unstopped;
+    let mut reached_start = false;
     let started = loop {
         if cancelled() {
             return setup_cancelled();
@@ -216,10 +222,20 @@ pub(crate) fn bring_back_within(
         if cancelled() {
             return setup_cancelled();
         }
+        reached_start |= matches!(
+            started,
+            Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. }
+        ) || matches!(&started, Started::Refused { code, .. } if matches!(code.as_str(), "lead_not_ready" | "lead_blocked" | "lead_paused"));
         if !again(&started) || Instant::now() >= until {
             break started;
         }
         std::thread::sleep(BUSY_AGAIN.min(until.saturating_duration_since(Instant::now())));
+    };
+    let started = match started {
+        Started::Unreachable { problem } | Started::Failed { problem } if reached_start => {
+            Started::Unknown { problem }
+        }
+        started => started,
     };
     let id = found.borrow();
     if (matches!(started, Started::Up { .. })
@@ -1464,16 +1480,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                 )
             });
             until("the first recovery is listing", || f.has("listing"));
-            let second = scope.spawn(|| {
-                bring_back_within(
-                    &f.b,
-                    &f.stop,
-                    &k,
-                    Some("i1"),
-                    Duration::from_secs(10),
-                    &|| false,
-                )
-            });
+            let second = scope.spawn(|| press(&f.b, &f.stop, &f.id));
             until("both recoveries have joined", || {
                 UNDER_WAY
                     .lock()
@@ -1516,6 +1523,30 @@ echo "Connection to box closed by remote host." >&2; exit 255
         });
         assert_eq!(f.leads(), 1);
         assert_eq!(f.asked("start-delivery"), 1);
+    }
+
+    #[test]
+    fn a_started_lead_that_goes_offline_is_not_reported_as_never_asked() {
+        let f = Fake::on("box");
+        f.set("unready");
+        let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+        std::thread::scope(|scope| {
+            let recovery = scope.spawn(|| {
+                bring_back_within(
+                    &f.b,
+                    &f.stop,
+                    &k,
+                    Some("i1"),
+                    Duration::from_millis(500),
+                    &|| false,
+                )
+            });
+            until("the lead is seen unready", || f.has("unready-seen"));
+            f.set("offline");
+            assert!(matches!(recovery.join().unwrap(), Started::Unknown { .. }));
+        });
+        assert_eq!(f.leads(), 1);
+        assert_eq!(f.asked("start-delivery"), 0);
     }
 
     #[test]

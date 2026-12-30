@@ -406,6 +406,9 @@ fn put_back(
         | Started::Failed { .. }
         | Started::Unreachable { .. } => false,
     };
+    if !unstopped() {
+        return End::Stopped;
+    }
     if !asked {
         return End::Down;
     }

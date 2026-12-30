@@ -682,7 +682,7 @@ fn attach_listed(
     let kitchen = match found.as_slice() {
         [] => return Ok(None),
         [k] if !k.id.is_empty() => (*k).clone(),
-        _ => return Err(crate::bridge::BridgeError::Refused("This folder has more than one swarm. Choose a folder with one swarm before adding the project. No agents were started or changed.".into())),
+        _ => return Err(crate::bridge::BridgeError::Refused("This folder has more than one swarm, so Yoke cannot tell which agents to use. Choose a folder with one swarm. No agents were started or changed.".into())),
     };
     Ok(Some(kitchen))
 }
