@@ -14,6 +14,7 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { inMessageBox } from "./attachments";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
@@ -127,6 +128,11 @@ function shelf(id: string): Shelf {
   return s;
 }
 
+/** `i` as it is labelled now: what the message box holds is attached before it is sent. */
+const labelled = (project: string, i: LibraryItem): LibraryItem => (!i.attached && i.copied_from && inMessageBox(project, i.copied_from) ? { ...i, attached: true } : i);
+/** The items read so far, as they are labelled now. */
+const listed = (project: string, s: Shelf) => (Array.isArray(s.items) ? s.items.map((i) => labelled(project, i)) : []);
+
 const REFRESH_FAILED = "Couldn't refresh the Library:";
 
 /** Makes a change the host confirmed to the list shown, and keeps it so a list read that
@@ -177,7 +183,8 @@ function watch(p: Project) {
   const w = { project: p.id, timer: 0, reading: false };
   w.timer = window.setInterval(() => {
     // A first read that failed is tried again too; only one still loading is left alone.
-    if (w.reading || document.hidden || !connectionsRunning() || shelf(p.id).items === "loading") return;
+    // The web app has no Stop, so connectionsRunning() is never true there.
+    if (w.reading || document.hidden || !(browserGuest || connectionsRunning()) || shelf(p.id).items === "loading") return;
     w.reading = true;
     void load(p, true).finally(() => (w.reading = false));
   }, REFRESH_MS);
@@ -266,7 +273,7 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(withLabels(s.items, s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
+  const shown = matching(withLabels(listed(p.id, s), s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id);
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
@@ -891,7 +898,7 @@ export function openLibraryItem(project: string, item: string) {
   const i = libraryItem(project, item);
   if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
   const chosen = shelf(project).labels;
-  if (i && typeof i !== "string" && !withLabels([i], chosen.chosen).length) chosen.chosen = [];
+  if (i && typeof i !== "string" && !withLabels([labelled(project, i)], chosen.chosen).length) chosen.chosen = [];
   setView("library");
 }
 
@@ -1198,7 +1205,7 @@ export function libraryView(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(density === d.key));
     views.append(b);
   }
-  const all = Array.isArray(s.items) ? s.items : [];
+  const all = listed(p.id, s);
   const shown = matching(withLabels(all, s.labels.chosen), f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;

@@ -11,10 +11,13 @@ full='^(src-tauri/|\.cargo/)'
 full+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$|^\.github/actions/rust/'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
 full+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
+# A Rust test holds its check for a development node to the words that node says.
+full+='|^scripts/verify-bundle\.sh$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
 full+='|^NOTICE-(sparkle|kitchen|unicode)$|^LICENSES/'
-# CI's own workflow defines the legs, and a Rust test reads it; the other script builds the bundled tmux.
-full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$'
+# CI's own workflow defines the legs, and a Rust test reads it; the scripts build the bundled tmux and
+# pick the voice leg's tests.
+full+='|^\.github/workflows/ci\.yml$|^scripts/build-tmux\.sh$|^scripts/ci/voice-tests\.sh$'
 full+='|^scripts/private-image-tracker-probe\.py$'
 # Also read through include_str!: the moments Memory asks Sparkle for.
 full+='|^src/memory/momentCatalog\.json$'

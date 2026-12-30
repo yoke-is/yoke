@@ -27,7 +27,12 @@ ends are upgraded.
 The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to WebAssembly from
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
-`rustup target add wasm32-unknown-unknown`.
+`rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
+says so and stops, without waiting for a Rust build slot.
+
+Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
+can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and
+with `--ignore-scripts`, which skips that same build (`npm run deploy:staging --ignore-scripts`), as CI does.
 
 ```sh
 npm ci
@@ -190,6 +195,31 @@ midnight UTC. Three rules keep that from happening again:
 Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
 Think again if production needs a spending limit, or if staging's use starts to cost real money.
 
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret, the relay adds up each hour's requests and sends PostHog the totals once
+the hour is over (`src/hourCounts.ts`, one Durable Object). Without it, nothing is counted, kept or sent; the
+self-hosted server doesn't take the setting at all. The hosting dispatcher does the same with its own copy and secret.
+
+| Event | What it holds |
+|---|---|
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
+| `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
+
+Each also says `source` (`relay` or `hosted`), the hour it covers, and `whole_hour`: false for the hour counting began in.
+A count of zero is left out of `hosting_hour`, and an event with nothing to say isn't sent. No id, address, path, name,
+message or error text is in them. To count a room once, the object keeps a hash of its id mixed with the hour, and
+deletes it when the hour ends; the hash is never sent.
+
+The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
+first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
+10 minutes for a day, under the same event ids.
+
+Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
+once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
+don't act on these numbers alone.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -208,7 +238,8 @@ teams which one to use, since Clerk's consent screen, where that question is oth
 off; with consent off, Clerk sends a signed-out person back to the page from
 `/oauth/authorize/continue`, which the page resumes too. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and, for the room's creator and members, caches the
-answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. For anyone
+answer (role, name, email, photo address) for 5 minutes, for that Clerk instance only. Opening an invite link, or
+asking to join from a shared item, always asks Clerk again. For anyone
 else on the team it uses an answer held in memory for as long at most (it is gone when the room goes idle, and isn't
 held for someone with no name, so Clerk is asked again), and stores nothing. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -229,8 +260,14 @@ token whose `azp` is `origin`. It answers `{ ok: true, signed: { issuer, user } 
 or `{ ok: false, error: "signed_out" | "unavailable" }`. With `profile` it also
 reads the account from Clerk's Backend API and adds the addresses that count for
 an invite (`emails`, see [Your projects, and invites to an address](#your-projects-and-invites-to-an-address)),
-the primary one when it is among them (`email`) and the name; a banned,
-locked or deleted account is then signed out. RPC has no URL, so this adds
+the primary one when it is among them (`email`), the name and, for someone who
+linked GitHub, GitHub's numeric id for them (`github`, a string); a banned,
+locked or deleted account is then signed out. `github` is there only when Clerk
+calls the link verified, it was made by signing in at GitHub, exactly one is
+linked, and the sign-in's issuer is in `CLERK_DOMAIN_ISSUERS`. It says who the
+person is on GitHub and nothing of what they may do there. To link one, send
+them to `/sign-in/connect-github` (`?from=admin` adds a button back to `/admin`
+on the same host). RPC has no URL, so this adds
 nothing reachable from the internet (`src/identity.ts`).
 
 ## HTTP
@@ -557,7 +594,7 @@ shows only when that didn't happen, and asks the person to log in again.
 | `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs), which also carry a Viewer's joins and leaves of channels, go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
@@ -880,7 +917,7 @@ Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder 
 
 `npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
 bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
-start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the eight Durable Object
 classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
 and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
 start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses
@@ -1089,7 +1126,8 @@ playing, the app asks the relay to charge for it:
 - Answers, all no-store: 200 `{ ok, balance_units }`; 402
   `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
   operation was already charged a different amount (a retry with the same count
-  returns the first receipt); 400 for a bad operation or count; 401 without a
+  returns the first receipt), or `verified_email_required` (see
+  [Credits](#credit-accounts)); 400 for a bad operation or count; 401 without a
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
@@ -1367,7 +1405,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    to them, and their sockets), drops their own request to join, tells the room they left (a
    `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
    member events in the [project log](#project-server). What they wrote stays, under their user id.
-   A room they left before, which keeps their device chain until then, is reached too: their directory
+   A room they left before, which keeps their device chain and their name in its log until then, is reached too, removed or not: their directory
    remembers it when their project list drops it. So is a room they asked to join from a shared item: it notes
    itself there as it takes the request, and answers 503 `not_recorded`, keeping no new request, when it can't.
    In each of these rooms an invite waiting for one of their addresses goes too: the verified addresses the room keeps, or, where it keeps none,
@@ -1376,6 +1414,8 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    verified, it ends no invite. Once the directory is marked
    deleted (step 4) no room takes them in again: one that lets them in as the mark lands takes them out and answers
    403 `not_member`.
+   A room whose note in a joiner's directory failed tries again every 30 seconds, also once they are out: it is noted, or, if
+   they deleted their account meanwhile, clears them then.
    A room never takes out its own creator this way. Each room leaves the list once done; if one
    fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
    that room. Known limits: a request to join taken by a relay from before requests were noted (yoke.is's
@@ -1440,9 +1480,12 @@ an account whose ledger started with the grant keeps every claim its requests ma
 and one that started without it gives them back.
 
 While Clerk can't be read, or the person has no verified address, routes that would
-start the ledger refuse the request and decide nothing. Those tries are limited per person
-(`credits-start:<user>` on `ROOMS_RL`): past the limit `GET /api/credits` answers 429, and the
-other routes their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
+start the ledger refuse the request and decide nothing. For no verified address every one of
+them (credits, read-aloud, Memory and deploys) answers 409 `verified_email_required`, and the
+app asks the person to verify one; a banned, locked or unknown user gets the route's ordinary
+failure instead. Those tries are limited per person (`credits-start:<user>` on `ROOMS_RL`),
+before Clerk is asked: past the limit `GET /api/credits` answers 429, and the other routes
+their ordinary failure. Without `SIGNUP_MAILBOX_KEY`
 they do the same, and the relay logs `sign-up grant refused: SIGNUP_MAILBOX_KEY is not
 set`; deleting an account then still goes ahead, keeping no mark for its mailboxes, and
 logs that too. Changing the key forgets

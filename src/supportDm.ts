@@ -9,6 +9,7 @@ import { provideHelpOffer } from "./help";
 import { provideSupportMention } from "./supportTeam";
 import { plainSentence } from "./logic";
 import { SOON } from "./renderSoon";
+import { spelled } from "./spelledName";
 import { founderOf, mergePage, unreadSupport, type SupportConversation, type SupportInboxItem, type SupportMember, type SupportPage } from "./supportDmLogic";
 
 const POLL_MS = 30_000;
@@ -38,6 +39,8 @@ export interface SupportOpen {
   /** Why the last read or send failed, shown in the panel. */
   error: string | null;
   sending: boolean;
+  /** The conversation this one replaced, which yoke.is had deleted: the panel stays the same one. */
+  replaced?: number;
   /** Picked in a message box: the caret goes to this one at the next draw. */
   toBox?: boolean;
 }
@@ -136,7 +139,7 @@ function leaveGroup(): void {
   const shown = gone.find((c) => c.id === open?.conversation);
   if (!shown) return;
   open = null;
-  toast(`You're no longer on the Yoke team, so your conversation with ${shown.with.name} closed.`, { plain: true });
+  toast(`You're no longer on the Yoke team, so your conversation with ${spelled(shown.with.name)} closed.`, { plain: true });
 }
 
 /** Read what came since the last read. Resolves with an error sentence, or null. */
@@ -330,8 +333,17 @@ export async function sendSupport(text: string): Promise<string | null> {
   if (!me) return (o.error = SIGN_IN);
   o.sending = true;
   o.error = null;
+  const was = o.conversation;
+  // Who to write to if yoke.is has deleted the conversation: a member, never someone who wrote to one.
+  const c = openConversation();
+  const to = c?.as === "user" && c.with.handle ? { handle: c.with.handle, name: c.with.name } : o.to;
   try {
-    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: o.to?.handle ?? null, conversation: o.conversation, message: text });
+    const sent = await call<{ conversation: number }>("support_dm_send", { expectedUser: me, to: to?.handle ?? null, conversation: was, message: text });
+    if (was !== null && sent.conversation !== was && sameAccount() === me) {
+      conversations = conversations.filter((x) => x.id !== was);
+      // The panel may have been closed and opened again on it meanwhile.
+      if (open?.conversation === was) Object.assign(open, { conversation: sent.conversation, to, replaced: was });
+    }
     if (open === o) o.conversation = sent.conversation;
   } catch (e) {
     o.sending = false;
