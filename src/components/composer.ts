@@ -12,7 +12,8 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
-import { isRemoteAgent, type Project } from "../logic";
+import { isRemoteAgent, peopleOnly, type Project } from "../logic";
+import { listedOwnerAgents } from "./ownerAgents";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -626,9 +627,11 @@ function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
-  const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
-  // With no agent named, a message in a project on the server is to its people: it has no Concierge.
-  const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
+  const alone = peopleOnly(p, state.status.get(p.id));
+  const hint = alone && !listedOwnerAgents(p).length ? "" : ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer && !alone ? ", ⌥↩ to steer one mid-task" : ""}`;
+  // With no agent named, a message in a project on the server, or in one without agents, is to
+  // its people: it has no Concierge.
+  const to = composerAgent(p)?.label ?? (onServer(p.id) || alone ? p.name : conciergeName(p));
   const answered = placeOf(p.id) ? answering(p) : null;
   // An invited person's words that name no agent can go to the Concierge, whoever they answer, or
   // be refused.
@@ -636,7 +639,7 @@ function label(b: Built, p: Project) {
   const name = guest && answersAgent(p, answers) ? draftRecipients(p, "Hi", answers)[0] : answers && answered?.from;
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
-  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
+  b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread…${alone ? "" : ` @ to ask ${guest ? "one agent" : "several agents"}`}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 

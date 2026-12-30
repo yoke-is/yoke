@@ -34,7 +34,7 @@ import { HOST_ONLY, hostOnlyIds, imessageOrigin, withoutImessageMark } from "../
 import { button, focusKeyed, h, keepingFocus, mount, type Child } from "../dom";
 import { pressInProgress } from "../pressHold";
 import { onReaderScroll, READER_MS, STILL, whenStill } from "../scrollStill";
-import { beadsLabel, kitchenLabel, type KitchenStatus, type Project, type UiError } from "../logic";
+import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project, type UiError } from "../logic";
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -1888,7 +1888,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         allowed: () => { const now = sends(); return now.length === group.length && canDelete(now, viewerIn(p.id), Date.now()); },
         run: () => void deleteMessage(p, sends()),
         // No wait line carries Cancel for a message to people, and Delete is the host's alone, until a reply.
-        ...(t.toPeople && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
+        noAgent: !t.label,
+        ...(t.toPeople && t.label && (isGuestIn(p.id) || t.replies.some((r) => !r.note)) ? {
           cancels: { label: "Cancel this message", title: "Tells the agent that got it too to drop it. People can still read it." },
           allowed: () => { const now = sends()[0]; return !!now && !now.answered && !now.cancelled && inWindow(now) && !isCancelling(now.id) && (!isGuestIn(p.id) || mayCancel("guest", joinedIn(p.id) ?? null, browserGuest)); },
           run: () => void cancelMessage(p, t),
@@ -2435,8 +2436,9 @@ function startHere(p: Project): HTMLElement | null {
   return h(
     "div",
     { class: "chat-start" },
-    h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
-    firstChatGuide(p),
+    h("h2", {}, peopleOnly(p, state.status.get(p.id)) ? "Say something to the people here" : `Ask ${p.chief?.trim() || "the Concierge"} for something`),
+    // Its examples are requests to a Concierge.
+    peopleOnly(p, state.status.get(p.id)) ? null : firstChatGuide(p),
     h("p", { class: "muted" }, state.relayUp
       ? "Type below, or invite people."
       // relayUp is also false before the first check has answered, so this can't say sharing is down.
@@ -2498,7 +2500,7 @@ function facts(p: Project): HTMLElement {
       "dl",
       { class: "facts" },
       h("dt", {}, "Concierge"),
-      h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
+      h("dd", {}, peopleOnly(p, state.status.get(p.id)) ? "None yet" : `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
       ...(isGuestIn(p.id) ? [] : [
