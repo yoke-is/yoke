@@ -648,6 +648,7 @@ function answeringWhom(p: Project): ReplyReference | null {
 
 /** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
+  showAlso(b, p);
   // Here, what the message answers goes by who gets it.
   const answering = answeringWhom;
   const guest = isGuestIn(p.id);
@@ -664,7 +665,6 @@ function label(b: Built, p: Project) {
   const whom = name ? ` to ${name}` : "";
   const channel = channelHere(p.id);
   b.text.placeholder = placeOf(p.id) ? `Reply${whom} in this thread… @ to ask ${guest ? "one agent" : "several agents"}` : `Message ${to}${channel ? ` in #${channel}` : ""}${hint}`;
-  showAlso(b, p);
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 

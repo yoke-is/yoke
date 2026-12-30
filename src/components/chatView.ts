@@ -301,9 +301,10 @@ channelsFrom({
     return (id, answer) => {
       const group = groups.find((g) => g.some((t) => t.id === id));
       if (!group) return false;
-      const root = threads.top(id);
       // One also sent to the channel shows there itself; what answers it doesn't.
-      const inThread = threads.shown(id) !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
+      if (threads.shown(id) !== threads.top(id) && !(answer && answersInThread(group[0]))) return false;
+      const root = threads.top(id);
+      const inThread = root !== group[0].id || (answer && answersInThread(group.find((t) => t.id === id)!));
       return inThread && open !== root;
     };
   },
@@ -484,13 +485,17 @@ export function chatView(p: Project): HTMLElement {
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
   const answerIds = new Set(answers.map((item) => item.key));
   if (jump && Date.now() >= jump.until) jump = null;
+  const to = jump?.project === p.id ? jump.key.split("#")[0] : "";
+  if (jump && threads.shown(to) !== threads.top(to) && openThread(p.id)?.root === threads.top(to)) {
+    // One in both is shown in its thread where that is already open, over the channel.
+    setThread(p.id, threads.top(to), jump.key.includes("#") ? jump.key : topKey(turns, to));
+    Object.assign(jump, { key: topKey(turns, threads.top(to)), thread: false });
+  }
   if (jump?.project === p.id) {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    // One in both is shown in its thread where that is already open, over the channel.
-    const overIt = threads.shown(id) !== root && openThread(p.id)?.root === root;
-    if (t && (overIt || (jump.key.includes("#") ? answersInThread(t) : false) || !groups.some((group) => group.includes(t)))) {
+    if (t && (jump.key.includes("#") ? answersInThread(t) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
