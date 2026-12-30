@@ -63,9 +63,9 @@ it("makes one message again for a reaction, with 3,000 events drawn", () => {
   keepTurns.check = false;
   const turns = 1500;
   const c = chatOf(null, ...Array.from({ length: turns }, (_, i) => [asked(`t${i}`, i * 2, `Question ${i}`), answer(`t${i}`, i * 2 + 1, `Answer ${i} from @AD`)]).flat());
-  for (let press = 0; press < 20; press++) {
-    [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))?.click();
-  }
+  // Each press shows 100 more. Drawn once after them all: a draw between presses costs as much as all it shows.
+  const earlier = [...c.draw().el.querySelectorAll("button")].find((b) => /^Show \d+ earlier/.test(b.textContent!))!;
+  for (let press = 0; press < turns / 100; press++) earlier.click();
   const { el } = c.draw();
   expect(el.querySelectorAll(".msg.me")).toHaveLength(turns);
   const other = c.msg("t9", el);
@@ -138,6 +138,26 @@ it("shows a reaction to a picture, and the option chosen, on that message alone"
   c.add(asked("up", 5, REACTION_TEXT.up, { context: encodeReply(ref) }), asked("pick", 6, choiceText("A"), { context: encodeReply(ref) }));
   expect([pressed("Thumbs up"), pressed("Choose option A")]).toEqual(["true", "true"]);
   expect(c.msg("b#0") === kept).toBe(true);
+});
+
+it("holds a picture's buttons in the chat and in its open thread until a reaction pressed in one is sent", async () => {
+  const c = chatOf("b", posted("b", 1, `![Option A](${pixel})`), posted("c", 2, "Another message"));
+  const thumbs = (el: HTMLElement) => [...el.querySelectorAll<HTMLButtonElement>('[aria-label="Thumbs up"]')];
+  const held = (el: HTMLElement) => thumbs(el).map((b) => b.getAttribute("aria-disabled"));
+  let sent!: () => void;
+  answers.chat_send = () => new Promise((_, no) => { sent = () => no({ kind: "kitchen", message: "It didn't go." }); });
+  const before = c.draw().el;
+  expect(held(before)).toEqual([null, null]);
+  const [pressed] = thumbs(before);
+  pressed.click();
+  await vi.waitFor(() => expect(sent).toBeTypeOf("function"));
+  const during = c.draw().el;
+  expect(held(during)).toEqual(["true", "true"]);
+  // The one pressed stays on the page, and with it the keyboard's place.
+  expect(thumbs(during)[0]).toBe(pressed);
+  sent();
+  await vi.waitFor(() => expect(held(c.draw().el)).toEqual([null, null]));
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "chat_send")).toHaveLength(1);
 });
 
 it("says a question is settled once a later message settles it", () => {
