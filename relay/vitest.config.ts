@@ -25,6 +25,7 @@ export default defineConfig({
         // Not in wrangler.toml until its bucket exists.
         r2Buckets: ["VIDEOS"],
         bindings: {
+          CREDIT_PURCHASES_MODE: "test",
           SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
           SPARKLE_API_URL: "https://sparkle.test/public/v1",
           // A shorter auth deadline so the timeout test doesn't wait the real 5 s, but long

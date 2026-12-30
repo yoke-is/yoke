@@ -75,6 +75,9 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   } catch {
     return answer("projects_unavailable", 503);
   }
+  // Close before any destructive sweep or upstream wait: a late paid event cannot reopen it.
+  try { await env.CREDITS.get(env.CREDITS.idFromName(person.user)).closeCreditAccount(); }
+  catch { return answer("account_deletion_failed", 502); }
   if (env.SPARKLE_PARTNER_KEY) {
     try {
       const purged = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).purgeMemory(person.user);
