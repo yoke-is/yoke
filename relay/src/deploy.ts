@@ -126,7 +126,7 @@ export async function scriptName(user: string, project: string): Promise<string>
   return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
 }
 
-const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+export const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
 const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USERS, user);
 
 type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };

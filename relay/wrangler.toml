@@ -43,6 +43,11 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # set, no one can use one.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
+# SPEECH_ALLOWED_USERS names who gets it: Clerk user ids separated by commas or spaces, or "*" for
+# everyone. Until it is set, no one does. In production it is a Worker secret, to keep ids out of here.
+# SPEECH_MONTHLY_CHARS is the spending limit, since Google has no hard one: Neural2 costs $16 per
+# million characters, and both relays bill one Google project. Staging's 100,000 and production's
+# 1,400,000 come to $24 a month. Google's month ends some hours after the UTC one counted here.
 # A project's log (optional vars): PROJECT_REQUEST_DAYS (default 7) is how long a request to an agent
 # waits before it expires, and how long one taken has to be done before it ends unconfirmed,
 # PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
@@ -80,6 +85,7 @@ WEB_JOIN_RELAY = "https://relay-staging.yoke.is"
 SPEECH_ENABLED = "true"
 SPEECH_MONTHLY_CHARS = "100000"
 SPEECH_UNITS_PER_CHAR = "3200"
+SPEECH_ALLOWED_USERS = "*"
 
 [[rules]]
 type = "Text"
@@ -156,7 +162,7 @@ simple = { limit = 600, period = 60 }
 
 [env.production]
 name = "yoke-relay"
-vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
+vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is", SPEECH_ENABLED = "true", SPEECH_MONTHLY_CHARS = "1400000", SPEECH_UNITS_PER_CHAR = "3200" }
 workers_dev = false
 routes = [
   { pattern = "yoke.is/api/deploys", zone_name = "yoke.is" },
