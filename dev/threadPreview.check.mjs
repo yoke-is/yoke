@@ -141,14 +141,22 @@ async function run(engine) {
       const { render } = await import('/src/app.ts');
       // From the page itself, so it lands within the rest however slow this Mac is, and by whichever line the
       // pointer finds: a redraw still due from the last step can replace the one there now.
-      document.addEventListener('pointerenter', function entered({ target }) {
+      document.addEventListener('pointerenter', function entered({ target, clientX: x, clientY }) {
         if (!target.matches?.('.thread .thread-bar[data-thread="few"]')) return;
         document.removeEventListener('pointerenter', entered, true);
         window.oldLine = target;
+        // The chat redraws once it is still, which can take longer than the rest: until the line is replaced,
+        // small moves on it start the rest over. The last ends where the pointer is.
+        const hold = () => {
+          window.openedFirst ||= !!document.querySelector('.thread-preview');
+          if (!target.isConnected) return;
+          for (const clientX of [x + 1, x]) target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX, clientY }));
+          setTimeout(hold, 50);
+        };
         setTimeout(() => {
-          window.openedFirst = !!document.querySelector('.thread-preview');
           replaceThread(id, [...chat.threads.get(id), e]);
           render();
+          hold();
         }, 50);
       }, true);
     }, [ID, answer('few2', soon + 2, 'And on the phone.')]);
