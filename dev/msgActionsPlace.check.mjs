@@ -31,13 +31,14 @@ const read = (msg) => msg.evaluate((m) => {
   // Focusing may scroll the list; places are in its content, so that isn't the text moving.
   const list = m.closest('.thread, .thread-list');
   const at = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top + list.scrollTop, r.width, r.height].map((x) => Math.round(x * 10) / 10); };
-  const g = tools.getBoundingClientRect(), box = m.getBoundingClientRect();
+  // The name's row, not the message's box: one that starts a conversation has a rule and space above it.
+  const g = tools.getBoundingClientRect(), box = m.getBoundingClientRect(), who = tools.parentElement.getBoundingClientRect();
   const controls = [...tools.querySelectorAll(':scope > button, :scope > details > summary')];
   return {
     opacity: controls.map((c) => Number(getComputedStyle(c).opacity)),
     others: controls.filter((c) => !c.classList.contains('copy')).map((c) => Number(getComputedStyle(c).opacity)),
     size: Math.min(...controls.flatMap((c) => { const r = c.getBoundingClientRect(); return [r.width, r.height]; })),
-    right: Math.round(box.right - g.right), top: Math.round(g.top - box.top),
+    right: Math.round(box.right - g.right), top: Math.round(g.top - who.top),
     // Whether the group lies over the name or the time, as far as either is drawn.
     covers: [...m.querySelectorAll(':scope > .who > :is(b, .person-pill, .who-at)')].filter((el) => { const t = document.createRange(); t.selectNodeContents(el); const a = t.getBoundingClientRect(), b = el.getBoundingClientRect(); return g.left < Math.min(a.right, b.right) && g.top < Math.min(a.bottom, b.bottom) - 4 && g.bottom > a.top + 4; }).map((el) => el.className || 'name'),
     name: Math.round(m.querySelector(':scope > .who > :is(b, .person-pill)').getBoundingClientRect().width),
@@ -85,7 +86,7 @@ async function run(engine, width, theme, touch) {
       await page.waitForTimeout(250);
       const rest = await read(msg);
       assert.ok(rest.right >= 0 && rest.right <= 2, `${at}: the group ends at the message's right edge (${rest.right}px short)`);
-      assert.ok(rest.top >= -26 && rest.top <= (touch ? 16 : 2), `${at}: it is at the message's top (${rest.top}px)`);
+      assert.ok(rest.top >= -26 && rest.top <= (touch ? 16 : 2), `${at}: it is on the row of the name and time (${rest.top}px below its top)`);
       assert.deepEqual(rest.covers, [], `${at}: it leaves the name and the time clear`);
       if (touch) {
         assert.ok(all(rest, 1), `${at}: a touch screen shows every action (${rest.opacity})`);

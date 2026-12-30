@@ -285,8 +285,10 @@
 
 /* The agents panel while Yoke starts a project's agents again, after it couldn't, or when they aren't running. */
 .restart-failed p, .restart-off p { margin: 0 0 8px; }
+.panel .restart-held { margin-bottom: 10px; }
 /* Side by side even in the narrow panel, where the longer label takes two lines. */
 .restart-acts { display: flex; gap: 8px; margin: 0 0 8px; }
+.restart-acts.with-start { flex-wrap: wrap; }
 .restart-acts .btn { padding: 4px 10px; line-height: 1.3; }
 .restart-acts .btn.primary { flex: none; }
 /* The same above the chat: a strip across it. */
