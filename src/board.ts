@@ -148,6 +148,8 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  /** The project has no agents, so a change here has nobody to be told of. */
+  noAgents?: () => boolean;
   /** The project is on the server: whether this person may change its tasks, who may hold one, and
    *  which of them a Mac took. */
   server?: () => { write: boolean; people: string[]; leases?: Record<string, TaskLease> } | undefined;
@@ -1049,7 +1051,7 @@ class Board {
     await this.write(b.id, { kind: "comment", text: moveComment(to, actor, reason) });
     const told = await this.tell(moveTicket(b, to, reason));
     const undo = to === "done" ? () => void this.move({ ...b, status: "closed" }, columnOf({ ...b, status: before }, byId)) : undefined;
-    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Moved ${this.label(b)} to ${columnTitle(to)}.${this.untold(told)}`, undo);
     await this.reread();
     return true;
   }
@@ -1107,7 +1109,7 @@ class Board {
       this.postedHere.set(b.id, [...(this.postedHere.get(b.id) ?? []), mine]);
       this.render();
       void this.tell(commentTicket(b, actor, text)).then(
-        (told) => told || this.toast("Posted, but couldn't tell the Concierge."),
+        (told) => told || this.links.noAgents?.() || this.toast("Posted, but couldn't tell the Concierge."),
         () => this.toast("Posted, but couldn't tell the Concierge."),
       );
       await this.reload(b.id);
@@ -1222,6 +1224,7 @@ class Board {
               .then(() => this.goLive(id, name))
               .catch(() => {}),
           onDiscard: () => void this.closeCanvas(true),
+          noAgents: () => !!this.links.noAgents?.(),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
@@ -1356,6 +1359,11 @@ class Board {
     return this.tell(sendTicket(bead, dir, picture));
   }
 
+  /** What a change adds when the Concierge wasn't told of it: nothing where there is none to tell. */
+  private untold(told: boolean): string {
+    return told || this.links.noAgents?.() ? "" : " Couldn't tell the Concierge.";
+  }
+
   /** A canvas was just added to `bead`: tell the Concierge like any new comment, so the agent on it sees it. */
   private async attachedCanvas(bead: string, canvas: string) {
     this.reread();
@@ -1369,7 +1377,7 @@ class Board {
     if (this.detail?.id === bead) this.detail.data = d;
     const rel = canvasPath(bead, canvas);
     const c = [...d.comments].reverse().find((x) => x.text.includes(rel));
-    if (!c || !(await this.tell(commentTicket(d.bead, c.author || "Someone", c.text)))) this.toast("Added, but couldn't tell the Concierge.");
+    if ((!c || !(await this.tell(commentTicket(d.bead, c.author || "Someone", c.text)))) && !this.links.noAgents?.()) this.toast("Added, but couldn't tell the Concierge.");
     this.render();
   }
 
@@ -1921,7 +1929,7 @@ class Board {
       ),
     );
     if (!this.presentation && known.length === 0) {
-      nodes.push(h("p", { class: "board-hint" }, this.server ? "No tasks yet." : "No tasks. Ask the Concierge."));
+      nodes.push(h("p", { class: "board-hint" }, this.server || this.links.noAgents?.() ? "No tasks yet." : "No tasks. Ask the Concierge."));
     }
     if (this.presentation && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
@@ -2606,7 +2614,7 @@ class Board {
     await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
     const told = await this.tell(epicStartTicket(epic, drop.tasks));
     const undo = () => void this.withdrawStart(epic.id);
-    this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Marked ${this.label(epic)} started, but couldn't tell the Concierge.`, undo);
+    this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Marked ${this.label(epic)} started, but ${this.links.noAgents?.() ? "this project has no agents of its own to work on it" : "couldn't tell the Concierge"}.`, undo);
     await this.reread();
   }
 
@@ -2623,7 +2631,7 @@ class Board {
     used("task_moved");
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "not started yet") });
     const told = await this.tell(epicWithdrawTicket(epic));
-    this.toast(`Moved ${this.label(epic)} back to Backlog.${told ? "" : " Couldn't tell the Concierge."}`);
+    this.toast(`Moved ${this.label(epic)} back to Backlog.${this.untold(told)}`);
     await this.reread();
   }
 
@@ -2681,7 +2689,7 @@ class Board {
     await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
     const told = await this.tell(epicStopTicket(epic, stopped));
     const undo = () => void this.restartEpic(epic, stopped, wasStarted);
-    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missing}${doubt}${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missing}${doubt}${this.untold(told)}`, undo);
     await this.reread();
   }
 
@@ -2705,7 +2713,7 @@ class Board {
     const told = back.length ? await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`) : true;
     const left = stopped.length - back.length - unsure;
     const doubt = unsure ? ` Yoke can't tell whether ${unsure} moved${UNTOLD}.` : "";
-    this.toast(`${back.length ? `Restarted ${back.length} ${back.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.` : `Restarted nothing on ${this.label(epic)}${unsure ? " for certain" : ""}.`}${left ? ` ${left} changed since the stop and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.` : ""}${doubt}${told ? "" : " Couldn't tell the Concierge."}`);
+    this.toast(`${back.length ? `Restarted ${back.length} ${back.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.` : `Restarted nothing on ${this.label(epic)}${unsure ? " for certain" : ""}.`}${left ? ` ${left} changed since the stop and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.` : ""}${doubt}${this.untold(told)}`);
     await this.reread();
   }
 
@@ -2718,7 +2726,7 @@ class Board {
     };
     const yes = h("button", { type: "submit" }, "Stop work");
     const no = h("button", { type: "button" }, "Cancel");
-    const form = h("form", { class: "board-prompt", role: "alertdialog", "aria-label": `Stop work on ${this.label(s.epic)}` }, h("p", {}, epicStopQuestion(s.epic, s.tasks, s.after)), yes, no);
+    const form = h("form", { class: "board-prompt", role: "alertdialog", "aria-label": `Stop work on ${this.label(s.epic)}` }, h("p", {}, epicStopQuestion(s.epic, s.tasks, s.after, this.links.noAgents?.())), yes, no);
     no.addEventListener("click", () => go(false));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -3214,7 +3222,7 @@ class Board {
     // Before the thread has loaded, it says neither.
     const thread = chat.threads.get(this.project.id);
     const reading = held && thread ? { card: readingsIn(thread, { ids: new Set(byId.keys()), epic: (id) => { const x = byId.get(id); return x ? isEpic(x) : undefined; } }, this.project.id).has(b.id) } : undefined;
-    const plan = unblockPlan(b, byId, comments, !this.room, reading);
+    const plan = unblockPlan(b, byId, comments, !this.room, reading, this.links.noAgents?.());
     if (!plan) return null;
     // In a joined project no comments are read, so these are Yoke's own words.
     if (this.room) plan.how = callOwner(plan.how);
@@ -3231,7 +3239,7 @@ class Board {
     }
     const canApprove = plan.approve && !this.room;
     if (canApprove) {
-      const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here; the Concierge is told too` }, "Approve");
+      const approve = h("button", { type: "button", class: "approve", title: `Posts "${APPROVED}" here${this.links.noAgents?.() ? "" : "; the Concierge is told too"}` }, "Approve");
       approve.disabled = this.posting;
       approve.addEventListener("click", () => {
         this.blockedOpen?.dialog.close();
@@ -3245,7 +3253,7 @@ class Board {
     const move = offersMove ? liveServerMove(this.project) : null;
     if (move) actions.push(h("span", { class: "unblock-move" }, move));
     const buttons = actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null;
-    const explanation = plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
+    const explanation = plan.needsExplanation && !this.links.noAgents?.() ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null;
     const knownBlocker = plan.blockers.length || b.labels.includes("stalled") ? plan.why : null;
     if (waits) {
       const missing = unread || this.room ? "—" : null;
@@ -3666,8 +3674,10 @@ class Board {
   }
 
   private errorState(e: UiError): HTMLElement {
-    if (isNoBeads(e.message)) {
-      const init = h("button", { type: "button" }, this.initing ? "Setting up…" : "Run bd init");
+    // A Mac Yoke hasn't set up has no bd either: it is installed first.
+    const noTool = e.kind === "missing_tool" && /\bbd\b/.test(e.message) && this.project.kitchen.host === "local";
+    if (noTool || isNoBeads(e.message)) {
+      const init = h("button", { type: "button" }, this.initing ? "Setting up…" : noTool ? "Set up tasks" : "Run bd init");
       init.disabled = this.initing;
       init.addEventListener("click", async () => {
         if (this.initing) return;
@@ -3676,6 +3686,7 @@ class Board {
         this.render();
         let ok = true;
         try {
+          if (noTool) await this.call("setup_install", { step: "bd" });
           await this.call("bd_init", { id: this.project.id });
         } catch (err) {
           ok = false;
@@ -3695,6 +3706,7 @@ class Board {
         this.render();
         if (ok) this.refresh();
       });
+      if (noTool) return this.state("Tasks aren't set up on this Mac yet.", "Yoke adds a small tool that keeps this project's tasks. It needs no account and no agents.", init);
       return this.state("No beads in this folder yet.", `${this.project.folder} has no .beads database. Set it up to track tasks here.`, init);
     }
     const retry = h("button", { type: "button" }, "Try again");

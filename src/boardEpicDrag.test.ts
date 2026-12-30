@@ -18,7 +18,7 @@ const epic: Bead = { ...beads[0], id: "yoke-e1", title: "Search", issue_type: "e
 const kid = (id: string, over: Partial<Bead> = {}): Bead => ({ ...beads[0], id, title: `Task ${id}`, parent: "yoke-e1", ...over });
 
 /** A host's board over a bead store that status writes change, as bd would. */
-const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: string[] = []) => {
+const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: string[] = [], links?: object) => {
   const store = all.map((b) => ({ ...b }));
   const ctl = { failList: false, tellOk: true };
   const writes: { bead: string; kind: string; status?: string; text?: string }[] = [];
@@ -39,7 +39,7 @@ const board = (all: Bead[], project = host, failFor: string[] = [], unsureFor: s
     return null;
   });
   const tell = vi.fn(async (_text: string) => ctl.tellOk);
-  const el = boardView(project, call as never, false, tell);
+  const el = boardView(project, call as never, false, tell, undefined, links as never);
   document.body.append(el);
   return { el, writes, tell, store, ctl };
 };
@@ -95,6 +95,15 @@ describe("dragging an epic card between lanes", () => {
     expect(counted).toEqual(["task_moved", "task_moved"]);
   });
 
+  // An Admin may have brought theirs, so it says only what the project itself lacks.
+  it.each([[true, "Marked epic-e1 started, but this project has no agents of its own to work on it."], [false, "Marked epic-e1 started, but couldn't tell the Concierge."]])("says why nobody was asked to start it (no agents: %s)", async (noAgents, words) => {
+    const { el, ctl } = board([epic, kid("yoke-e1.1")], undefined, undefined, undefined, { mentions: () => [], noAgents: () => noAgents });
+    ctl.tellOk = false;
+    await vi.waitFor(() => expect(laneOf(el)).toBe("backlog"));
+    drag(el, "in_progress");
+    await vi.waitFor(() => expect(toast(el)).toContain(words));
+  });
+
   it("isn't asked to start twice, and a drag back before any task started takes the start back", async () => {
     const { el, writes, tell } = board([{ ...epic, status: "in_progress" }, kid("yoke-e1.1")]);
     await vi.waitFor(() => expect(laneOf(el)).toBe("backlog"));
@@ -117,6 +126,15 @@ describe("dragging an epic card between lanes", () => {
     await vi.waitFor(() => expect(toast(el)).toContain("epic-e1 was left as it is: its work has started"));
     expect(writes.filter((w) => w.kind === "status")).toEqual([{ bead: "yoke-e1", kind: "status", status: "in_progress" }]);
     expect(tell).toHaveBeenCalledTimes(1);
+  });
+
+  it("back to Backlog with no Concierge: the question names none", async () => {
+    const { el } = board([epic, kid("yoke-e1.1", { status: "in_progress", assignee: "Pat" })], undefined, undefined, undefined, { mentions: () => [], noAgents: () => true });
+    await vi.waitFor(() => expect(laneOf(el)).toBe("in_progress"));
+    drag(el, "backlog");
+    await vi.waitFor(() => expect(el.querySelector(".board-prompt")).not.toBeNull());
+    expect(el.querySelector(".board-prompt p")!.textContent).toBe("Move epic-e1 back to Backlog? This stops work on 1 task: task-e1.1 “Task yoke-e1.1” (Pat). It goes back to Backlog.");
+    await press(el, "Cancel");
   });
 
   it("back to Backlog: asks first, naming what stops, and Cancel stops nothing", async () => {
