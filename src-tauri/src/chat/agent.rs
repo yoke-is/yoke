@@ -2587,7 +2587,7 @@ mod tests {
             at: now_ms(),
             text: "go on".into(),
             to: source.id.clone(),
-            label: String::new(),
+            label: "Concierge".into(),
             cook: None,
             context: None,
             author: Author {

@@ -13,7 +13,7 @@ import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { h } from "../dom";
-import { dmPeople, sketchSender, sketchSent } from "../sketchDm";
+import { dmGroups, dmPeople, sketchSender, sketchSent } from "../sketchDm";
 import { sendBox } from "../sketchSend";
 import { toast } from "./toast";
 import { plainWords, type Project, type UiError } from "../logic";
@@ -47,6 +47,13 @@ const unplacedTracker = {
   attached: (id: string) => attached(id).some((f) => unplaced.has(first(f))),
   place: (id: string) => attached(id).forEach((f) => unplaced.delete(first(f))),
 };
+
+/** Whether project `id`'s message box, in its channel or any of its threads, holds the file `path`,
+ *  which the Library kept a copy of. A sketch attached for another Mac has a path there, so it goes by its id. */
+export function inMessageBox(id: string, path: string): boolean {
+  return [...files].some(([held, list]) => held.split("\0")[0] === id
+    && list.some((f) => f.path !== undefined && (f.path === path || (!!f.sketch && path.endsWith(`/Sketch-${f.sketch}.png`)))));
+}
 
 /** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string, exclude: readonly DraftAttachment[] = []): Outgoing {
@@ -384,6 +391,7 @@ export async function draw(p: Project, start?: string, channel = currentChannel(
     },
     dm: {
       people: () => dmPeople(p),
+      groups: (people) => dmGroups(p, people),
       send: (draft, png, people) => sendDm(draft, sketchName(draft), png, people),
       sent: (people) => sketchSent(p, people),
     },
