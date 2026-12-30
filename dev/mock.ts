@@ -75,7 +75,7 @@
 //                       With mode=guest, the messages Sam sends wait for it instead, and with
 //                       access=owner so do the agents Sam adds
 //   startedhire         with members: an admitted Owner's new agent Wren started without the host's Approve;
-//                       the Inbox lists it with Retire and Dismiss
+//                       the Inbox lists it with Dismiss
 //   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve.
 //                       heldhire=busy: another agent is starting, so Approve queues it, and
 //                       __hire("starting" | "added" | "a failure's words") moves it on
