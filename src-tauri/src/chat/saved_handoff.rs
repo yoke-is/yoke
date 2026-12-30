@@ -1164,12 +1164,17 @@ impl Hands for Reach<'_> {
         else {
             return Sent::Refused;
         };
-        let ask =
-            front_desk::ask_to_answer(self.id, &self.label(&name), &format!("{slot}.md"), self.id);
         // It went to the researcher alone, so the lead reads it here for the first time.
         let sent = self
             .own_words(record, LEAD, false)
             .and_then(|(body, read)| {
+                let ask = front_desk::ask_to_answer(
+                    self.id,
+                    &self.label(&name),
+                    &format!("{slot}.md"),
+                    self.id,
+                    front_desk::posted_in_discussion(&self.events()?, self.id),
+                );
                 let body = under_top(&body, &format!("Yoke, not a person, asks: {ask}"));
                 let sent = (self.bridge).send_desk_prompt(self.project, LEAD, self.id, &body)?;
                 let ticket = sent.ticket_id();
@@ -2237,6 +2242,41 @@ mod tests {
         w.writes(&w.id, "Fixed: it was the badge.");
         w.later(LOOK_MS);
         assert_eq!(w.progress(), Some(Progress::Answered));
+    }
+
+    #[test]
+    fn the_lead_is_asked_to_start_no_work_from_findings_on_a_discussion_post() {
+        let post = format!("re: task-x1 grill this plan. {WORDS}");
+        for (text, discussion) in [(post.as_str(), true), (WORDS, false)] {
+            let mut w = World::on(LOCAL);
+            w.message_saying(text, "sous", true);
+            w.word(|r, h| {
+                r.line(FL, Line::Handoff(target("researcher-1")), h)
+                    .map(|_| ())
+            });
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.writes(
+                &slot,
+                &format!("<!-- yoke:helper-reply {slot} -->\nThe badge redraws."),
+            );
+            w.later(LOOK_MS);
+            let (agent, ask) = w.tickets().pop().unwrap();
+            assert_eq!(agent, "sous", "{text}");
+            assert!(ask.contains("yours to answer"), "{ask}");
+            assert_eq!(
+                ask.contains("start or queue any work it asks for"),
+                !discussion,
+                "{ask}"
+            );
+            assert_eq!(
+                ask.contains("File, change, start or queue no work from it unless the person has already confirmed they want it."),
+                discussion,
+                "{ask}"
+            );
+        }
     }
 
     #[test]

@@ -273,11 +273,35 @@ pub(super) fn owe_answer_to_earlier(
 }
 
 /// What the lead is asked once `label`'s findings on message `id`, from the reply file `findings`,
-/// show: to answer under the reply id `answer`.
-pub(super) fn ask_to_answer(id: &str, label: &str, findings: &str, answer: &str) -> String {
+/// show: to answer under the reply id `answer`. A card's Discussion shows only the lead's answer, and
+/// starts no work before the person agrees to it, so `in_discussion` changes what is asked.
+pub(super) fn ask_to_answer(
+    id: &str,
+    label: &str,
+    findings: &str,
+    answer: &str,
+    in_discussion: bool,
+) -> String {
+    let (work, who) = if in_discussion {
+        (
+            "It was posted in a card's Discussion, which shows only your own answer: put what matters from the findings there, and any question they leave for the person, asking them to start their reply with @ and your name. File, change, start or queue no work from it unless the person has already confirmed they want it. Read the findings",
+            "",
+        )
+    } else {
+        (
+            "Read them, start or queue any work it asks for",
+            ", with who has the work,",
+        )
+    };
     format!(
-        "@{label}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{findings}. The message is still open and yours to answer. Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/{answer}.md using a temporary file and atomic rename."
+        "@{label}'s findings on msg-{id} now show under it in the project chat, and are in ~/.yoke/replies/shown/{findings}. The message is still open and yours to answer. {work}, then write your answer{who} to ~/.yoke/replies/{answer}.md using a temporary file and atomic rename."
     )
+}
+
+/// Whether message `id` was posted in a card's Discussion.
+pub(super) fn posted_in_discussion(events: &[Event], id: &str) -> bool {
+    matches!(super::sent_with_id(events, id), Some(Event::Sent { text, .. })
+        if preamble::in_card_discussion(super::own_words(text)))
 }
 
 /// Ask the lead, once, for the answer it owes message `id`; an ask that didn't go is tried again
@@ -287,6 +311,7 @@ fn ask_lead_to_follow_up(
     project: &Project,
     id: &str,
     mut owed: FollowUp,
+    in_discussion: bool,
 ) -> Result<()> {
     let now = now_ms();
     if owed.lead_asked
@@ -298,8 +323,8 @@ fn ask_lead_to_follow_up(
     let record = record_path(b, id, "follow-up")?;
     owed.ask_tried = now;
     write_json(&record, &owed)?;
-    let ask =
-        ask_to_answer(id, &owed.label, &owed.findings, &owed.answer) + preamble::NAME_THREAD_ASK;
+    let ask = ask_to_answer(id, &owed.label, &owed.findings, &owed.answer, in_discussion)
+        + preamble::NAME_THREAD_ASK;
     match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
         // One that may have gone isn't sent again: the message still shows as waiting for the lead.
         Ok(_) | Err(BridgeError::Unconfirmed(_) | BridgeError::Timeout(_)) => {
@@ -762,17 +787,18 @@ impl Threads {
                 .into_iter()
                 .find(|reply| reply.is_final)
         };
-        let published = {
+        let (published, in_discussion) = {
             let _route = lock_route(b, id)?;
             let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            let in_discussion = posted_in_discussion(&events, id);
             let shown = events.iter().any(|e| {
                 matches!(e, Event::Reply { id: original, file, .. } if original == id && *file == owed.findings)
             });
             if ended(&events, id) || !shown {
                 return Ok(());
             }
-            match answer {
+            let published = match answer {
                 Some(reply) => {
                     let event = Event::Reply {
                         id: id.into(),
@@ -789,7 +815,8 @@ impl Threads {
                     Some(reply.file)
                 }
                 None => None,
-            }
+            };
+            (published, in_discussion)
         };
         if let Some(file) = published {
             if let Err(e) = b.ack_replies_for(project, &owed.answer, Some(id), &[file]) {
@@ -797,7 +824,7 @@ impl Threads {
             }
             return Ok(());
         }
-        ask_lead_to_follow_up(b, project, id, owed)
+        ask_lead_to_follow_up(b, project, id, owed, in_discussion)
     }
 
     /// A confirmed helper has an independent reply slot, but publishes into the original turn. What
@@ -2613,7 +2640,8 @@ mod tests {
         let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
             panic!("expected a recorded human ask");
         };
-        assert!(!tickets_to(&r, "sous")[0].is_empty());
+        let own = &tickets_to(&r, "sous")[0];
+        assert_eq!(own.contains(CARD_BRIEF), text.starts_with("re: "), "{own}");
         lead_hand_off(&r, &id);
         t.poll(&r.bridge, &p.id).unwrap();
         let handed = tickets_to(&r, "researcher-1");
@@ -2627,6 +2655,47 @@ mod tests {
         let handed = handed_by_the_lead("re: task-x1.2 brainstorm this");
         assert!(handed.contains("re: task-x1.2 brainstorm this"), "{handed}");
         assert!(!handed.contains(CARD_BRIEF), "{handed}");
+    }
+
+    #[test]
+    fn the_lead_is_asked_to_start_work_from_findings_but_not_on_a_discussion_post() {
+        let quoting = format!(
+            "{} -->\nre: task-x1.2 brainstorm this",
+            super::super::IMESSAGE_QUOTED
+        );
+        for (text, discussion) in [
+            ("Why did last night's release build fail?", false),
+            ("Look into re: task-x1.2 for me", false),
+            ("re: task-x1.2 brainstorm this", true),
+            ("@sous re: epic-x1 grill this plan", true),
+            (quoting.as_str(), true),
+        ] {
+            let r = researcher_rig(r#"{"name":"sous","role":"sous","state":"idle","queued":0}"#);
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            let id = crate::store::new_id();
+            let sent = serde_json::json!({"type": "sent", "id": id, "at": now_ms(), "to": p.id, "label": "Chef", "text": text});
+            t.append(&p.id, &[serde_json::from_value(sent).unwrap()])
+                .unwrap();
+            owe_answer(&r.bridge, &id, "f1.md", "researcher-1", id.clone()).unwrap();
+            let found = serde_json::json!({"type": "reply", "id": id, "at": now_ms(), "file": "f1.md", "seq": null, "is_final": false, "text": "Two ways to do it."});
+            t.append(&p.id, &[serde_json::from_value(found).unwrap()])
+                .unwrap();
+            t.poll_follow_up(&r.bridge, &p, &p.id, &id).unwrap();
+            let asks = tickets_to(&r, "sous");
+            assert_eq!(asks.len(), 1, "{text}");
+            let ask = &asks[0];
+            for (part, there) in [
+                ("Read them, start or queue any work it asks for, then write your answer, with who has the work, to ~/.yoke/replies/", !discussion),
+                ("start or queue any work", !discussion),
+                ("with who has the work", !discussion),
+                ("posted in a card's Discussion, which shows only your own answer", discussion),
+                ("File, change, start or queue no work from it unless the person has already confirmed they want it.", discussion),
+                (&format!("then write your answer to ~/.yoke/replies/{id}.md"), discussion),
+            ] {
+                assert_eq!(ask.contains(part), there, "{text}: {part:?} in {ask}");
+            }
+        }
     }
 
     #[test]
