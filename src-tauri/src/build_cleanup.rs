@@ -162,6 +162,9 @@ enum Line {
         /// Names the file that ends it.
         #[serde(default)]
         id: String,
+        /// The run it is part of, as it stands if nobody sees this end.
+        #[serde(default)]
+        run: Option<Run>,
     },
     /// The removal with that id is over, or was told to end.
     Ended {
@@ -315,6 +318,29 @@ pub fn unfinished(dir: &Path, now: i64) -> Result<Vec<Lost>> {
         .into_iter()
         .map(|(id, host)| Lost { host, id, since })
         .collect())
+}
+
+/// Logs the run that Yoke quit during, so Settings names the worktree whose removal nobody saw end.
+/// Call it before `end`, which notes that removal as over.
+pub fn log_quit(dir: &Path) -> Result<()> {
+    let mut left = BTreeMap::new();
+    for line in lines(dir)? {
+        match line {
+            Line::Removing {
+                id, run: Some(run), ..
+            } => {
+                left.insert(id, run);
+            }
+            Line::Ended { id } => {
+                left.remove(&id);
+            }
+            // A later run of the folder says how things are now.
+            Line::Run(run) => left.retain(|_, l| !l.places().any(|p| run.places().any(|q| p == q))),
+            Line::Removing { .. } => {}
+        }
+    }
+    left.into_values()
+        .try_for_each(|run| append(dir, &Line::Run(run)))
 }
 
 /// Tells each of those to end, whatever is stopped, trying again until its Mac answers.
@@ -831,6 +857,12 @@ fn clean(
                 host: t.host.clone(),
                 folders,
                 id: id.clone(),
+                run: Some(Run {
+                    outcome: Outcome::Failed,
+                    unconfirmed: Some(worktree.clone()),
+                    problem: Some("Yoke quit during a removal".into()),
+                    ..run.clone()
+                }),
             },
         )?;
         let told = Cell::new(false);
@@ -1603,6 +1635,63 @@ mod tests {
         assert!(unfinished(d.path(), 1000 + 60).unwrap().is_empty());
         fs::write(d.path().join(LOG), format!("{first}\n")).unwrap();
         assert!(unfinished(d.path(), 1000 + DAY).unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_name_the_worktree_yoke_quit_during_until_a_later_run() {
+        // Its Mac was told at once, or Yoke stayed closed too long for that to matter.
+        for launched in [1060, 1000 + 3 * DAY] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join(LOG);
+            let w = fake(&["/a", "/b"]);
+            w.tick(d.path(), 1000).unwrap();
+            // Yoke quits during the second removal: nothing after its first line is written.
+            let log = fs::read_to_string(&path).unwrap();
+            let at = log.rfind(r#"{"event":"removing""#).unwrap();
+            let cut = at + log[at..].find('\n').unwrap() + 1;
+            fs::write(&path, &log[..cut]).unwrap();
+            let runs = || {
+                shown(&Busy::default(), false, d.path(), &saved(&w.targets))
+                    .unwrap()
+                    .runs
+            };
+            assert_eq!(runs(), []);
+
+            log_quit(d.path()).unwrap();
+            end(unfinished(d.path(), launched).unwrap(), &w, d.path());
+            let [run] = runs().try_into().unwrap();
+            assert_eq!(run.unconfirmed.as_deref(), Some("/b"));
+            assert_eq!((run.at, run.outcome), (1000, Outcome::Failed));
+            // The one that was seen to go still counts.
+            assert_eq!(run.cleared, [cleared("/a", "node_modules")]);
+
+            // Another launch adds nothing, whether or not that Mac was told.
+            let before = fs::read_to_string(&path).unwrap();
+            log_quit(d.path()).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+            w.told.borrow_mut().clear();
+            w.tick(d.path(), 1000 + 4 * DAY).unwrap();
+            let [run] = runs().try_into().unwrap();
+            assert_eq!((run.unconfirmed, run.outcome), (None, Outcome::Done));
+            log_quit(d.path()).unwrap();
+            assert_eq!(runs()[0].outcome, Outcome::Done);
+        }
+    }
+
+    #[test]
+    fn a_quit_after_a_removal_was_seen_to_end_names_no_worktree() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(LOG);
+        fake(&["/a"]).tick(d.path(), 1000).unwrap();
+        let log = fs::read_to_string(&path).unwrap();
+        let run = log.rfind(r#"{"event":"run""#).unwrap();
+        // One line from a Yoke that kept no run in it, too.
+        let old =
+            r#"{"event":"removing","at":9,"project":"App","host":"local","folders":[],"id":"x"}"#;
+        fs::write(&path, format!("{old}\n{}", &log[..run])).unwrap();
+        log_quit(d.path()).unwrap();
+        assert!(latest(d.path()).unwrap().is_empty());
     }
 
     #[test]
