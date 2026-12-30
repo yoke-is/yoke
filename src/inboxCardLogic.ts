@@ -2,7 +2,7 @@
  *  sentence, the recommended action, and whether one Approve answers it. Built from an agent's
  *  question in the chat, or from a blocked task's Unblock note on the Board. */
 import { APPROVED, type UnblockPlan } from "./boardLogic";
-import { MESSAGE_ID } from "./messageIdLogic";
+import { MESSAGE_CITATION } from "./messageIdLogic";
 import { prReferences } from "./prReferenceLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
@@ -109,7 +109,7 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
 /** Where an item's step is done: a message in the project's chat, or a pull request. */
 export type StepPlace = { kind: "message"; id: string } | { kind: "pr"; repo: string | null; number: number };
 
-const CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`, "g");
+const CITED = new RegExp(MESSAGE_CITATION, "g");
 
 /** The chat messages `text` cites, in order. */
 export const citedMessages = (text: string): string[] => [...text.matchAll(CITED)].map((m) => m[1]);
