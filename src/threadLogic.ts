@@ -2,11 +2,11 @@
 // what it answers (replyLogic.ts), so an older quoted reply is in a thread too; one an agent posts
 // unasked names it.
 import { lineAbout } from "./imessageLogic";
-import { decodeReply } from "./replyLogic";
+import { decodeReply, quoteText } from "./replyLogic";
 import { channelOf, type ChannelsView } from "./channelsLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
-import { isMine, type Author, type ChatEvent, type Turn } from "./thread";
+import { goneFrom, isMine, type Author, type ChatEvent, type Turn } from "./thread";
 
 /** One message with every delivery of it. */
 export type TurnGroup = [Turn, ...Turn[]];
@@ -135,8 +135,9 @@ export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: 
   return sum;
 }
 
-/** One thread the viewer is in, for the list of them all. */
-export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary }
+/** One thread the viewer is in, for the list of them all. `named`: when someone else last @-mentioned
+ *  them there, 0 for never. */
+export interface MyThread { root: Turn; turns: Turn[]; channel: string; sum: ThreadSummary; named: number }
 
 /** The threads with replies that `viewer` started, wrote in or was @-mentioned in (by one of the
  *  handles `me`), in every channel of `view`, the one with the newest reply first. `project` is the
@@ -150,7 +151,7 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
     else byChannel.set(channel, [t]);
   }
   const mine = (t: Turn) => isMine(t, viewer);
-  const names = (t: Turn) => mentionsAny(t.text, me) || t.replies.some((r) => r.isFinal && !r.note && mentionsAny(r.text, me));
+  const namedAt = (t: Turn) => Math.max(!mine(t) && mentionsAny(t.text, me) ? t.at : 0, ...t.replies.map((r) => (r.isFinal && !r.note && mentionsAny(r.text, me) ? r.at : 0)));
   const out: MyThread[] = [];
   for (const [channel, there] of byChannel) {
     const { groups, firstId } = groupTurns(there);
@@ -161,11 +162,15 @@ export function threadsOf(turns: readonly Turn[], view: ChannelsView, viewer: Au
       const replies = under.get(root.id) ?? [];
       const sum = summarize(group, replies, mine, project);
       const turns = [group, ...replies].flat();
-      if (sum?.count && turns.some((t) => mine(t) || names(t))) out.push({ root, turns, channel, sum });
+      const named = Math.max(...turns.map(namedAt));
+      if (sum?.count && (named || turns.some(mine))) out.push({ root, turns, channel, sum, named });
     }
   }
   return out.sort((a, b) => b.sum.last - a.sum.last);
 }
+
+/** `all`, already newest reply first, with those that @-mention the viewer before the rest, the newest mention first. */
+export const mentionsFirst = (all: readonly MyThread[]): MyThread[] => [...all].sort((a, b) => b.named - a.named);
 
 /** The rows of a list that shows `count` at first: every later one that `keep` says matters shows too. */
 export const pageOf = <T>(all: readonly T[], count: number, keep: (x: T) => boolean): T[] => all.filter((x, i) => i < count || keep(x));
@@ -189,6 +194,36 @@ export function privateIds(events: readonly ChatEvent[]): ReadonlySet<string> {
   }
   return ids;
 }
+
+/** The longest a thread's name is shown, and the most the host can type (`MAX_THREAD_NAME` in channels.rs). */
+export const THREAD_NAME_MAX = 60;
+const NAMED = /^[ \t]*<!-- yoke:thread-name (.+?) -->[ \t]*$/m;
+/** A block of code, where the mark is only an example. */
+const CODE = /^[ \t]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?^[ \t]*\1|[\s\S]*)/gm;
+
+/** `text` on one line, in at most `THREAD_NAME_MAX` characters, cut after a whole word if it can be. */
+function short(text: string): string {
+  const line = text.replace(/[\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu, " ").replace(/\s+/g, " ").trim();
+  const chars = [...line];
+  if (chars.length <= THREAD_NAME_MAX) return line;
+  const cut = chars.slice(0, THREAD_NAME_MAX - 1).join("");
+  return `${cut.replace(/\s+\S*$/, "") || cut}…`;
+}
+
+/** The name the thread under `root` got from its answers: the first one that gave it any, so a later
+ *  answer never renames what someone is reading. An answer only the host may see gives none, since
+ *  the name goes where the thread does, and neither does one that was deleted. */
+export function nameFromAnswers(events: readonly ChatEvent[], threads: Threads, root: string): string {
+  for (const e of events) {
+    if (e.type !== "reply" || !e.is_final || !e.text.includes("<!-- yoke:thread-name ") || threads.top(e.id) !== root || privateIds(events).has(e.id) || goneFrom(events)(e)) continue;
+    const name = short(quoteText(NAMED.exec(e.text.replace(CODE, "code"))?.[1] ?? ""));
+    if (name) return name;
+  }
+  return "";
+}
+
+/** What a thread is called until it has a name: the first words of its first message. */
+export const firstWords = (text: string): string => short(quoteText(text).split("\n").find((line) => line.trim()) ?? "") || "Thread";
 
 /** When a message in a shared thread was written, with the zone, since anyone may read it. */
 export const threadTime = (at: number): string =>

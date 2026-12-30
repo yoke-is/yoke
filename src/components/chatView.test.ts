@@ -394,6 +394,41 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     expect(text(said(11 * 60_000), note, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
   });
 
+  it("brings an Inbox card's message that couldn't be sent to the chat at once, until it is answered", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { encodeCardChat } = await import("../cardChatLogic");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now() - 60_000;
+    const said = { type: "sent", id: "m1", at, text: "Why now?", to: "p", label: "Concierge", context: encodeCardChat({ card: "ask:p:q", about: "A question" }) };
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const text = (...events: unknown[]) => { chat.threads.set("p", events as never); return chatView(p as never).textContent; };
+    expect(text(said, step("saved"))).not.toContain("Why now?");
+    expect(text(said, step("saved"), step("refused"))).toContain("Not sent to Concierge.Ask again");
+    // While it goes again, and when that may or may not have worked.
+    expect(text(said, step("saved"), step("refused"), step("sending", 2))).toContain("Why now?Sending to Concierge");
+    expect(text(said, step("saved"), step("refused"), step("unconfirmed", 2))).toContain("Why now?");
+    const again = [step("queued", 2), { type: "asked_again", id: "m1", at: Date.now(), resent: true, ticket: "t2" }];
+    expect(text(said, step("saved"), step("refused"), ...again)).toContain("Why now?");
+    expect(text(said, step("saved"), step("refused"), ...again, { type: "reply", id: "m1", at: Date.now(), file: "m1.md", seq: null, is_final: true, text: "Because." })).not.toContain("Why now?");
+  });
+
+  it("keeps a question asked in the Ask window in the chat once it couldn't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const at = Date.now() - 60_000;
+    const asked = { type: "sent", id: "m1", at, text: "What is this?", to: "p", label: "Concierge", context: "[Selected in Yoke]\n- Button" };
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const text = (...events: unknown[]) => { chat.threads.set("p", events as never); return chatView(p as never).textContent; };
+    expect(text(asked, step("saved"), step("queued"))).not.toContain("What is this?");
+    expect(text(asked, step("saved"), step("refused"))).toContain("Not sent to Concierge.");
+    expect(text(asked, step("saved"), step("refused"), step("sending", 2))).toContain("What is this?");
+    expect(text(asked, step("saved"), step("refused"), step("queued", 2))).toContain("What is this?");
+  });
+
   it("doesn't quote the note above a reply whose message isn't there", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
@@ -403,6 +438,33 @@ describe("what stays out of the chat when a message may not have arrived", () =>
     const text = chatView(p as never).textContent;
     expect(text).toContain("Did it get there?");
     expect(text).not.toContain("couldn't confirm");
+  });
+});
+
+describe("a message that is saved before it is sent", () => {
+  afterEach(() => {
+    app.state.status = new Map();
+  });
+
+  it("isn't said to be with its agent until it went, and says when it couldn't be sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] }]]);
+    const at = Date.now() - 1_000;
+    const step = (state: string, attempt = 1) => ({ type: "delivery", id: "m1", at, attempt, state });
+    const line = (...steps: object[]) => {
+      chat.threads.set("p", [{ type: "sent", id: "m1", at, text: "Is the relay up?", to: "p", label: "Concierge" }, ...steps] as never);
+      return [...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent!.replace(/, \d+ s$/, "")).at(-1);
+    };
+    expect(line(step("saved"))).toBe("Sending to Concierge");
+    expect(line(step("saved"), step("sending"))).toBe("Sending to Concierge");
+    expect(line(step("saved"), step("sending"), step("queued"))).toBe("Concierge has it and is busy");
+    expect(line(step("saved"), step("refused"))).toBe("Not sent to Concierge.Ask again");
+    expect(line(step("saved"), step("refused"), step("queued", 2))).toBe("Concierge has it and is busy");
+    // One sent before steps were kept.
+    expect(line()).toBe("Concierge has it and is busy");
   });
 });
 
@@ -609,6 +671,8 @@ describe("a sent message's attachments", () => {
     app.call.mockClear();
     edits(`/store/sketches/Sketch-${id}.png`)!.click();
     expect(app.call).toHaveBeenCalledWith("sketch_scene", { id: "p", sketch: id });
+    await vi.waitFor(async () => expect((await import("./inlineSketch")).inlineSketch("p")).not.toBeNull());
+    (await import("./attachments")).resetAttachments();
   });
 
   it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
@@ -952,6 +1016,23 @@ it("shows the project's ID with a copy button and opens Local web from project f
   expect(app.call).toHaveBeenCalledWith("open_local_web", { id: "01PROJECTID", plow: false });
 });
 
+it("shows the project's saved environment in project facts to its host", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const environment = (id: string, storage?: object) => {
+    const project = { ...p, id, storage };
+    app.state.projects = [project]; app.state.beads.set(id, true);
+    chat.threads.set(id, []);
+    const terms = [...chatView(project as never).querySelectorAll(".facts dt")];
+    return terms.find((dt) => dt.textContent === "Environment")?.nextElementSibling?.textContent;
+  };
+  const providers = { tasks: "beads", memories: "beads", chat: "jsonl" };
+  app.state.role = "host";
+  expect(environment("01STAGING", { ...providers, environment: "staging" })).toBe("Staging");
+  expect(environment("01PROD", { ...providers, environment: "prod" })).toBe("Prod");
+  expect(environment("01UNLABELED")).toBe("Local (dev)");
+});
+
 it("keeps missing task-database setup visible in project facts", async () => {
   const { chatView } = await import("./threadTestHelpers");
   const { chat } = await import("../chat");
@@ -996,12 +1077,67 @@ it("keeps project facts as the click left them when a redraw comes before the br
 });
 
 describe("a project with an empty chat", () => {
+  it("starts with what the Concierge does and examples that fill the message box, until hidden for good", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { EXAMPLES } = await import("./firstChatGuide");
+    const { resetClosedBanners } = await import("./bannerClose");
+    const fresh = { ...p, id: "guided" };
+    const other = { ...p, id: "guided-2", chief: "Ada" };
+    app.state.projects = [fresh, other];
+    app.state.role = "host";
+    chat.threads.set(fresh.id, []);
+    chat.threads.set(other.id, []);
+    app.call.mockClear();
+    const draw = (project: object = fresh) => { document.body.replaceChildren(chatView(project as never)); return document.body.querySelector<HTMLElement>(".chat-guide"); };
+    const box = () => document.body.querySelector<HTMLElement & { value: string }>(".composer-wrap .vc-text")!;
+    const press = (n: number) => draw()!.querySelectorAll<HTMLButtonElement>("li button")[n].click();
+    expect(draw()!.querySelector("p")!.textContent).toBe("The Concierge takes what you ask for, gets other agents to help when the work needs it, and tells you when it's done.");
+    expect([...draw()!.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+      "What's in this project so far? Explain it in plain words.",
+      "Help me decide what to make first. Ask me a few questions, one at a time.",
+      "Make a simple web page about me and show me a picture of it.",
+      "What can you and the other agents do for me? Give me three examples.",
+    ]);
+    press(0);
+    // The one message box may still be moving here from another project, and takes the example along.
+    await vi.waitFor(() => expect(box().value).toBe(EXAMPLES[0]));
+    // Another takes the place of one left as it was, and never of the person's own words.
+    press(1);
+    expect(box().value).toBe(EXAMPLES[1]);
+    box().value = "Fix the login page";
+    press(2);
+    expect(box().value).toBe(`Fix the login page\n\n${EXAMPLES[2]}`);
+    press(3);
+    expect(box().value).toBe(`Fix the login page\n\n${EXAMPLES[3]}`);
+    // One the person changed is theirs.
+    box().value = `${EXAMPLES[3]} Keep it short.`;
+    press(0);
+    expect(box().value).toBe(`${EXAMPLES[3]} Keep it short.\n\n${EXAMPLES[0]}`);
+    expect((app.call.mock.calls as unknown[][]).filter(([cmd]) => /send/.test(String(cmd)))).toEqual([]);
+    box().value = "";
+    // The first message takes it away.
+    chat.threads.set(fresh.id, [{ type: "sent", id: "m1", at: 1, text: "hi", to: fresh.id, label: "Concierge" }]);
+    expect(draw()).toBeNull();
+    chat.threads.set(fresh.id, []);
+    draw()!.querySelector<HTMLButtonElement>('[aria-label="Hide these examples for good"]')!.click();
+    expect(draw()).toBeNull();
+    // Hidden in every project, also once the window has forgotten and only what was saved is left.
+    resetClosedBanners();
+    expect(draw(other)).toBeNull();
+    expect(document.body.querySelector(".chat-start h2")?.textContent).toBe("Ask Ada for something");
+    localStorage.removeItem("yoke.dismissed-banners");
+    expect(draw(other)!.querySelector("p")!.textContent).toMatch(/^Ada takes what you ask for/);
+    document.body.replaceChildren();
+  });
+
   it("offers the host only Invite people, and until the relay answers says when it will", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     app.state.role = "host";
     chat.threads.set("p", []);
+    (await import("./bannerClose")).closeBanner("first-chat-guide", "first-chat-guide");
     const start = () => chatView(p as never).querySelector(".chat-start");
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
@@ -1099,6 +1235,24 @@ describe("a question asked about a selection", () => {
       { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
     ]);
     expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
+  });
+
+  it("shows one where Help offered a ticket, to file it and then to keep its link", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Save is greyed out" }], "Settings");
+    const asked = [
+      { type: "sent", id: "m2", at: 2, text: "@help Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "That's a bug.\n\n<!-- yoke:ticket\nsubject: Save is grey\nsummary: It stays grey\n-->" },
+    ] as const;
+    chat.threads.set("p", [...asked] as never);
+    expect(chatView(p as never).querySelector(".help-card")?.textContent).toContain("Save is grey");
+    chat.threads.set("p", [...asked, { type: "reply", id: "m2", at: 4, file: "f.md", seq: null, is_final: true, from: "Help", text: "Filed. Your ticket is at https://yoke.is/support/7." }] as never);
+    const view = chatView(p as never);
+    expect(view.querySelector(".help-card")).toBeNull();
+    expect(view.textContent).toContain("Filed. Your ticket is at");
   });
 
   it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {

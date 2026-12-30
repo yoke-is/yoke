@@ -24,6 +24,8 @@ export interface ShellState {
   stop: Stop;
   /** What the Mac has said; null until the app core has been read. */
   control: Mirror | null;
+  /** Where a tapped message link is, while its message can't show. */
+  opening: string | null;
 }
 
 export interface ShellActions {
@@ -37,6 +39,8 @@ export interface ShellActions {
   signOut(): void;
   /** Stop: `ask` opens the question, `send` sends it, `cancel` closes it, `withdraw` takes a queued one back. */
   stop(does: StopAction): void;
+  /** Open the demo: sample projects, for a phone with no Mac yet. */
+  demo(): void;
 }
 
 export function shellView(s: ShellState, act: ShellActions): HTMLElement {
@@ -51,8 +55,9 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
       h("div", { class: "head-row" }, h("h1", {}, title), ...stopButtons(s, act, "ask")),
       h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
+      s.opening ? h("p", { class: "opening", role: "status" }, s.opening) : null,
     ),
-    h("main", { class: "phone-page" }, page(s, act)),
+    h("main", { class: "phone-page" }, page(s, act), demoOffer(s, act)),
     h(
       "nav",
       { class: "tabs", "aria-label": "Tabs" },
@@ -83,6 +88,12 @@ export function stopBar(s: Pick<ShellState, "stop" | "link">, act: Pick<ShellAct
     h("p", {}, v.line),
     ...stopButtons(s, act, "bar"),
   );
+}
+
+/** Under "Pair with your Mac": a way to look around without one. */
+function demoOffer(s: ShellState, act: ShellActions): HTMLElement | null {
+  if (s.link.kind !== "unpaired" || s.tab === "settings") return null;
+  return h("div", { class: "demo-offer" }, button("Try a demo", act.demo, "demo-open"));
 }
 
 /** Over the camera: the page is see-through but for a hint and Cancel. */

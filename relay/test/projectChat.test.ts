@@ -154,6 +154,33 @@ it("deletes a message for its writer: the words are gone from every read, replay
   expect(stored).not.toContain("plum");
 });
 
+it("deletes every message its writer posted under one id, in each channel, and no one else's", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const { id: channel } = (await p.api(p.host, "POST", "/channels", { name: "Design" })).body;
+  const id = requestId();
+  const post = async (who: Someone, body: Msg) => {
+    await p.api(who, "POST", "/messages", { id, ...body });
+    // Ids are remembered for days, then forgotten, so the same one can be posted again.
+    await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM request_ids WHERE id = ?", id));
+  };
+  const events = async () => (await p.api(p.host, "GET", "/events")).body.events as Msg[];
+  await post(ada, { text: "first" });
+  await post(ada, { text: "second" });
+  await post(bo, { text: "Bo's" });
+  await post(ada, { channel, text: "third" });
+  expect(texts(await events())).toEqual(["first", "second", "Bo's", "third"]);
+
+  const gone = await p.api(ada, "DELETE", `/messages/${id}`, {});
+  expect(gone.status).toBe(200);
+  expect(texts(await events())).toEqual(["Bo's"]);
+  const deletes = async () => (await events()).filter((e) => e.kind === "message_deleted").map((e) => e.ref).sort();
+  expect(await deletes()).toEqual([channel, "general"].sort());
+  // Asked again, it answers the same and records nothing more.
+  expect(await p.api(ada, "DELETE", `/messages/${id}`, {})).toEqual(gone);
+  expect(await deletes()).toHaveLength(2);
+});
+
 it("tells nobody outside a private channel that a message there was deleted", async () => {
   const p = await project();
   const [ada, bo] = [await p.member("ada"), await p.member("bo")];
@@ -183,8 +210,12 @@ it("removes a channel nothing was said in, for an Owner, and tells those who cou
   expect(await remove(p.host, used)).toEqual({ error: "channel_used" });
   // An Owner outside a private channel isn't told it exists.
   expect(await remove(olive, secret)).toEqual({ error: "no_channel" });
-  expect(await remove(p.host, open)).toEqual({ id: open, seq: expect.any(Number) });
-  expect(await remove(p.host, secret)).toEqual({ id: secret, seq: expect.any(Number) });
+  // Each answer says what the channel was, for an Undo.
+  const change = async (id: string, body: Msg) => (await p.api(p.host, "PATCH", `/channels/${id}`, body)).body;
+  expect(await change(open, { agents: ["moss"] })).toEqual({ id: open, seq: expect.any(Number), was: { id: open, name: "Open", agents: null, people: null } });
+  expect(await change(secret, { name: "Hush" })).toEqual({ id: secret, seq: expect.any(Number), was: { id: secret, name: "Secret", agents: null, people: [ada.user] } });
+  expect(await remove(p.host, open)).toEqual({ id: open, seq: expect.any(Number), was: { id: open, name: "Open", agents: ["moss"], people: null } });
+  expect(await remove(p.host, secret)).toEqual({ id: secret, seq: expect.any(Number), was: { id: secret, name: "Hush", agents: null, people: [ada.user] } });
   expect((await p.api(p.host, "GET", "/channels")).body.channels.map((c: Msg) => c.name)).toEqual(["General", "Used"]);
   const left = async (who: Someone) => (await p.api(who, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "channel_left").map((e: Msg) => e.ref);
   expect([await left(p.host), await left(ada), await left(bo)]).toEqual([[open, secret], [open, secret], [open]]);
