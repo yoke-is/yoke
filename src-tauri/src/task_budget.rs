@@ -75,6 +75,8 @@ mod tests {
                 .env("PATH", &self.path)
                 .output()
                 .unwrap();
+            let why = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "bd {args:?}: {why}");
             serde_json::from_slice(&out.stdout).unwrap()
         }
 
@@ -223,7 +225,23 @@ mod tests {
     #[test]
     fn a_task_another_agent_has_is_left_alone() {
         let Some(t) = rig() else { return };
-        t.bd(&["update", "tt-1", "--assignee", "wren", "--json"]);
+        // bd 1.4 refuses to give a task to someone else while an agent holds it.
+        for args in [
+            &[
+                "--actor",
+                "nova",
+                "update",
+                "tt-1",
+                "--status",
+                "open",
+                "--assignee",
+                "",
+                "--json",
+            ][..],
+            &["--actor", "wren", "update", "tt-1", "--claim", "--json"],
+        ] {
+            t.bd(args);
+        }
         for args in [
             &["tt-1", "First"][..],
             &["tt-1", "--gave-up", "The tap is shut."],
