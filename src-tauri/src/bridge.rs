@@ -5161,10 +5161,8 @@ pub(crate) mod tests {
             .set_aside_late_replies(&project.id, &project, &late[1..2])
             .unwrap();
         let why = read(format!("{gone}.why"));
-        assert!(
-            why.contains(&format!("\"answers\":\"msg-{ID}\",\"text\":")),
-            "{why}"
-        );
+        let names = format!("\"answers\":\"msg-{ID}\",\"text\":");
+        assert!(why.contains(&names), "{why}");
     }
 
     #[test]

@@ -119,14 +119,13 @@ describe("the Channels panel", () => {
 
   it("undoes a move once however often it is pressed, and offers it again when it was refused", async () => {
     const view = { channels: [general, launch], placed: {} };
-    const undo = () => panel.moveThread("p", "m9", "general", () => {}, true);
     app.call.mockResolvedValueOnce({ view, before: "general" });
     await panel.moveThread("p", "m9", launch.id, () => {});
     for (const refused of [true, false]) {
       app.call.mockClear();
       let answer!: () => void;
       app.call.mockReturnValueOnce(new Promise((ok, no) => (answer = () => (refused ? no({ message: "Not yet." }) : ok({ view, before: launch.id })))));
-      const both = Promise.all([undo(), undo()]);
+      const both = Promise.all([1, 2].map(() => panel.moveThread("p", "m9", "general", () => {}, true)));
       answer();
       await both;
       draw();

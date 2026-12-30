@@ -15207,16 +15207,19 @@ pub(crate) mod tests {
         // The relay dropped the first frames before this person was let in.
         h.broadcast(&words);
         // A Yoke that kept no record of it opens the channel that was for Bo alone.
-        crate::channels::set_people(&host_dir, "P", &plans, None, "Dan").unwrap();
+        let turn = |to| crate::channels::set_people(&host_dir, "P", &plans, to, "Dan").unwrap();
+        turn(None);
         forget_private(&host_dir);
+        // The next time it is private is on record, and doesn't pass for the first.
+        turn(Some(vec![]));
+        turn(None);
         let go = |m: &str, to: &str| threads.move_thread("P", m, to, "Dan", &[]);
         go("s1", &launch.id).unwrap();
         let moved = go("s2", &launch.id);
         for f in delivered_to(h.broadcast(&words), "m1", &mut 0) {
             g.on_frame(f, Instant::now());
         }
-        assert!(g.j.shared.is_some(), "told of the channels");
-        assert_eq!(texts(&g), [""; 0]);
+        assert_eq!((texts(&g), g.j.shared.is_some()), (vec![], true));
         for refused in [moved, go("s1", &plans)] {
             assert!(refused
                 .unwrap_err()
@@ -15259,8 +15262,7 @@ pub(crate) mod tests {
             };
             (at(&new), at(&old), sent)
         };
-        let own = crate::chat::IMESSAGE_MARK;
-        let mut begun = ["Hi", "Ready?", "Yes", own].map(|text| said("s0", text));
+        let mut begun = ["", "", "", crate::chat::IMESSAGE_MARK].map(|text| said("s0", text));
         for (n, e) in begun.iter_mut().enumerate() {
             let Event::Sent { id, context, .. } = e else {
                 continue;
@@ -15278,7 +15280,6 @@ pub(crate) mod tests {
         assert_eq!(hear(&mut h, &[]), (general.clone(), general, 0));
         go(&launch.id);
         assert_eq!(hear(&mut h, &[]), (there.clone(), there, 0));
-
         // One said in Launch: an older app keeps it there.
         crate::channels::place(&host_dir, "P", "s5", &launch.id).unwrap();
         hear(&mut h, &[said("s5", "Said there")]);

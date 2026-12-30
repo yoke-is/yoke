@@ -1398,9 +1398,8 @@ pub fn threads_shared(view: &View, channels: &[Channel]) -> BTreeMap<String, Str
         .collect()
 }
 
-/// Whether channel `id` may have been private with no record of what was written then, which Yoke
-/// once didn't keep: its log lacks its adding, can't be read, or has it turn private or open more
-/// often than `saved` knows of.
+/// Whether channel `id` may have been private with no record of it, which Yoke once didn't keep: its
+/// log lacks its adding, can't be read, or has it turn private or open more often than `saved` says.
 fn past_unknown(dir: &Path, saved: &Saved, project: &str, id: &str) -> bool {
     let read = || -> Option<bool> {
         let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;

@@ -1520,28 +1520,25 @@ impl Threads {
         let view = crate::channels::view(self.app_dir(), project)?;
         let refused = |why: &str| Err(BridgeError::Invalid(why.into()));
         if view.moved {
-            return refused(crate::channels::MOVES_NOT_ON_SERVER);
+            return Err(BridgeError::Invalid(
+                crate::channels::MOVES_NOT_ON_SERVER.into(),
+            ));
         }
-        let thread = match thread_under(&events, &view, root) {
-            Ok(thread) => thread,
-            Err(why) => return refused(why),
-        };
+        let thread = thread_under(&events, &view, root).or_else(refused)?;
         if asked.iter().any(|m| thread.contains(m)) {
-            return refused("Someone's own agent is still answering in this thread. Move it once it has answered.");
+            refused("Someone's own agent is still answering in this thread. Move it once it has answered.")?;
         }
-        let open: HashSet<String> = (self.open_messages(project)?.into_iter())
-            .map(|(id, _)| id)
-            .collect();
+        let open = self.open_messages(project)?;
+        let open = |id: &String| open.iter().any(|(o, _)| o == id);
         let working: Vec<Option<&str>> = (events.iter())
             .filter_map(|e| match e {
-                Event::Sent { id, cook, .. } if thread.contains(id) && open.contains(id) => {
+                Event::Sent { id, cook, .. } if thread.contains(id) && open(id) => {
                     Some(cook.as_deref())
                 }
                 _ => None,
             })
             .collect();
-        let thread = (root, &thread);
-        let dir = self.app_dir();
+        let (dir, thread) = (self.app_dir(), (root, &thread));
         let done = crate::channels::move_messages(dir, project, &events, thread, to, &working, by)?;
         if let Some(changed) = self.changed.get() {
             changed(project);
