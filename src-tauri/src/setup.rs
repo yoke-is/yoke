@@ -667,7 +667,7 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
     if !out.success() {
         let could_not = "Could not start this project's swarm on its Mac";
         let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
-        return Err(crate::bridge::BridgeError::Failed(
+        return Err(crate::bridge::BridgeError::Refused(
             if let Some(why) = open_refusal(&out.stderr) {
                 format!("{could_not}: {why}")
             } else if no_desktop.iter().any(|said| out.stderr.contains(said)) {
@@ -1721,17 +1721,18 @@ mod tests {
         assert_eq!(opens(&rig).len(), 2);
         // On another Mac too, in kitchen's words without its code.
         let e = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
-        assert!(
-            e.to_string().ends_with(
-                "Could not start this project's swarm on its Mac: its transcript file is missing"
-            ),
-            "{e}"
+        assert_eq!(
+            e.to_string(),
+            "Could not start this project's swarm on its Mac: its transcript file is missing"
         );
         assert_eq!(opens(&rig).len(), 4);
         // One that gives no reason leaves a whole sentence, and shows nothing of the script's.
         refusing(&rig, REFUSALS[0], "echo TOKEN=x >&2; exit 1", &folder);
         let e = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
-        assert!(e.to_string().ends_with("swarm on its Mac."), "{e}");
+        assert_eq!(
+            e.to_string(),
+            "Could not start this project's swarm on its Mac."
+        );
         assert_eq!(opens(&rig).len(), 6);
 
         let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
@@ -1746,13 +1747,11 @@ mod tests {
         refusing(&rig, REFUSALS[0], late, &folder);
         let add = open_named_on(&rig.bridge, "box", &folder, "Far").map(|_| ());
         let start = ensure_kitchen_on(&rig.bridge, "box", &folder).map(|_| ());
-        for e in [add.unwrap_err(), start.unwrap_err()] {
-            let e = e.to_string();
-            assert!(
-                e.contains("swarm took too long to confirm and may still finish"),
-                "{e}"
-            );
-        }
+        // `Refused` is the kind the window shows as it is.
+        let says = "This project's swarm took too long to confirm and may still finish. Check its status before retrying.";
+        let refused = crate::bridge::BridgeError::Refused(says.into());
+        assert_eq!(add.unwrap_err(), refused);
+        assert_eq!(start.unwrap_err(), refused);
     }
 
     #[test]
