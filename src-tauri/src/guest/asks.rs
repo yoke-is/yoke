@@ -554,7 +554,7 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let mut done = Done::default();
     let mut busy: HashSet<String> = HashSet::new();
     // The message this person may be at a prompt for: no other goes until it is answered, so one
-    // prompt is open at a time.
+    // prompt is open at a time for each project.
     let mut asking: Option<String>;
     let ids: Vec<String> = {
         let r = lock();
