@@ -3,6 +3,7 @@ import { render, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { kitchenDetails, restartNote, restartUnseen } from "./kitchenRestart";
+import { heldNote } from "./startAgents";
 import { macRestartSays, restartOf } from "../kitchenRestartLogic";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, foundWaiting, retiresIn, waitOf } from "../autoRetire";
@@ -50,6 +51,7 @@ import { withShortcut } from "../shortcuts";
 import { leadsList } from "./leadsView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
 import { keptPaused, setKeptPaused } from "./limitBanner";
+import { spelled } from "../spelledName";
 import { withHelpAsk } from "./helpAsk";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
@@ -168,7 +170,7 @@ function swarmAgents(p: Project): HTMLElement {
   const total = agentsTotal(p);
   const counts = total ? countsBadge(total) : null;
   if (counts) head.append(counts);
-  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
+  return withHelpAsk(h("aside", { class: "panel" }, head, makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), only ? null : heldNote(p, "panel"), body, only ? null : ownerAgentsGroup(p), only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)), only ? null : plowChatsGroup(p)), heading, "the agents list");
 }
 
 /** The agents panel's band: its fold button and heading on one line, which the panel's own buttons
@@ -299,7 +301,7 @@ function serverAgents(p: Project): HTMLElement {
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
   return h("aside", { class: "panel" }, panelHead(`Agents in ${p.name}`).head,
     list.length
-      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${a.owner.name}'s`) : null)))
+      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${spelled(a.owner.name)}'s`) : null)))
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
@@ -317,12 +319,14 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   // A name recorded as an email shows as the email's local part, as a signed-in name does, unless
   // that would read as the viewer's own name on someone else's header.
   const recorded = g.owner?.name.trim() ?? "";
-  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded;
+  const local = /^[^@\s]+@[^@\s]+$/.test(recorded) ? spelled(recorded.split("@")[0]) : spelled(recorded);
   const viewer = signedInPerson();
   const taken = !g.you && !!viewer && local.toLowerCase() === shownName(viewer).toLowerCase();
-  const name = signedIn || (taken ? recorded : local) || (g.you ? "You" : "Someone unknown");
+  const name = signedIn || (taken ? spelled(recorded) : local) || (g.you ? "You" : "Someone unknown");
+  // This Mac's account often has the viewer's own name, also when they said its agents aren't theirs.
+  const mac = taken && !guest && g.owner?.this_mac ? " · this Mac" : "";
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents`), h("span", { class: "owner-name" }, name));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`

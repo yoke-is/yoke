@@ -1,99 +1,55 @@
 {
-  "version": "0.1.45",
-  "source": "51d221fed24ab91a79e2297a63f5c3b0f5e67213",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "latest-pictures",
-      "file": "latest-pictures.png",
-      "alt": "Latest pictures beside the chat: the newest picture each agent saved of what it’s building, with its task and a Write to link",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Each agent’s newest picture of its work, and how old it is. Click one to see it large.",
-          "x": 83.6,
-          "y": 34.3
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "The agent’s own words about it, with the task it’s for.",
-          "x": 78.6,
-          "y": 50.3
-        },
-        {
-          "text": "Going the wrong way? Write to the agent from here.",
-          "x": 82.5,
-          "y": 54.2
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "threads-choices",
-      "file": "threads-choices.png",
-      "alt": "The Threads list with Unread and Mentions first picked: a thread that mentions you on top, and one marked Needs you",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Show only the threads with something new, or all of them.",
-          "x": 38.9,
-          "y": 23.8
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Put the ones that mention you on top.",
-          "x": 59.8,
-          "y": 23.8
-        },
-        {
-          "text": "Someone is waiting for you here. It stays listed until you answer.",
-          "x": 49.7,
-          "y": 76.3
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "agents-not-running",
-      "file": "agents-not-running.png",
-      "alt": "The Agents panel when a project’s agents aren’t running, with File a ticket and Troubleshoot in Claude Code",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "Sends a report to Yoke’s support.",
-          "x": 24.6,
-          "y": 19.4
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Gives you one text to paste into Claude Code in Terminal.",
-          "x": 36.9,
-          "y": 19.4
-        }
-      ]
-    },
-    {
-      "id": "person-card",
-      "file": "person-card.png",
-      "alt": "A person’s card over the chat: a larger picture, their name and a Message button",
-      "steps": [
-        {
-          "text": "Rest your pointer on a name or picture to see who it is.",
-          "x": 44.1,
-          "y": 35.9
-        },
-        {
-          "text": "Write to them from here.",
-          "x": 46.1,
-          "y": 41.1
-        }
-      ]
-    },
-    {
-      "id": "send-dm-to",
-      "file": "send-dm-to.png",
-      "alt": "A direct message from Help, with To choosing who it goes to",
-      "steps": [
-        {
-          "text": "Choose someone on the Yoke team, someone in your projects, or yourself.",
-          "x": 83.5,
-          "y": 19.7
-        },
-        {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }
