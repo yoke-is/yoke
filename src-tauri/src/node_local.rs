@@ -893,7 +893,7 @@ pub fn backup_answer(owner: &str, remote: &str, allow: bool) -> crate::audit::Fa
         kind: "person".into(),
         id: None,
     };
-    crate::audit::Fact::new(crate::yoked::log::now_secs(), kind, said, actor)
+    crate::audit::Fact::now(kind, said, actor)
 }
 
 /// Tell the node whether `project`'s agents' work may go to `remote`.
@@ -3433,6 +3433,7 @@ mod tests {
         let said = |allow| {
             let f = backup_answer("Ada", remote, allow);
             assert_eq!((&*f.actor.name, &*f.actor.kind), ("Ada", "person"));
+            assert!(f.at > 1_700_000_000_000, "not in milliseconds: {}", f.at);
             (f.kind, f.action)
         };
         let yes = "Let agents' commits be saved to https://example.com/x.git, where anyone may be able to read them";
