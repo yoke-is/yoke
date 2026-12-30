@@ -2006,7 +2006,7 @@ main.shipped > .side-panel { max-width: max(50%, calc(100% - 64px)); }
 .inbox .shipped-answer:hover:not([aria-disabled="true"]) { background: var(--side); }
 .inbox .shipped-row [aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .inbox .shipped-reopen { grid-column: 1 / -1; display: flex; gap: 6px; align-items: flex-end; }
-.inbox .shipped-note { flex: 1; box-sizing: border-box; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); font: inherit; resize: vertical; }
+.inbox .shipped-note { flex: 1; box-sizing: border-box; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font: inherit; resize: vertical; }
 @media (max-width: 700px) { .inbox .shipped-row { grid-template-columns: max-content max-content minmax(0, 1fr); } .inbox .shipped-reopen { flex-wrap: wrap; } .inbox .shipped-note { flex-basis: 100%; } }
 @media (max-width: 700px) { .inbox .inbox-request { grid-template-columns: max-content max-content minmax(0, 1fr) auto; } .inbox .inbox-request .inbox-who { grid-column: 4; max-width: 45vw; } .inbox .inbox-request-text, .inbox .inbox-request-actions { grid-column: 1 / -1; } }
 
