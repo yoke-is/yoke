@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { installPressHold, resetPressHold } from "../pressHold";
 import { observeStop, resumed } from "../stopSignal";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host", projects: [] } }));
 vi.mock("../app", () => app);
@@ -17,7 +18,9 @@ let chosen: Record<string, { preview: string; name: string }>;
 let targets: { preview: string; name: string }[];
 let site: Record<string, unknown>;
 
+installPressHold(document);
 beforeEach(() => {
+  resetPressHold();
   resetEpicDeploy();
   observeStop(false);
   chosen = {};
@@ -665,4 +668,161 @@ it("times the wait before reading unread access again from when the read ended, 
     await new Promise((r) => setTimeout(r, 20));
     expect(reads()).toBe(2);
   } finally { vi.restoreAllMocks(); }
+});
+
+/** From now on each `cmd` waits for the returned function, then answers as it would have. */
+const holding = (cmd: string) => {
+  let answer!: () => void;
+  const held = new Promise<void>((resolve) => { answer = resolve; });
+  const real = app.call.getMockImplementation()!;
+  app.call.mockImplementation(async (c: string, a: Record<string, unknown>) => {
+    if (c === cmd) await held;
+    return real(c, a);
+  });
+  return answer;
+};
+const settled = () => new Promise((r) => setTimeout(r, 20));
+const siteReads = () => app.call.mock.calls.filter(([cmd]) => cmd === "site_deploy_state").map(([, a]) => (a as { id: string }).id);
+/** Reopen the epic once its reads are old, so it reads again; `act` runs with those reads held. */
+async function whileReading(act: (section: HTMLElement, answer: () => Promise<void>) => Promise<void>) {
+  const closed = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(closed);
+  closed.remove();
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+  try {
+    const answer = holding("epic_deploy_targets");
+    const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+    await act(section, async () => { answer(); await settled(); });
+  } finally { vi.restoreAllMocks(); }
+}
+const press = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+/** A browser sends the click only when what was pressed is still on the page. */
+const release = (el: HTMLElement) => {
+  el.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+  if (el.isConnected) el.click();
+};
+
+it("deploys once, to the preview its button named, when a read ends under the press", async () => {
+  await whileReading(async (section, answer) => {
+    const go = deployButton(section);
+    press(go);
+    targets = [{ ...shop, name: "Shop two" }, admin];
+    await answer();
+    expect(go.isConnected).toBe(true);
+    release(go);
+    await vi.waitFor(() => expect(section.textContent).toContain("Deployed to Shop: "));
+    expect(deploys()).toEqual([{ id: "p1" }]);
+    // What the read brought shows once the press is over.
+    expect(deployButton(section).textContent).toBe("Deploy to Shop two");
+  });
+});
+
+it("doesn't put back up a product a read under the press found taken down", async () => {
+  chosen = { "yoke-e1": admin };
+  await whileReading(async (section, answer) => {
+    const go = deployButton(section);
+    press(go);
+    targets = [shop];
+    await answer();
+    release(go);
+    await settled();
+    expect(deploys()).toEqual([]);
+    expect(section.textContent).toContain("Yoke analytics was taken down. Choose where this epic deploys.");
+  });
+});
+
+it("deploys nothing on a press under which a read found the preview made Public", async () => {
+  site = { ...site, live: "https://ydp-p1.example.test", access: "permissioned" };
+  await whileReading(async (section, answer) => {
+    const go = deployButton(section);
+    press(go);
+    site = { ...site, access: "public" };
+    await answer();
+    release(go);
+    await settled();
+    expect(deploys()).toEqual([]);
+    expect(section.textContent).toContain("Public: anyone with the address can open it.");
+  });
+  // Pressed again, with that on screen, it deploys.
+  deployButton(document.body.querySelector<HTMLElement>(".epic-deploy-section")!).click();
+  await vi.waitFor(() => expect(deploys()).toEqual([{ id: "p1" }]));
+});
+
+it("deploys nothing on a press under which the saved picks turned out unreadable", async () => {
+  await whileReading(async (section, answer) => {
+    const go = deployButton(section);
+    press(go);
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, a: Record<string, unknown>) =>
+      cmd === "epic_deploy_targets" ? { targets, chosen: {}, unreadable: true } : real(cmd, a));
+    noteAccess(admin.preview, "public");
+    await answer();
+    release(go);
+    await settled();
+    expect(deploys()).toEqual([]);
+    expect(section.textContent).toContain("Yoke can't read where this project's epics were set to deploy.");
+  });
+});
+
+it("deploys nothing on a press during which the preview changed, until it is read again", async () => {
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  const go = deployButton(section);
+  press(go);
+  const answer = holding("site_deploy_state");
+  noteAccess("p1", "public");
+  release(go);
+  await settled();
+  expect(deploys()).toEqual([]);
+  expect(section.textContent).toContain("Reading Shop…");
+  answer();
+  await ready(section);
+});
+
+it("keeps an open drop-down on the page when a read ends, unless what it offers changed", async () => {
+  await whileReading(async (section, answer) => {
+    const open = select(section);
+    const removed: Node[] = [];
+    const watch = new MutationObserver((all) => { for (const m of all) removed.push(...m.removedNodes); });
+    watch.observe(section, { childList: true, subtree: true });
+    site = { ...site, live: "https://ydp-p1.example.test", access: "public" };
+    await answer();
+    expect(section.textContent).toContain("Public: anyone with the address can open it.");
+    expect(select(section)).toBe(open);
+    expect(removed.some((n) => n.contains(open)), "taken off the page and put back").toBe(false);
+    watch.disconnect();
+    targets = [shop];
+    noteAccess("p1", "public");
+    await vi.waitFor(() => expect(select(section).options.length).toBe(1));
+  });
+});
+
+it("doesn't read a changed preview no epic deploys to, until one picks it", async () => {
+  chosen = { "yoke-e1": admin };
+  const section = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await ready(section);
+  pick(section, "p1");
+  await vi.waitFor(() => expect(deployButton(section).textContent).toBe("Deploy to Shop"));
+  await ready(section);
+  app.call.mockClear();
+  noteAccess(admin.preview, "public");
+  await settled();
+  expect(siteReads()).toEqual([]);
+  site = { ...site, live: "https://ydp-a.example.test", access: "public" };
+  pick(section, admin.preview);
+  await vi.waitFor(() => expect(section.textContent).toContain("Public: anyone with the address can open it."));
+  expect(siteReads()).toEqual([admin.preview]);
+});
+
+it("says it is reading, not that it couldn't, once the preview changed after a failed read", async () => {
+  failing("site_deploy_state");
+  const closed = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  await vi.waitFor(() => expect(closed.textContent).toContain("Couldn't read Shop. Open the epic again to retry."));
+  closed.remove();
+  noteAccess("p1", "public");
+  holding("site_deploy_state");
+  const reopened = document.body.appendChild(epicDeploySection("p1", "yoke-e1"));
+  expect(reopened.textContent).toContain("Reading Shop…");
+  expect(reopened.textContent).not.toContain("Couldn't read");
 });

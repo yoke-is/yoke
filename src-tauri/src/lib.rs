@@ -2167,6 +2167,33 @@ fn undeleted(what: &str, dir: &std::path::Path) -> String {
     format!("Its {what} couldn't be deleted; you can delete the files in {shown}.")
 }
 
+/// Forgets what Yoke keeps on this Mac of project `id`, which the person asked to remove. What
+/// couldn't be deleted of what the Forget prompt promises, in words for the person.
+fn forget_kept(b: &KitchenBridge, id: &str) -> Option<String> {
+    if let Err(e) = epic_deploy::forget_project(b.store().dir(), id) {
+        eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
+    }
+    if let Err(e) = urgent::forget_project(b.store().dir(), id) {
+        eprintln!("yoke: couldn't forget the removed project's Urgent list: {e}");
+    }
+    // Its chat stops going to Sparkle, and what was kept from it goes too.
+    project_forget::forget_memory(b, id);
+    // The Forget prompt promises this and the sketches, so a failure is said, not only logged.
+    let mut left = library::forget_project(b.store().dir(), id).err().map(|e| {
+        eprintln!("yoke: couldn't delete the removed project's Library: {e}");
+        undeleted("Library", &b.store().dir().join("library").join(id))
+    });
+    // Only here, where the person was asked: a past sketch can be the only copy.
+    if let Err(e) = sketch_history::forget_project(b.store().dir(), id) {
+        eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
+        let sketches = sketch_history::kept_in(b.store().dir(), id);
+        let said = undeleted("past sketches", &sketches);
+        left = Some(left.map_or(said.clone(), |l| format!("{l} {said}")));
+    }
+    project_forget::forget_records(b, id);
+    left
+}
+
 #[tauri::command]
 async fn remove_project(
     b: State<'_, Bridge>,
@@ -2186,29 +2213,7 @@ async fn remove_project(
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
         preview_cleanup::start(bridge, stop);
-        if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");
-        }
-        if let Err(e) = urgent::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't forget the removed project's Urgent list: {e}");
-        }
-        // Its chat stops going to Sparkle, and what was kept from it goes too.
-        project_forget::forget_memory(b, &id);
-        // The Forget prompt promises this and the sketches, so a failure is said, not only logged.
-        let mut left = library::forget_project(b.store().dir(), &id)
-            .err()
-            .map(|e| {
-                eprintln!("yoke: couldn't delete the removed project's Library: {e}");
-                undeleted("Library", &b.store().dir().join("library").join(&id))
-            });
-        // Only here, where the person was asked: a past sketch can be the only copy.
-        if let Err(e) = sketch_history::forget_project(b.store().dir(), &id) {
-            eprintln!("yoke: couldn't delete the removed project's sketch history: {e}");
-            let sketches = sketch_history::kept_in(b.store().dir(), &id);
-            let said = undeleted("past sketches", &sketches);
-            left = Some(left.map_or(said.clone(), |l| format!("{l} {said}")));
-        }
-        project_forget::forget_records(b, &id);
+        let left = forget_kept(b, &id);
         close_removed_project(r, shares, live_streams, stop_streams, id);
         Ok(left)
     })
@@ -2627,8 +2632,14 @@ fn deploy_preview(
     let undone = site_deploy::undone_since(b.store(), pressed, &id).map_err(unread)?;
     let outcome = match (ready, undone.as_deref()) {
         (Err(reason), _) => site_deploy::Outcome::Refused { reason },
+        // A named product that is down is offered nowhere to deploy again: adding it is the way.
         (Ok(_), Some("take_down")) => site_deploy::Outcome::Refused {
-            reason: "This preview was taken down after you pressed Deploy, so nothing was deployed. Deploy again to put it back up.".into(),
+            reason: if product.is_some() {
+                "This product was taken down after you pressed Deploy, so nothing was deployed. To put it back up, add it again in the Ship tab under the same name."
+            } else {
+                "This preview was taken down after you pressed Deploy, so nothing was deployed. Deploy again to put it back up."
+            }
+            .into(),
         },
         (Ok(_), Some(_)) => site_deploy::Outcome::Refused {
             reason: "This preview was rolled back after you pressed Deploy, so the new version wasn't deployed. Deploy again to publish it.".into(),
@@ -12900,6 +12911,23 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_project_forgets_where_its_epics_deploy() {
+        use crate::epic_deploy::{choose, chosen, Target};
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        for id in ["gone", "kept"] {
+            let to = Target {
+                preview: format!("{id}.admin"),
+                name: "Admin".into(),
+            };
+            choose(dir, id, "yoke-e1", Some(&to.preview.clone()), &[to]).unwrap();
+        }
+        assert_eq!(super::forget_kept(&rig.bridge, "gone"), None);
+        assert!(chosen(dir, "gone").unwrap().is_empty());
+        assert_eq!(chosen(dir, "kept").unwrap().len(), 1);
+    }
+
+    #[test]
     fn only_a_project_the_run_took_off_a_readable_list_is_closed() {
         use crate::store::LOCAL;
         let rig = crate::bridge::tests::Rig::new();
@@ -14342,10 +14370,38 @@ mod tests {
         ),
         before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
     ) -> (super::R<crate::site_deploy::Entry>, usize) {
-        use crate::site_deploy::tests as sites;
         let rig = crate::bridge::tests::Rig::new();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
         let (project, folder) = slow_worker(&rig, "chef");
+        let id = project.id.clone();
+        deploy_at(
+            (&rig, &stop, &project),
+            folder.path(),
+            &id,
+            account,
+            during,
+            before_upload,
+        )
+    }
+
+    /// `deploy_as` for preview `id` of a project already added, its Worker in `folder`.
+    fn deploy_at(
+        (rig, stop, project): (
+            &crate::bridge::tests::Rig,
+            &std::sync::Arc<crate::stop::Stop>,
+            &crate::Project,
+        ),
+        folder: &std::path::Path,
+        id: &str,
+        account: &crate::site_deploy::DeployAccount,
+        during: impl FnOnce(
+            &crate::bridge::tests::Rig,
+            &crate::Project,
+            &std::sync::Arc<crate::stop::Stop>,
+        ),
+        before_upload: impl FnOnce(&std::sync::Arc<crate::stop::Stop>),
+    ) -> (super::R<crate::site_deploy::Entry>, usize) {
+        use crate::site_deploy::tests as sites;
         let (base, seen) = sites::relay(vec![
             sites::HOSTS_WORKERS,
             ("200 OK", r#"{"url":"https://chef.workers.dev"}"#),
@@ -14354,23 +14410,23 @@ mod tests {
             let deploy = scope.spawn(|| {
                 super::deploy_preview(
                     &rig.bridge,
-                    &stop,
+                    stop,
                     &base,
                     account,
-                    &project.id,
+                    id,
                     Default::default(),
                     |_, _| {},
                 )
             });
-            eventually("the build began", || folder.path().join("started").exists());
-            during(&rig, &project, &stop);
+            eventually("the build began", || folder.join("started").exists());
+            during(rig, project, stop);
             let changes = crate::preview_cleanup::changing();
-            std::fs::write(folder.path().join("go"), "").unwrap();
+            std::fs::write(folder.join("go"), "").unwrap();
             let build = rig.bridge.preview_build(&project.id);
-            eventually("the build ended", || folder.path().join("built").exists());
+            eventually("the build ended", || folder.join("built").exists());
             std::thread::sleep(std::time::Duration::from_millis(300));
             assert!(build.try_lock().is_err(), "the deploy waits for the lock");
-            before_upload(&stop);
+            before_upload(stop);
             drop(changes);
             deploy.join().unwrap()
         });
@@ -14889,6 +14945,55 @@ mod tests {
         assert_eq!(
             entry.reason.as_deref(),
             Some("This preview was taken down after you pressed Deploy, so nothing was deployed. Deploy again to put it back up.")
+        );
+        assert_eq!(uploads, 0);
+    }
+
+    #[test]
+    fn a_product_taken_down_while_it_builds_says_to_add_it_again() {
+        use crate::site_deploy::{log, log_on, DeployAccount, Named, Origin, Outcome, Who};
+        let rig = crate::bridge::tests::Rig::new();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(&rig.dir.path().join("stop")));
+        let root = tempfile::tempdir().unwrap();
+        let (_, worker) = slow_worker(&rig, "chef");
+        let folder = root.path().join("dash");
+        std::fs::rename(worker.path(), &folder).unwrap();
+        let project = rig.project(crate::store::LOCAL, "shop", &root.path().to_string_lossy());
+        let id = format!("{}.0123456789abcdef", project.id);
+        let product = Named {
+            name: "Metrics".into(),
+            folder: "dash".into(),
+        };
+        let up = Outcome::Deployed {
+            url: "https://metrics.workers.dev".into(),
+            skipped: vec![],
+        };
+        let who = Who {
+            product: Some(product),
+            ..Default::default()
+        };
+        let origin = Origin {
+            relay: "",
+            account: None,
+        };
+        log_on(rig.bridge.store(), &id, "deploy", &up, 1, &who, origin);
+        let account = DeployAccount::asking(
+            std::sync::Arc::new(|_: &str| Ok("test-token".to_string())),
+            || None,
+        );
+        let (answer, uploads) = deploy_at(
+            (&rig, &stop, &project),
+            &folder,
+            &id,
+            &account,
+            |rig, _, _| {
+                log(rig.bridge.store(), &id, "take_down", &Outcome::TakenDown, 2);
+            },
+            |_| {},
+        );
+        assert_eq!(
+            answer.unwrap().reason.as_deref(),
+            Some("This product was taken down after you pressed Deploy, so nothing was deployed. To put it back up, add it again in the Ship tab under the same name.")
         );
         assert_eq!(uploads, 0);
     }

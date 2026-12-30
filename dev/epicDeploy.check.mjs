@@ -64,6 +64,38 @@ try {
   const again = await openEpic('yoke-7k2');
   assert.equal(await again.locator('button.epic-deploy').innerText(), 'Deploy to Metrics dashboard');
 
+  // A press on Deploy still deploys, once, to the preview it named, when a read ends under it.
+  await page.keyboard.press('Escape');
+  await page.locator('.drawer').waitFor({ state: 'detached' });
+  await page.evaluate(() => {
+    const later = Date.now() + 11_000 - performance.now();
+    Date.now = () => later + performance.now();
+    const core = window.__TAURI_INTERNALS__;
+    const real = core.invoke;
+    window.__deploys = [];
+    window.__reads = 0;
+    const held = new Promise((resolve) => { window.__answer = resolve; });
+    core.invoke = async (cmd, args, options) => {
+      if (cmd === 'site_deploy') window.__deploys.push(args.id);
+      if (cmd === 'epic_deploy_targets' || cmd === 'site_deploy_state') { window.__reads++; await held; }
+      return real(cmd, args, options);
+    };
+  });
+  const reopened = await openEpic('yoke-7k2');
+  const pressed = reopened.locator('button.epic-deploy');
+  await page.waitForFunction(() => window.__reads > 0);
+  await pressed.hover();
+  await page.mouse.down();
+  await page.evaluate(() => window.__answer());
+  await page.waitForTimeout(300);
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  const sent = await page.evaluate(() => ({ deploys: window.__deploys, reads: window.__reads }));
+  console.log(JSON.stringify(sent));
+  assert.deepEqual(sent.deploys, ['01SEEDLOCAL.786b15ecd0f3da6e'], 'the press deployed once, where its button said');
+  await reopened.getByText('Deployed to Metrics dashboard: ').waitFor();
+  await reopened.screenshot({ path: `${out}/epic-deploy-pressed.png` });
+
   // Saved picks that can't be read: it says so, offers no deploy, and goes on once one is made.
   await page.goto(`${process.env.YOKE_MOCK_URL}?site=several&epicpicks=unreadable&epics=1&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
