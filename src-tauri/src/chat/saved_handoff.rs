@@ -553,7 +553,7 @@ impl Threads {
                 let words = ask_again::reminder(id, *at, now_ms(), text);
                 let yoke = ask_again::yoke();
                 let sent = bridge.send_ticket_in_thread(
-                    &project, &agent, &words, None, &yoke, id, thread, self, false,
+                    &project, &agent, &words, None, &yoke, id, thread, self, false, false,
                 )?;
                 sent.ticket_id()
             }
@@ -777,6 +777,7 @@ impl<'a> Reach<'a> {
                 context.as_deref(),
                 front_desk::FIND_FOR_LEAD,
                 &original,
+                false,
             );
         }
         let hand_off =
@@ -814,6 +815,7 @@ impl<'a> Reach<'a> {
             self.thread,
             self.threads,
             hand_off,
+            crate::preamble::in_card_discussion(super::own_words(text)),
         )?;
         let said = record.reply.text.as_deref().filter(|_| to == LEAD);
         let body = match said {
@@ -1500,8 +1502,12 @@ mod tests {
         }
 
         fn message(&self, to: &str, session: bool) {
+            self.message_saying(WORDS, to, session);
+        }
+
+        fn message_saying(&self, text: &str, to: &str, session: bool) {
             let m = NewMessage {
-                text: WORDS,
+                text,
                 context: None,
                 channel: None,
                 target: target(to),
@@ -1732,6 +1738,32 @@ mod tests {
                 let left = fs::read_dir(&dir).map_or(0, |d| d.count());
                 assert_eq!(left, 0, "{folder}");
             }
+        }
+    }
+
+    #[test]
+    fn a_card_s_discussion_post_keeps_its_brief_for_whoever_answers_the_person() {
+        let post = format!("re: task-x1 grill this plan. {WORDS}");
+        for (to, text, briefed) in [
+            ("sous", post.as_str(), true),
+            ("eng1", &post, true),
+            // It finds things out for the lead, who holds the discussion.
+            ("researcher-1", &post, false),
+            ("sous", WORDS, false),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.message_saying(text, "sous", true);
+            w.word(|r, h| r.line(FL, Line::Handoff(target(to)), h).map(|_| ()));
+            w.word(|r, h| r.finish(FL, PROMISE, h));
+            w.agents_run();
+            assert_eq!(w.read.len(), 1, "{to}: {text}");
+            assert!(w.read[0].starts_with(&format!("{to}: ")), "{}", w.read[0]);
+            assert_eq!(
+                w.read[0].contains("posted in a card's Discussion"),
+                briefed,
+                "{to}: {}",
+                w.read[0]
+            );
         }
     }
 

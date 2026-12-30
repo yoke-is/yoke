@@ -10,7 +10,7 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
+import { addOrJoin, askNameOnOpen, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
 import { browserGuest } from "./platform";
@@ -184,6 +184,7 @@ function render(came?: ReadonlySet<string>) {
   });
   followModal(focused);
   announceRestarts(root);
+  void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e));
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0, building, document.hidden);
 }
 
@@ -322,7 +323,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   dropComposers(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
-  showPanel(!!panel && !side);
+  showPanel(!!panel && !side, !!side);
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.
   if (guestPane === "projects" && guestRoute !== route) guestPane = null;

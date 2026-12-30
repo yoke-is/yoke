@@ -206,6 +206,7 @@ impl Roster {
             words: words(a),
         };
         let here = KitchenStatus {
+            awaiting_release: None,
             kitchen_id: status.kitchen_id.clone(),
             agents: (status.agents.iter())
                 .filter(|a| a.name != LEAD && channel.refusal(Some(&a.name)).is_none())
@@ -358,6 +359,7 @@ mod tests {
 
     fn status(agents: serde_json::Value) -> KitchenStatus {
         KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: serde_json::from_value(agents).unwrap(),
         }
