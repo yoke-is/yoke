@@ -156,11 +156,7 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         return Vec::new();
     }
     let mut hits = read(text, level, people);
-    let codes = terminal_codes(text);
-    // Most text has the same codes either way, and is read once.
-    let rarer = rarer_codes(text).filter(|rarer| codes.as_ref() != Some(rarer));
-    let untitled = rarer.as_ref().and_then(|rarer| without_titles(text, rarer));
-    for (coded, map) in [codes, rarer, untitled].into_iter().flatten() {
+    if let Some((coded, map)) = terminal_codes(text) {
         hits.extend(
             read(&coded, level, people)
                 .into_iter()
@@ -168,6 +164,16 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         );
     }
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
+    // Text with the same codes either way, as most has, is read once.
+    let rarer = rarer_codes(text).filter(|rarer| terminal_codes(text).as_ref() != Some(rarer));
+    let untitled = rarer.as_ref().and_then(|rarer| without_titles(text, rarer));
+    for (coded, map) in [rarer, untitled].into_iter().flatten() {
+        hits.extend(
+            read(&coded, level, people)
+                .into_iter()
+                .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
+        );
+    }
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
     let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
     for (r, kind) in hits {
@@ -218,6 +224,73 @@ pub(crate) fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> 
     coded.push_str(&text[at..]);
     map.extend((at..text.len()).map(|b| b..b + 1));
     Some((coded, map))
+}
+
+/// What the detectors find in `text` however its unseen characters are read, as byte ranges of it.
+fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
+    let mut hits = found(text, is_format, level, people);
+    // An unseen character can be inside a key or next to one, so the text is read both ways.
+    if text.contains(is_invisible) {
+        if text.contains(is_control) {
+            hits.extend(found(
+                text,
+                |c| is_format(c) || is_control(c),
+                level,
+                people,
+            ));
+        }
+        let kinds: Vec<fn(char) -> bool> = [is_format, is_control, is_other]
+            .into_iter()
+            .filter(|kind| text.contains(kind))
+            .collect();
+        for dropped in 0..1usize << kinds.len() {
+            let out = |c| (0..kinds.len()).any(|k| dropped & (1 << k) != 0 && kinds[k](c));
+            hits.extend(found_apart(text, out, level, people));
+        }
+        // Leaving out only a control character finds a key that starts after one of the others.
+        let twice = text.contains(is_control) && text.contains(is_other);
+        let mut at = 0;
+        for line in text.split_inclusive('\n') {
+            let mut gaps = gaps(line);
+            let controls = gaps.iter().filter(|(_, control)| *control).count();
+            if controls > GAPS_READ {
+                hits.push((at..at + line.trim_end().len(), Kind::Withheld));
+                at += line.len();
+                continue;
+            }
+            // The others are part of how some text is written, so many of them hide nothing.
+            if gaps.len() > GAPS_READ {
+                gaps.retain(|(_, control)| *control);
+            }
+            // Only where all of them fit, so that none of those above goes for a rarer one.
+            let every = every_gap(line);
+            if every.len() <= GAPS_READ {
+                gaps = every;
+            }
+            if !gaps.is_empty() {
+                // Or both, so each stretch between two of them is also read as if alone.
+                let starts = std::iter::once(0).chain(gaps.iter().map(|(g, _)| g.end));
+                for (i, from) in starts.enumerate() {
+                    let ends = gaps[i..].iter().map(|(g, _)| g.start);
+                    for to in ends.chain([line.len()]) {
+                        let stretch = &line[from..to];
+                        let mut part = found(stretch, is_invisible, level, people);
+                        if twice {
+                            let out = |c| is_format(c) || is_control(c);
+                            part.extend(found(stretch, out, level, people));
+                        }
+                        let from = at + from;
+                        hits.extend(
+                            part.into_iter()
+                                .map(|(r, k)| (from + r.start..from + r.end, k)),
+                        );
+                    }
+                }
+            }
+            at += line.len();
+        }
+    }
+    hits
 }
 
 /// As [`terminal_codes`], with the rarer ways a code is written, and both ends of a window's title and of
@@ -302,73 +375,6 @@ fn rarer_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     coded.push_str(&text[at..]);
     map.extend((at..text.len()).map(|b| b..b + 1));
     Some((coded, map))
-}
-
-/// What the detectors find in `text` however its unseen characters are read, as byte ranges of it.
-fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
-    let mut hits = found(text, is_format, level, people);
-    // An unseen character can be inside a key or next to one, so the text is read both ways.
-    if text.contains(is_invisible) {
-        if text.contains(is_control) {
-            hits.extend(found(
-                text,
-                |c| is_format(c) || is_control(c),
-                level,
-                people,
-            ));
-        }
-        let kinds: Vec<fn(char) -> bool> = [is_format, is_control, is_other]
-            .into_iter()
-            .filter(|kind| text.contains(kind))
-            .collect();
-        for dropped in 0..1usize << kinds.len() {
-            let out = |c| (0..kinds.len()).any(|k| dropped & (1 << k) != 0 && kinds[k](c));
-            hits.extend(found_apart(text, out, level, people));
-        }
-        // Leaving out only a control character finds a key that starts after one of the others.
-        let twice = text.contains(is_control) && text.contains(is_other);
-        let mut at = 0;
-        for line in text.split_inclusive('\n') {
-            let mut gaps = gaps(line);
-            let controls = gaps.iter().filter(|(_, control)| *control).count();
-            if controls > GAPS_READ {
-                hits.push((at..at + line.trim_end().len(), Kind::Withheld));
-                at += line.len();
-                continue;
-            }
-            // The others are part of how some text is written, so many of them hide nothing.
-            if gaps.len() > GAPS_READ {
-                gaps.retain(|(_, control)| *control);
-            }
-            // Only where all of them fit, so that none of those above goes for a rarer one.
-            let every = every_gap(line);
-            if every.len() <= GAPS_READ {
-                gaps = every;
-            }
-            if !gaps.is_empty() {
-                // Or both, so each stretch between two of them is also read as if alone.
-                let starts = std::iter::once(0).chain(gaps.iter().map(|(g, _)| g.end));
-                for (i, from) in starts.enumerate() {
-                    let ends = gaps[i..].iter().map(|(g, _)| g.start);
-                    for to in ends.chain([line.len()]) {
-                        let stretch = &line[from..to];
-                        let mut part = found(stretch, is_invisible, level, people);
-                        if twice {
-                            let out = |c| is_format(c) || is_control(c);
-                            part.extend(found(stretch, out, level, people));
-                        }
-                        let from = at + from;
-                        hits.extend(
-                            part.into_iter()
-                                .map(|(r, k)| (from + r.start..from + r.end, k)),
-                        );
-                    }
-                }
-            }
-            at += line.len();
-        }
-    }
-    hits
 }
 
 /// What [`rarer_codes`] makes of `text`, with each window's title and link's address left out along with
