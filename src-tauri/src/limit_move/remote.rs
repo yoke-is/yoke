@@ -553,7 +553,7 @@ mod tests {
     fn an_agent_there_is_resumed_by_the_login_in_its_own_kitchens_folder() {
         let (ours, theirs) = ("i1/accounts/work", "i2/accounts/work");
         let (odd, there) = ("pat's $(login)", "i1/accounts/pat's $(login)");
-        let up = "../../i2/accounts/work";
+        let up = "../../i1/accounts/work";
         // A relative Kitchen folder (from /), through a link, where `cd` prints the path it finds.
         let link = "export KITCHEN_HOME=\"${PWD#/}/a link\" CDPATH=/";
         for (host, name, folder, login, env, resumes) in [
@@ -563,7 +563,7 @@ mod tests {
             ("kept-link", "work", ours, ours, link, true),
             // With no folder there, or a name that leads out, that Mac's own login answers.
             ("kept-none", "work", theirs, "own", ":", true),
-            ("kept-up", up, theirs, "own", ":", true),
+            ("kept-up", up, ours, "own", ":", true),
         ] {
             let now = super::super::now_secs();
             let status = status(now + 60).replace("work", name);
