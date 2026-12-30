@@ -504,13 +504,13 @@ fn stop_holds_a_request_and_resume_checks_it_again() {
     fs::write(desk.outbox().join("a.md"), format!("{MARKER}\n{body}")).unwrap();
     // Stop is pressed while the project's tasks are read, and is still on at the next look.
     let stop = desk.rig.dir.path().join("stopped");
-    let arm = format!("  list) cat tasks.json; touch '{}' ;;", stop.display());
+    let arm = format!("  list) cat tasks.json; echo >> '{}' ;;", stop.display());
     desk.rig.kitchen_cases(&arm);
     let (bridge, notes) = (&desk.rig.bridge, &desk.notes.id);
     for look in ["during", "from the start"] {
         let go = || !stop.exists();
         desk.t.outbox_while(bridge, notes, &go).unwrap();
-        assert!(stop.exists(), "the tasks were read");
+        assert_eq!(fs::read(&stop).unwrap(), b"\n", "read once, {look}");
         assert!(desk.left("claimed/a.md") && desk.logged().is_empty());
         assert!(!desk.left("claimed/a.md.linked"), "{look}");
     }
