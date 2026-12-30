@@ -664,6 +664,20 @@ impl<'a> Reach<'a> {
         self.roster.as_ref()?.as_ref()
     }
 
+    /// Whether `to`, or whoever a usage limit moved its work to, isn't among the swarm's `listed`
+    /// agents, so there is no one to stop. A swarm that is starting may list none.
+    fn has_left(&self, to: &str, listed: &[String]) -> bool {
+        // Read before the move: an agent leaves the swarm before its move is recorded.
+        let (store, now) = (self.bridge.store(), self.now / 1000);
+        let Ok(moving) = crate::limit_move::handing_over(store, &self.project.id, now) else {
+            return false;
+        };
+        let its =
+            (self.last.as_ref().and_then(|r| r.handoff.as_ref())).is_some_and(|a| a.to.name == to);
+        let has = (self.ticket().1.filter(|_| its)).unwrap_or_else(|| to.into());
+        has != LEAD && !listed.is_empty() && !listed.contains(&has) && !moving.contains(&has)
+    }
+
     fn stopped(&self) -> bool {
         crate::remote_recovery::running(self.bridge).is_err()
     }
@@ -1273,8 +1287,8 @@ impl Hands for Reach<'_> {
         let Some(roster) = self.roster() else {
             return Sent::NotDelivered;
         };
-        // One that left the swarm has nothing to stop.
-        if n == GIVEN_ON && !roster.agents.iter().any(|a| a.name == to) {
+        let listed: Vec<_> = roster.agents.iter().map(|a| a.name.clone()).collect();
+        if self.has_left(to, &listed) {
             return Sent::Refused;
         }
         let why = match self.last.as_ref().and_then(|r| r.handoff.as_ref()?.why) {
@@ -1548,6 +1562,17 @@ mod tests {
                 .threads
                 .front_line(&self.rig.bridge, &self.project.id, &self.id, word);
             assert_eq!(done.unwrap(), Some(()));
+        }
+
+        /// A usage limit moves ticket `from` to `cook`, as its ticket `to`.
+        fn moves(&self, from: &str, to: &str, cook: &str) {
+            let route = crate::limit_move::TicketRoute {
+                ticket: to.into(),
+                cook: cook.into(),
+                at: now_ms(),
+            };
+            let store = self.rig.bridge.store();
+            crate::limit_move::record_ticket_move(store, &self.project.id, from, route).unwrap();
         }
 
         fn ask_again(&self) -> Result<Event> {
@@ -1919,13 +1944,7 @@ mod tests {
         w.hand_to("eng1");
         w.agents_run();
         w.later(LOOK_MS);
-        let route = crate::limit_move::TicketRoute {
-            ticket: "m1".into(),
-            cook: "eng1-moved".into(),
-            at: now_ms(),
-        };
-        let store = w.rig.bridge.store();
-        crate::limit_move::record_ticket_move(store, &w.project.id, "t1", route).unwrap();
+        w.moves("t1", "m1", "eng1-moved");
         let on_it = |ticket| {
             w.says(
                 &["sous", "eng1-moved"],
@@ -2605,6 +2624,57 @@ mod tests {
         w.later(AGAIN_MS);
         assert_eq!(w.told(), ["sous", "researcher-1"]);
         assert!(w.record().unwrap().is_settled());
+    }
+
+    #[test]
+    fn a_cancel_has_no_one_to_tell_once_the_agent_with_the_work_has_left() {
+        // Each ticket is refused, so an agent that is still to be told stays owed that.
+        for (listed, moved, settles) in [
+            (&["sous"][..], "", [true, true]),
+            (&["sous", "eng1"], "", [false, false]),
+            (&[], "", [false, false]),
+            (&["sous", "eng2"], "yes", [false, false]),
+            (&["sous", "eng1"], "yes", [true, true]),
+            // It leaves before its move is recorded, which a quit then can prevent.
+            (&["sous", "eng2"], "not yet", [false, true]),
+        ] {
+            let mut w = World::on(LOCAL);
+            w.hand_to("eng1");
+            w.agents_run();
+            w.later(LOOK_MS);
+            w.says(listed, &[]);
+            w.flag("closed", true);
+            if moved == "yes" {
+                w.moves("t1", "m1", "eng2");
+            } else if moved == "not yet" {
+                let line = serde_json::json!({"at": now_ms() / 1000, "how": "handoff_pending", "project": w.project.id, "cook": "eng1"});
+                let log = w.rig.bridge.store().dir().join("limit-moves.jsonl");
+                fs::write(log, line.to_string()).unwrap();
+            }
+            w.cancel().unwrap();
+            let is_settled = |w: &World| w.record().unwrap().is_settled();
+            assert_eq!(is_settled(&w), settles[0], "{listed:?} {moved}");
+            assert_eq!(w.told().is_empty(), settles[0], "{listed:?} {moved}");
+            w.restart();
+            w.later(6 * MINUTE);
+            assert_eq!(is_settled(&w), settles[1], "{listed:?} {moved}, later");
+        }
+    }
+
+    #[test]
+    fn a_cancel_tells_the_lead_though_the_researcher_with_findings_has_left() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("researcher-1");
+        let slot = w.record().unwrap().handoff.unwrap().slot.unwrap();
+        w.agents_run();
+        w.later(LOOK_MS);
+        w.moves("t1", "m1", "researcher-2");
+        w.writes(&slot, "The badge redraws.");
+        w.later(LOOK_MS);
+        // The lead never leaves, even while the swarm doesn't list it.
+        w.says(&["eng1"], &[]);
+        w.cancel().unwrap();
+        assert_eq!(w.told(), ["sous"]);
     }
 
     #[test]
