@@ -154,7 +154,10 @@ mod selection_image;
 mod session_inbox;
 pub mod session_members;
 pub mod setup;
+mod share_hint;
 mod share_image;
+#[cfg(any(target_os = "macos", test))]
+mod share_paste;
 pub mod share_privacy;
 mod shared_item_link;
 mod short_clip;
@@ -672,6 +675,7 @@ const GUEST_SAFE: &[&str] = &[
     "screen_video_start",
     "screen_video_stop",
     "selection_capture",
+    "share_hint",
     "share_image",
     "take_join_link",
     "take_shared_item_link",
@@ -10492,14 +10496,29 @@ async fn blog_undo(b: State<'_, Bridge>, id: String, content: String) -> R<blog_
     .await
 }
 
-/// Present the Mac's share sheet with the image shown in this window.
+/// Present the Mac's share sheet with the image shown in this window, and its caption.
 #[tauri::command]
 async fn share_image(
     window: tauri::WebviewWindow,
     picture: String,
+    caption: String,
     rect: selection_image::Rect,
 ) -> R<()> {
-    Ok(share_image::show(window, picture, rect).await?)
+    Ok(share_image::show(window, picture, caption, rect).await?)
+}
+
+/// Float the "press ⌘V" panel over the browser once a site's post box was opened.
+#[tauri::command]
+async fn share_hint(
+    app: tauri::AppHandle,
+    s: State<'_, Arc<stop::Stop>>,
+    site: share_hint::Site,
+    picture: String,
+    caption: String,
+    url: String,
+) -> R<()> {
+    let (_, picture) = share_image::image_parts(&picture)?;
+    Ok(share_hint::show(app, s.inner().clone(), site, picture, caption, url).await?)
 }
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
@@ -12003,6 +12022,7 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             selection_capture,
+            share_hint,
             share_image,
             short_clip_record,
             screen_video_prepare,
