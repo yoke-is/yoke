@@ -528,3 +528,29 @@ fn a_message_doesnt_follow_a_link_put_at_an_ended_agents_folder() {
     assert_eq!(m.list()[0]["id"], "a1");
     assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
 }
+
+#[test]
+fn a_message_says_why_it_cant_wake_an_agent_an_older_node_saved_through_a_link() {
+    for (older, why) in [(true, agents::OLD_LINK), (false, agents::FOLDER_MOVED)] {
+        let mut m = ended_intern();
+        // Its folder's path goes through a link: put there since, for the newer node's agent.
+        let real = m.work.with_file_name("real");
+        fs::rename(&m.work, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &m.work).unwrap();
+        let file = m.n.dir.join("agents/agents.json");
+        let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        if older {
+            // As it saved one: the folder as it was asked for, and nothing about its real path.
+            let row = saved["a1"].as_object_mut().unwrap();
+            assert_eq!(row.remove("real_path"), Some(json!(true)));
+            row["folder"] = json!(m.work);
+        }
+        fs::write(&file, saved.to_string()).unwrap();
+        m.n.shared.lock().agents = agents::Agents::open(&m.n.dir).unwrap();
+        let said = json!({"agent": "a1", "text": "more", "autonomy": "intern"});
+        let r = body(&m.c.ask("m1", "agent.message", said));
+        assert_eq!(r["error"], why, "{r}");
+        assert_eq!(m.list()[0]["id"], "a1");
+        assert_eq!(m.lines("args.txt").len(), 1, "it was woken");
+    }
+}
