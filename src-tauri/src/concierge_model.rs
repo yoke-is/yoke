@@ -758,7 +758,8 @@ mod tests {
         for code in ["binding_unknown", "still_exiting"] {
             let rig = Rig::new();
             let p = rig.project("local", "chef", "/work/chef");
-            says(&rig, "null", false, "null");
+            says_state(&rig, "null", false, "null", false, "exited");
+            assert!(is_down(rig.bridge.status(&p).unwrap().sous().unwrap()));
             answers(
                 &rig,
                 "echo '{}'",
@@ -767,6 +768,7 @@ mod tests {
                 ),
             );
             let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
+            assert!(!ran(&rig, "resume-only").is_empty());
             assert!(error.contains("could not be finished safely"), "{error}");
             assert!(error.contains("File a ticket from Help"), "{error}");
             assert!(!error.contains("open --resume"));

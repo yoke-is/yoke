@@ -1995,7 +1995,7 @@ mod tests {
     fn adding_a_folder_ignores_one_or_two_closed_swarm_entries() {
         for count in [1, 2] {
             let rig = crate::bridge::tests::Rig::new();
-            let folder = rig.dir.path().display().to_string();
+            let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
             let old: Vec<_> = (0..count).map(|n| serde_json::json!({"id":format!("old{n}"),"name":format!("closed{n}"),"cwd":folder,"running":false})).collect();
             let on = serde_json::json!({"kitchens":[{"id":"fresh","name":"fresh","cwd":folder,"running":true}]}).to_string();
             let off = serde_json::json!({"kitchens":old}).to_string();
