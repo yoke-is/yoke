@@ -19,6 +19,10 @@ describe("copyLines", () => {
     ]);
   });
 
+  it("says when Yoke can't tell whether bd here is a copy", () => {
+    expect(copyLines({ ...calm, unread: "Yoke can't read its record." })).toEqual([["Yoke can't read its record."]]);
+  });
+
   it("says a pass failed without the raw error", () => {
     expect(copyLines({ ...calm, error: "bd: database is locked" })).toEqual([
       ["Yoke couldn't bring this Mac's copy of the tasks up to date with the project server."],

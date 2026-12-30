@@ -116,10 +116,10 @@ impl Threads {
     }
 }
 
-/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+/// The server `project` moved to, asked with the signed-in person's token.
 /// Refuses unless the project kept its memories in bd and has moved, so nothing goes to a server
-/// that doesn't hold them, and for a server Yoke doesn't trust. A room file not there yet is no
-/// answer: the request waits for it.
+/// that doesn't hold them, and for a server Yoke doesn't trust. No record of the move that can be
+/// read is no answer: the request waits for it.
 pub(super) fn server_of(
     dir: &Path,
     project: &str,
@@ -419,41 +419,32 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_project_reaches_its_server_only_through_the_room_this_mac_keeps() {
+    fn a_moved_project_reaches_the_server_it_moved_to() {
         let dir = tempfile::tempdir().unwrap();
         let moved = crate::storage::Brief {
             server_memory: true,
             ..Default::default()
         };
         let Some(Unsaved::NoAnswer(why)) = server_of(dir.path(), "P", &moved).err() else {
-            panic!("a missing sharing file is no answer");
+            panic!("no record of a move is no answer");
         };
-        assert!(
-            why.contains("doesn't keep this project's sharing details"),
-            "{why}"
-        );
-        let room = crate::room::path(dir.path(), "P");
-        fs::create_dir_all(room.parent().unwrap()).unwrap();
-        fs::write(
-            &room,
-            r#"{"project":"P","relay":"https://yoke.is","room":"r1"}"#,
-        )
-        .unwrap();
+        assert!(why.contains("isn't on a project server"), "{why}");
+        crate::server_move::keep_moved(dir.path(), "P");
         assert!(server_of(dir.path(), "P", &moved).is_ok());
     }
 
     #[test]
-    fn a_room_file_naming_a_server_yoke_doesnt_trust_gets_no_sign_in() {
+    fn a_record_naming_a_server_yoke_doesnt_trust_gets_no_sign_in() {
         let dir = tempfile::tempdir().unwrap();
         let moved = crate::storage::Brief {
             server_memory: true,
             ..Default::default()
         };
-        let room = crate::room::path(dir.path(), "P");
-        fs::create_dir_all(room.parent().unwrap()).unwrap();
+        let kept = dir.path().join("project-server/P.json");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
         fs::write(
-            &room,
-            r#"{"project":"P","relay":"http://127.0.0.1:9","room":"r1"}"#,
+            &kept,
+            r#"{"relay":"http://127.0.0.1:9","room":"r1","by":"Ada","asked":1,"moved":2}"#,
         )
         .unwrap();
         assert_eq!(

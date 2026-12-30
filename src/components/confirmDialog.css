@@ -4,6 +4,7 @@
 /* Not what is drawn over the dialog: an Ask window or a picture opens inside it (topLayer in modal.ts). */
 .confirm-dialog h2:not(:where(.yk-pop *, .image-scrim *)) { font-size: 18px; margin: 0 28px 8px 0; overflow-wrap: anywhere; }
 .confirm-dialog p:not(:where(.yk-pop *, .image-scrim *)) { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
+.confirm-dialog div > p:not(:last-child):not(:where(.yk-pop *, .image-scrim *)) { margin-bottom: 10px; }
 .confirm-dialog-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
 .confirm-dialog-actions button { font: inherit; border-radius: 6px; padding: 8px 16px; background: var(--ink); color: var(--white); }
 .confirm-dialog-actions .confirm-dialog-yes { background: var(--danger); font-weight: 600; }

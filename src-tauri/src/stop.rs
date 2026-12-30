@@ -1525,6 +1525,11 @@ pub const REFUSED: &[(&str, &str)] = &[
         "check a canvas file for edits made outside Yoke",
     ),
     ("env_restore", "restore from 1Password"),
+    ("server_move", "move a project to its server"),
+    (
+        "server_move_state",
+        "check whether a project can move to its server",
+    ),
     ("stop_retry_reopen", "reopen a swarm"),
     ("worker_authorize", "connect a worker Mac"),
     ("worker_contact", "connect a worker Mac"),

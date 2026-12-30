@@ -111,6 +111,24 @@ fn save(dir: &Path, project: &str, place: &Place) -> Result<(), String> {
     write_json(&path(dir, project), place).map_err(|e| e.to_string())
 }
 
+/// Starts `project`'s chat on its server after the first `from` events of its thread, or after all it
+/// holds now: those stay on this Mac, and nothing an earlier try at moving it left counts.
+pub fn start(
+    dir: &Path,
+    threads: &Threads,
+    project: &str,
+    from: Option<usize>,
+) -> Result<(), String> {
+    let held = threads.load(project).map_err(|e| e.to_string())?.len();
+    let from = from.unwrap_or(held).min(held);
+    let place = Place {
+        posted: from,
+        start: from,
+        ..Place::default()
+    };
+    save(dir, project, &place)
+}
+
 /// Whether `project`'s chat has been brought up to date with its server at least once, so its
 /// thread can hold messages read from there.
 pub fn synced(dir: &Path, project: &str) -> bool {
@@ -133,7 +151,7 @@ pub fn sync(
     running: &dyn Fn() -> bool,
 ) -> Result<Place, String> {
     let saved: Option<Place> = read_json(&path(dir, project)).map_err(|e| e.to_string())?;
-    let room = crate::project_tasks::room_of(dir, project);
+    let room = crate::project_tasks::room_of(dir, project)?;
     // In a new room, the event numbers and ids of the old one mean nothing: the project is seen
     // moved afresh.
     let (saved, left) = match saved {
@@ -752,7 +770,7 @@ fn in_another_room(place: &Place, room: &Option<String>) -> bool {
 }
 
 /// Tell the host of each message deleted here that may still be on `project`'s server, when it
-/// can't be asked: everything is stopped, no one is signed in, or the project's folder is away.
+/// can't be asked: everything is stopped, no one is signed in, or its record of the move can't be read.
 fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), String> {
     // Before its first pass nothing of it went, and that pass is the one to say where it starts.
     if !synced(dir, project) {
@@ -760,7 +778,9 @@ fn tell_of_deletes(dir: &Path, threads: &Threads, project: &str) -> Result<(), S
     }
     let mut place = read(dir, project).map_err(|e| e.to_string())?;
     let was = place.clone();
-    let left = in_another_room(&place, &crate::project_tasks::room_of(dir, project));
+    // One whose record can't be read may still be in the room it was: the host hears it either way.
+    let room = crate::project_tasks::room_of(dir, project).unwrap_or_default();
+    let left = in_another_room(&place, &room);
     let server: &dyn Server = if left { &LeftBehind } else { &OutOfReach };
     // Fails whenever one waits for the server, which is what the host is told.
     drop(post_deletes(
@@ -960,7 +980,6 @@ fn post_each(
     let (went_as, secret) = (place.went_as.clone(), place.secret.clone());
     let outgoing = Outgoing::of(project, &events, place.start, &went_as, &secret);
     let from = place.posted.min(events.len());
-    let view = channels::view(dir, project).map_err(|e| e.to_string())?;
     let mut on_server: Option<BTreeMap<String, String>> = None;
     let mut host: Option<String> = None;
     // The channels from before the move go first, whether or not anything was said in them.
@@ -970,16 +989,35 @@ fn post_each(
             there => Some(there?),
         };
     }
+    // Read once they are there, where a private channel can't be opened to everyone any more: one
+    // opened while they were being added is seen as open.
+    let view = channels::view(dir, project).map_err(|e| e.to_string())?;
+    let written = channels::written(dir, project).map_err(|e| e.to_string())?;
+    let written = written.through(&view, &events);
     for (i, e) in events.iter().enumerate().skip(from) {
         if !running() {
             return Ok(());
         }
         let mut posted = None;
         // An answer to a message set aside stays here with it.
-        let goes = outgoing.post(e).filter(|(_, body)| {
+        let mut goes = outgoing.post(e).filter(|(_, body)| {
             let re = body["re"].as_str().unwrap_or_default();
             re.is_empty() || !place.not_posted.iter().any(|(set, _)| set == re)
         });
+        // Written for a private channel's people, and that channel is for everyone now, or private
+        // again for others. An answer still ends the request it is to, below.
+        let spell = channels::private_at(&view, &written, i, e);
+        if let Some(was) = spell.filter(|s| written.now(s.channel).map(|n| n.nth) != Some(s.nth)) {
+            let why = match was.channel.people {
+                Some(_) => "private_again",
+                None => "opened",
+            };
+            if let Some((id, _)) = goes.take() {
+                if !place.not_posted.iter().any(|(set, _)| *set == id) {
+                    set_aside(threads, project, place, id, refused(why))?;
+                }
+            }
+        }
         // An edit held back, for whatever reason, never gets there, unless an earlier try did.
         if let Some(id) = outgoing.edit(e).filter(|_| goes.is_none()) {
             if !place.tried.contains_key(&id) {
@@ -1083,6 +1121,13 @@ fn refused(code: &str) -> String {
     match code {
         "viewer" => "Viewers can't write in this project.".into(),
         "no_channel" => "Its channel isn't on the project server.".into(),
+        "opened" => {
+            "Its channel was private when it was written, and is open to everyone now.".into()
+        }
+        "private_again" => {
+            "Its channel was opened to everyone after it was written, and is private again now."
+                .into()
+        }
         "id_used" => "Someone else's message has its id.".into(),
         "agent_not_in_channel" => "The agent it's for isn't in that channel any more.".into(),
         _ => format!("The project server refused it ({code})."),
@@ -1459,7 +1504,8 @@ pub(crate) fn tick_with(
         if !hosts(&project.id) {
             continue;
         }
-        if !running() || !crate::bd_mirror::kept_here(project) {
+        // One whose record can't be read has no server to ask; its Board and details say so.
+        if !running() || crate::bd_mirror::kept_here(dir, project) != Ok(true) {
             if let Err(e) = tell_of_deletes(dir, threads, &project.id) {
                 crate::applog::write(&format!("chat of {}: {e}", project.name));
             }
