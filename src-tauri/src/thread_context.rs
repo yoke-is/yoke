@@ -780,6 +780,7 @@ mod tests {
             .unwrap()],
             placed: Default::default(),
             moved: false,
+            threads: Default::default(),
         }
     }
     fn texts(data: &Value) -> Vec<&str> {

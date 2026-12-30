@@ -102,6 +102,7 @@ async function run(engine) {
     assert.equal(await panel.count(), 1, 'Escape leaves the box, not the thread');
 
     // A reply stays in the thread, and the channel's own words come back.
+    await box(panel).focus();
     await page.keyboard.type('And on the monthly plan?');
     await box(panel).press('Enter');
     await panel.locator('.bubble', { hasText: 'And on the monthly plan?' }).waitFor();
