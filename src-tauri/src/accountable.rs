@@ -205,7 +205,7 @@ pub enum PersonKey {
 
 impl PersonKey {
     /// Who wrote a message: the host, a member by room id, or a name when it came without one.
-    fn of_author(who: &Author) -> PersonKey {
+    pub(crate) fn of_author(who: &Author) -> PersonKey {
         match who.role {
             Role::Host => PersonKey::Host,
             _ if !who.id.is_empty() => PersonKey::Member(who.id.clone()),
