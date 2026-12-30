@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
 
 vi.mock("../app", () => ({ call: vi.fn(), state: { status: new Map(), projects: [] } }));
@@ -22,6 +22,11 @@ beforeEach(() => {
   alone.is = false;
   call.mockReset();
   call.mockResolvedValue({ on: false, trouble: null });
+});
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.useRealTimers();
 });
 
 it("starts off, and a click turns it on for this project alone", async () => {
@@ -62,4 +67,28 @@ it("isn't offered in a project with no agents", async () => {
   const { instantReplies } = await import("./instantReplies");
   expect(instantReplies(site, call as never)).toBeNull();
   expect(call).not.toHaveBeenCalled();
+});
+
+it("shows and takes back the reason as it changes, and drops a look that a click overtook", async () => {
+  vi.useFakeTimers();
+  call.mockResolvedValue({ on: true, trouble: null });
+  const { box, status } = await shown();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(status.textContent).toBe("");
+  call.mockResolvedValue({ on: true, trouble: "AI is turned off in Settings." });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(status.textContent).toContain("AI is turned off in Settings.");
+  call.mockResolvedValue({ on: true, trouble: null });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(status.textContent).toBe("");
+
+  let late = (_: unknown) => {};
+  call.mockImplementationOnce(() => new Promise((done) => { late = done; }));
+  await vi.advanceTimersByTimeAsync(3000);
+  call.mockResolvedValue({ on: false, trouble: null });
+  box.click();
+  await vi.advanceTimersByTimeAsync(0);
+  late({ on: true, trouble: null });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(box.checked).toBe(false);
 });

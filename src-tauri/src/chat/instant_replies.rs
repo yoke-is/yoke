@@ -18,11 +18,19 @@ use std::time::{Duration, Instant};
 
 /// How long a message waits for a session that is on its way. The person sees nothing meanwhile.
 const WITHIN: Duration = Duration::from_millis(500);
-/// How old a list of the agents may be before the swarm is asked again.
+/// How old the list of the agents may be. `Facts` reads it four times as often.
 const LISTED_MS: u64 = 60_000;
+
+const ON_SERVER: &str = "Instant replies don't work yet in a project on Yoke's server.";
 
 /// The host's message, as the window sent it.
 pub struct HostMessage<'a> {
+    /// The project whose thread it is written in.
+    pub thread: &'a str,
+    /// One of the copies that go to several agents.
+    pub several: bool,
+    /// It has sketches, which are filed as it is sent.
+    pub sketched: bool,
     pub text: &'a str,
     pub context: Option<&'a str>,
     /// The agent it is for, by kitchen name: none, or `sous`, for the lead.
@@ -91,11 +99,16 @@ impl InstantReplies {
 
     pub fn standing(&self, project: &str) -> Standing {
         let on = self.bridge.instant_replies(project);
-        let pool = lock(&self.pool).clone().filter(|_| on);
-        Standing {
-            on,
-            trouble: pool.and_then(|p| p.trouble()),
-        }
+        let trouble = if !on {
+            None
+        } else if !self.bridge.instant_replies_work(project) {
+            Some(ON_SERVER.into())
+        } else if self.bridge.config().no_ai_enabled {
+            Some("AI is turned off in Settings.".into())
+        } else {
+            lock(&self.pool).clone().and_then(|p| p.trouble())
+        };
+        Standing { on, trouble }
     }
 
     /// Turn it on or off for `project`. Off holds for the next message, and ends the project's
@@ -106,9 +119,7 @@ impl InstantReplies {
             return Err(BridgeError::Refused(crate::bridge::NO_AGENTS_YET.into()));
         }
         if on && crate::project_chat::synced(self.bridge.store().dir(), project) {
-            return Err(BridgeError::Refused(
-                "Instant replies don't work yet in a project on Yoke's server.".into(),
-            ));
+            return Err(BridgeError::Refused(ON_SERVER.into()));
         }
         self.bridge.set_instant_replies(project, on)?;
         crate::applog::write(&format!(
@@ -165,13 +176,14 @@ impl InstantReplies {
     /// Whether `m` is one the front line may have at all, by what can be told without asking
     /// anyone.
     fn takes(&self, to: &Project, m: &HostMessage) -> Result<bool> {
-        let dir = self.bridge.store().dir();
-        if !self.bridge.instant_replies(&to.id)
+        if !self.bridge.instant_replies_work(&to.id)
             || self.bridge.config().no_ai_enabled
             || crate::remote_recovery::running(&self.bridge).is_err()
             || to.without_agents()
-            || crate::project_chat::synced(dir, &to.id)
             || m.text.trim().is_empty()
+            || m.thread != to.id
+            || m.several
+            || m.sketched
             || quotes_private(&self.threads.load(&to.id)?, m.text, m.context)
         {
             return Ok(false);
@@ -214,16 +226,11 @@ impl InstantReplies {
         let Some(channel) = here.filter(|c| c.people.is_none()) else {
             return Ok(None);
         };
-        let (at, status) = match self.facts.status(&to.id) {
-            Some((at, status)) if now_ms().saturating_sub(at) < LISTED_MS => (at, status),
-            _ => match (now_ms(), self.bridge.status(to)) {
-                (at, Ok(status)) => (at, Arc::new(status)),
-                // The usual path saves it and says that the swarm can't be reached.
-                (_, Err(e)) => {
-                    eprintln!("yoke: the agents of {} for an instant reply: {e}", to.id);
-                    return Ok(None);
-                }
-            },
+        // Never asked for here: a swarm that doesn't answer would hold the message back unsaved.
+        let listed = self.facts.status(&to.id);
+        let Some((at, status)) = listed.filter(|(at, _)| now_ms().saturating_sub(*at) < LISTED_MS)
+        else {
+            return Ok(None);
         };
         let concierge = lead_label(to);
         let given = saved_handoff::given_since(dir, at);

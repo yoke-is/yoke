@@ -14,6 +14,7 @@ struct Desk {
     threads: Arc<Threads>,
     project: Project,
     all: Arc<InstantReplies>,
+    facts: Arc<Facts>,
     node: Arc<Fake>,
 }
 
@@ -47,10 +48,11 @@ impl Desk {
             .unwrap()
             .extend([("a", play.clone()), ("b", play)]);
         let pool = Arc::new(pool);
+        let facts = Facts::new(bridge.clone(), threads.clone());
         let all = Arc::new(InstantReplies::with(
             bridge.clone(),
             threads.clone(),
-            Facts::new(bridge.clone(), threads.clone()),
+            facts.clone(),
             Box::new(move || pool.clone()),
         ));
         Desk {
@@ -59,25 +61,43 @@ impl Desk {
             threads,
             project,
             all,
+            facts,
             node,
         }
     }
 
     fn set(&self, on: bool) {
         assert_eq!(self.all.set(&self.project.id, on).unwrap().on, on);
+        wait_for("the agents", || {
+            self.facts.status(&self.project.id).is_some() == on
+        });
     }
 
     /// Send as the window's command does. The message's id, and whether it went the usual way.
     fn sends(&self, text: &str, cook: Option<&str>, channel: Option<&str>) -> (String, bool) {
-        let id = crate::store::new_id();
-        let mut usual = false;
-        let m = HostMessage {
-            text,
-            context: None,
+        self.sends_as(HostMessage {
             cook,
             channel,
-            id: Some(id.clone()),
-        };
+            ..self.message(text)
+        })
+    }
+
+    fn message<'a>(&'a self, text: &'a str) -> HostMessage<'a> {
+        HostMessage {
+            thread: &self.project.id,
+            several: false,
+            sketched: false,
+            text,
+            context: None,
+            cook: None,
+            channel: None,
+            id: Some(crate::store::new_id()),
+        }
+    }
+
+    fn sends_as(&self, m: HostMessage) -> (String, bool) {
+        let (id, text, cook) = (m.id.clone().unwrap(), m.text, m.cook);
+        let mut usual = false;
         let sent = self.all.send_or(&self.project, m, |id| {
             usual = true;
             let (b, p) = (&self.bridge, &self.project);
@@ -87,13 +107,24 @@ impl Desk {
         (id, usual)
     }
 
+    /// Whether `text` is left to the usual path, which here does nothing.
+    fn leaves(&self, text: &str) -> bool {
+        let mut usual = false;
+        let sent = self.all.send_or(&self.project, self.message(text), |_| {
+            usual = true;
+            Err(BridgeError::Failed("not sent".into()))
+        });
+        assert_eq!(sent.is_err(), usual);
+        usual
+    }
+
     fn record(&self, id: &str) -> Option<Record> {
         self.threads.handoff_records().peek(id).unwrap()
     }
 
     /// What is left once the front line is gone, going on with message `id`.
     fn world(self, id: String) -> World {
-        drop((self.all, self.node));
+        drop((self.all, self.facts, self.node));
         World {
             rig: Rig {
                 dir: self.dir,
@@ -181,7 +212,45 @@ fn a_session_answers_or_passes_on_what_it_may_have_and_the_rest_goes_the_usual_w
     let given = d.node.given().len();
     assert!(d.sends("In private", None, Some(&private)).1);
     assert!(d.sends("To the few", Some("eng1"), Some(&few)).1);
+    // Nobody waits on an agent for one to the project's people.
+    assert!(d.sends("@all-people lunch at noon?", None, None).1);
+    let from = crate::chat::FromImessage {
+        chat: "c".into(),
+        message: "m".into(),
+        sent: None,
+    };
+    let iphone = imessage_text(&from, "Book the clinic");
+    assert!(d.leaves(&iphone));
+    let note = Event::Sent {
+        id: crate::store::new_id(),
+        at: now_ms(),
+        text: iphone,
+        to: p.clone(),
+        label: "Dragon".into(),
+        cook: None,
+        context: None,
+        author: d.bridge.host_author(),
+        ticket: None,
+        group_id: None,
+        unwatched: false,
+    };
+    d.threads.append(&p, std::slice::from_ref(&note)).unwrap();
+    let Event::Sent { id: iphone, .. } = &note else {
+        unreachable!()
+    };
+    assert!(d.leaves(&format!("About msg-{iphone}: which one?")));
+    for (several, sketched) in [(true, false), (false, true)] {
+        let words = format!("To each of you {several}");
+        let m = HostMessage {
+            several,
+            sketched,
+            ..d.message(&words)
+        };
+        assert!(d.sends_as(m).1);
+    }
     d.bridge.set_ai_enabled(false).unwrap();
+    let why = d.all.standing(&p).trouble;
+    assert_eq!(why.as_deref(), Some("AI is turned off in Settings."));
     assert!(d.sends("With AI off", None, None).1);
     assert_eq!(d.node.given().len(), given);
 }
@@ -194,4 +263,18 @@ fn a_project_with_no_agents_can_t_turn_it_on() {
     assert!(p.without_agents());
     assert!(d.all.set(&p.id, true).is_err());
     assert!(!d.bridge.instant_replies(&p.id));
+}
+
+#[test]
+fn a_message_never_waits_for_a_swarm_that_hasn_t_listed_its_agents() {
+    let d = Desk::new(Play::Says(&["ANSWER\n", "zqxv"]));
+    d.bridge.set_instant_replies(&d.project.id, true).unwrap();
+    let asked = || {
+        let calls = fs::read_to_string(d.dir.path().join("kitchen.log"));
+        calls.unwrap_or_default().matches("status").count()
+    };
+    let before = asked();
+    assert!(d.leaves(WORDS));
+    assert_eq!(asked(), before, "it asked, with the message not yet saved");
+    assert_eq!(d.node.given().len(), 0);
 }

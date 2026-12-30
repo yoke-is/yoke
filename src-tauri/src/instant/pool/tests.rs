@@ -1189,3 +1189,35 @@ fn leaving_a_project_ends_its_sessions_and_no_other_s() {
     wait_for("its end", || !node.runs(&ours));
     assert!(node.runs(&theirs));
 }
+
+#[test]
+fn trouble_is_said_only_once_it_is_known_and_goes_when_it_does() {
+    let (set, node) = set();
+    *set.node.lock().unwrap() = Err("No node here.".into());
+    let parked = set.low.lock().unwrap();
+    let pool = Pool::with(Box::new(set.clone()));
+    assert_eq!(pool.trouble(), None, "still starting");
+    drop(parked);
+    wait_for("the reason", || {
+        pool.trouble().as_deref() == Some("No node here.")
+    });
+    *node.hold.lock().unwrap() = true;
+    *set.node.lock().unwrap() = Ok(node.clone());
+    wait_for("the node", || pool.trouble().is_none());
+    *node.hold.lock().unwrap() = false;
+    wait_for("two spares", || ready(&pool) == 2);
+    assert_eq!(pool.trouble(), None);
+
+    let (set, _node) = self::set();
+    set.rooms.lock().unwrap().clear();
+    let pool = Pool::with(Box::new(set.clone()));
+    let none = NoSession::Accounts.to_string();
+    wait_for("the reason", || pool.trouble().as_ref() == Some(&none));
+
+    let (set, node) = self::set();
+    *node.refuse.lock().unwrap() = Some(Reason::Failed);
+    let pool = Pool::with(Box::new(set.clone()));
+    wait_for("the reason", || {
+        pool.trouble().as_deref() == Some(NOT_STARTED)
+    });
+}

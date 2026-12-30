@@ -3822,8 +3822,7 @@ async fn chat_send(
             let intake = cook.as_deref() != Some("sous");
             let named = cook.as_deref().filter(|c| *c != "sous");
             let sketches = sketches.unwrap_or_default();
-            // Several agents' copies of one message, and sketches, go to their agents as they are.
-            let alone = to.id == id && group_id.is_none() && sketches.is_empty();
+            let several = group_id.is_some();
             let usual = |message: Option<String>| {
                 t.send_from_host(
                     b,
@@ -3838,10 +3837,10 @@ async fn chat_send(
                     message,
                 )
             };
-            if !alone {
-                return usual(message);
-            }
             let asked = chat::HostMessage {
+                thread: &id,
+                several,
+                sketched: !sketches.is_empty(),
                 text: &text,
                 context: context.as_deref(),
                 cook: cook.as_deref(),

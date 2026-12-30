@@ -14,6 +14,9 @@ export interface InstantStanding {
   trouble: string | null;
 }
 
+/** How often the open switch reads whether it works, which can change by itself. */
+const LOOK_MS = 3000;
+
 /** The switch for the host's project `p`; null when it has no agents to hand a message to. */
 export function instantReplies(p: Project, call: Call): HTMLElement | null {
   if (peopleOnly(p, state.status.get(p.id))) return null;
@@ -21,6 +24,7 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
   const note = h("p", { class: "help", role: "status" });
   const label = h("label", { class: "check" }, box, h("span", {}, "Instant replies"));
   let on = false;
+  let changes = 0;
   const show = (now: InstantStanding) => {
     box.checked = on = now.on;
     note.textContent = now.trouble ? `${now.trouble} Until that changes, messages go straight to your agents.` : "";
@@ -30,6 +34,7 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
     // Disabling it drops the keyboard's place, so that is put back.
     const focused = document.activeElement === box;
     box.disabled = true;
+    changes++;
     try {
       show(await call<InstantStanding>(cmd, { id: p.id, ...args }));
       box.disabled = false;
@@ -42,8 +47,16 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
     if (focused) box.focus({ preventScroll: true });
   };
   box.addEventListener("change", () => void ask("set_instant_replies", { on: box.checked }, "Yoke couldn't change Instant replies."));
+  // What it says while it is on. A look that a click overtook is dropped, as is one that fails.
+  const look = async () => {
+    const before = changes;
+    const now = on && !box.disabled ? await call<InstantStanding>("instant_replies", { id: p.id }).catch(() => null) : null;
+    if (now && before === changes) show(now);
+    if (row.isConnected) setTimeout(() => void look(), LOOK_MS);
+  };
   void ask("instant_replies", {}, "Yoke couldn't check Instant replies.");
-  return h(
+  setTimeout(() => void look(), LOOK_MS);
+  const row = h(
     "div",
     { class: "instant-replies" },
     label,
@@ -53,4 +66,5 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
       "Messages in private channels and from people you invited go straight to your agents. While it's on, the front desk agent isn't used. Turn it off any time: what was already passed on still gets its answer.",
     ),
   );
+  return row;
 }

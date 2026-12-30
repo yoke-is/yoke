@@ -700,6 +700,12 @@ impl KitchenBridge {
         config.instant_replies.iter().any(|p| p == project)
     }
 
+    /// Whether the front line can have `project`'s messages: it is on, and the project's chat is
+    /// on this Mac. A server's readers can't be checked here.
+    pub(crate) fn instant_replies_work(&self, project: &str) -> bool {
+        self.instant_replies(project) && !crate::project_chat::synced(self.store.dir(), project)
+    }
+
     pub(crate) fn set_instant_replies(&self, project: &str, on: bool) -> Result<()> {
         let mut current = self.config.lock().unwrap();
         let mut next = current.clone();
