@@ -33,6 +33,8 @@ const STARTING_FOR: Duration = Duration::from_secs(180);
 
 /// How long a restart's reopen goes on asking a Mac that doesn't answer what its Kitchen can do.
 const ASK_FOR: Duration = Duration::from_secs(60);
+/// How long `wait_until_up` gives a kitchen that reads as down to answer.
+const COMING_UP: Duration = Duration::from_secs(10);
 
 /// Every read and write of the file, so two status reads at once start one reopen, not two.
 static LOCK: Mutex<()> = Mutex::new(());
@@ -242,7 +244,7 @@ fn failed_lately(b: &KitchenBridge, host: &str) -> bool {
 /// `k` answered its status as kitchen `id`: it runs, and a later outage after its Mac restarts is
 /// one to reopen.
 pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
-    if k.name.is_empty() {
+    if !k.is_named() {
         return;
     }
     let dir = b.store().dir();
@@ -462,6 +464,41 @@ pub fn status(
         }
         Err(e) => Err(on_down(b, stop, &kitchen, e)),
     }
+}
+
+/// Wait while `project`'s kitchen is on its way back up, after Resume or a restart of its Mac: a
+/// ticket sent sooner fails, though a moment later it would have gone. `reopen_kitchen` returns
+/// before the kitchen answers, so one that still reads as down gets `COMING_UP` to answer. False
+/// when everything is stopped; one that stays down is true, and the ticket then says why it can't go.
+pub fn wait_until_up(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    project: &crate::store::Project,
+) -> bool {
+    up_within(b, stop, project, COMING_UP)
+}
+
+fn up_within(
+    b: &Arc<KitchenBridge>,
+    stop: &Arc<crate::stop::Stop>,
+    project: &crate::store::Project,
+    coming_up: Duration,
+) -> bool {
+    let mut down_until = Instant::now() + coming_up;
+    while !stop.is_stopped() {
+        // Read before the status, so a reopen that ends in between is seen by the next one.
+        let reopening = stop.is_reopening(&project.kitchen);
+        match status(b, stop, project) {
+            Ok(_) => break,
+            // However it reads: its Mac may be one Resume can't reach yet.
+            Err(_) if reopening => down_until = Instant::now() + coming_up,
+            Err(Down::Starting) => {}
+            Err(Down::NotRunning(_)) if Instant::now() < down_until => {}
+            _ => break,
+        }
+        stop.wait_unless_stopped(Duration::from_secs(1));
+    }
+    !stop.is_stopped()
 }
 
 /// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
@@ -833,6 +870,96 @@ mod tests {
     #[test]
     fn a_kitchen_on_another_mac_a_restart_ended_is_resumed_once_too() {
         restart_reopens_once("box");
+    }
+
+    #[test]
+    fn a_ticket_waits_for_a_kitchen_a_restart_ended_or_resume_is_reopening() {
+        let f = fake();
+        let k = kitchen("local");
+        f.project("local");
+        let p = f.b.store().load_projects().unwrap().unwrap().remove(0);
+        fs::write(f.path("up"), "").unwrap();
+        read(&f, &k).unwrap();
+        let waited = |opening: &dyn Fn()| {
+            fs::write(f.path("open-block"), "").unwrap();
+            opening();
+            let (b, stop, p) = (Arc::clone(&f.b), Arc::clone(&f.stop), p.clone());
+            let wait = std::thread::spawn(move || up_within(&b, &stop, &p, Duration::ZERO));
+            until("it is being reopened", || f.path("opening").exists());
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!wait.is_finished(), "its kitchen isn't up yet");
+            fs::remove_file(f.path("open-block")).unwrap();
+            assert!(wait.join().unwrap());
+            assert!(f.path("up").exists());
+            fs::remove_file(f.path("opening")).unwrap();
+        };
+        waited(&|| f.restart());
+        read(&f, &k).unwrap();
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        waited(&|| drop(f.stop.resume(&[]).unwrap()));
+    }
+
+    #[test]
+    fn a_ticket_waits_while_resume_retries_the_kitchens_mac_until_it_answers_or_fails() {
+        for back in [true, false] {
+            let f = fake();
+            f.project("box");
+            let p = f.b.store().load_projects().unwrap().unwrap().remove(0);
+            fs::write(f.path("up"), "").unwrap();
+            f.stop.stop_and_wait("key", Duration::from_secs(20));
+            assert!(!f.path("up").exists(), "the stop suspended it");
+            let (ssh, kept) = (f.path("ssh"), f.path("ssh-kept"));
+            fs::rename(&ssh, &kept).unwrap();
+            fs::write(
+                &ssh,
+                "#!/bin/sh\necho 'ssh: connect to host box port 22: Operation timed out' >&2\nexit 255\n",
+            )
+            .unwrap();
+            fs::set_permissions(&ssh, fs::metadata(&kept).unwrap().permissions()).unwrap();
+            let tries = if back { 5 } else { 1 };
+            f.stop
+                .set_reopen_waits(&vec![Duration::from_secs(2); tries]);
+            f.stop.resume(&[]).unwrap();
+            let (b, stop, q) = (Arc::clone(&f.b), Arc::clone(&f.stop), p.clone());
+            let wait = std::thread::spawn(move || up_within(&b, &stop, &q, Duration::ZERO));
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(!wait.is_finished(), "Resume tries its Mac again");
+            if back {
+                fs::rename(&kept, &ssh).unwrap();
+            }
+            assert!(wait.join().unwrap());
+            assert_eq!(f.path("up").exists(), back);
+        }
+    }
+
+    #[test]
+    fn a_ticket_waits_for_a_reopened_kitchen_to_answer_but_not_for_one_that_stays_down() {
+        let f = fake();
+        f.project("local");
+        let p = f.b.store().load_projects().unwrap().unwrap().remove(0);
+        // Never seen running, so nothing here reopens it: it answers a moment later, by itself.
+        let up = f.path("up");
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            fs::write(up, "").unwrap();
+        });
+        assert!(wait_until_up(&f.b, &f.stop, &p));
+        assert!(f.path("up").exists());
+        later.join().unwrap();
+        // Up already: it doesn't wait for another kitchen's reopen.
+        {
+            let _busy = f.stop.hold_kitchen_turn();
+            assert!(wait_until_up(&f.b, &f.stop, &p));
+        }
+        // Closed: it isn't coming back, so the ticket goes on to say so.
+        fs::write(f.path("closed"), "").unwrap();
+        let began = Instant::now();
+        assert!(wait_until_up(&f.b, &f.stop, &p));
+        assert!(began.elapsed() < COMING_UP);
+        fs::remove_file(f.path("closed")).unwrap();
+        // Everything stopped: no ticket.
+        f.stop.stop_and_wait("key", Duration::from_secs(20));
+        assert!(!wait_until_up(&f.b, &f.stop, &p));
     }
 
     #[test]
@@ -1273,7 +1400,10 @@ exit $rc
             name: "docs".into(),
         };
         seen_running(&f.b, &docs, "i2");
+        // A project without agents answers its status too, and has no swarm to remember.
+        seen_running(&f.b, &KitchenRef::no_swarm("g"), "");
         let seen = load(f.b.store().dir());
+        assert_eq!(seen.len(), 2);
         let boot = |name: &str| seen.iter().find(|s| s.name == name).unwrap().boot;
         assert_eq!(boot("chef"), Some(1766000000));
         assert_eq!(boot("docs"), Some(1766003600));

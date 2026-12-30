@@ -22,7 +22,7 @@ import { encodeReply } from "../replyLogic";
 import { button, h } from "../dom";
 import { withSettingsLinks } from "../settingsLink";
 import { askCard, approvalMessage, citedMessages, mergePrs, stepPlace, taskCard, type InboxCard } from "../inboxCardLogic";
-import { isUnconfirmed, kitchenLabel, type Project, type UiError } from "../logic";
+import { isUnconfirmed, kitchenLabel, peopleOnly, type Project, type UiError } from "../logic";
 import type { Child } from "../dom";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
@@ -71,6 +71,11 @@ let opening = 0;
 const untold = new Map<string, string>();
 
 const project = (id: string) => state.projects.find((p) => p.id === id);
+/** Whether project `id` has no agents, so no Concierge to tell or ask. */
+const alone = (id: string) => {
+  const p = project(id);
+  return !!p && peopleOnly(p, state.status.get(id));
+};
 
 /** The card's conversation with the lead, open once Discuss was pressed. */
 let talk: { el: HTMLElement; box: HTMLTextAreaElement; drawn: string; sending: boolean; problem: string } | null = null;
@@ -111,7 +116,7 @@ export function openInboxCard(source: CardSource) {
     // Its own blockers aren't loaded here; the Unblock note is what says what the person can do.
     void call<BeadDetail>("bead_show", { id: source.news.project, bead: source.news.id })
       .then((detail) => {
-        const plan = unblockPlan(detail.bead, new Map([[detail.bead.id, detail.bead]]), detail.comments);
+        const plan = unblockPlan(detail.bead, new Map([[detail.bead.id, detail.bead]]), detail.comments, true, undefined, alone(source.news.project));
         return { detail, card: taskCard(plan), inChat: !!plan?.inChat };
       })
       .then(
@@ -293,7 +298,8 @@ export async function approve(source: CardSource): Promise<boolean> {
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;
       untold.set(key, actor);
-      reached = await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
+      // With no agents in the project there is nobody else to tell.
+      reached = peopleOnly(p, state.status.get(p.id)) || await tellConcierge(p, commentTicket(bead, actor, APPROVED)).catch(() => false);
       if (reached) untold.delete(key);
       if (!reached) note = "Approved on the task, but the Concierge wasn't told. Open it on the Board and tell its agent.";
     }
@@ -556,15 +562,16 @@ export function inboxCardOverlay(): HTMLElement | null {
   // GitHub), and only while the project is still in Yoke.
   const known = source.kind !== "task" || !!project(source.news.project);
   const id = projectOf(source);
+  const unled = alone(id);
   const checked = source.kind === "task" ? mergeLines(merge, card, known ? id : null) : { lines: [], approvable: true, only: null };
   const lead = leadOf(source, card);
   const cited = card ? citedMessages([card.needs, card.why, card.recommend].join("\n")).map(inThread(id)) : [];
-  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known, lead, cited]);
+  const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known, lead, cited, unled]);
   if (key !== drawn) {
     drawn = key;
     // A question asked inside a card's conversation is answered there, not with Approve.
     const approveButton = card?.approve && !done && !inOtherCard(source) && checked.approvable && known
-      ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task; the Concierge is told too` })
+      ? Object.assign(button(posting === opening ? "Approving…" : checked.only !== null ? `Approve merge #${checked.only}` : "Approve", () => void approve(source), "approve"), { disabled: sending, title: sending && posting !== opening ? "Waiting for the earlier approval to finish" : source.kind === "ask" ? `Sends "${approvalMessage(source.item.asker, card)}"` : `Posts "${APPROVED}" on the task${unled ? "" : "; the Concierge is told too"}` })
       : null;
     const leads = !approveButton && !done;
     // Held in the lead's place until it is known, as wide as what may follow, so no button turns

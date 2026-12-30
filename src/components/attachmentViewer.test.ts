@@ -223,13 +223,57 @@ describe("the attachment viewer", () => {
     expect(document.activeElement).toBe(share);
   });
 
-  it("opens the browser destinations without writing the clipboard or sending the image to them", async () => {
+  it("copies the picture shown, then opens X with the caption, each time it's pressed", async () => {
+    const done: string[] = [];
+    const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async ([item]) => {
+      done.push(await (await item.getType("image/png")).text());
+    });
+    call.mockImplementation(async (_cmd: string, a: { url: string }) => { done.push(a.url); });
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    viewer.querySelector("img")!.src = page(1);
+    const share = shareButton(viewer);
+    share.click();
+    setCaption(viewer, "Look");
+    const x = shareChoice(viewer, "Open X composer");
+    // Beside the button, so it's read before the browser covers Yoke.
+    const said = x.nextElementSibling!;
+    const before = [said.id, said.textContent];
+    x.click();
+    await flush();
+    expect(done).toEqual(["page1", "https://x.com/intent/tweet?text=Look"]);
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Picture copied. Paste it into your post in X (⌘V).");
+    // Back from signing in, with something else on the clipboard: the same press starts the post over.
+    share.click();
+    x.click();
+    await flush();
+    expect(done.slice(2)).toEqual(["page1", "https://x.com/intent/tweet?text=Look"]);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(before).toEqual([x.getAttribute("aria-describedby"), "X can't take a picture from Yoke, so this copies it: paste it into your post (⌘V). If X asks you to sign in, do that, then come back and press this again."]);
+  });
+
+  it("leaves X closed when the picture can't be copied, or the viewer closes first", async () => {
+    let copied!: () => void;
+    const write = vi.spyOn(navigator.clipboard, "write").mockRejectedValueOnce(new Error("Clipboard refused"))
+      .mockReturnValueOnce(new Promise((resolve) => { copied = resolve; }));
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    const press = () => { shareButton(viewer).click(); shareChoice(viewer, "Open X composer").click(); };
+    press();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Couldn't copy the picture, so X wasn't opened. Try again.");
+    press();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
+    copied();
+    await flush();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("opens LinkedIn and Facebook without writing the clipboard or sending the image to them", async () => {
     call.mockResolvedValue(undefined);
     const write = vi.spyOn(navigator.clipboard, "write");
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     for (const [label, url] of [
-      ["Open X composer", "https://x.com/intent/tweet"],
       ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true"],
       ["Open Facebook", "https://www.facebook.com/"],
     ]) {
@@ -238,7 +282,7 @@ describe("the attachment viewer", () => {
       await flush();
       expect(call).toHaveBeenLastCalledWith("open_url", { url });
     }
-    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenCalledTimes(2);
     expect(write).not.toHaveBeenCalled();
     expect(writeText).not.toHaveBeenCalled();
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Add the image to your post in Facebook.");
@@ -246,6 +290,7 @@ describe("the attachment viewer", () => {
 
   it("prefills X and LinkedIn and keeps the drafted caption out of Facebook's URL", async () => {
     call.mockResolvedValue(undefined);
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const text = "Yoke & friends #launch + demo\n東京 🎉";
@@ -279,6 +324,7 @@ describe("the attachment viewer", () => {
 
   it("opens an unfilled composer for an oversized caption and keeps the complete text available to copy", async () => {
     call.mockResolvedValue(undefined);
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const share = shareButton(viewer);
@@ -291,7 +337,7 @@ describe("the attachment viewer", () => {
     shareChoice(viewer, "Open X composer").click();
     await flush();
     expect(call).toHaveBeenCalledExactlyOnceWith("open_url", { url: "https://x.com/intent/tweet" });
-    expect(viewer.querySelector(".viewer-note")?.textContent).toContain("too long");
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Picture copied. The caption was too long for the link: paste the picture in your post first (⌘V), then use Copy caption.");
     expect(writeText).not.toHaveBeenCalled();
 
     share.click();
