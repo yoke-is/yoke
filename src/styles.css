@@ -1087,6 +1087,8 @@ button.person-mention[aria-pressed="true"] { background: rgb(var(--tint) / 0.14)
    padding would spill over the sketch's header and take its clicks. Below the canvas's smallest size
    the sketch scrolls in its slot; the message box, and the mention list above it, are never clipped. */
 .composer-wrap.sketching, .composer-wrap.sketching > .col { min-height: 0; display: flex; flex-direction: column; }
+/* In a short window a reply's quote keeps to its first line and scrolls, or its picture takes the canvas's room. */
+@media (max-height: 640px) { .composer-wrap.sketching .ref-slot { max-height: 44px; overflow-y: auto; } }
 .composer-wrap.sketching .sketch-slot { min-height: 0; overflow-y: auto; margin-bottom: 10px; }
 .composer-wrap.sketching > .col > :not(.sketch-slot) { flex-shrink: 0; }
 main.chat:has(> .composer-wrap.sketching, > .term-drawer) > .thread-box { min-height: 64px; }
