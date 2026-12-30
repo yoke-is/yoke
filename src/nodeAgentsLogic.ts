@@ -8,6 +8,8 @@ export interface NodeAgent {
   runtime?: string;
   /** The tag its spawn was started with; none for one saved before each spawn had its own. */
   tag?: string;
+  /** Its last Stop left something of it, perhaps suspended. */
+  unstopped?: boolean;
   at: number;
 }
 
@@ -17,6 +19,9 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
   switch (life) {
     case "running":
       return { word: "Running", color: "green" };
+    // Running by the node's word, but a Stop that failed may have left it suspended.
+    case "unstopped":
+      return { word: "Didn't stop: press Stop again", color: "amber" };
     case "starting":
       return { word: "Starting", color: "amber" };
     case "stopped":
@@ -32,6 +37,9 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
       return { word: "State unknown", color: "gray" };
   }
 }
+
+/** Whether the agent ended, by itself or by a Stop. */
+export const ended = (a: NodeAgent): boolean => a.life === "exited" || a.life === "stopped";
 
 /** Whether Stop has anything of the agent's to end: one still starting is ended once spawned, and
  *  one that may not have started may have left processes, which Stop finds by their tag. Without
