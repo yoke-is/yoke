@@ -468,6 +468,9 @@ fn a_newer_exchange_takes_the_old_code_off_the_screen_and_a_press_on_it_does_not
     let first = t.code(Of::Old).unwrap();
     // The new Mac starts over without a word, as after a crash.
     t.new.s = session(t.dir.path(), Of::New, DeviceKey::random());
+    t.step(Of::New);
+    t.step(Of::Old);
+    assert_eq!(t.code(Of::Old), None, "gone before there is another");
     t.run(5 * SEC);
     let second = t.code(Of::Old).unwrap();
     assert_eq!(t.code(Of::New), Some(second.clone()));
