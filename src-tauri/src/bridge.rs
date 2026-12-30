@@ -30,7 +30,10 @@ pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 
-const CANNOT_RESUME: &str = "This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.";
+/// For a project whose Mac has a Kitchen too old to bring its agents back safely. It never says to
+/// update Yoke: that leaves the Kitchen on that Mac as it is.
+pub(crate) const CANNOT_RESUME: &str =
+    "Yoke can't restart its agents safely yet. File a ticket from Help to get them back.";
 /// How long a message waits for the look at whether its agent has the standing instructions
 /// ([`KitchenBridge::dress`]), SSH and its fallbacks included. Past it they go in full.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -3823,6 +3826,16 @@ impl crate::stop::Kitchens for KitchenBridge {
             Started::Refused { code, .. } if code == "lead_paused" => {
                 Err("its Concierge is back but paused; open Agents to see its pause".into())
             }
+            // Neither has a Start agents button: the project's own note has the next step.
+            Started::Refused { code, .. }
+                if code == "version_unsupported"
+                    || code == crate::agents_start::SUPERVISOR_OLDER =>
+            {
+                Err(
+                    "Yoke can't work with its agents yet (open the project to see what to do)"
+                        .into(),
+                )
+            }
             Started::Refused { .. } => {
                 Err("its agents couldn't start (Start agents, in the project, says why)".into())
             }
@@ -3830,7 +3843,7 @@ impl crate::stop::Kitchens for KitchenBridge {
             | Started::Unreachable { problem }
             | Started::Unknown { problem }
             | Started::Failed { problem } => Err(problem),
-            Started::Unsupported => Err("its agents can't be started safely there".into()),
+            Started::Unsupported => Err(CANNOT_RESUME.into()),
         })
     }
 }

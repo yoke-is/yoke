@@ -225,7 +225,8 @@
 //   namesake            with macs: one more agent, of another account with Marlow's shown name
 //   researchers         the lead's two researchers: researcher 1 working on a question, researcher 2 idle
 //   requests            with members=N: two people asked to join from shared items, one already invited
-//   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   reopenfails         yesterday's run couldn't reopen an agent on another Mac;
+//                       reopenfails=old|version: this Mac's, with a Kitchen too old, or from another version
 //   restart=starting|failed  the local project's kitchen went down on its own (a Mac restart) and
 //                       Yoke is starting its agents again, or couldn't;
 //                       mac-starting|mac-failed: the same for the other Mac's agents
@@ -514,6 +515,11 @@ const unreachable = params.has("unreachable");
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
 let mockStart = params.get("start");
+/** `?reopenfails=`: what Resume says of the local project's kitchen, in the core's words (bridge.rs). */
+const REOPEN_FAILS: Record<string, string> = {
+  old: "yoke on local: Yoke can't restart its agents safely yet. File a ticket from Help to get them back.",
+  version: "yoke on local: Yoke can't work with its agents yet (open the project to see what to do)",
+};
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -2143,7 +2149,7 @@ mockIPC(async (cmd, args) => {
         by: undefined,
         kitchens: [],
         saved: true,
-        not_reopened: params.has("reopenfails") ? ["api on studio: ssh: connect to host studio: timed out"] : [],
+        not_reopened: params.has("reopenfails") ? [REOPEN_FAILS[params.get("reopenfails")!] ?? "api on studio: ssh: connect to host studio: timed out"] : [],
         // A failure saved by yesterday's run.
         not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });

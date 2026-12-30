@@ -1831,7 +1831,7 @@ pub fn act(
                     let resumed = match started {
                         crate::agents_start::Started::Up { .. } => true,
                         crate::agents_start::Started::Stopped => { new_engine.armed = false; return Err(failed("Worker setup stopped.")); }
-                        crate::agents_start::Started::Unsupported => { new_engine.armed = false; return Err(failed("Update Yoke on that Mac, then retry connecting this worker. Its saved conversation was kept.")); }
+                        crate::agents_start::Started::Unsupported => { new_engine.armed = false; return Err(failed("Yoke can't bring this folder's saved supervisor back safely yet. Its conversation was kept. File a ticket from Help to finish connecting this worker.")); }
                         crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "closed" | "nothing_saved") => { new_engine.armed = false; new_engine.id = None; new_engine.recovery = None; false }
                         crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "lead_blocked" | "lead_paused") => return Err(BridgeError::Refused("The saved supervisor needs attention before a worker can connect. Its conversation was kept. Setup is being stopped; check cleanup, then add its folder as a project and use Start agents to resolve its prompt or pause.".into())),
                         crate::agents_start::Started::Refused { code, .. } if code != "lead_not_ready" => { new_engine.armed = false; return Err(BridgeError::Refused("The saved supervisor could not resume safely. Its conversation was kept. Add its folder as a project and file a ticket from Help there to check its saved account or unfinished change.".into())); }
@@ -4642,6 +4642,18 @@ esac
             if nothing_saved {
                 std::fs::remove_file(dir.path().join("saved.conversation")).unwrap();
                 std::fs::write(dir.path().join("empty-swarm"), "").unwrap();
+            } else {
+                // A Kitchen too old to bring it back safely: the next step is one that works.
+                let kitchen = dir.path().join("kitchen");
+                let able = std::fs::read_to_string(&kitchen).unwrap();
+                let old = able.replace(r#""resume-only","#, "");
+                assert_ne!(old, able);
+                std::fs::write(&kitchen, old).unwrap();
+                let said = run(Action::Start).unwrap_err().to_string();
+                assert!(said.contains("File a ticket from Help"), "{said}");
+                assert!(!said.contains("Update Yoke"), "{said}");
+                assert!(dir.path().join("saved.conversation").exists());
+                std::fs::write(&kitchen, able).unwrap();
             }
             assert_eq!(run(Action::Start).unwrap().phase, "running");
             assert!(load(&b).unwrap()[0].created_engine);

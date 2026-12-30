@@ -55,7 +55,7 @@ const BUSY_AGAIN: Duration = Duration::from_secs(2);
 const DISK_FULL: &str = "disk_full";
 
 /// Kitchen's `version_unsupported` where its running supervisor is the older one.
-const SUPERVISOR_OLDER: &str = "supervisor_older";
+pub(crate) const SUPERVISOR_OLDER: &str = "supervisor_older";
 
 /// The waits before each further try to release the waiting work.
 const RELEASE_AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
@@ -1359,7 +1359,10 @@ echo "Connection to box closed by remote host." >&2; exit 255
             );
             assert_eq!(f.asked("open"), 0, "{host}");
             assert_eq!(f.asked("resume-only"), 0, "{host}");
-            assert!(!f.stop.state().not_reopened.is_empty(), "{host}");
+            assert_eq!(
+                f.stop.state().not_reopened,
+                [format!("chef on {host}: Yoke can't restart its agents safely yet. File a ticket from Help to get them back.")]
+            );
         }
     }
 
@@ -1821,6 +1824,28 @@ echo "Connection to box closed by remote host." >&2; exit 255
             ["chef on local: its agents couldn't start (Start agents, in the project, says why)"]
         );
         assert_eq!(f.asked("open") + f.asked("start-delivery"), 0);
+    }
+
+    #[test]
+    fn a_resume_refused_for_a_version_points_to_the_project_and_not_to_start_agents() {
+        for words in [
+            "A newer kitchen saved this one.",
+            "UNSUPPORTED: this kitchen's supervisor (pid 7) runs an older build",
+        ] {
+            let f = Fake::on("local");
+            f.set("up");
+            stopped(&f);
+            fs::write(f.dir.path().join("says"), "version_unsupported").unwrap();
+            fs::write(f.dir.path().join("words"), words).unwrap();
+            f.stop.resume(&[]).unwrap();
+            f.stop.wait_for_reopens();
+            assert_eq!(
+                f.stop.state().not_reopened,
+                ["chef on local: Yoke can't work with its agents yet (open the project to see what to do)"],
+                "{words}"
+            );
+            assert_eq!(f.asked("open") + f.asked("start-delivery"), 0);
+        }
     }
 
     #[test]
