@@ -55,6 +55,13 @@ describe("inboxOf", () => {
     expect(inboxUnread(inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], {}))).toBe(0);
   });
 
+  it("lists a question again once the message that answered it is deleted", () => {
+    const answered: ChatEvent[] = [events[5], { type: "sent", id: "yes", at: 60, text: "Yes, go.", to: "p", label: "AD" }];
+    const listed = (thread: ChatEvent[]) => inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], {}).answer.map((i) => i.key);
+    expect(listed(answered)).toEqual([]);
+    expect(listed([...answered, { type: "cancelled", id: "yes", at: 70, deleted: true }])).toEqual(["p1"]);
+  });
+
   it("what is at or before the cursor has been seen; a question still waits", () => {
     const inbox = inboxOf([project("p")], new Map([["p", events]]), HOST, ["DROdio"], { p: seenAll(events) });
     expect([inbox.mentions, inbox.replies]).toEqual([[], []]);
