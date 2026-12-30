@@ -10,6 +10,7 @@ pub mod adapters;
 mod addressed;
 pub mod agent_autonomy;
 pub mod agent_models;
+mod agent_restart;
 pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
@@ -168,6 +169,7 @@ pub mod speech;
 #[cfg(feature = "voice")]
 mod speech_meter;
 pub mod spend;
+mod standing;
 pub mod starter_ci;
 pub mod stop;
 mod storage;
@@ -365,6 +367,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_peek",
     "agent_press",
     "agent_prompts",
+    "agent_restart",
     "agent_retire",
     "agent_retire_finished",
     "agent_type",
@@ -7827,18 +7830,22 @@ async fn dm_conversations(g: GuestState<'_>, r: RoomsState<'_>, id: String) -> R
     })
 }
 
-/// This person's direct messages with `with` in project `id`, oldest first.
+/// This person's direct messages with `with` in project `id`, oldest first. Those in `have` come
+/// without their pictures, which the window already holds.
 #[tauri::command]
 async fn dm_conversation(
     g: GuestState<'_>,
     r: RoomsState<'_>,
     id: String,
     with: String,
+    have: Vec<String>,
 ) -> R<DmThread> {
     on_dms(g, r, move |g, r| {
         with_dms(g, r, &id, |store, me| {
             let messages = match me {
-                Some(me) => store.conversation(me, &with).map_err(|e| e.to_string())?,
+                Some(me) => store
+                    .conversation_beyond(me, &with, &have)
+                    .map_err(|e| e.to_string())?,
                 None => Vec::new(),
             };
             Ok(DmThread {
@@ -9270,6 +9277,23 @@ async fn agent_type(
             &text,
             agents::Typing::Seen,
         )?)
+    })
+    .await
+}
+
+/// Restart an agent that kitchen holds for a turn it never saw end, keeping its conversation.
+/// Answers once it is back, or after a minute.
+#[tauri::command]
+async fn agent_restart(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    cook: String,
+) -> R<agent_restart::End> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(agent_restart::restart(b, &stop, &project, &cook)?)
     })
     .await
 }
@@ -11850,6 +11874,7 @@ pub fn run() {
             agent_press,
             agent_prompts,
             agent_answer,
+            agent_restart,
             agent_retire,
             agent_retire_finished,
             agent_hire,

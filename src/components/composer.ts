@@ -52,6 +52,7 @@ import { boxEmptied, channelHere, channelName, channelsOf, channelsWritten, choo
 import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
+import { pointBoxTo } from "./activeOption";
 import { emojiMenu } from "./emojiMenu";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
@@ -1227,7 +1228,7 @@ function build(): Built {
   };
   const text = vc.el.querySelector<TextBox>(".vc-text")!;
   const box = vc.el.querySelector<HTMLElement>(".vc-box")!;
-  const list = h("div", { class: "mentions", role: "listbox", "aria-label": "Mention", hidden: "" });
+  const list = h("div", { class: "mentions", id: "mention-menu", role: "listbox", "aria-label": "Mention", hidden: "" });
   box.prepend(list);
   emoji.attach(text, box);
   let rows: MenuRow[] = [];
@@ -1246,6 +1247,7 @@ function build(): Built {
     opened = new Set();
     openAt = -1;
     list.hidden = true;
+    pointBoxTo(text, list, undefined);
   }
   /** What a row is, so a redraw keeps the highlight on it. */
   function rowKey(row: MenuRow | undefined): string | undefined {
@@ -1305,7 +1307,12 @@ function build(): Built {
   }
   function markChoice() {
     const options = [...list.querySelectorAll<HTMLElement>('[role="option"]')];
-    options.forEach((li, i) => li.setAttribute("aria-selected", String(i === selected)));
+    options.forEach((li, i) => {
+      // Its place and what it is, so another row in that place is another one to a screen reader.
+      li.id = `${list.id}-${i}-${encodeURIComponent(rowKey(rows[i]) ?? "")}`;
+      li.setAttribute("aria-selected", String(i === selected));
+    });
+    pointBoxTo(text, list, options[selected]);
     options[selected]?.scrollIntoView?.({ block: "nearest" });
   }
   /** Take row `at`: a group's "N more" opens that group, keeping the place; any other row is
@@ -1350,6 +1357,8 @@ function build(): Built {
   }
 
   text.addEventListener("input", () => suggest());
+  // Sent or replaced with the box still focused: the @ the menu was for is gone.
+  text.addEventListener(DRAFT_REPLACED, () => mentionAt(text.value, text.selectionStart) || hide());
   text.addEventListener("input", (e) => {
     const now = text.value;
     const p = current;

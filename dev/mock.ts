@@ -78,11 +78,13 @@
 //                       heldhire=busy: another agent is starting, so Approve queues it, and
 //                       __hire("starting" | "added" | "a failure's words") moves it on
 //   heldoffer           with members: an admitted Owner's own Gemini agent Scout, on their Mac, waits for the host's Approve
+//   heldrestart         the reviewer is held for a turn that was never seen to end, until its Restart
 //   kitchen=old         this Mac's kitchen is too old to change a Concierge's model
 //   loglinks=off        yoke.is makes no log links: Copy logs' Make a secret link is refused
 //   owneragent          with members: the host approved an admitted Owner's own Codex agent finch, listed under them
 //   myagents            mode=guest&access=owner: this Mac's own agents offered to the project, scout (once removed) waiting, probe in it and ranger removed by the host; the host's Yoke takes a Withdraw out after 1.5 s
 //   agentasks           mode=guest&access=owner: two messages to this Mac's own agent probe wait for Approve or Deny; the second, which says MOCK-REFUSE, fails to answer
+//   shipped             a task you asked for is in a release: the Inbox asks whether it worked
 //   unclaimed           with myagents: the host's list has kestrel, which this Mac hasn't added; Add claims it
 //   guestagentless      mode=guest: the host's project has no agents, so messages are to its people (hides every agent)
 //   offersfail=WORDS    with myagents: Add, Withdraw and Offer again are refused with WORDS
@@ -120,7 +122,7 @@
 //                       epic and PR numbers
 //   media               a reply carries pictures
 //   models              the Concierge's replies name the model that wrote them
-//   nodemacs=paired|revoked|fail  Settings → Paired Macs (with signedin): this Mac is already paired, its
+//   nodemacs=paired|revoked|fail  Settings → Macs, paired ones (with signedin): this Mac is already paired, its
 //                       key was revoked but it still holds the pairing, or the list can't be read; default: two other Macs, this one not paired
 //   othermacs           Settings > Accounts: two other Macs, one whose Kitchen is too old for a second
 //                       Claude login; signin=fail refuses the sign-in on the other as a login it has
@@ -333,7 +335,7 @@ let mockMachines: Map<string, Record<string, unknown>> | null = null;
 /** Whether this Mac's node is paired (`?nodepaired=`, `?nodemacs=`), or null when it can't be read. Pair and Unpair change it. */
 let mockNodePaired: boolean | null = params.get("nodepaired") === "unknown" ? null
   : ["yes", "stuck"].includes(params.get("nodepaired") ?? "") || ["paired", "revoked"].includes(params.get("nodemacs") ?? "");
-/** Settings → Paired Macs: the server revoked this Mac's key, and it still holds the pairing. */
+/** Settings → Macs, paired with your account: the server revoked this Mac's key, and it still holds the pairing. */
 let mockNodeRevoked = params.get("nodemacs") === "revoked";
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
@@ -809,6 +811,12 @@ if (params.has("donestages")) {
     { id: "yoke-7k2.8", title: "Cancel with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", close_reason: "Merged in #213 (c38c9287)" },
   );
 }
+// `?shipped`: a task the host asked for in chat, closed with a pull request that is in a release.
+const SHIPPED_ASK = "01MADK2QG7A1B2C3D4E5F6G7H8";
+if (params.has("shipped")) {
+  SAMPLE_BEADS.push({ id: "yoke-7k2.9", title: "Stop recording with Escape", status: "closed", issue_type: "task", parent: "yoke-7k2", description: `Yoke msg-${SHIPPED_ASK}`, closed_at: new Date(Date.now() - 20 * 60_000).toISOString(), close_reason: "Merged in #213 (c38c9287)" } as never);
+  if (localStorage.getItem("yoke.inbox.shipped") === null) localStorage.setItem("yoke.inbox.shipped", JSON.stringify({ since: Date.now() - 3_600_000, answered: {} }));
+}
 // `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with mixed
 // priorities so the Inbox's order shows. Hooli's fixture is shared, so its list gets them where it
 // is returned instead.
@@ -1238,6 +1246,9 @@ let ownedRooms = [
   { room: "8899aabbccddeeff0011223344556677", created: Date.UTC(2026, 11, 9), project: null, name: "Launch plan", on_server: true, ...onLiveServer },
   { room: "7788990011aabbccddeeff2233445566", created: Date.UTC(2026, 6, 20), project: null, name: "Launch plan", old_room: true, relay: "https://relay-staging.yoke.is", test_server: true },
 ];
+/** `?heldrestart`: the reviewer is held for a turn that was never seen to end, until its Restart. */
+const held = params.has("heldrestart") ? status.agents.find((x) => x.name === "reviewer") : undefined;
+if (held) Object.assign(held, { state: "blocked", blocked: { id: "startup", kind: "startup", reason: "reviewer's Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart reviewer on the delivery mod by itself. To restart it now with its conversation, run kitchen restart reviewer. If that turn is still running, this ends it." } });
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
@@ -1566,6 +1577,9 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
+
+if (params.has("shipped") && !thread("01SEEDLOCAL").some((e) => e.id === SHIPPED_ASK))
+  record("01SEEDLOCAL", { type: "sent", id: SHIPPED_ASK, at: Date.now() - 26 * 3_600_000, text: "When I'm recording, pressing Escape should stop it.", to: "01SEEDLOCAL", label: "Concierge" } as ChatEvent);
 
 // `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
 if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
@@ -1945,6 +1959,11 @@ mockIPC(async (cmd, args) => {
     movedBack = true;
     // The lead's move back is a request Kitchen finishes when the lead resumes on the account.
     return { state: a.cook === "sous" ? "lead_pending" : "moved" };
+  }
+  if (cmd === "agent_restart") {
+    await new Promise((done) => setTimeout(done, 1500));
+    if (held) Object.assign(held, { state: "idle", blocked: null });
+    return { state: "back" };
   }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
@@ -2989,11 +3008,25 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status") {
         logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
+        // As bd does: only a closed task has a reason and a time it was closed.
+        b.closed_at = w.status === "closed" ? new Date().toISOString() : null;
+        b.close_reason = null;
         const labels = (b.labels ?? []) as string[];
         if (w.status !== "blocked" && labels.includes("needs-you")) {
           logField(a.bead, "label", "needs-you", null);
           b.labels = labels.filter((label) => label !== "needs-you");
         }
+      }
+      // As the backend does: each only from the state it expects.
+      if (b && w.kind === "reopen") {
+        if (b.status !== "closed") throw { kind: "changed", message: "Someone had already reopened the task." };
+        logField(a.bead, "status", b.status, "open");
+        Object.assign(b, { status: "open", closed_at: null, close_reason: null });
+      }
+      if (b && w.kind === "close") {
+        if (b.status !== "open") throw { kind: "changed", message: "The task has changed since, so it wasn't closed. You can close it on the Board." };
+        logField(a.bead, "status", b.status, "closed");
+        Object.assign(b, { status: "closed", closed_at: new Date().toISOString(), close_reason: (w as { reason?: string }).reason });
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (b && w.kind === "assignee") {
@@ -3218,7 +3251,11 @@ mockIPC(async (cmd, args) => {
         })).sort((x, y) => y.last.when - x.last.when);
         return { me, conversations };
       }
-      if (cmd === "dm_conversation") return { me, messages: (of.get(a.with) ?? []).map(shown) };
+      if (cmd === "dm_conversation") {
+        const messages = (of.get(a.with) ?? []).map((m) => (a.have?.includes(m.id) ? { ...m, picture: undefined } : shown(m)));
+        (window as unknown as { __dmPictures?: number[] }).__dmPictures?.push(messages.filter((m) => m.picture).length);
+        return { me, messages };
+      }
       if (cmd === "dm_read") {
         mockDmRead.set(`${a.id}|${a.with}`, Math.max(mockDmRead.get(`${a.id}|${a.with}`) ?? 0, Number(a.at)));
         return null;
@@ -3886,7 +3923,7 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
       if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
-    // Settings → Your Macs: this Mac, a worker with a claimed task, and one that didn't answer.
+    // Settings → Macs, agents and room on each: this Mac, a worker with a claimed task, and one that didn't answer.
     case "fleet_read":
       return [
         { host: "local", problem: null, agents: { working: 3, idle: 1, blocked: 1, other: 0 }, queued: 2, room: 4, capacity: 12, free_memory_percent: 41.2, idle_cpu_percent: 63.8, claimed: [{ agent: "oak", id: "yoke-7k2.4", title: "Fleet view in Settings" }], claims_problem: null },

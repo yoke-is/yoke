@@ -1292,6 +1292,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_back", "move an agent back"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_plan", "read which agents can move"),
+    ("agent_restart", "restart an agent"),
     ("agent_retire", "retire an agent"),
     ("agent_retire_finished", "retire an agent"),
     ("bd_init", "set up beads"),
