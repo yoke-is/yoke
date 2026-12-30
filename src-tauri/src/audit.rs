@@ -203,7 +203,8 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     /// The person Accountable for that task, or for the project when it is about none, or "Not
-    /// known". An entry with no `task` has the project's host.
+    /// known". An entry with no `task` has whoever was Accountable for the project then (the host,
+    /// in the earliest ones), or none when that couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accountable: Option<String>,
     /// Their room member id, for someone other than the host.
