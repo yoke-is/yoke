@@ -545,15 +545,10 @@ const RETRIES: u32 = 4;
 /// or tag saved is left to a person: nothing tells its processes from another program's.
 fn retry_stops(shared: &Arc<Shared>) {
     let (mut s, now) = (shared.lock(), Instant::now());
-    // The node goes on ending these already.
-    let tasks: Vec<String> = s.work.agents().into_iter().map(|a| a.id).collect();
     let left = |a: &&Agent| a.unstopped && a.life == Life::Running && a.started.is_some();
     let left: Vec<Agent> = s.agents.saved().filter(left).cloned().collect();
     for a in left {
         let Some(tag) = a.tag.clone() else { continue };
-        if tasks.contains(&a.id) || s.ending.contains(&a.id) {
-            continue;
-        }
         let first = (0, now + shared.grace);
         let (tries, at) = s.retries.entry(tag).or_insert(first);
         if *tries < RETRIES && *at <= now {
