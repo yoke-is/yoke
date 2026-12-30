@@ -2,21 +2,25 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
+import { AudioLines, ClipboardPaste, Copy, Download, ExternalLink, File, FileImage, FileText, Globe, Link, MessageSquarePlus, Mic, Pencil, Search, Square, Tag, Trash2, Upload } from "lucide";
 import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
-import { isGuestIn, roleIn } from "../role";
-import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
+import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
+import { clock, DENSITIES, focusAfterRemove, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
+import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
+import { inMessageBox } from "./attachments";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
+import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
 import { beadLabel } from "../boardLogic";
+import { spelled } from "../spelledName";
 import { chat } from "../chat";
 
 /** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
@@ -43,8 +47,11 @@ interface Shelf {
   local: LocalChange[];
   /** The item being edited, with its fields, kept across redraws. */
   editing?: Editing;
-  /** The item edited last, as it was, for Undo. */
-  edited?: { item: string; title: string; edit: UndoEdit };
+  /** The change made last, as each item it touched was, for Undo. `says` is what happened;
+   *  `unfinished` is the label change that stopped partway. `renamed` holds the label filter before
+   *  a rename and as the rename left it. */
+  edited?: { says: string; title: string; edits: { item: string; edit: UndoEdit }[]; renamed?: { from: string; to: string; filter: string[]; left: string[] }; unfinished?: { name: string; to: string | null } };
+  labels: LabelFilter;
   memoryItem?: LibraryItem;
   finding: Map<string, string>;
   found?: { title: string; count: number };
@@ -53,13 +60,15 @@ interface Shelf {
 interface Editing extends EditState {
   before: LibraryItem;
   title: HTMLInputElement;
+  /** Its labels, separated by commas. */
+  labels: HTMLInputElement;
   /** A text item's words box; absent for other kinds. */
   box?: HTMLTextAreaElement;
 }
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
 let editReads = 0;
 const shelves = new Map<string, Shelf>();
-const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement }>();
+const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement; kept: Record<"paste" | "pasteTitle" | "url", Entry> }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
@@ -103,14 +112,26 @@ let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
+/** The form whose words were typed before a restart, and neither added nor cancelled, to open again. */
+function unsent(id: string): Adder | null {
+  const has = (what: string) => !!settingsDraft(projectBox(what, id));
+  return has("library-paste") || has("library-title") ? "paste" : has("library-url") ? "url" : null;
+}
+
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), reads: { started: 0, applied: 0, failed: false }, local: [] };
+    s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), labels: labelFilter(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
+    s.adder = unsent(id);
   }
   return s;
 }
+
+/** `i` as it is labelled now: what the message box holds is attached before it is sent. */
+const labelled = (project: string, i: LibraryItem): LibraryItem => (!i.attached && i.copied_from && inMessageBox(project, i.copied_from) ? { ...i, attached: true } : i);
+/** The items read so far, as they are labelled now. */
+const listed = (project: string, s: Shelf) => (Array.isArray(s.items) ? s.items.map((i) => labelled(project, i)) : []);
 
 const REFRESH_FAILED = "Couldn't refresh the Library:";
 
@@ -251,14 +272,14 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(s.items, inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
+  const shown = matching(withLabels(listed(p.id, s), s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id);
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
     confirmed(s, { gone: item.id });
     contents.delete(item.id);
     previews.delete(item.id);
-    thumbnails.delete(thumbnailKey(p.id, item));
+    for (const requested of [false, true]) thumbnails.delete(thumbnailKey(p.id, item, requested));
     s.removed = [...undoable(s.removed, at), { item, at }];
     s.edited = undefined;
     s.error = undefined;
@@ -305,11 +326,17 @@ async function downloadItem(p: Project, item: LibraryItem) {
   render();
 }
 
-function startEdit(p: Project, i: LibraryItem) {
+/** The labels people gave items in the project's Library. */
+const knownLabels = (s: Shelf) => labelCounts(Array.isArray(s.items) ? s.items : []).filter((l) => l.given.length).map((l) => l.name);
+
+function startEdit(p: Project, i: LibraryItem, field: "title" | "labels" = "title") {
   const s = shelf(p.id);
   const title = h("input", { class: "lib-title", "aria-label": "Title", maxlength: "200" }) as HTMLInputElement;
   title.value = i.title;
-  const e: Editing = { id: i.id, before: i, title, saving: false };
+  const labels = h("input", { class: "lib-title", "aria-label": "Labels", placeholder: "Labels, separated by commas" }) as HTMLInputElement;
+  labels.value = (i.labels ?? []).join(", ");
+  labels.addEventListener("input", () => render());
+  const e: Editing = { id: i.id, before: i, title, labels, saving: false };
   if (i.kind === "text") {
     const read = ++editReads;
     e.read = read;
@@ -336,7 +363,7 @@ function startEdit(p: Project, i: LibraryItem) {
   s.editing = e;
   s.error = undefined;
   render();
-  title.focus();
+  e[field].focus();
 }
 
 async function saveEdit(p: Project, i: LibraryItem) {
@@ -344,10 +371,14 @@ async function saveEdit(p: Project, i: LibraryItem) {
   const e = s.editing;
   if (!e || e.id !== i.id || !canSaveEdit(e)) return;
   const saved = typeof e.words === "object" && "saved" in e.words ? e.words.saved : undefined;
-  const change: { title?: string; text?: string } = {};
+  const change: { title?: string; text?: string; labels?: string[] } = {};
+  const labels = typedLabels(e.labels.value, knownLabels(s));
   if (e.title.value.trim() !== e.before.title) change.title = e.title.value;
   if (e.box && saved !== undefined && e.box.value !== saved) change.text = e.box.value;
-  if (!("title" in change) && !("text" in change)) {
+  // A field left alone changes nothing, though another item spells one of its labels differently.
+  const wrote = e.labels.value !== (e.before.labels ?? []).join(", ");
+  if (wrote && labels.join() !== (e.before.labels ?? []).join()) change.labels = labels;
+  if (!Object.keys(change).length) {
     s.editing = undefined;
     render();
     return;
@@ -355,6 +386,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
   const version = (item: LibraryItem): EditVersion => ({
     ...("title" in change ? { title: item.title } : {}),
     ...("text" in change ? { file: item.file } : {}),
+    ...("labels" in change ? { labels: item.labels ?? [] } : {}),
   });
   const before = version(e.before);
   e.saving = true;
@@ -366,7 +398,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
       contents.delete(i.id);
       previews.delete(i.id);
     }
-    s.edited = { item: i.id, title: e.before.title, edit: { before, expected: version(after) } };
+    s.edited = { says: `Changed ${e.before.title}.`, title: e.before.title, edits: [{ item: i.id, edit: { before, expected: version(after) } }] };
     s.editing = undefined;
     s.error = undefined;
     s.downloaded = undefined;
@@ -385,14 +417,71 @@ async function undoEdit(p: Project) {
   s.downloaded = undefined;
   render();
   try {
-    const back = await call<LibraryItem>("library_restore", { id: p.id, item: was.item, edit: was.edit });
-    confirmed(s, { put: back });
-    contents.delete(back.id);
-    previews.delete(back.id);
+    // One undone is dropped, so trying again after a failure goes on from there.
+    for (let next = was.edits.at(-1); next; next = was.edits.at(-1)) {
+      const back = await call<LibraryItem>("library_restore", { id: p.id, ...next });
+      was.edits.pop();
+      confirmed(s, { put: back });
+      if (next.edit.before.file) {
+        contents.delete(back.id);
+        previews.delete(back.id);
+      }
+    }
+    // The filter goes back too, unless it was changed since. Either way it leaves a name no item has now.
+    const r = was.renamed;
+    if (r && s.labels.chosen === r.left) s.labels.chosen = r.filter;
+    if (r && Array.isArray(s.items) && (sameLabel(r.from, r.to) || !s.items.some((i) => labelsOf(i).some((l) => sameLabel(l, r.to))))) s.labels.chosen = relabelled(s.labels.chosen, r.to, r.from);
     s.error = undefined;
   } catch (err) {
     s.edited ??= was;
     s.error = `Couldn't undo the change to ${was.title}: ${why(err)}`;
+  }
+  render();
+}
+
+/** Renames label `l` on every item it was given to, or takes it off them (`to` null). Each item is
+ *  its own change, as Edit makes it, so what was changed before a failure is said and can be undone. */
+async function relabel(p: Project, l: LabelCount, to: string | null) {
+  const s = shelf(p.id);
+  const f = s.labels;
+  if (f.saving) return;
+  if (to !== null && (!to || to.includes(","))) {
+    s.error = "A label needs a name, without a comma.";
+    return render();
+  }
+  f.saving = true;
+  s.error = undefined;
+  render();
+  // Trying again after a failure adds to what the first try changed, so one Undo takes back both.
+  const last = s.edited?.unfinished;
+  const again = last && sameLabel(last.name, l.name) && last.to === to ? last : undefined;
+  const name = again?.name ?? l.name;
+  const edits: { item: string; edit: UndoEdit }[] = again ? [...s.edited!.edits] : [];
+  // One a first try changed only in case still has the label: it isn't changed, or counted, twice.
+  const todo = toRelabel(l, to);
+  let left = todo.length;
+  let filter = f.chosen;
+  let unfinished: { name: string; to: string | null } | undefined;
+  try {
+    for (const { item: i, labels } of todo) {
+      const before = { labels: i.labels ?? [] };
+      const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change: { labels, expected: before } });
+      confirmed(s, { put: after });
+      edits.push({ item: i.id, edit: { before, expected: { labels: after.labels ?? [] } } });
+      left--;
+    }
+    f.renaming = undefined;
+    filter = f.chosen;
+    f.chosen = relabelled(filter, l.name, to);
+  } catch (e) {
+    filter = f.chosen;
+    unfinished = { name, to };
+    s.error = `Couldn't ${to === null ? "take off" : "rename"} the label ${name}${edits.length ? ` on ${left} of ${left + edits.length} items` : ""}: ${why(e)}`;
+  }
+  f.saving = false;
+  if (edits.length) {
+    const on = `${edits.length} ${edits.length === 1 ? "item" : "items"}`;
+    s.edited = { says: to === null ? `Took the label ${name} off ${on}.` : `Renamed the label ${name} to ${to} on ${on}.`, title: `the label ${name}`, edits, unfinished, ...(to === null ? {} : { renamed: { from: name, to, filter, left: f.chosen } }) };
   }
   render();
 }
@@ -404,17 +493,33 @@ function editor(p: Project, i: LibraryItem, e: Editing): HTMLElement {
     shelf(p.id).editing = undefined;
     render();
   }, "lib-btn");
-  const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.box ?? null, h("div", { class: "lib-panel-row" }, save, cancel));
+  const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.box ?? null, labelsField(p, e), h("div", { class: "lib-panel-row" }, save, cancel));
   form.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.stopPropagation();
       cancel.click();
-    } else if (ev.key === "Enter" && (ev.target === e.title || ev.metaKey)) {
+    } else if (ev.key === "Enter" && (ev.target === e.title || ev.target === e.labels || ev.metaKey)) {
       ev.preventDefault();
       void saveEdit(p, i);
     }
   });
   return form;
+}
+
+/** The labels being typed, with the ones the Library already uses a press away. */
+function labelsField(p: Project, e: Editing): HTMLElement {
+  const known = knownLabels(shelf(p.id));
+  const on = typedLabels(e.labels.value, known);
+  const rest = known.filter((l) => !on.includes(l));
+  return h("div", { class: "lib-labels-field" }, e.labels, rest.length ? h("div", { class: "lib-labels", role: "group", "aria-label": "Labels to add" }, ...rest.map((l) => {
+    const b = button(`+ ${l}`, () => {
+      e.labels.value = [...on, l].join(", ");
+      render();
+      e.labels.focus();
+    }, "lib-label");
+    b.setAttribute("aria-label", `Add the label ${l}`);
+    return b;
+  })) : null);
 }
 
 async function undoRemove(p: Project) {
@@ -457,7 +562,12 @@ function inputs(p: Project) {
   paste.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void addPaste(p);
   });
-  f = { search, paste, pasteTitle, url, file, memoryFile };
+  const kept = {
+    paste: keptEntry(projectBox("library-paste", p.id), paste),
+    pasteTitle: keptEntry(projectBox("library-title", p.id), pasteTitle),
+    url: keptEntry(projectBox("library-url", p.id), url),
+  };
+  f = { search, paste, pasteTitle, url, file, memoryFile, kept };
   fields.set(p.id, f);
   return f;
 }
@@ -480,8 +590,8 @@ async function addPaste(p: Project, find = false) {
   const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
   if (added) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
-    if (f.paste.value === text) f.paste.value = "";
-    if (f.pasteTitle.value === title) f.pasteTitle.value = "";
+    if (f.paste.value === text) f.kept.paste.sent();
+    if (f.pasteTitle.value === title) f.kept.pasteTitle.sent();
     if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
     render();
     if (find) void makeMemories(p, added, true);
@@ -521,7 +631,7 @@ async function addUrl(p: Project) {
     return;
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
-    f.url.value = "";
+    f.kept.url.sent();
     shelf(p.id).adder = null;
     render();
   }
@@ -625,15 +735,23 @@ export function leaveLibrary() {
   discardTake();
 }
 
-function libraryViews(views: Node): HTMLElement {
+function libraryViews(views: Node, ...filter: (Node | null)[]): HTMLElement {
   const name = h("span", { class: "lib-muted" }, "View");
-  return withHelpAsk(h("div", { class: "lib-tools" }, name, views), name, "the Library's views");
+  return withHelpAsk(h("div", { class: "lib-tools" }, name, views, ...filter), name, "the Library's views");
+}
+
+/** The boxes whose words form `a` keeps. */
+function entries(p: Project, a: Adder | null): Entry[] {
+  const { kept } = inputs(p);
+  return a === "paste" ? [kept.pasteTitle, kept.paste] : a === "url" ? [kept.url] : [];
 }
 
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
     s.adder = s.adder === a ? null : a;
+    // Words a Cancel left in the form are kept again once it is opened.
+    for (const e of entries(p, s.adder)) e.keep();
     s.error = undefined;
     render();
     queueMicrotask(() => (a === "paste" ? f.paste : a === "url" ? f.url : null)?.focus());
@@ -658,7 +776,11 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   const f = inputs(p);
-  const close = button("Cancel", () => ((s.adder = null), render()), "lib-btn");
+  const close = button("Cancel", () => {
+    for (const e of entries(p, s.adder)) e.unkeep();
+    s.adder = null;
+    render();
+  }, "lib-btn");
   if (s.adder === "paste") {
     const find = memoryAllowed(p) ? button("Add and find memories", () => void addPaste(p, true), "lib-btn") : null;
     if (find) requireMemoryConnection(find, "library-memory-paste");
@@ -738,10 +860,11 @@ function openLink(url: string) {
 }
 
 function meta(p: Project, i: LibraryItem): HTMLElement {
-  const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
+  const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), spelled(i.added_by ?? ""), when(i.added_at)].filter(Boolean);
   // Added on a task or epic: its pill names the card and opens it.
   const card = i.card ? h("span", { class: "lib-card" }, beadChip(i.card, p.id)) : null;
-  return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i));
+  return h("span", { class: "lib-meta" }, bits.join(" · "), card, memoryAction(p, i),
+    labelChips(shelf(p.id).labels, i, changes(p, i) ? iconButton(Tag, `Label ${i.title}`, () => startEdit(p, i, "labels"), "lib-icon") : null));
 }
 
 /** How many lists the project had read when an item was first missing from one, by project/id. */
@@ -773,6 +896,8 @@ export function openLibraryItem(project: string, item: string) {
   const f = fields.get(project);
   const i = libraryItem(project, item);
   if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
+  const chosen = shelf(project).labels;
+  if (i && typeof i !== "string" && !withLabels([labelled(project, i)], chosen.chosen).length) chosen.chosen = [];
   setView("library");
 }
 
@@ -835,12 +960,12 @@ function memoryConfirmation(p: Project, item: LibraryItem): HTMLElement {
 function rights(p: Project) {
   // The web app only reads the Library.
   if (browserGuest) return { add: false, edit: false, remove: false };
-  return libraryRights(roleIn(p.id), state.joined?.access);
+  return libraryRights(roleIn(p.id), joinedIn(p.id)?.access);
 }
 
 /** Whether this window offers Edit and Remove on `i`. */
 function changes(p: Project, i: LibraryItem): boolean {
-  return !browserGuest && mayChange(roleIn(p.id), state.joined?.access, i);
+  return !browserGuest && mayChange(roleIn(p.id), joinedIn(p.id)?.access, i);
 }
 
 function readContent(p: Project, i: LibraryItem) {
@@ -857,12 +982,13 @@ function readContent(p: Project, i: LibraryItem) {
     });
 }
 
-function thumbnailKey(project: string, i: LibraryItem): string {
-  return `${project}/${i.id}/${i.file}/${i.size}`;
+/** A press of Preview (`requested`) can draw what viewing the card didn't, so each is kept. */
+function thumbnailKey(project: string, i: LibraryItem, requested: boolean): string {
+  return `${project}/${i.id}/${i.file}/${i.size}${requested ? "/requested" : ""}`;
 }
 
 async function readThumbnail(p: Project, i: LibraryItem, requested: boolean): Promise<string | null> {
-  const key = thumbnailKey(p.id, i);
+  const key = thumbnailKey(p.id, i, requested);
   const known = thumbnails.get(key);
   if (known !== undefined) {
     // Keep recently seen cards when a long Library scrolls past the cache limit.
@@ -911,37 +1037,53 @@ async function readVisibleThumbnails(observer: IntersectionObserver) {
   }
 }
 
+/** Whether the core draws the item without being asked: not a PDF someone else added. */
+function drawnUnasked(i: LibraryItem, kind: "pdf" | "image"): boolean {
+  return !!i.host_added || kind === "image";
+}
+
 /** `now`: read the picture at once rather than when the card scrolls into view, for a view that
  *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
 function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
-  const key = thumbnailKey(p.id, i);
   const show = async (requested = false) => {
+    const key = thumbnailKey(p.id, i, requested);
     const picture = await readThumbnail(p, i, requested);
-    if (!picture?.startsWith("data:image/png;base64,")) return;
+    if (!picture?.startsWith("data:image/png;base64,")) return offer();
     const img = h("img", { src: picture, alt: kind === "pdf" ? `First page of ${i.title}` : i.title });
     try { await img.decode(); } catch {
       if (thumbnails.get(key) === picture) thumbnails.set(key, null);
-      return;
+      return offer();
     }
     // Cached previews can fill their new card before it is mounted.
     box.classList.replace("none", "image");
     box.replaceChildren(img);
   };
-  if (thumbnails.has(key)) {
-    if (thumbnails.get(key) !== null) void show();
-    return box;
-  }
-  if (!i.host_added) {
+  const asked = thumbnailKey(p.id, i, true);
+  // For someone else's file with no picture yet. A tile (`now`) is a button itself, so has none.
+  const offer = () => {
+    if (i.host_added || now || thumbnails.get(asked) === null || box.querySelector("button")) return;
     const load = button("Preview", async () => {
       load.disabled = true;
       await show(true);
-      if (thumbnails.get(key) === null) load.remove();
+      if (thumbnails.get(asked) === null) load.remove();
       else load.disabled = false;
     }, "lib-add");
     load.setAttribute("aria-label", `Preview ${i.title}`);
     box.append(load);
+  };
+  if (thumbnails.has(asked)) {
+    if (thumbnails.get(asked) !== null) void show(true);
+    return box;
+  }
+  const seen = thumbnails.get(thumbnailKey(p.id, i, false));
+  if (seen === null || !drawnUnasked(i, kind)) {
+    offer();
+    return box;
+  }
+  if (seen !== undefined) {
+    void show();
     return box;
   }
   if (now) {
@@ -995,8 +1137,8 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;
   // Dragged by its head (not the previews, whose controls need the pointer) into the message
-  // box or a memory's text, the item goes in as its reference.
-  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  // box or a memory's text, the item goes in as its reference. `data-drag` keeps drag-to-ask off it.
+  const head = h("div", { class: "lib-item-head", draggable: "true", "data-drag": "" }, icon(KIND_ICON(i)), title, actions(p, i));
   head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   const localFile = density !== "compact" && i.kind === "file" && roleIn(p.id) === "host";
   const local = localFile ? localThumbnailKind(i) : null;
@@ -1033,9 +1175,8 @@ export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "load
 /** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
  *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
 export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
-  // Only a file added on this Mac is decoded unasked; the Library's Preview asks for the rest.
-  const local = i.kind === "file" && i.host_added && roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
-  const tile = button([local ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  const local = roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
+  const tile = button([local && drawnUnasked(i, local) ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
   tile.setAttribute("title", `Show ${i.title} in the Library`);
   return tile;
 }
@@ -1063,24 +1204,27 @@ export function libraryView(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(density === d.key));
     views.append(b);
   }
-  const all = Array.isArray(s.items) ? s.items : [];
-  const shown = matching(all, f.search.value, cardName(p.id));
+  const all = listed(p.id, s);
+  const shown = matching(withLabels(all, s.labels.chosen), f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
   else if (!Array.isArray(s.items)) body = h("div", { class: "lib-note" }, h("p", {}, `Couldn't read the Library: ${s.items.message}`), button("Try again", () => void load(p), "lib-btn"));
   else if (!all.length) body = h("p", { class: "lib-note" }, may.add ? "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here." : "Nothing here yet.");
-  else if (!shown.length) body = h("p", { class: "lib-note" }, "Nothing matches that search.");
+  else if (!shown.length) body = h("p", { class: "lib-note" }, s.labels.chosen.length ? "Nothing with those labels matches." : "Nothing matches that search.");
   else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
   const last = undoable(s.removed, Date.now()).at(-1)?.item;
   const found = s.found;
+  // A label change being tried again adds to this Undo when it ends.
+  const undo = button("Undo", () => void undoEdit(p), "lib-btn");
+  undo.disabled = !!s.labels.saving;
   const status = [
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     last ? h("p", { class: "lib-status", role: "status" }, `Removed ${last.title}.`, button("Undo", () => void undoRemove(p), "lib-btn lib-undo")) : null,
     s.downloaded ? h("p", { class: "lib-status", role: "status" }, `Saved to Downloads as ${s.downloaded}.`) : null,
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
-    s.edited ? h("p", { class: "lib-status", role: "status" }, `Changed ${s.edited.title}.`, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
+    s.edited ? h("p", { class: "lib-status", role: "status" }, s.edited.says, undo) : null,
     ...[...s.finding.values()].map((title) => h("p", { class: "lib-status", role: "status" }, `Finding memories in ${title}…`)),
     found ? h("p", { class: "lib-status", role: "status" }, found.count ? `Found ${found.count} ${found.count === 1 ? "memory" : "memories"} from ${found.title}.` : `Sparkle found no memories in ${found.title}.`,
       found.count ? button("Open Memory", () => setView("memory"), "lib-btn") : null) : null,
@@ -1094,14 +1238,15 @@ export function libraryView(p: Project): HTMLElement {
       "div",
       { class: "lib-head" },
       may.add ? adderBar(p, s) : null,
-      Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
+      Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${shown.length < all.length ? `${shown.length} of ` : ""}${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
     may.add ? adderPanel(p, s) : null,
     s.memoryItem && memoryAllowed(p) ? memoryConfirmation(p, s.memoryItem) : null,
-    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add && state.joined?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Owner nor the host added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.") : null,
+    isGuestIn(p.id) ? h("p", { class: "lib-muted lib-guest" }, callOwner(may.edit ? "Kept on the project owner's Mac. What you add is saved there under your name; as an Admin you can also edit and remove items." : may.add && joinedIn(p.id)?.access === "lead" ? "Kept on the project owner's Mac. What you add is saved there under your name; as a Team lead you can also edit and remove what neither an Admin nor the owner added." : may.add ? "Kept on the project owner's Mac. What you add is saved there under your name." : "Kept on the project owner's Mac.", p.id)) : null,
     ...status,
-    libraryViews(views),
+    libraryViews(views, labelsButton(s.labels), chosenLabels(s.labels)),
+    labelsPanel(s.labels, all, (i) => changes(p, i), (l, to) => void relabel(p, l, to)),
     body,
   );
   main.addEventListener("dragover", (ev) => {
@@ -1125,6 +1270,7 @@ const requested = new Set<string>();
 
 /** Drop a project's Library once this Mac has left it: joined again, it is read afresh. */
 export function forgetLibrary(id: string) {
+  fields.delete(id);
   shelves.delete(id);
   requested.delete(id);
   for (const key of thumbnails.keys()) if (key.startsWith(`${id}/`)) thumbnails.delete(key);

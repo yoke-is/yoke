@@ -2,9 +2,12 @@
 // otherwise need the chat that these panels bring in.
 import { closeSidePanels } from "./agentPanel";
 import { dropChannelSettings } from "./channelsPanel";
+import { closeSupport } from "../supportDm";
 
-/** Closes every panel that would cover a ticket asked for in `project`, a channel's settings too. */
+/** Closes every panel that would cover a ticket asked for in `project`: a conversation with the Yoke
+ *  team and a channel's settings too. */
 export function roomForTicket(project: string): void {
   closeSidePanels(project);
+  closeSupport();
   dropChannelSettings();
 }

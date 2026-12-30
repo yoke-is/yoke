@@ -45,11 +45,11 @@ const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-deta
 
 describe("limitBar", () => {
   it("names a signed-out account at the top and opens Settings → Accounts", () => {
-    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "DROdio AmForge" };
+    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "Marlow Studio" };
     setLimitAccounts([reading(5), out]);
     const bar = limitBar(NOW * 1000)!;
     expect(bar.classList.contains("limit-danger")).toBe(true);
-    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “DROdio AmForge” is signed out and needs to sign in again.");
+    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “Marlow Studio” is signed out and needs to sign in again.");
     expect(live().textContent).toContain("is signed out");
     bar.querySelector<HTMLButtonElement>(".signed-out-open")!.click();
     expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
@@ -97,7 +97,7 @@ describe("limitBar", () => {
       count: "2 of 4 accounts near limit",
       room: "1 Claude account has room",
       plan: "Move eligible Claude agents to Work one at a time.",
-      action: "Nothing.",
+      action: "What you can do · To give agents more room, add another Claude account in Settings → Accounts. This Claude account’s 5-hour limit resets in 1h.",
     },
     {
       when: "with only a Codex spare signed in",
@@ -105,7 +105,7 @@ describe("limitBar", () => {
       count: "2 of 3 accounts near limit",
       room: "No other Claude account has room",
       plan: "Keep Claude agents on their current accounts.",
-      action: "Add another Claude account.",
+      action: "What you can do · Add another Claude account in Settings → Accounts, or wait for this Claude account’s limit to reset. This Claude account’s 5-hour limit resets in 1h.",
     },
   ])("shows the higher warning and Claude hand-off advice $when", ({ spareSignedIn, count, room, plan, action }) => {
     state.role = "host";
@@ -132,6 +132,63 @@ describe("limitBar", () => {
     } finally {
       setLimitAccounts([]);
       limitBar(NOW * 1000);
+    }
+  });
+
+  it("doesn't say there is nothing to do while an agent on the account waits for the person", async () => {
+    state.role = "host";
+    setLimitSwitchAt(90);
+    const agent = (how: string, account: string) => ({ project: "p", cook: `${how}-${account}`, account, how });
+    const plan = [agent("held", "w"), agent("replaced", "claude-default")];
+    let answer = (_: typeof plan) => {};
+    let read = new Promise<typeof plan>((ok) => (answer = ok));
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [reading(91), work] : cmd === "agent_move_plan" ? read : null));
+    const said = () => details(limitBar(NOW * 1000)!).querySelector(".limit-plan")!.textContent;
+    vi.spyOn(Date, "now").mockReturnValue(NOW * 1000);
+    try {
+      const first = refreshLimits();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_move_plan"));
+      // Whether anything waits for the person isn't known until the plan is read.
+      expect(said()).toContain("What you can do · To give agents more room");
+      expect(live().textContent).not.toContain("You don’t need to do anything");
+      answer([...plan]);
+      await first;
+      expect(said()).toContain("What you can do · You don’t need to do anything.");
+      read = Promise.resolve([...plan, agent("held", "claude-default")]);
+      await refreshLimits();
+      expect(said()).toContain("What you can do · If an agent waiting for you pauses on its limit, press Move paused agents. To give agents more room, add another Claude account");
+      expect(live().textContent).toContain("What you can do. If an agent waiting for you pauses");
+      expect(live().textContent).not.toContain("You don’t need to do anything");
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+      setLimitAccounts([]);
+      limitBar(NOW * 1000);
+    }
+  });
+
+  it("keeps the keyboard on the step's Settings link while the countdown runs, and says nothing new", () => {
+    state.role = "host";
+    setLimitSwitchAt(90);
+    setLimitAccounts([main]);
+    const root = document.body.appendChild(document.createElement("div"));
+    const draw = (sec: number) => keepingFocus(() => root.replaceChildren(limitBar((NOW + sec) * 1000)!));
+    const link = () => details(root).querySelector<HTMLElement>(".limit-plan .settings-link")!;
+    try {
+      draw(0);
+      chip(root).click();
+      draw(0);
+      link().focus();
+      const said = live().textContent;
+      expect(said).toContain("Add another Claude account in Settings → Accounts");
+      draw(120);
+      expect(details(root).textContent).toContain("resets in 58m.");
+      expect(document.activeElement).toBe(link());
+      expect(live().textContent).toBe(said);
+    } finally {
+      chip(root).click();
+      setLimitAccounts([]);
+      limitBar(NOW * 1000);
+      root.remove();
     }
   });
 
@@ -523,7 +580,7 @@ it("promises no move when neither running nor paused agents move on their own", 
   state.role = "host";
   setLimitAccounts([main, work]);
   setLimitSwitchAt(0);
-  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")).toBeNull();
+  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent).toBe("What you can do · Choose when Yoke moves agents in Settings → Usage limits, or wait for this account’s limit to reset. This account’s 5-hour limit resets in 1h.");
   setLimitMovePaused(true);
   expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent).toContain("if they pause on a limit");
 });
@@ -563,11 +620,11 @@ it("updates from Accounts immediately and doesn't restore a removed hand-off tar
     ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve({ last: null, held: [], switch_at: 90 }));
   const poll = refreshLimits();
   setLimitAccountsFromSettings([main], beginAccountsRead());
-  expect(plan()).toContain("Add another Claude account.");
+  expect(plan()).toContain("Add another Claude account in Settings → Accounts");
   finish([main, work]);
   await poll;
   expect(plan()).not.toContain("Work");
-  expect(plan()).toContain("Add another Claude account.");
+  expect(plan()).toContain("Add another Claude account in Settings → Accounts");
   call.mockReset();
 });
 
@@ -581,9 +638,9 @@ it("keeps a newer poll when Settings publishes a list buffered during an edit", 
   call.mockImplementation(async (cmd: string) => cmd === "accounts_list"
     ? [main] : { last: null, held: [], switch_at: 90 });
   await refreshLimits();
-  expect(plan()).toContain("Add another Claude account.");
+  expect(plan()).toContain("Add another Claude account in Settings → Accounts");
   setLimitAccountsFromSettings([main, work], bufferedRead);
-  expect(plan()).toContain("Add another Claude account.");
+  expect(plan()).toContain("Add another Claude account in Settings → Accounts");
   call.mockReset();
 });
 
@@ -681,6 +738,32 @@ describe("closing the limit banners", () => {
       expect(closed.querySelector('[aria-label="Close paused-agents warning"]')).toBeNull();
     } finally {
       state.status.clear();
+      forget();
+    }
+  });
+
+  it("keeps a closed usage warning closed when the same window's reset time is read a second later or earlier", () => {
+    state.role = "host";
+    forget();
+    const resetting = (at: number) => {
+      const r = reading(100);
+      r.meter.windows[0].resets_at = at;
+      return r;
+    };
+    try {
+      setLimitAccounts([resetting(1798327855)]);
+      const now = 1798320000 * 1000;
+      usageClose(limitBar(now)!)!.click();
+      for (const at of [1798327856, 1798327854]) {
+        setLimitAccounts([resetting(at)]);
+        expect(limitBar(now), String(at)).toBeNull();
+      }
+      // A reload forgets the window's memory; local storage still says what was closed.
+      resetClosedBanners();
+      expect(limitBar(now), "after a reload").toBeNull();
+      setLimitAccounts([resetting(1798327855 + 5 * 3600)]);
+      expect(chip(limitBar(now)!), "the next window").not.toBeNull();
+    } finally {
       forget();
     }
   });

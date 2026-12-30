@@ -4,15 +4,17 @@ import { withContext } from "../context";
 import { registerTextSelection } from "./textSelection";
 
 const project = { id: "p", name: "Demo", folder: "/demo", kitchen: { host: "local", name: "demo" } };
-const app = vi.hoisted(() => ({ call: vi.fn(), state: { role: "host", joined: null as unknown, selected: "p", mode: { kind: "view" }, view: "chat" } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), state: { status: new Map<string, unknown>(), role: "host", joined: [] as unknown[], selected: "p", mode: { kind: "view" }, view: "chat" } }));
 vi.mock("../app", () => ({ selectedProject: () => project.id === app.state.selected ? project : undefined, ...app }));
 const ask = vi.fn((..._args: unknown[]) => ({ el: document.createElement("div"), close: async () => {} }));
 vi.mock("./popover", () => ({ openPopover: (...args: unknown[]) => ask(...args) }));
 const view = vi.fn((..._args: unknown[]) => document.createElement("div"));
 vi.mock("../components/attachmentViewer", () => ({ openViewer: (...args: unknown[]) => view(...args) }));
-vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element) => Boolean(target.closest(".plain")) }));
+vi.mock("./selection", async (real) => ({ ...await real<typeof import("./selection")>(), pressOnText: (target: Element, _x: number, _y: number, altKey = false) => Boolean(target.closest(altKey ? ".plain" : ".plain, .beside")) }));
 
 const picture = "data:image/png;base64,cGljdHVyZQ==";
+const quote = vi.fn((..._args: unknown[]) => {});
+vi.mock("../components/composer", () => ({ replyQuoting: (...args: unknown[]) => quote(...args) }));
 beforeEach(() => {
   ask.mockClear();
   view.mockClear();
@@ -92,7 +94,213 @@ it("a text drag, including Option-drag, copies text and asks only after its popu
   app.call.mockResolvedValueOnce(180);
   (actions as unknown as { video: () => void }).video();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("screen_video_start", { rect: { left: 205, top: 205, right: 280, bottom: 250 } }));
-  document.querySelector(".screen-video-bar")?.remove();
+  // Stop ends its one-second poll, which would otherwise outlive this test and call the reset mock.
+  const press = (name: string) => vi.waitFor(() => {
+    const control = document.querySelector<HTMLButtonElement>(`.screen-video-${name}`);
+    expect(control).not.toBeNull();
+    control!.click();
+  });
+  app.call.mockResolvedValue(null);
+  await press("stop");
+  await press("close");
+  expect(app.call).toHaveBeenCalledWith("screen_video_stop");
+  expect(document.querySelector(".screen-video-bar")).toBeNull();
+});
+
+it("a drag beside words draws no box, and one with Option held does", async () => {
+  await installed();
+  const space = document.createElement("div");
+  space.className = "beside";
+  document.body.append(space);
+  for (const altKey of [false, true]) {
+    space.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0, altKey, clientX: 10, clientY: 20 }));
+    space.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, buttons: 1, altKey, clientX: 60, clientY: 60 }));
+    expect(document.querySelectorAll(".yk-box").length, `Option=${altKey}`).toBe(altKey ? 1 : 0);
+    window.dispatchEvent(new Event("pointercancel"));
+  }
+});
+
+it("asks nothing about a box over a row only the host sees, or over its words drawn elsewhere", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  chat.threads.set("p", [
+    { type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic on Baker Street' },
+  ]);
+  const at = (el: HTMLElement, left: number) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue({ left, top: 200, right: left + 50, bottom: 260 } as DOMRect);
+  const row = document.createElement("div");
+  row.dataset.hostOnly = "";
+  const copy = document.createElement("p");
+  copy.textContent = "AD: book the clinic on Baker Street";
+  const other = withContext(document.createElement("div"), { kind: "region", text: "An ordinary row" });
+  document.body.append(row, copy, other);
+  at(row, 200);
+  at(copy, 300);
+  at(other, 400);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return copy.contains(this.startContainer) ? [copy.getBoundingClientRect()] : []; } });
+  const drag = async (left: number) => {
+    app.call.mockClear();
+    for (const [type, x] of [["pointerdown", left + 5], ["pointermove", left + 40], ["pointerup", left + 40]] as const) other.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, buttons: 1, clientX: x, clientY: type === "pointerdown" ? 205 : 250 }));
+    await new Promise((r) => setTimeout(r, 5));
+    const said = document.querySelector(".yk-box-note")?.textContent ?? null;
+    document.querySelector(".yk-box")?.remove();
+    return [app.call.mock.calls.some(([cmd]) => cmd === "selection_capture"), said];
+  };
+  const refused = "Only you see some of this, so it can't go in a message";
+  expect(await drag(200)).toEqual([false, refused]);
+  expect(await drag(300)).toEqual([false, refused]);
+  expect(await drag(400)).toEqual([true, null]);
+  // An open dialog doesn't take what is behind it out of the picture.
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.append(other);
+  expect(await drag(300)).toEqual([false, refused]);
+  expect(await drag(400)).toEqual([true, null]);
+  document.body.append(other);
+  dialog.close();
+  dialog.remove();
+  // The same words in a chat row anyone there can read are that row's own.
+  copy.className = "msg";
+  copy.dataset.msg = "m1";
+  expect(await drag(300)).toEqual([true, null]);
+  // A help icon beside a row only the host sees asks about its own control alone.
+  const { askAbout } = await import("./askAbout");
+  const help = document.createElement("button");
+  help.textContent = "Help with this";
+  withContext(row, { kind: "region", text: "Book the clinic" });
+  document.body.append(help);
+  at(help, 200);
+  ask.mockClear();
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
+  expect(ask.mock.calls[0]?.[2]).toContain('"text":"Help with this"');
+  expect(ask.mock.calls[0]?.[2]).not.toContain("clinic");
+  // Nor does one that says those words itself.
+  help.textContent = "Book the clinic on Baker Street";
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2), 2000);
+  expect(ask.mock.calls[1]?.[2]).toContain('"text":"A control in the Yoke window"');
+  chat.threads.delete("p");
+});
+
+it("asks about the whole address of a link that draws it in short", async () => {
+  await installed();
+  const { markdown } = await import("../components/markdownView");
+  const { askAbout } = await import("./askAbout");
+  const long = "https://docs.example.com/guides/getting-started/installing-on-a-mac";
+  const [p] = markdown(`See ${long}`);
+  const help = document.createElement("button");
+  help.textContent = "Help with this";
+  document.body.append(p, help);
+  const drawn = [...p.querySelector("a")!.childNodes].find((n) => n.nodeType === Node.TEXT_NODE)!;
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  for (const el of [p, p.querySelector("a")!, help]) vi.spyOn(el, "getBoundingClientRect").mockReturnValue(rect);
+  // The parts at no size have boxes of no width.
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value(this: Range) { return [drawn.contains(this.startContainer) ? rect : { ...rect, right: 10, width: 0 }]; } });
+  expect(askAbout(help)).toBe(true);
+  await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1), 2000);
+  expect(ask.mock.calls[0]?.[2]).toContain(`"text":"${long}"`);
+});
+
+it("offers no message made of words selected in a row only the host sees, alone or across rows", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [{ left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 }] });
+  await installed();
+  const row = (id: string, only: boolean) => {
+    const p = document.createElement("p");
+    p.className = "plain msg";
+    p.dataset.msg = id;
+    if (only) p.dataset.hostOnly = "";
+    p.textContent = `words of ${id}`;
+    return p;
+  };
+  const thread = document.createElement("div");
+  const [open, mine, last] = [row("m1", false), row("i1", true), row("m2", false)];
+  thread.append(open, mine, last);
+  document.body.append(thread);
+  const select = (from: Element, to: Element) => {
+    from.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const range = document.createRange();
+    range.setStart(from.firstChild!, 0);
+    range.setEnd(to.firstChild!, to.firstChild!.textContent!.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    to.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    const shown = [document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled, !!document.querySelector(".yk-quote-reply")];
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    return shown;
+  };
+  expect(select(open, open)).toEqual([false, true]);
+  expect(select(mine, mine)).toEqual([true, false]);
+  expect(select(open, last)).toEqual([true, false]);
+  // A row anyone there can read, with a part only the host sees.
+  const card = row("m3", false);
+  const part = document.createElement("span");
+  part.dataset.hostOnly = "";
+  part.textContent = "their ask";
+  card.append(part, document.createTextNode(" and more"));
+  document.body.append(card);
+  expect(select(part, part)).toEqual([true, false]);
+  const whole = document.createRange();
+  whole.selectNodeContents(card);
+  card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(whole);
+  card.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+  expect(document.querySelector<HTMLButtonElement>(".yk-copy-ask")!.disabled).toBe(true);
+  document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  // The same words in a view that doesn't mark them.
+  const { chat } = await import("../chat");
+  const copy = document.createElement("p");
+  copy.className = "plain";
+  open.textContent = copy.textContent = "Book the clinic on Baker Street";
+  document.body.append(copy);
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook the clinic on Baker Street' }]);
+  expect(select(copy, copy)).toEqual([true, false]);
+  // In a chat row anyone there can read, they are that row's own words.
+  expect(select(open, open)).toEqual([false, true]);
+  chat.threads.delete("p");
+});
+
+it("says why selected words can't be asked about, and nothing when they can", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const p = document.createElement("p");
+  p.className = "plain";
+  p.textContent = "Some words";
+  document.body.append(p);
+  const select = () => {
+    p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    p.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    const button = document.querySelector<HTMLButtonElement>(".yk-copy-ask")!;
+    const why = document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent ?? null;
+    const shown = [button.disabled, why, document.querySelectorAll(".yk-copy-why").length];
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    return shown;
+  };
+  expect(select()).toEqual([false, null, 0]);
+  p.dataset.hostOnly = "";
+  expect(select()).toEqual([true, "Only you see some of this, so it can't go in a message", 1]);
+  delete p.dataset.hostOnly;
+  app.state.selected = "none";
+  try {
+    expect(select()).toEqual([true, "Open a project to ask about this", 1]);
+  } finally {
+    app.state.selected = "p";
+  }
+  // This Mac hosts projects and has joined this one: Yoke knows only the panes marked as the project's.
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(select()).toEqual([true, "Yoke can't tell if this is from the project, so it can't go in a message", 1]);
+    p.dataset.askProject = "p";
+    expect(select()).toEqual([false, null, 0]);
+  } finally {
+    app.state.joined = [];
+  }
 });
 
 it("a box drawn in someone else's project says nothing of this Mac's own: not their folders, nor their swarms", async () => {
@@ -110,14 +318,103 @@ it("a box drawn in someone else's project says nothing of this Mac's own: not th
   row("own", "Harbor", "/Users/me/harbor", document.body);
   const drawn = () => collect({ left: 10, top: 10, right: 90, bottom: 30 }).map((c) => (c as { name: string }).name);
   expect(drawn()).toEqual(["Demo", "Harbor"]);
-  app.state.joined = { room: "p" };
+  app.state.joined = [{ room: "p" }];
   try {
     expect(drawn()).toEqual(["Demo"]);
     app.state.mode = { kind: "settings" };
     expect(drawn()).toEqual([]);
   } finally {
     app.state.mode = { kind: "view" };
-    app.state.joined = null;
+    app.state.joined = [];
+  }
+});
+
+it("offers Help while a Concierge can answer and Bug once something files it, each about what was boxed", async () => {
+  const { provideBugReport } = await import("../help");
+  await installed();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "Save is greyed out" });
+  document.body.append(blank);
+  vi.spyOn(blank, "getBoundingClientRect").mockReturnValue({ left: 200, top: 200, right: 300, bottom: 260 } as DOMRect);
+  type Actions = { chat: (p: string) => void; help?: (p: string) => void; bug?: (p: string) => void };
+  const box = async (): Promise<Actions> => {
+    view.mockClear();
+    for (const [type, x, y] of [["pointerdown", 205, 205], ["pointermove", 280, 250], ["pointerup", 280, 250]] as const) {
+      blank.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }));
+    }
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    return view.mock.calls[0][2] as Actions;
+  };
+  const bug = vi.fn();
+  try {
+    const none = await box();
+    expect([none.help, none.bug]).toEqual([undefined, undefined]);
+    app.state.status.set("p", { agents: [{ role: "sous" }] });
+    provideBugReport(bug);
+    const actions = await box();
+    actions.help!(picture);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][2]).toContain("Save is greyed out");
+    expect(ask.mock.calls[0].at(-1)).toBe("help");
+    actions.chat(picture);
+    expect(ask.mock.calls[1].at(-1)).toBe("concierge");
+    actions.bug!(picture);
+    expect(bug).toHaveBeenCalledExactlyOnceWith(project, { context: expect.stringContaining("Save is greyed out"), picture });
+    // Another project came on screen since: nothing is filed for it.
+    app.state.selected = "other";
+    actions.bug!(picture);
+    expect(bug).toHaveBeenCalledTimes(1);
+  } finally {
+    provideBugReport(null);
+    app.state.selected = "p";
+    app.state.status.clear();
+  }
+});
+
+it("in someone else's project, words in a paste opened from its pane can be asked about, and one opened from outside it can't", async () => {
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  await installed();
+  const { sentPaste } = await import("../components/pastedPill");
+  const main = document.createElement("main");
+  main.dataset.askProject = "p";
+  const outside = document.createElement("div");
+  document.body.append(main, outside);
+  /** Opens a paste from `pane`, selects its words once `then` has run, and gives the button beside them. */
+  const askIn = (pane: HTMLElement, then = () => {}) => {
+    pane.replaceChildren(sentPaste("Notes from the call", 1, ""));
+    pane.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    then();
+    const body = document.querySelector<HTMLElement>(".paste-body")!;
+    body.classList.add("plain");
+    body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+    const words = document.createRange();
+    words.selectNodeContents(body);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(words);
+    body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+    return document.querySelector<HTMLButtonElement>(".yk-copy-ask")!;
+  };
+  app.state.joined = [{ room: "p" }];
+  try {
+    expect(askIn(outside).disabled).toBe(true);
+    const button = askIn(main);
+    expect(button.disabled).toBe(false);
+    button.click();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]?.[2]).toContain('"text":"Notes from the call"');
+    // Nor can one opened from a pane that shows another project.
+    main.dataset.askProject = "q";
+    expect(askIn(main).disabled).toBe(true);
+    // Nor one left open while the window goes to a project of this Mac's, from a joined one or another of its own.
+    app.state.joined = [{ room: "q" }];
+    for (const [from, pane] of [["q", main], ["own", outside]] as const) {
+      app.state.selected = from;
+      expect(askIn(pane, () => { app.state.selected = "p"; }).disabled, from).toBe(true);
+    }
+    expect(askIn(outside).disabled).toBe(false);
+  } finally {
+    app.state.joined = [];
+    app.state.selected = "p";
+    document.querySelector<HTMLButtonElement>(".paste-close")?.click();
   }
 });
 
@@ -154,6 +451,47 @@ it("Esc cancels a box drag at any point, from the press on: the box goes and not
   blank.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 250 }));
   await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
   expect(ask).not.toHaveBeenCalled();
+});
+
+it("a right-click during a drag ends it, whether or not the release still comes", async () => {
+  await installed();
+  const blank = withContext(document.createElement("div"), { kind: "region", text: "under the box" });
+  document.body.append(blank);
+  const clicked = vi.fn();
+  blank.addEventListener("click", clicked);
+  const send = (type: string, at: number, button = 0) => {
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, button, clientX: at, clientY: at });
+    blank.dispatchEvent(e);
+    return e;
+  };
+  const drawn = () => [document.querySelectorAll(".yk-box").length, document.documentElement.className];
+  // WebKit's menu takes the release; Chromium still sends it.
+  for (const released of [false, true]) {
+    send("pointerdown", 205);
+    send("pointermove", 280);
+    expect(drawn()).toEqual([1, "yk-dragging"]);
+    expect(send("contextmenu", 280, 2).defaultPrevented).toBe(false);
+    expect(drawn()).toEqual([0, ""]);
+    if (released) for (const type of ["pointerup", "click"]) send(type, 280);
+    send("pointermove", 300);
+    expect(drawn()).toEqual([0, ""]);
+  }
+  // Pressed, and not yet moved far enough for a box: moving on draws none.
+  send("pointerdown", 205);
+  send("contextmenu", 205, 2);
+  send("pointermove", 280);
+  expect(drawn()).toEqual([0, ""]);
+  await new Promise((r) => setTimeout(r, 5));
+  expect([app.call.mock.calls.length, view.mock.calls.length, clicked.mock.calls.length]).toEqual([0, 0, 0]);
+  // A right-click by itself holds back no later click.
+  send("pointerdown", 205, 2);
+  send("contextmenu", 205, 2);
+  send("pointerup", 205, 2);
+  send("click", 205);
+  expect(clicked).toHaveBeenCalledTimes(1);
+  // And the next drag takes its picture.
+  for (const [type, at] of [["pointerdown", 205], ["pointermove", 280], ["pointerup", 280]] as const) send(type, at);
+  await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
 });
 
 it("discards a pending screenshot when Escape ends the selection", async () => {
@@ -195,4 +533,27 @@ it("over an open dialog, draws the box and shows the viewer inside it, and asks 
   expect(ask.mock.calls[0]?.[2]).toContain("in the dialog");
   expect(ask.mock.calls[0]?.[2]).not.toContain("behind the dialog");
   dialog.close();
+});
+
+it("Reply quoting this says which of the thread's messages the words are from", async () => {
+  await installed();
+  const message = document.createElement("div");
+  message.className = "msg";
+  message.dataset.msg = "m1#2";
+  const words = document.createElement("p");
+  words.className = "plain";
+  words.textContent = "I decided to ship Friday";
+  message.append(words);
+  document.body.append(message);
+  const rect = { left: 10, top: 10, right: 60, bottom: 30, width: 50, height: 20 } as DOMRect;
+  vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(Range.prototype, "getClientRects").mockReturnValue([rect] as unknown as DOMRectList);
+  for (const type of ["pointerdown", "mousedown"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 10, clientY: 20 }));
+  const range = document.createRange();
+  range.selectNodeContents(words);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  for (const type of ["pointerup", "mouseup"]) words.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: 60, clientY: 20 }));
+  document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
+  await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
 });

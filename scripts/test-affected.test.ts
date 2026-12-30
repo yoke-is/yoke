@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
-import { checkCommand, knownFlakes, pick, rustFilters } from "./test-affected.mjs";
+import { checkCommand, knownFlakes, onlyWorkerTimedOut, pick, rustFilters } from "./test-affected.mjs";
 
 // Put together here, because a test with either of them in its text counts as reading folders, and always runs.
 const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
@@ -52,11 +52,34 @@ const REPO: Record<string, string> = {
   "src-tauri/src/speech.rs": "use crate::store;",
   "src-tauri/src/bin/probe.rs": "fn main() {}",
   "src-tauri-ios/src/store.rs": "use crate::chat;",
+  "src-tauri-ios/src/lib.rs": '// #[path = "../../src-tauri/src/team.rs"]\n#[path = "../../src-tauri/src/seal.rs"]\nmod seal;\nmod store;',
 };
 const read = (f: string) => REPO[f] ?? "";
 const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
 /** The UI tests picked besides the one that reads folders, which always is. */
 const ui = (...changed: string[]) => (picked(...changed).ui as string[]).filter((f) => f !== "src/colors.test.ts");
+
+// What Vitest 3.2 prints when its worker's call to a busy main process times out, on stderr and then stdout.
+const WORKER_TIMEOUT = `⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
+
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯
+Error: [vitest-worker]: Timeout calling "snapshotSaved"
+ ❯ Object.onTimeoutError node_modules/vitest/dist/chunks/rpc.-pEldfrD.js:53:10
+`;
+const vitestSummary = (tests: string, errors: number) => `\n Test Files  ${tests.replace(/\d+/g, "1")}\n      Tests  ${tests}\n${errors ? `     Errors  ${errors} error${errors > 1 ? "s" : ""}\n` : ""}   Start at  04:35:58\n`;
+
+it("knows a run where only Vitest's worker timed out", () => {
+  const passed = vitestSummary("4285 passed | 1 skipped (4286)", 1);
+  expect(onlyWorkerTimedOut(WORKER_TIMEOUT + passed)).toBe(true);
+  expect(onlyWorkerTimedOut((WORKER_TIMEOUT + passed).replace("     Errors  1 error", "\x1b[2m     Errors \x1b[22m \x1b[1m\x1b[31m1 error\x1b[39m\x1b[22m"))).toBe(true);
+  expect(onlyWorkerTimedOut(WORKER_TIMEOUT + vitestSummary("1 failed | 4284 passed (4285)", 1))).toBe(false);
+  expect(onlyWorkerTimedOut(`${WORKER_TIMEOUT}\nTypeError: x is not a function\n${vitestSummary("2 passed (2)", 2)}`)).toBe(false);
+  expect(onlyWorkerTimedOut(vitestSummary("2 passed (2)", 0))).toBe(false);
+  expect(onlyWorkerTimedOut("npm error Missing script: test")).toBe(false);
+});
 
 describe("the UI tests a change can break", () => {
   it("are the changed one, and those up to two uses away", () => {
@@ -134,10 +157,20 @@ it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
   expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
   expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+  // The phone's crate compiles this file of the Mac's too.
+  expect(picked("src-tauri/src/seal.rs")).toMatchObject({ rust: ["chat", "lib", "rooms", "seal"], phone: true });
+  expect(picked("src-tauri/src/team.rs").phone).toBe(false);
 });
 
 it("names the changed files it found no test for", () => {
   expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
+});
+
+it("checks the self-hosted package when text rules or relay client scripts change", () => {
+  for (const f of ["relay/wrangler.toml", "relay/src/new-client.js", "relay/src/nested/client.js", "relay/scripts/package-selfhost.mjs", "relay/scripts/selfhost-local.mjs", "relay/selfhost/front.mjs"])
+    expect(picked(f).selfhost, f).toBe(true);
+  for (const f of ["relay/src/room.ts", "relay/test/room.test.ts", "src/cart.ts"])
+    expect(picked(f).selfhost, f).toBe(false);
 });
 
 describe("the browser checks a change may break", () => {
@@ -203,6 +236,30 @@ describe("on a real checkout", () => {
   const script = fileURLToPath(new URL("./test-affected.mjs", import.meta.url));
   const list = (dir: string, base = "main") => spawnSync("node", [script, "--list", "--base", base], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
 
+  it("fails affected checks when the self-hosted package fails, and leaves it out under --ui", () => {
+    const dir = checkout({
+      "package.json": '{"scripts":{"test":"echo ui:"}}',
+      "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-refused; exit 7"}}',
+      "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html"]\n',
+      "scripts/slot.sh": '#!/bin/sh\nshift\nexec "$@"\n',
+    });
+    for (const folder of ["node_modules", "relay/node_modules"]) mkdirSync(join(dir, folder));
+    write(dir, { "relay/wrangler.toml": '[[rules]]\ntype = "Text"\nglobs = ["**/*.html", "**/new-client.js"]\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    const bad = run();
+    expect(bad.stdout).toContain("package-refused");
+    expect(bad.stdout).toContain("Failed: self-hosted server");
+    expect(bad.status).toBe(1);
+    const onlyUi = run("--ui");
+    expect(onlyUi.stdout).not.toContain("package-refused");
+    expect(onlyUi.status).toBe(0);
+    write(dir, { "relay/package.json": '{"scripts":{"test":"echo relay:","test:selfhost":"echo package-ok"}}' });
+    const good = run();
+    expect(good.stdout).toContain("package-ok");
+    expect(good.stdout).toContain("Everything picked passed");
+    expect(good.status).toBe(0);
+  }, 60_000);
+
   it("counts committed, staged, unstaged, new and deleted files, and not what main changed since", () => {
     const dir = checkout();
     expect(list(dir).stdout).toContain("Nothing changed since main");
@@ -238,6 +295,64 @@ describe("on a real checkout", () => {
     expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
   });
 
+  it("leaves out what merging main brought, on a branch stacked on another", () => {
+    // Two change each of these, at either end: this branch and main names.ts, its parent and main team.rs.
+    const ends = (file: string) => (top: string, end: string) => ({ [file]: `// ${top}\n\n\n\n\n// ${end}\n` });
+    const names = ends("src/names.ts"), team = ends("src-tauri/src/team.rs");
+    const dir = checkout({ ...names("top", "end"), ...team("top", "end") });
+    const commit = (message: string, files: Record<string, string>) => { write(dir, files); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", message); };
+    git(dir, "switch", "-q", "-c", "parent");
+    commit("parent", { "src/pill.ts": 'import "./pill.css"; export const pill = 2;', "docs/guide.md": "# Parent's guide", "src/pill.css": ".pill { color: red }", ...team("parent's", "end") });
+    git(dir, "switch", "-q", "-C", "work");
+    // guide.md goes back to main's words, which is this branch's work and not main's.
+    commit("own", { "docs/guide.md": REPO["docs/guide.md"], "src/shop.ts": "export const shop = 2;", ...names("own", "end") });
+    git(dir, "switch", "-q", "main");
+    commit("main moves on", { "src/price.ts": "export const price = 2;", "src-tauri/src/store.rs": "pub fn read() { }", ...names("top", "main's"), "src/pill.css": ".pill { color: blue }", ...team("top", "main's") });
+    git(dir, "update-ref", "refs/remotes/origin/main", "main");
+    git(dir, "switch", "-q", "work");
+    const before = list(dir, "parent").stdout;
+    expect(before).toContain("3 files changed since parent");
+    expect(before).not.toContain("Left out");
+    const picks = (stdout: string) => {
+      // One more than before: this branch settled the clash between its parent's pill.css and main's.
+      expect(stdout).toContain("4 files changed since parent");
+      expect(stdout).toContain("Left out 3 files that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 4 of \d+: src\/colors\.test\.ts src\/names\.test\.ts src\/pill\.test\.ts src\/shop\.test\.ts$/m);
+      expect(stdout).toMatch(/Rust modules: 1 of \d+: links$/m);
+    };
+    // Before the merge is committed, and after.
+    expect(() => git(dir, "merge", "-q", "--no-commit", "--no-ff", "main")).toThrow();
+    write(dir, { "src/pill.css": ".pill { color: purple }" });
+    git(dir, "add", "src/pill.css");
+    picks(list(dir, "parent").stdout);
+    git(dir, "commit", "-q", "--no-edit");
+    picks(list(dir, "parent").stdout);
+    // An older commit of main's own is no parent branch: all that main changed since counts.
+    git(dir, "switch", "-q", "--detach", "main");
+    expect(list(dir, "main~1").stdout).toContain("5 files changed since main~1");
+  });
+
+  it("counts a file its parent deleted and main changed, whichever way the branch settled it", () => {
+    for (const kept of [true, false]) {
+      const dir = checkout();
+      git(dir, "switch", "-q", "-c", "parent");
+      git(dir, "rm", "-q", "src/price.ts");
+      git(dir, "commit", "-q", "-m", "parent");
+      git(dir, "switch", "-q", "main");
+      write(dir, { "src/price.ts": "export const price = 2;", "src/pill.css": ".pill { color: blue }" });
+      git(dir, "commit", "-q", "-am", "main moves on");
+      git(dir, "update-ref", "refs/remotes/origin/main", "main");
+      git(dir, "switch", "-q", "-C", "work", "parent");
+      expect(() => git(dir, "merge", "-q", "main")).toThrow();
+      git(dir, ...(kept ? ["add"] : ["rm", "-q"]), "src/price.ts");
+      git(dir, "commit", "-q", "--no-edit");
+      const { stdout } = list(dir, "parent");
+      expect(stdout).toContain("1 file changed since parent");
+      expect(stdout).toContain("Left out 1 file that only changed by merging main in since this branch left parent.");
+      expect(stdout).toMatch(/UI test files: 3 of \d+: src\/cart\.test\.ts src\/colors\.test\.ts src\/price\.test\.ts$/m);
+    }
+  });
+
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
@@ -257,12 +372,67 @@ describe("on a real checkout", () => {
     expect(bad.status).toBe(1);
   }, 60_000);
 
+  it("tells a UI run whose worker timed out from one with a failed test, and runs only the UI tests with --ui", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"cat ui.txt; cat ui.err >&2; exit 1 #"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "ui.txt": vitestSummary("2 passed (2)", 1), "ui.err": WORKER_TIMEOUT });
+    mkdirSync(join(dir, "node_modules"));
+    const slow = run();
+    expect(slow.status).toBe(1);
+    expect(slow.stdout).toContain("\nFailed: UI tests (every test passed, but Vitest's worker timed out)\n");
+    expect(slow.stdout).toContain("npm run test:affected -- --ui --base main\n");
+    expect(slow.stdout).toContain("\ncargo: test");
+    write(dir, { "ui.txt": vitestSummary("1 failed | 1 passed (2)", 1) });
+    const bad = run("--ui");
+    expect(bad.status).toBe(1);
+    expect(bad.stdout).toContain("\nFailed: UI tests\n");
+    expect(bad.stdout).not.toContain("cargo: test");
+    write(dir, { "package.json": '{"scripts":{"test":"echo ui:"}}' });
+    const good = run("--ui");
+    expect(good.status).toBe(0);
+    expect(good.stdout).toContain("\nThe UI tests picked passed; --ui runs no others");
+    expect(good.stdout).not.toContain("Rust modules:");
+  }, 60_000);
+
+  it("runs only the Rust tests with --rust, only the script tests with --scripts, and both with both", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n', "scripts/slot.sh": '#!/bin/sh\necho "slot: $*"\n', "src-tauri/tests/node.rs": "" });
+    const run = (args: string[], env = {}) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}", "src-tauri/src/main.rs": "fn main() { }", "src-tauri/tests/node.rs": "// new", "relay/src/room.ts": "export const room = 2;", "scripts/tests/notary.test.sh": "echo notary: ran" });
+    /** What a run started: the kinds of test, by what each one's stand-in prints. */
+    const ran = (stdout: string) => ["ui:", "cargo:", "slot:", "notary:"].filter((name) => stdout.includes(`\n${name} `));
+    // Neither needs the UI's or the relay's packages, which aren't installed here.
+    const rust = run(["--rust"]);
+    expect(ran(rust.stdout)).toEqual(["cargo:"]);
+    expect(rust.stdout.match(/^cargo: test --\S+/gm)).toEqual(["cargo: test --lib", "cargo: test --bins", "cargo: test --features", "cargo: test --lib"]);
+    expect(rust.stdout).toContain("\nOnly the Rust tests (--rust): the UI, script and relay tests that use them aren't looked at.\n");
+    expect(rust.stdout).not.toMatch(/UI test files:|Script tests:|Relay:/);
+    expect(rust.stdout).toContain("\nThe Rust tests picked passed; --rust runs no others");
+    expect(rust.status).toBe(0);
+    const broken = run(["--rust"], { CARGO_STATUS: "101" });
+    expect(broken.stdout).toContain("\nFailed: Rust tests, Rust binaries' tests, Rust integration tests, voice build's tests\n");
+    expect(broken.status).toBe(1);
+
+    const scripts = run(["--scripts"]);
+    expect(ran(scripts.stdout)).toEqual(["notary:"]);
+    expect(scripts.stdout).toContain("\nOnly the script tests (--scripts): the UI, Rust and relay tests that use them aren't looked at.\n");
+    expect(scripts.stdout).not.toMatch(/UI test files:|Rust modules|Rust integration|Relay:/);
+    expect(scripts.stdout).toContain("\nThe script tests picked passed; --scripts runs no others");
+    expect(scripts.status).toBe(0);
+
+    const both = run(["--rust", "--scripts"]);
+    expect(ran(both.stdout)).toEqual(["cargo:", "notary:"]);
+    expect(both.stdout).toContain("\nOnly the Rust and script tests (--rust --scripts): the UI and relay tests that use them aren't looked at.\n");
+    expect(both.stdout).toContain("\nThe Rust and script tests picked passed; --rust --scripts run no others");
+    // The command it gives to go on without the UI tests keeps to the parts asked for.
+    expect(run(["--ui", "--rust"]).stdout).toContain("npm run test:affected -- --ui --rust --anyway --base main\n");
+  }, 60_000);
+
   it("doesn't take a node_modules link to a file for installed packages", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "relay/node_modules"));
     write(dir, { "src/price.ts": "export const price = 3;", "relay/src/room.ts": "export const room = 2;" });
-    const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    const { stdout, status } = spawnSync("node", [script, "--base", "main", "--anyway"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
     expect(stdout).not.toContain("ui:");
     const helper = realpathSync(join(dir, "helper/node-modules"));
     expect(stdout).toContain(`\nnode_modules is there but isn't a folder of packages (it leads to ${helper}), so the UI tests can't load. Remove it (rm node_modules)`);
@@ -386,9 +556,7 @@ describe("on a real checkout", () => {
     expect(bare.stdout).not.toContain("\nui:");
     expect(bare.stdout).toContain("run `npm ci` here, then this again");
     expect(bare.stdout).not.toContain("ln -s");
-    expect(bare.stdout).toContain("\nFailed: UI tests\n");
-    // Repeated under the verdict, since Rust tests' output can push the first telling out of sight.
-    expect(bare.stdout.slice(bare.stdout.lastIndexOf("\nFailed:"))).toContain("run `npm ci` here, then this again");
+    expect(bare.stdout).toContain("\nNo tests were run.");
     expect(bare.status).toBe(1);
 
     const twin = `${dir}-twin`, other = `${dir}-other`;
@@ -406,6 +574,53 @@ describe("on a real checkout", () => {
     const installed = run();
     expect(installed.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
     expect(installed.status).toBe(0);
+  }, 60_000);
+
+  it("runs nothing when the UI tests are due and can't run, unless told to run the rest anyway", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\n' });
+    const run = (...args: string[]) => spawnSync("node", [script, "--base", "main", ...args], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}" });
+    const stopped = run();
+    expect(stopped.stdout).toContain("run `npm ci` here, then this again");
+    expect(stopped.stdout).toContain("\nNo tests were run. To run all but the UI tests as things are: npm run test:affected -- --anyway --base main\n");
+    expect(stopped.stdout).not.toContain("\n$ ");
+    expect(stopped.status).toBe(1);
+    expect(run("--ui").stdout).toContain("\nNo tests were run.\n");
+    expect(run("--list").status).toBe(0);
+
+    const rest = run("--anyway");
+    expect(rest.stdout).toContain("\ncargo: test --lib");
+    // Said again under the verdict, since Rust tests' output can push the first telling out of sight.
+    expect(rest.stdout.slice(rest.stdout.lastIndexOf("\nFailed: UI tests\n"))).toContain("run `npm ci` here, then this again");
+    expect(rest.status).toBe(1);
+
+    // Both folders' missing packages are told at once. The relay's tests alone aren't something --anyway can run.
+    git(dir, "rm", "-q", "-r", "scripts/tests");
+    git(dir, "commit", "-q", "-m", "no script tests");
+    git(dir, "branch", "-f", "main");
+    write(dir, { "src-tauri/src/links.rs": REPO["src-tauri/src/links.rs"], "relay/src/room.ts": "export const room = 2;" });
+    const both = run();
+    expect(both.stdout).toContain("run `npm ci` here, then this again");
+    expect(both.stdout).toContain("run `npm ci` in relay/, then this again");
+    expect(both.stdout).toMatch(/\nNo tests were run\.\n$/);
+    mkdirSync(join(dir, "relay/node_modules"));
+    const relay = run();
+    expect(relay.stdout).not.toContain("in relay/");
+    expect(relay.stdout).toContain("\nNo tests were run. To run all but the UI tests");
+
+    // A package's change makes every UI test due.
+    write(dir, { "relay/src/room.ts": REPO["relay/src/room.ts"], "src-tauri/src/links.rs": "fn open() {}" });
+    write(dir, { "package.json": '{"scripts":{"test":"echo ui: all"}}' });
+    expect(run().stdout).not.toContain("\n$ ");
+    // With no UI test due, missing packages stop nothing.
+    git(dir, "checkout", "-q", "--", "package.json", "src/price.ts");
+    git(dir, "rm", "-q", "src/colors.test.ts");
+    git(dir, "commit", "-q", "-m", "no folder readers");
+    git(dir, "branch", "-f", "main");
+    const rust = run();
+    expect(rust.stdout).toContain("UI test files: 0 of ");
+    expect(rust.stdout).toContain("\ncargo: test --lib");
+    expect(rust.status).toBe(0);
   }, 60_000);
 
   it("names at most six browser checks, and how many more there are", () => {

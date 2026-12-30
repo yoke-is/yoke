@@ -25,8 +25,8 @@ jobs:
   # left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own PR
   # (diffed against the queue entry ahead of it) changes something they check: Rust, scripts, CI,
   # Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
-  # the app-bar fit check, which build-and-test's leg with the script tests runs when it runs and
-  # the app-bar-fit job runs only otherwise, so an entry waits for one Mac fewer. When
+  # the app-bar fit and chat scroll checks, which build-and-test's leg with the script tests runs
+  # when it runs and the app-bar-fit job runs only otherwise, so an entry waits for one Mac fewer. When
   # needs-macos.sh finds nothing the Rust legs read, only scripts, other workflows or package files,
   # it runs one build-and-test leg with the script tests and no Rust. On a PR,
   # Rust is checked on Linux only: formatting (rust-fmt) and clippy outside macOS-only code
@@ -43,7 +43,9 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
+      own_mac_leg: ${{ steps.own-mac.outputs.leg }}
       macos: ${{ steps.classify.outputs.macos }}
       macos_legs: ${{ steps.classify.outputs.macos_legs }}
       app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
@@ -54,12 +56,14 @@ jobs:
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
           bash scripts/tests/health-notice.test.sh
           bash scripts/tests/app-bar-fit-gate.test.sh
+          bash scripts/tests/own-mac-leg.test.sh
       # A pushed branch is public, and old commits can come back through one (an old main merged
       # in), so every commit the pull request brings is checked, not only its final files.
       - name: No forbidden name in this pull request's commits
@@ -71,6 +75,17 @@ jobs:
           # Both in full (main's whole history is about 18 MB): the check refuses a cut range.
           git fetch --quiet --no-tags origin "$BASE" "$HEAD_SHA"
           bash scripts/ci/forbidden-names.sh "$BASE" "$HEAD_SHA"
+      # Which build-and-test leg, if any, runs on our own Mac instead of one of GitHub's.
+      - id: own-mac
+        if: github.event_name == 'merge_group'
+        env:
+          SWITCH: ${{ vars.YOKE_OWN_MAC }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          leg=$(bash scripts/ci/own-mac-leg.sh) || leg=
+          echo "leg=$leg" | tee -a "$GITHUB_OUTPUT"
       - id: classify
         env:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.
@@ -80,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # The web app's own files and the checks of its built page.
-          web_app='^(src/web/|src/guest\.ts$|web/|web\.html$|vite\.web\.config\.ts$|dev/web(Build|(Arrival|MacBanner|PhoneTaps|Project|Shell|Start)\.check)\.mjs$)'
+          web_app='^(src/web/|src/guest\.ts$|web/|web\.html$|vite\.web\.config\.ts$|dev/web(Build|(Arrival|Invite|MacBanner|PhoneTaps|Project|Shell|Start)\.check)\.mjs$)'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             echo "macOS jobs wait for the merge queue"
             echo "macos=false" | tee -a "$GITHUB_OUTPUT"
@@ -211,7 +226,10 @@ jobs:
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       # relay/redact-wasm builds the Mac's redactor to WebAssembly (npm run build:redact).
-      - run: rustup target add wasm32-unknown-unknown
+      - uses: ./.github/actions/rust
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - name: Redactor crate's format and lint
         run: cargo fmt --check --manifest-path redact-wasm/Cargo.toml && cargo clippy --release --target wasm32-unknown-unknown --manifest-path redact-wasm/Cargo.toml -- -D warnings
       - name: Save the npm cache on main
@@ -225,6 +243,16 @@ jobs:
         run: npm run test:workerd
       - name: Self-hosted server download, unpacked and run on workerd
         run: npm run test:selfhost
+      - name: Get the pinned call server
+        env:
+          LIVEKIT: 1.14.1
+          LIVEKIT_SHA256: 29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/livekit.tgz" "https://github.com/livekit/livekit/releases/download/v$LIVEKIT/livekit_${LIVEKIT}_linux_amd64.tar.gz"
+          echo "$LIVEKIT_SHA256  $RUNNER_TEMP/livekit.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/livekit" && tar -xzf "$RUNNER_TEMP/livekit.tgz" -C "$RUNNER_TEMP/livekit"
+      - name: Calls against a real call server
+        run: LIVEKIT_BIN="$RUNNER_TEMP/livekit/livekit-server" npm run test:calls
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter
@@ -300,10 +328,16 @@ jobs:
         run: python3 scripts/check-ui.py --timeout 300 -- node dev/largeThread.check.mjs
       - name: Chat writes no scroll position while the reader scrolls
         run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatWheelNoWrites.check.mjs
+      - name: Chat keeps a reader's place as they scroll up a little and back
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatUpAndBack.check.mjs
       - name: Show earlier holds a reader's place as a picture arrives below
         run: python3 scripts/check-ui.py --timeout 180 -- node dev/chatEarlierPicture.check.mjs
+      - name: Reply threads open, take a reply and share a secret link
+        run: python3 scripts/check-ui.py --timeout 180 -- node dev/replyThreads.check.mjs
+      - name: An open thread follows its replies, or says how many came in below
+        run: python3 scripts/check-ui.py --timeout 120 -- node dev/threadNewReplies.check.mjs
       - name: Every release scene captures
-        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
+        run: python3 scripts/check-ui.py --timeout 480 -- node scripts/screenshots/release-features.mjs --all --out "$RUNNER_TEMP/release-scenes"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -314,15 +348,20 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The built web app in a real browser: its first page, the Mac banner and touch sizes, then
-  # someone invited by email, end to end in the built web app against the real relay under
-  # `wrangler dev`, in Chromium and WebKit. Nothing else runs this check, so a relay contract
-  # change that strands it can't land.
+  # The built web app in a real browser: its first page, the Mac banner, touch sizes and an invite
+  # followed through sign-in, then someone invited by email, end to end in the built web app
+  # against the real relay under `wrangler dev`, in Chromium and WebKit. Nothing else runs that
+  # last check, so a relay contract change that strands it can't land. It needs the relay and is the
+  # slowest, so it has a leg of its own, which a PR leaves to the merge queue.
   web-project:
     needs: changes
     if: needs.changes.outputs.web_project == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["app"]' || '["app", "project"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -346,6 +385,7 @@ jobs:
       - run: bash scripts/screenshots/install-chromium.sh webkit
       - run: npm run build:web
       - name: Web app checks
+        if: matrix.part == 'app'
         run: |
           failed=
           node dev/webMacBanner.check.mjs "$RUNNER_TEMP/web-app/banner" || failed="$failed webMacBanner"
@@ -353,14 +393,15 @@ jobs:
           python3 scripts/check-ui.py --timeout 120 -- node dev/webPhoneTaps.check.mjs "$RUNNER_TEMP/web-app/phone" || failed="$failed webPhoneTaps"
           node dev/webArrival.check.mjs "$RUNNER_TEMP/web-app/arrival" || failed="$failed webArrival"
           node dev/webShell.check.mjs "$RUNNER_TEMP/web-app/shell" || failed="$failed webShell"
+          node dev/webInvite.check.mjs || failed="$failed webInvite"
           [ -z "$failed" ] || { echo "::error::Failed:$failed"; exit 1; }
       - name: Web project check
-        if: github.event_name != 'pull_request'
+        if: matrix.part == 'project'
         run: node dev/webProject.check.mjs "$RUNNER_TEMP/web-project"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: queue-web-project-${{ github.sha }}
+          name: queue-web-project-${{ matrix.part }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/web-app
             ${{ runner.temp }}/web-project
@@ -375,7 +416,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: rustfmt
       - name: Rust format
@@ -392,7 +433,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/tauri-linux-deps
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
@@ -405,8 +446,8 @@ jobs:
         run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
 
   # System font metrics affect toolbar geometry, so measure on the app's target OS. When the macOS
-  # legs run, the one with the script tests runs this check itself, so the entry waits for one Mac
-  # fewer.
+  # legs run, the one with the script tests runs these checks itself, so the entry waits for one Mac
+  # fewer. A check added here goes there and in scripts/ci/app-bar-fit-gate.sh too.
   app-bar-fit:
     needs: changes
     if: needs.changes.outputs.app_bar_fit == 'true' && needs.changes.outputs.macos != 'true'
@@ -438,9 +479,13 @@ jobs:
     name: build-and-test (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-latest
-    # 45 before the leg with the script tests took on the app-bar fit check (up to 10 as its own job).
-    timeout-minutes: 55
+    # Our own Mac takes one leg of the merge queue's first entry (scripts/ci/own-mac-leg.sh), never a
+    # pull request's job. That isn't what protects it, since a pull request can edit this file: the
+    # Mac itself refuses every other job (scripts/ci/own-mac-job-started.sh). The leg with the script
+    # tests stays on GitHub's Macs, because it mounts disk images.
+    runs-on: ${{ github.event_name == 'merge_group' && needs.changes.outputs.own_mac_leg == matrix.name && fromJSON('["self-hosted","yoke-bravo"]') || 'macos-latest' }}
+    # 45 for the rest, and up to 20 for the app-bar-fit job's checks in the leg with the script tests.
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       # The Rust legs, or one leg of script tests: the changes job's classify step lists them.
@@ -461,11 +506,12 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust
         with:
           components: clippy, rustfmt
+      # Our own Mac builds from nothing: the cache holds builds made under GitHub's paths.
       - uses: Swatinem/rust-cache@v2
-        if: matrix.rust
+        if: matrix.rust && runner.environment == 'github-hosted'
         with:
           workspaces: src-tauri
           key: ${{ matrix.name }}
@@ -501,11 +547,14 @@ jobs:
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/ios-check-signing.test.sh
+          bash scripts/tests/ios-testflight-build.test.sh
           bash scripts/tests/ios-xcode.test.sh
           bash scripts/tests/ios-project.test.sh
+          bash scripts/tests/ios-check-icon.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/no-piped-commit.test.sh
+          bash scripts/tests/no-loud-roborev-review.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
@@ -522,10 +571,12 @@ jobs:
         run: |
           export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/rust-pin.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
           bash scripts/tests/forbidden-names.test.sh
+          bash scripts/tests/own-mac-leg.test.sh
           npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.ui && matrix.rust
@@ -584,21 +635,30 @@ jobs:
       - name: Rust tests
         if: matrix.rust
         working-directory: src-tauri
-        run: cargo test --locked ${{ matrix.features }}
+        # Our own Mac runs a job in a sandbox, which a few tests can't run in. scripts/ci/own-mac.md says
+        # where those run instead.
+        run: |
+          skip=
+          if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then skip=$(sed 's/^/--skip /' ../scripts/ci/own-mac-skip.txt); fi
+          cargo test --locked ${{ matrix.features }} -- $skip
       # These mount throwaway encrypted disk images, so they run here alone, never on anyone's Mac.
       # A filter that matches nothing passes too, so the count is checked.
       # The limit is over the 120 s one hdiutil call may take, so a stuck call is ended and named first.
       - name: Private image on the real hdiutil
         if: matrix.ui && matrix.rust
         working-directory: src-tauri
-        timeout-minutes: 5
+        timeout-minutes: 8
         env:
           YOKE_REAL_HDIUTIL: '1'
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/real-hdiutil.log"
-          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored 2>&1 | tee "$log"
-          grep -q '^test result: ok\. 3 passed; 0 failed' "$log" || { echo "expected all three real hdiutil tests to run"; exit 1; }
+          cargo test --locked ${{ matrix.features }} --lib private_image::tests::real -- --ignored --show-output 2>&1 | tee "$log"
+          grep -q '^test result: ok\. 5 passed; 0 failed' "$log" || { echo "expected all five real hdiutil tests to run"; exit 1; }
+          # What a person starts on a spare Mac with a real power cut: here each cut is a kill.
+          cargo build --locked ${{ matrix.features }} --example power-loss
+          target/debug/examples/power-loss ci "$RUNNER_TEMP/power-loss" 2>&1 | tee "$log"
+          grep -qx 'PASS: killed at 10 steps' "$log" || { echo "expected power-loss to pass at all ten steps"; exit 1; }
       - name: Clippy
         if: matrix.rust
         working-directory: src-tauri
@@ -607,10 +667,17 @@ jobs:
       - name: Install Chromium for layout checks
         if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
         run: npx playwright-core install --with-deps chromium
-      # ci-gate reads this step's conclusion by its name (scripts/ci/app-bar-fit-gate.sh).
+      # The app-bar-fit job's checks. ci-gate reads each one's conclusion by its step's name
+      # (scripts/ci/app-bar-fit-gate.sh).
       - name: App bar fits with the relay down and up
         if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
         run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
+      - name: Chat keeps the reader's scroll through a slow redraw
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatFrozenScroll.check.mjs
+      - name: The message being read stays put through long glides while everything arrives
+        if: matrix.ui && needs.changes.outputs.app_bar_fit == 'true'
+        run: python3 scripts/check-ui.py --timeout 240 -- node dev/chatLongStill.check.mjs
 
   # The one required check. It passes when every leg that should run passed, including a PR (its
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.

@@ -75,10 +75,11 @@ export async function call(who: Someone | null, method: string, path: string, bo
 
 export const requestId = () => crypto.randomUUID();
 
-export async function project({ moved = true } = {}) {
+/** `team`: only people on the host's team can be let in, as in rooms made before `guest_scope`. */
+export async function project({ moved = true, team = false } = {}) {
   const host = await person("host");
   joinTeam("org_t", host);
-  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
+  const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", ...(!team && { guest_scope: "project" }) });
   expect(room).toMatch(/^[0-9a-f]{32}$/);
   const api = (who: Someone | null, method: string, path: string, body?: Msg) =>
     call(who, method, `/api/projects/${room}${path}`, body && { id: requestId(), ...body });
