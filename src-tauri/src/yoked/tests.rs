@@ -1132,7 +1132,7 @@ while read -r line; do
   case "$line" in
     *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
     *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
-    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"thread/'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
     *'"method":"turn/start"'*)
       echo '{"id":4,"result":{}}'
       echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
@@ -1202,20 +1202,19 @@ fn lowering_a_running_agent_takes_its_higher_permission_away_mid_turn_or_stops_i
             assert_eq!(switch["request"]["mode"], "default", "{sent}");
             assert_eq!(life(&mut c, &agent), "running");
         } else {
-            // Codex's sandbox holds for the running turn: the agent is stopped, and says so.
+            // Codex's sandbox holds for the running turn: the agent starts again, and says so.
             let why = body(&r)["result"].as_str().unwrap().to_string();
             assert!(
                 why.starts_with(
-                    "codex was stopped: its runtime can't drop to Intern while it works."
+                    "codex was stopped and started again at Intern: its runtime can't drop to Intern while it works."
                 ),
                 "{why}"
             );
-            assert_eq!(life(&mut c, &agent), "stopped");
             let events = n.shared.lock().events_after(0).unwrap();
             assert!(events
                 .iter()
                 .map(body)
-                .any(|e| e["kind"] == "agent.stopped" && e["why"] == why.as_str()));
+                .any(|e| e["kind"] == "agent.again" && e["why"] == why.as_str()));
         }
     }
 }
@@ -1278,7 +1277,7 @@ fn a_stop_for_a_lower_that_isnt_confirmed_says_the_agent_may_keep_its_old_access
 }
 
 #[test]
-fn a_lower_claude_code_refuses_stops_the_agent() {
+fn a_lower_claude_code_refuses_starts_the_agent_again() {
     let home = tempfile::tempdir().unwrap();
     let (n, agent, work) = busy_concierge(home.path(), "c", "yolo");
     let _end = EndAgents(n.shared.clone());
@@ -1289,19 +1288,11 @@ fn a_lower_claude_code_refuses_stops_the_agent() {
         "agent.autonomy",
         json!({"agent": agent, "autonomy": "intern"}),
     );
-    let why = "con was stopped: its runtime can't drop to Intern while it works. Start it again to go on at Intern.";
+    let why = "con was stopped and started again at Intern: its runtime can't drop to Intern while it works. It goes on with its conversation, without the step it was on.";
     assert_eq!(body(&r)["result"], why, "{r:?}");
     // The log says what it answered too.
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        let list = body(&c.ask("list", "agent.list", json!({})));
-        let life = list["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|a| a["id"] == agent.as_str())
-            .unwrap()["life"]
-            .clone();
         let events = n.shared.lock().events_after(0).unwrap();
         let said = events.iter().map(body).any(|e| {
             e["kind"] == "agent.broken"
@@ -1310,10 +1301,10 @@ fn a_lower_claude_code_refuses_stops_the_agent() {
                     .unwrap_or("")
                     .starts_with(crate::adapters::LOWER_REFUSED)
         });
-        if (life == "stopped" || life == "exited") && said {
+        if said {
             break;
         }
-        assert!(Instant::now() < until, "still {life}, said {said}");
+        assert!(Instant::now() < until, "it wasn't logged");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -6351,10 +6342,10 @@ fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
         fs::write(home.path().join("bin/claude"), BUSY_CLAUDE).unwrap();
         let r = start_at(&mut c, "con", &work, "concierge", at);
         assert_eq!(r["ok"], true, "{r}");
-        // How many agents were told what to do.
+        // How many agents were told what to do, besides a Concierge a lower started again.
         let sent = work.join("in.txt");
-        let told =
-            || fs::read_to_string(&sent).map_or(0, |s| s.matches(r#""type":"user""#).count());
+        let new = |l: &&str| l.contains(r#""type":"user""#) && !l.contains("so you were stopped");
+        let told = || fs::read_to_string(&sent).map_or(0, |s| s.lines().filter(new).count());
         wait_for("the Concierge", &|| told() == 1);
         // Its start writes its settings here before spawning it: a pipe holds it there until read.
         let held = n.dir.join("agents/con-h1");
@@ -8130,19 +8121,24 @@ fn started_by(n: &Node, con: &str, id: &str, runtime: &str) -> String {
 }
 
 #[test]
-fn an_agent_is_lowered_with_the_concierge_that_started_it_or_ended() {
+fn an_agent_is_lowered_with_the_concierge_that_started_it_or_started_again() {
     use std::os::unix::fs::PermissionsExt;
-    let ended = "h1 was stopped: its runtime can't drop to Intern while it works. Its conversation so far is saved.";
-    let deaf = "h1 was stopped: it didn't confirm that it dropped to Intern. Its conversation so far is saved.";
-    let con = "con was stopped: its runtime can't drop to Intern while it works. Start it again to go on at Intern.";
+    let again = "was stopped and started again at Intern: its runtime can't drop to Intern while it works. It goes on with its conversation, without the step it was on.";
+    let deaf = "h1 was stopped and started again at Intern: it didn't confirm that it dropped to Intern. It goes on with its conversation, without the step it was on.";
     let set = |to: &str| format!("{to}. The agents it started were set to {to} too: h1.");
     // The lines that lower the two, and what is said.
     for (level, to, runtime, lines, says) in [
         ("yolo", "Intern", "claude", 2, set("Intern")),
-        ("yolo", "Intern", "codex", 1, format!("Intern. {ended}")),
+        ("yolo", "Intern", "codex", 1, format!("Intern. h1 {again}")),
         ("yolo", "Intern", "claude", 1, format!("Intern. {deaf}")),
         // Its sandbox would go on running commands unasked.
-        ("teammate", "Intern", "claude", 0, format!("{con} {ended}")),
+        (
+            "teammate",
+            "Intern",
+            "claude",
+            0,
+            format!("con {again} h1 {again}"),
+        ),
         // The same access: only its level changes.
         ("senior", "Teammate", "claude", 0, set("Teammate")),
     ] {
@@ -8156,9 +8152,9 @@ fn an_agent_is_lowered_with_the_concierge_that_started_it_or_ended() {
             fs::write(work.join("deaf.txt"), "").unwrap();
         }
         let id = started_by(&n, &con, "h1", runtime);
-        let now = || n.shared.lock().agents.get(&id).cloned().unwrap();
+        let now = || n.shared.lock().agents.latest(&id).cloned().unwrap();
         wait_for("its conversation", &|| now().session.is_some());
-        let runs = !says.contains("h1 was stopped");
+        let first = now().pid.unwrap();
         // Asked again, one already there is left alone.
         for (ask, says) in [("down", says.as_str()), ("again", to)] {
             let down = json!({"agent": con, "autonomy": to.to_lowercase()});
@@ -8166,10 +8162,17 @@ fn an_agent_is_lowered_with_the_concierge_that_started_it_or_ended() {
             assert_eq!(body(&r)["result"], says, "{r:?}");
             let a = now();
             assert_eq!(a.autonomy.unwrap().name(), to);
-            assert_eq!(super::tree::running(a.pid.unwrap()), runs, "{says}");
+            assert!(super::tree::running(a.pid.unwrap()), "{says}");
+            // Never two of it, and what it was told went once.
+            assert!(a.id == id || !super::tree::running(first), "{says}");
+            assert_eq!(n.shared.lock().agents.list().len(), 2, "{says}");
             let sent = fs::read_to_string(work.join("in.txt")).unwrap();
             assert_eq!(sent.matches("set_permission_mode").count(), lines, "{says}");
+            assert_eq!(sent.matches("\"help\"").count(), 1, "{sent}");
         }
+        // What a node that starts again reads.
+        let saved = fs::read_to_string(n.dir.join("agents/agents.json")).unwrap();
+        assert!(!saved.contains(level), "{saved}");
         let events = n.shared.lock().events_after(0).unwrap();
         let logged = |e: &Value| e["kind"] == "agent.autonomy" && e["agent"] == id.as_str();
         assert_eq!(events.iter().map(body).filter(logged).count(), 1);

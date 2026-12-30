@@ -405,10 +405,11 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         .get("autonomy")
         .and_then(|a| serde_json::from_value(a.clone()).ok())
         .ok_or("agent.autonomy names the agent and its autonomy level")?;
+    // By its id now: a lower may have started it again under another.
     let a = shared
         .lock()
         .agents
-        .get(id)
+        .latest(id)
         .cloned()
         .ok_or("No agent by that id runs on this Mac.")?;
     if a.role != agents::Role::Concierge {
@@ -431,7 +432,7 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
     if s.stopped() {
         return Err(server::STOPPED.into());
     }
-    let now = match s.agents.get(id) {
+    let now = match s.agents.latest(id) {
         Some(n) if !raise || n.life == Life::Running => n.clone(),
         _ => return not_running(),
     };
@@ -440,6 +441,7 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
     }
     // A raise touches no running agent. An earlier lower may have saved an agent's level without
     // bringing it down, so a lower looks at every agent it started, whatever its saved level.
+    let id = now.id.as_str();
     let its = (s.agents.saved()).filter(|a| a.by.as_deref() == Some(id));
     let all = std::iter::once(&now).chain(its);
     let all: Vec<Agent> = all.filter(|_| Some(to) <= now.autonomy).cloned().collect();
@@ -453,6 +455,8 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
         log_level(&mut s, a, to);
     }
     drop(s);
+    // One lower at a time, so a later one finds each agent as this one left it.
+    let _one = LOWERING.lock().unwrap_or_else(|e| e.into_inner());
     let level = to.name();
     // What is said of the Concierge, of its agents now at that level, and of the others.
     let (mut own, mut set, mut said) = (level.to_string(), Vec::new(), Vec::new());
@@ -480,6 +484,9 @@ fn agent_autonomy(shared: &Arc<Shared>, params: &Map<String, Value>) -> Result<S
     (!unsure).then(|| said.clone()).ok_or(said)
 }
 
+/// Held while a lower brings agents down, their new starts included.
+static LOWERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Log that agent `a`, as it was, is at `to` now.
 fn log_level(s: &mut Server, a: &Agent, to: Autonomy) {
     let _ = s.record(
@@ -490,9 +497,14 @@ fn log_level(s: &mut Server, a: &Agent, to: Autonomy) {
 
 /// Bring agent `a` down to what `to`, its level or its Concierge's now, allows. Its runtime took
 /// its permission mode at launch: a lower reaches the running agent now, its running turn included.
-/// One that can't be lowered in place, doesn't confirm it or whose access isn't known is stopped,
-/// and the log and this say so; or that it may not have ended, and the node goes on stopping it.
+/// One that can't be lowered in place, doesn't confirm it or whose access isn't known is stopped
+/// and started again in its conversation ([`start_again`]), and the log and this say how that went;
+/// or that it may not have ended, and the node goes on stopping it.
 fn bring_down(shared: &Arc<Shared>, a: &Agent, to: Autonomy) -> Result<Option<String>, String> {
+    // An earlier lower may have started it again since `a` was read.
+    let Some(a) = shared.lock().agents.latest(&a.id).cloned() else {
+        return Ok(None);
+    };
     let lower = agents::access(Some(to));
     let name = to.name();
     // One lower at a time per node, held from reading the running access to recording the new
@@ -534,6 +546,20 @@ fn bring_down(shared: &Arc<Shared>, a: &Agent, to: Autonomy) -> Result<Option<St
         }
     };
     drop(talks);
+    let again = shared.lock().begin_again(&a.id);
+    let done = end_and_start_again(shared, &a, to, &why, &again);
+    shared.lock().started(&again);
+    done
+}
+
+/// The end of [`bring_down`]: stop `a`, for `why`, and start it again as `again`.
+fn end_and_start_again(
+    shared: &Arc<Shared>,
+    a: &Agent,
+    to: Autonomy,
+    why: &str,
+    again: &str,
+) -> Result<Option<String>, String> {
     let (state, how) = stop_agent(shared, &a.id);
     // A stop that didn't end it leaves it with its old access: said, not reported as a stop.
     if let Some(left) = unconfirmed_stop(state, &a.name) {
@@ -544,15 +570,93 @@ fn bring_down(shared: &Arc<Shared>, a: &Agent, to: Autonomy) -> Result<Option<St
         // It had ended by itself.
         return Ok(None);
     }
+    let from = {
+        let s = shared.lock();
+        // One a person stopped, or that had done what it was told, stays ended.
+        let over = s.work.is_stopped(&a.id) || s.ending.contains(&a.id) || s.turn_ended(&a.id);
+        let from = s.agents.get(&a.id).filter(|a| !over && a.session.is_some());
+        from.cloned()
+    };
+    let went = from.map(|from| start_again(shared, from, to, again));
     let mut s = shared.lock();
-    let mut why = format!("{} was stopped: {why}.", a.name);
-    if a.role == agents::Role::Concierge {
-        why.push_str(&format!(" Start it again to go on at {name}."));
-    } else if s.agents.get(&a.id).is_some_and(|a| a.session.is_some()) {
-        why.push_str(" Its conversation so far is saved.");
+    // Under its new id, once that is saved.
+    let now = s.agents.latest(&a.id).unwrap_or(a).clone();
+    let level = now.autonomy.unwrap_or(to).name();
+    let (again, mut then) = match went {
+        Some(Ok(true)) => (
+            true,
+            " It goes on with its conversation, without the step it was on.".into(),
+        ),
+        Some(Ok(false)) => (
+            true,
+            " It hasn't said yet that it goes on with its conversation.".into(),
+        ),
+        Some(Err(e)) => (
+            false,
+            format!(" It couldn't start again: {}.", e.trim_end_matches('.')),
+        ),
+        None => (false, String::new()),
+    };
+    let (mut kind, mut how) = ("agent.again", format!(" and started again at {level}"));
+    if !again {
+        (kind, how) = ("agent.stopped", String::new());
+        if a.role == agents::Role::Concierge {
+            then.push_str(&format!(" Start it again to go on at {level}."));
+        } else if now.session.is_some() {
+            then.push_str(" Its conversation so far is saved.");
+        }
     }
-    let _ = s.record(json!({"kind": "agent.stopped", "agent": a.id, "name": a.name, "project": a.project, "why": why}));
+    let why = format!("{} was stopped{how}: {why}.{then}", a.name);
+    let _ = s.record(
+        json!({"kind": kind, "agent": now.id, "name": a.name, "project": a.project, "why": why}),
+    );
+    // Lowered once more as it started, and that couldn't be ended.
+    if s.ending.contains(&now.id) {
+        return Err(why);
+    }
     Ok(Some(why))
+}
+
+/// How often, each [`QUIT_CHECK`], an agent started again is looked at for its conversation: 15 s.
+const AGAIN_LOOKS: usize = 150;
+
+/// Start `from`, which a lower ended, again as `id` at `to` or what it was lowered to since, to go on
+/// with its conversation: whether it said by now that it has it back, or why it ended. What it was
+/// told isn't sent again, as it may have done some of it.
+fn start_again(shared: &Arc<Shared>, from: Agent, to: Autonomy, id: &str) -> Result<bool, String> {
+    let text = format!(
+        "Your autonomy level was lowered to {}. Your runtime couldn't cut what you may do while you \
+         worked, so you were stopped and started again in this conversation. The step you were on may \
+         or may not have finished: look before you do it again. If you had a task, take it again \
+         before you work on it; the project server can refuse that for up to 10 minutes, so try until \
+         it lets you. Then go on, and if you were already done, say so.",
+        to.name()
+    );
+    let wake = agents::Wake {
+        agent: from.id.clone(),
+        text,
+        autonomy: Some(to),
+    };
+    let mut start = wake.start(&from);
+    start.lowered = true;
+    if let (State::Failed, why) = run_agent(shared, id, start, Some(from)) {
+        return Err(why);
+    }
+    let mut ended = false;
+    for _ in 0..AGAIN_LOOKS {
+        std::thread::sleep(QUIT_CHECK);
+        let s = shared.lock();
+        if !s.waits(id) {
+            return Ok(true);
+        }
+        // Looked at twice: its last words can still be on their way.
+        let over = s.agents.get(id).is_none_or(|a| a.life != Life::Running);
+        if over && ended {
+            return Err("it ended before it had its conversation back".into());
+        }
+        ended = over;
+    }
+    Ok(false)
 }
 
 /// What a stop that ended a lower's agent says when it couldn't confirm the agent ended: nothing
@@ -710,7 +814,9 @@ fn not_stopped(s: &Server, id: &str) -> Result<(), String> {
 /// they start.
 fn upto(s: &Server, start: &Start) -> Result<Autonomy, String> {
     match &start.by {
-        Some(by) => (s.agents.get(by).and_then(|c| c.autonomy)).ok_or(NO_CONCIERGE.into()),
+        Some(by) => (s.agents.latest(by).and_then(|c| c.autonomy)).ok_or(NO_CONCIERGE.into()),
+        // Its saved level holds it, which it ran at or above before.
+        None if start.lowered => start.autonomy.ok_or(NO_CONCIERGE.into()),
         None => {
             let scope = confirm::Scope::new(&start.project, &start.folder, start.role);
             Ok(s.confirmed.upto(&scope))
@@ -740,7 +846,8 @@ fn begin_start(
         if start.by.is_some() {
             level = level.min(upto(&s, start)?);
         }
-        (start.by.is_none() || from.is_some()) && !s.confirmed.cover(&scope, level)
+        let asks = !start.lowered && (start.by.is_none() || from.is_some());
+        asks && !s.confirmed.cover(&scope, level)
     };
     if ask {
         let reason = confirm::start_reason(start, level);
@@ -756,7 +863,14 @@ fn begin_start(
     if ask {
         s.confirmed.raise(scope, level);
     }
+    if let Some(from) = from.filter(|_| start.lowered) {
+        // Lowered further since: this row's level is saved over that one's.
+        let now = s.agents.latest(&from.id).and_then(|a| a.autonomy);
+        level = now.map_or(level, |now| level.min(now));
+    }
     start.autonomy = Some(level);
+    // Its Concierge may have been started again under another id since it asked.
+    start.by = (start.by.take()).map(|by| s.agents.now(&by).map_or(by.clone(), str::to_string));
     let tag = match from {
         Some(from) => s.agents.wake(id, start, from),
         None => s.agents.begin(id, start),
@@ -1030,6 +1144,7 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             if let Err(e) = shared.lock().agents.set_session(&a.id, &session) {
                 eprintln!("yoked: couldn't save agent {}: {e}", a.id);
             }
+            shared.lock().went_on(&a.id);
             return;
         }
         // A tool call is answered where it is read, not logged.

@@ -142,8 +142,8 @@ pub struct Agent {
     /// Whether it may start agents follows its current level from its next ask, on its connection or
     /// over its stdin and stdout alike; they start at the lower of that and the level it was started
     /// at. A raise changes its [`access`] at its next start; a lower brings its running
-    /// access down now, or stops it when its runtime can't, and does the same to each agent it
-    /// started (`agent_autonomy`).
+    /// access down now, or starts it again in its conversation when its runtime can't, and does the
+    /// same to each agent it started (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     /// The Concierge that started it, which it never has more autonomy than. None for one a person
@@ -258,6 +258,9 @@ pub struct Start {
     /// The Concierge that asked for it, set by the node: no request can name one.
     #[serde(skip)]
     pub by: Option<String>,
+    /// Started again by the node itself, as a lower had to end it: it asks nobody.
+    #[serde(skip)]
+    pub lowered: bool,
 }
 
 /// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
@@ -295,6 +298,7 @@ impl Wake {
             role: a.role,
             autonomy: self.autonomy,
             by: a.by.clone(),
+            lowered: false,
         }
     }
 }
@@ -482,6 +486,11 @@ impl Agents {
             .map(|a| a.id.as_str())
     }
 
+    /// [`Agents::now`], the agent itself.
+    pub fn latest(&self, id: &str) -> Option<&Agent> {
+        self.now(id).and_then(|now| self.get(now))
+    }
+
     /// Every agent as it is saved, without looking at what runs.
     pub fn saved(&self) -> impl Iterator<Item = &Agent> {
         self.by_id.values()
@@ -666,7 +675,7 @@ impl Agents {
 
     /// [`Agents::begin`] for an agent that ended, `from`, started again as `id` to go on with its
     /// conversation: it takes `from`'s place, so the agent is listed once. The files of a run that
-    /// a message started go with it; its first run's stay.
+    /// a message started go with it; its first run's stay. The agents it started are `id`'s now.
     pub fn wake(&mut self, id: &str, s: &Start, from: &Agent) -> io::Result<String> {
         let tag = self.put(id, s, Some(from))?;
         if !from.was.is_empty() {
@@ -692,7 +701,15 @@ impl Agents {
                 was.drain(1..was.len() - WAS_KEPT);
             }
         }
-        let before = from.and_then(|from| self.by_id.remove(&from.id));
+        let before = self.by_id.clone();
+        if let Some(from) = from {
+            self.by_id.remove(&from.id);
+            for a in self.by_id.values_mut() {
+                if a.by.as_ref() == Some(&from.id) {
+                    a.by = Some(id.into());
+                }
+            }
+        }
         self.by_id.insert(
             id.into(),
             Agent {
@@ -719,10 +736,7 @@ impl Agents {
         );
         if let Err(e) = self.save() {
             // Nothing is started then, so it has no row, and the run before keeps its place.
-            self.by_id.remove(id);
-            if let Some(before) = before {
-                self.by_id.insert(before.id.clone(), before);
-            }
+            self.by_id = before;
             return Err(e);
         }
         Ok(tag)

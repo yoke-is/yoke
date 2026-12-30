@@ -308,6 +308,12 @@ impl Work {
         self.stopping.extend(agents);
     }
 
+    /// Whether a person stopped `agent`, or the task it has.
+    pub(super) fn is_stopped(&self, agent: &str) -> bool {
+        let stop = |h: &Held| h.agent == agent && h.stop;
+        self.stopping.contains(agent) || self.held.values().any(stop)
+    }
+
     /// A Stop of `agent` couldn't end it, for `why`, so the roster still has it running: the task it
     /// has isn't renewed any more, and it is ended again until nothing of it runs.
     pub(super) fn keep_ending(&mut self, agent: &str, why: &str) {

@@ -351,6 +351,7 @@ fn start(shared: &Arc<Shared>, owner: u64, id: &str, start: Start) -> Result<Ses
             role: agents::Role::Agent,
             autonomy: None,
             by: None,
+            lowered: false,
         };
         let tag = f.roster.begin(id, &row);
         let tag = tag.map_err(|e| (Reason::Failed, format!("couldn't save the session: {e}")))?;

@@ -15,6 +15,7 @@ if [ "$1" = auth ]; then
   echo '{"loggedIn": true}'; exit 0
 fi
 printf '%s\n' "$*" >> args.txt
+[ -f "$d/gone" ] && exit 1
 while read -r line; do
   printf '%s\n' "$line" >> in.txt
   case "$line" in
@@ -22,7 +23,8 @@ while read -r line; do
     *'"type":"user"'*)
       echo '{"type":"system","subtype":"init","session_id":"s1"}'
       case "$line" in
-        *hold*) echo $$ > holding.pid ;;
+        *hold*|*'so you were stopped'*) echo $$ > holding.pid ;;
+        *linger*) echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}'; sleep 30 ;;
         *) echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
       esac ;;
   esac
@@ -561,4 +563,98 @@ fn a_concierge_whose_turn_ended_is_lowered_and_a_message_wakes_none_of_its_agent
         m.ended(run);
     }
     assert_eq!(m.n.confirm.asked(), asked, "a lower level needs no yes");
+}
+
+#[test]
+fn what_comes_while_a_lowered_agent_starts_again_holds() {
+    let cant = "its runtime can't drop to Apprentice while it works.";
+    let again = |who: &str, to: &str| {
+        let on = "It goes on with its conversation, without the step it was on.";
+        format!("{who} was stopped and started again at {to}: {cant} {on}")
+    };
+    let h1 = format!("Apprentice. {}", again("h1", "Apprentice"));
+    let ended = |why: &str| {
+        format!("Apprentice. h1 was stopped: {cant}{why} Its conversation so far is saved.")
+    };
+    let cancelled = ended(" It couldn't start again: It was stopped while it was starting.");
+    let all = ended(" It couldn't start again: Everything was stopped while this agent was starting, so it isn't running.");
+    let gone = ended(" It couldn't start again: it ended before it had its conversation back.");
+    let of = |agent: &str| json!({"agent": agent, "text": "more", "autonomy": "intern"});
+    let raise = json!({"agent": "con", "autonomy": "yolo"});
+    let con = |to: &str| again("con", to);
+    // Which one is at work, on what, what comes, what the lower then says, and how often it ran.
+    for (old, prompt, method, params, says, runs) in [
+        (
+            "con-h1",
+            "hold",
+            "agent.message",
+            of("con-h1"),
+            h1.clone(),
+            2,
+        ),
+        // It ran before its Concierge was stopped, and runs on.
+        ("con-h1", "hold", "agent.stop", of("con"), h1, 2),
+        ("con-h1", "hold", "agent.stop", of("con-h1"), cancelled, 1),
+        (
+            "con-h1",
+            "hold",
+            "stop",
+            json!({"agents_only": true}),
+            all,
+            1,
+        ),
+        ("con-h1", "hold", "gone", json!({}), gone, 2),
+        // Its turn was over: only what it left still ran.
+        ("con-h1", "linger", "agent.list", json!({}), ended(""), 1),
+        ("con", "hold", "agent.autonomy", raise, con("Apprentice"), 2),
+        ("con", "hold", "agent.autonomy", of("con"), con("Intern"), 2),
+    ] {
+        let mut m = Mac::new();
+        let first = if old == "con" { prompt } else { "first words" };
+        m.start(
+            "con",
+            json!({"name": "con", "role": "concierge", "prompt": first}),
+        );
+        if old != "con" {
+            m.ended("con");
+            let con = m.n.shared.lock().agents.get("con").cloned().unwrap();
+            let tools = super::super::NodeTools(m.n.shared.clone());
+            agents::Tools::start(&tools, &con, "h1", "h1", prompt).unwrap();
+        }
+        let shared = m.n.shared.clone();
+        let now = || shared.lock().agents.latest(old).cloned().unwrap();
+        let ready = || prompt == "hold" || shared.lock().turn_ended(old);
+        wait_for("it to work", &|| now().session.is_some() && ready());
+        // As in a node that started since, which knows of nothing the person confirmed.
+        shared.lock().confirmed = Default::default();
+        fs::write(m.bin.join("held"), "").unwrap();
+        let ask = |id, method, to| body(&Client::connected(&m.n).ask(id, method, to));
+        // one-shot: a lower and what comes meanwhile, joined here.
+        let (says_now, other) = std::thread::scope(|threads| {
+            let down = json!({"agent": "con", "autonomy": "apprentice"});
+            let lower = threads.spawn(|| ask("down", "agent.autonomy", down));
+            let checking = || m.bin.join("checking").exists() || lower.is_finished();
+            wait_for("its new start", &checking);
+            if method == "gone" {
+                fs::write(m.bin.join("gone"), "").unwrap();
+            }
+            let other = threads.spawn(|| ask("other", method, params));
+            let lowered = || now().autonomy == Some(crate::risk::Autonomy::Intern);
+            wait_for("the other", &|| other.is_finished() || lowered());
+            fs::remove_file(m.bin.join("held")).unwrap();
+            (lower.join().unwrap(), other.join().unwrap())
+        });
+        assert_eq!(says_now["result"], says, "{method}");
+        assert_eq!(other["busy"] == true, method == "agent.message", "{other}");
+        let up = says == con("Apprentice");
+        assert_eq!(other["error"] == "con isn't running.", up, "{other}");
+        let ran = m.lines("args.txt").len() - usize::from(old != "con");
+        assert_eq!(ran, runs, "{method}: {says}");
+        assert_eq!(
+            now().life == Life::Running,
+            says.contains("goes on"),
+            "{method}"
+        );
+        assert_eq!(m.n.confirm.asked(), 1, "a lower asked the person: {method}");
+    }
 }

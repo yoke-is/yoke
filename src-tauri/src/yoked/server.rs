@@ -281,9 +281,41 @@ impl Server {
         self.stopped || self.starting.get(id) == Some(&Some(Halt::All))
     }
 
-    /// Whether the start or message `id` is still under way.
+    /// Whether the start or message `id` is still under way, or one that starts agent `id` again.
     pub fn is_starting(&self, id: &str) -> bool {
-        self.starting.contains_key(id)
+        self.starting.contains_key(id) || self.waking.contains_key(id)
+    }
+
+    /// Take a start of the node's own in place of agent `from`, before `from` is ended: from here
+    /// on no message starts it too, and a Stop of it stops this. Its id, for
+    /// [`Server::started`].
+    pub(super) fn begin_again(&mut self, from: &str) -> String {
+        let id = format!("again-{}", &ulid::Ulid::new().to_string()[10..]);
+        self.starting.insert(id.clone(), None);
+        self.waking.insert(from.into(), id.clone());
+        id
+    }
+
+    /// Run `id` has the conversation of the agent it takes the place of.
+    pub(super) fn went_on(&mut self, id: &str) {
+        self.waking.retain(|_, by| by != id);
+    }
+
+    /// Whether run `id` still waits for that conversation.
+    pub(super) fn waits(&self, id: &str) -> bool {
+        self.waking.values().any(|by| by == id)
+    }
+
+    /// Start `id` is over, however it ended.
+    pub(super) fn started(&mut self, id: &str) {
+        self.starting.remove(id);
+        self.went_on(id);
+    }
+
+    /// Whether run `agent` said its turn ended.
+    pub(super) fn turn_ended(&self, agent: &str) -> bool {
+        let ended = |e: &Value| e["kind"] == "agent.turn" && e["agent"] == agent;
+        (self.log.since(0)).is_ok_and(|log| log.iter().any(|(_, e)| ended(e)))
     }
 
     /// Stop start `id` alone, before its agent is saved. Whether it was under way.
@@ -698,8 +730,11 @@ impl Server {
                     let waking = self.waking.get(&agent).cloned();
                     self.cancel_start(waking.as_deref().unwrap_or(&agent));
                     self.work.stopping([agent.clone()]);
-                    // Nor does an agent it was starting come up without it.
-                    let by = |a: &&super::agents::Agent| a.by.as_ref() == Some(&agent);
+                    // Nor does an agent it was starting come up without it; one that ran before
+                    // and starts again does.
+                    let by = |a: &&super::agents::Agent| {
+                        a.by.as_ref() == Some(&agent) && !self.waits(&a.id)
+                    };
                     let its: Vec<_> = self
                         .agents
                         .saved()
@@ -778,8 +813,7 @@ impl Server {
     /// What the run `agent` (the id of the request that started or woke it) answered: `working`
     /// until it ended, then `done` with its turn's outcome and words, or `ended` when it has none.
     fn answer_of(&self, agent: &str) -> io::Result<Value> {
-        let starting =
-            self.starting.contains_key(agent) || self.waking.values().any(|by| by == agent);
+        let starting = self.starting.contains_key(agent) || self.waits(agent);
         if starting || self.agents.may_still_run(agent) {
             return Ok(json!({"state": "working"}));
         }
@@ -797,8 +831,7 @@ impl Server {
     /// Record how a request ended; its response, which also goes to each connection waiting
     /// on its id.
     pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
-        self.starting.remove(id);
-        self.waking.retain(|_, by| by != id);
+        self.started(id);
         let m = response(&self.done.finish(id, state, text)?);
         for tx in self.waiting.remove(id).unwrap_or_default() {
             let _ = tx.send(m.clone());
