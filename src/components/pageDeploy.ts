@@ -42,6 +42,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
       deploy.textContent = reading ? "Reading settings…" : busy ? "Sharing…" : deployed ? "Retry sharing" : "Deploy and share";
       close.textContent = deployed ? "Close without sharing" : "Close";
     }
+    const notDeployed = "The preview wasn't deployed. Try again.";
     const shareFailed = "Preview deployed, but its link wasn't shared. Retry sharing without deploying again. Closing or Stop drops this retry: sharing later uploads the build again.";
     const withRetry = (text: string) => deployed ? `${text} ${shareFailed}` : text;
     async function load() {
@@ -57,7 +58,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         const keeps = value.live && value.access !== "ungated" && value.pack?.state !== "down";
         facts.replaceChildren(
           h("p", {}, value.site === null ? value.refused ?? "No built site found. Build the project before deploying." : value.without_worker ? `Publishes ${value.site || "the project folder"} without the Worker in ${value.without_worker}: Yoke's server can't host a project's own Worker yet.` : value.worker ? `Builds the Worker in ${value.worker}, then publishes it${value.site ? ` with ${value.site}/` : ""}. This shares the Worker and uploaded files, not the dev server.` : `Publishes ${value.site || "the project folder"}. This shares uploaded files, not the dev server.`),
-          h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members, and anyone who used a link from Use, can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
+          h("p", {}, keeps ? value.access === "public" ? "The existing preview is Public: anyone with its address can open it." : value.access === "permissioned" ? "Only signed-in project members, and anyone who used a link from Use, can open this preview." : value.access === "admins" ? "Only the project's owner and Admins, signed in, and anyone who used a link from Use, can open this preview." : "The existing preview keeps its current access setting, which couldn't be read." : "New previews are Permissioned: only signed-in project members can open them."),
           h("p", {}, packLine(value.pack, !!value.live).text));
         status.textContent = !value.local ? "Deploy this project from its owner's Mac." : deployed ? shareFailed : "";
       } catch { status.textContent = withRetry("Couldn't read preview settings. Refresh to try again."); }
@@ -72,7 +73,7 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
           // Even a deploy that failed may have reached the relay: other copies read it again.
           const entry = await call<DeployEntry>("site_deploy", { id: project.id }).finally(() => noteDeployed(project.id));
           if (cancelled) return;
-          if (!entry.ok || !entry.url) throw new Error(entry.reason ?? "The preview wasn't deployed.");
+          if (!entry.ok || !entry.url) { status.textContent = entry.reason || notDeployed; return; }
           deployed = entry.url;
         }
         if (cancelled || !connectionsRunning()) return;
@@ -83,7 +84,9 @@ export function deployPage(project: Project, page: PageMedia): Promise<void> {
         if (!events.some(e => e.type === "posted" && e.id === event.id)) replaceThread(project.id, [...events, event]);
         render(); finish();
       } catch (error) {
-        if (!cancelled) status.textContent = deployed ? shareFailed : (error as Error)?.message || "The preview wasn't deployed. Try again.";
+        const err = error as { kind?: string; message?: string } | null;
+        const why = (err?.kind === "invalid" || err?.kind === "stopped") && err.message ? err.message : notDeployed;
+        if (!cancelled) status.textContent = deployed ? shareFailed : why;
       } finally { busy = false; if (!cancelled) controls(); }
     }
     dialog.addEventListener("cancel", e => { e.preventDefault(); finish(); });
