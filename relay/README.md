@@ -28,7 +28,8 @@ The live-stream redactor is the Mac's own `src-tauri/src/redact.rs`, built to We
 `redact-wasm/` into `src/redact.wasm` (`npm run build:redact`, which `npm test`, `test:workerd`, `check:bundle`
 and the deploys run first). That needs Rust stable with its WebAssembly target:
 `rustup target add wasm32-unknown-unknown`. When the file is already built from the same source, it
-says so and stops, without waiting for a Rust build slot.
+says so and stops, without waiting for a Rust build slot. A direct `vitest run` builds nothing: with a file
+from other source it stops before any test and names that command.
 
 Deploying by hand, build it before you read the deploy token: Cargo runs its crates' build scripts, and
 can wait many minutes for a slot. Run `npm run build:redact` without the token, then the deploy with it and

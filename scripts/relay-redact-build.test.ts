@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 // relay/scripts/build-redact.mjs in a small copy of the repo, with stand-ins for cargo-slot.sh and rustc.
@@ -12,8 +13,8 @@ const put = (file: string, text: string) => writeFileSync(at(file), text);
 const wasm = () => readFileSync(at("relay/src/redact.wasm"), "utf8");
 const builds = () => (existsSync(at("builds")) ? readFileSync(at("builds"), "utf8").trim().split("\n") : []);
 
-function run(env: Record<string, string> = {}) {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [at("relay/scripts/build-redact.mjs")], {
+function run(env: Record<string, string> = {}, args = [at("relay/scripts/build-redact.mjs")]) {
+  const { status, stdout, stderr } = spawnSync(process.execPath, args, {
     cwd: tmpdir(), encoding: "utf8", env: { ...process.env, RUSTC: at("rustc"), RUST_IS: "rustc 1.0.0", ...env },
   });
   return { status, out: stdout + stderr };
@@ -23,7 +24,7 @@ beforeEach(() => {
   // A folder name with a space, which Cargo's dependency file escapes.
   repo = join(realpathSync(mkdtempSync(join(tmpdir(), "yoke-redact-"))), "my yoke");
   for (const dir of ["scripts", "relay/scripts", "relay/src", "relay/redact-wasm/src", "src-tauri/src"]) mkdirSync(at(dir), { recursive: true });
-  cpSync(join(repoRoot, "relay/scripts/build-redact.mjs"), at("relay/scripts/build-redact.mjs"));
+  for (const file of ["build-redact.mjs", "redact-built.mjs"]) cpSync(join(repoRoot, "relay/scripts", file), at(`relay/scripts/${file}`));
   put("relay/redact-wasm/Cargo.toml", "toml");
   put("relay/redact-wasm/Cargo.lock", "lock");
   put("relay/redact-wasm/src/lib.rs", "lib");
@@ -110,5 +111,34 @@ describe("npm run build:redact", () => {
     expect(existsSync(at("relay/src/redact.wasm"))).toBe(false);
     run();
     expect(builds()).toHaveLength(2);
+  });
+});
+
+describe("a direct vitest run in relay/", () => {
+  const NOT_BUILT = "relay/src/redact.wasm is not built from this source: run npm run build:redact in relay/";
+  const check = (env?: Record<string, string>) => run(env, [at("relay/scripts/build-redact.mjs"), "--check"]);
+  // What vitest does with a globalSetup file before any test.
+  const setup = () => run({}, ["--input-type=module", "-e", `await (await import(${JSON.stringify(pathToFileURL(at("relay/scripts/redact-built.mjs")).href)})).default()`]);
+
+  it("goes on when redact.wasm is built from this source", () => {
+    run();
+    expect(check()).toEqual({ status: 0, out: "" });
+    expect(setup()).toEqual({ status: 0, out: "" });
+  });
+
+  it.each([
+    ["the app's redactor changed since", () => put("src-tauri/src/redact.rs", "changed")],
+    ["the file was built before builds were recorded", () => rmSync(at("relay/redact-wasm/target/redact-built.json"))],
+    ["there is no built file", () => rmSync(at("relay/src/redact.wasm"))],
+  ])("stops and names the command when %s, building nothing", (_, change) => {
+    run();
+    change();
+    expect(check()).toEqual({ status: 1, out: `${NOT_BUILT}\n` });
+    expect(setup()).toEqual({ status: 1, out: `${NOT_BUILT}\n` });
+    expect(builds()).toHaveLength(1);
+  });
+
+  it("asks before any test", () => {
+    expect(readFileSync(join(repoRoot, "relay/vitest.config.ts"), "utf8")).toContain('globalSetup: "./scripts/redact-built.mjs"');
   });
 });
