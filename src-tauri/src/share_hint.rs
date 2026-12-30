@@ -535,6 +535,7 @@ mod mac {
                     true
                 }
             });
+            browser.tried();
             crate::applog::write(&format!(
                 "Share: {} in the new post",
                 if pasted {

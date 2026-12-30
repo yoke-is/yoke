@@ -43,8 +43,11 @@ mod mac {
     use super::*;
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     use objc2_app_kit::NSWorkspace;
-    use objc2_foundation::{NSArray, NSNumber, NSString, NSURL};
-    use std::ptr::NonNull;
+    use objc2_foundation::{NSArray, NSBundle, NSNumber, NSString, NSURL};
+    use std::{
+        ptr::NonNull,
+        sync::{Mutex, MutexGuard},
+    };
 
     type Object = Retained<AnyObject>;
 
@@ -119,14 +122,23 @@ mod mac {
         url.map(|url| (url, within))
     }
 
+    struct Old(Object);
+    // SAFETY: an AXUIElement never changes once made, and CoreFoundation counts references atomically.
+    unsafe impl Send for Old {}
+
+    /// The boxes of posts opened before, by any panel since Yoke started, never to be pasted in again.
+    fn old() -> MutexGuard<'static, Vec<Old>> {
+        static OLD: Mutex<Vec<Old>> = Mutex::new(Vec::new());
+        OLD.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The person's browser, while Yoke watches it for the post box.
     #[derive(Default)]
     pub(crate) struct Browser {
         /// The browser Yoke asked to describe its pages, to be told to stop when this is dropped.
         described: Option<Object>,
-        /// The post box last seen, and those of the posts opened before, not to be pasted in again.
+        /// The post box last seen.
         seen: Option<Object>,
-        old: Vec<Object>,
     }
 
     impl Browser {
@@ -134,9 +146,10 @@ mod mac {
         fn at_post(&mut self, site: Site) -> Option<Object> {
             let workspace = NSWorkspace::sharedWorkspace();
             let https = NSURL::URLWithString(&NSString::from_str("https://x.com"))?;
-            let browser = workspace.URLForApplicationToOpenURL(&https)?.path()?;
+            let browser = workspace.URLForApplicationToOpenURL(&https)?;
+            let browser = NSBundle::bundleWithURL(&browser)?.bundleIdentifier()?;
             let front = workspace.frontmostApplication()?;
-            if front.bundleURL()?.path()? != browser {
+            if front.bundleIdentifier()? != browser {
                 return None;
             }
             // SAFETY: makes an element we own for a running app.
@@ -162,7 +175,7 @@ mod mac {
                 &url.query().map(|q| q.to_string()).unwrap_or_default(),
                 &role,
                 &within,
-            ) && !self.old.iter().any(|old| same(old, &focused));
+            ) && !old().iter().any(|old| same(&old.0, &focused));
             if new {
                 self.seen = Some(focused);
             }
@@ -172,7 +185,12 @@ mod mac {
         /// The post is about to be opened again: the box in the one before is no longer the one.
         pub(crate) fn pass_over(&mut self, site: Site) {
             self.at_post(site);
-            self.old.extend(self.seen.take());
+            self.tried();
+        }
+
+        /// Yoke had its one try in the post last seen.
+        pub(crate) fn tried(&mut self) {
+            old().extend(self.seen.take().map(Old));
         }
 
         /// Has the browser stop describing its pages, until the next look.
