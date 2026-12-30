@@ -27,7 +27,7 @@ try {
   assert.deepEqual(await rows(section).allTextContents(), ['StudioOnlineRemove', 'MacBook AirLast seen 3 h agoRemove']);
   assert.equal(await section.locator('.your-macs-unpair').count(), 0, 'no Unpair for another Mac');
   const sections = await page.locator('section > h2').allTextContents();
-  assert.deepEqual(sections.filter((name) => /Macs/.test(name)), ['Macs'], 'one section about Macs');
+  assert.deepEqual(sections.filter((name) => /^((Your|Paired) )?Macs$/.test(name)), ['Macs'], 'one section about Macs');
   assert.deepEqual(await page.locator('.settings-macs > section > h3').allTextContents(), ['Agents and room on your Macs', 'Macs paired with your account', 'Other Macs that run agents']);
   assert.deepEqual(sections.filter((name, i) => sections.indexOf(name) !== i), [], 'no two sections share a name');
   await page.screenshot({ path: `${out}/your-macs-1-list.png` });

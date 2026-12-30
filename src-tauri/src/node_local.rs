@@ -242,15 +242,11 @@ fn ask_hearing(
 
 /// Send the request `m` to the node listening in `dir`.
 fn send(dir: &Path, m: &Message) -> Sent {
-    send_within(dir, m, None)
+    send_hearing(dir, m, None, &mut Map::new())
 }
 
-/// [`send`], giving up after `limit` when that is sooner.
-fn send_within(dir: &Path, m: &Message, limit: Option<Duration>) -> Sent {
-    send_hearing(dir, m, limit, &mut Map::new())
-}
-
-/// [`send_within`], keeping the node's answer to `connect` in `connected`.
+/// [`send`], giving up after `limit` when that is sooner, and keeping the node's answer to `connect`
+/// in `connected`.
 fn send_hearing(
     dir: &Path,
     m: &Message,
