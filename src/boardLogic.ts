@@ -395,7 +395,7 @@ export function pillWords(column: Column, needsYou = false): string {
 export interface StripGroup {
   column: Column;
   /** The column's tasks, one bar each; a bar opens its task. */
-  tasks: { id: string; title: string; needsYou?: boolean }[];
+  tasks: { id: string; title: string; epic?: boolean; needsYou?: boolean }[];
 }
 
 export interface EpicSummary {
@@ -421,7 +421,7 @@ export function isEpic(b: Bead): boolean {
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
   const kids = all.filter((b) => b.parent === epic.id);
   const cols = kids.map((k) => columnOf(k, byId));
-  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title, ...(needsYou(k) ? { needsYou: true } : {}) }));
+  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title, ...(isEpic(k) ? { epic: true } : {}), ...(needsYou(k) ? { needsYou: true } : {}) }));
   const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
   const waiting = kids.filter((k, i) => cols[i] === "blocked" && needsYou(k)).length;

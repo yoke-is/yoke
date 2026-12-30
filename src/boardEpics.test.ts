@@ -83,6 +83,14 @@ describe("the board's layout", () => {
     expect([...card.children].map((c) => c.className)).toEqual(["s", "why", "t"]);
   });
 
+  it("names each bar by its kind: an epic inside an epic is an epic", async () => {
+    const inner = { ...kids[0], id: "e-1.9", title: "The inner epic", issue_type: "epic" } as Bead;
+    const el = boardView(room, vi.fn(async () => [epic, kids[0], inner]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector('.epic-card[data-epic="e-1"] .task-bar')).not.toBeNull());
+    const bars = [...el.querySelectorAll<HTMLElement>('.epic-card[data-epic="e-1"] .task-bar')];
+    expect(bars.map((b) => b.title).sort()).toEqual(["epic-1.9: The inner epic", "task-1.1: Make the button blue"]);
+  });
+
   it("marks an epic as one and draws its mini board, a placeholder for each empty column", async () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic-card")).not.toBeNull());
