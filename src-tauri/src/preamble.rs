@@ -1135,10 +1135,7 @@ pub fn render_with_risks(
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
-            (
-                "asked",
-                &(asked_brief(&project.asked) + &handoffs_brief(&project.handoffs)),
-            ),
+            ("asked", &asked_brief(&project.asked)),
             (
                 "name_thread",
                 if project.names_thread {
@@ -1155,6 +1152,7 @@ pub fn render_with_risks(
                     ""
                 },
             ),
+            ("handoffs", &handoffs_brief(&project.handoffs)),
             ("agent_names", &agent_names),
             ("presence_read", &crate::presence::agent_read()),
         ],
@@ -3720,13 +3718,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
             command: "plow".into(),
             agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
         });
+        // The most `open_handoffs` lists.
+        s.handoffs = vec!["msg-01MADSFRAMVY25X3Q5T8Q94KWB, from @researcher-1".into(); 5];
+        s.handoffs.push("And 25 more.".into());
         s.jobs = jobs_brief(&marketing(true), "ash");
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
-        // The most `open_handoffs` lists.
-        s.handoffs = vec!["msg-01MADSFRAMVY25X3Q5T8Q94KWB, from @researcher-1".into(); 5];
-        s.handoffs.push("And 25 more.".into());
         s.names_thread = true;
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
