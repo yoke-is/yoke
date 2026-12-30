@@ -190,6 +190,32 @@ it("asks nothing about a box over a row only the host sees, or over its words dr
   chat.threads.delete("p");
 });
 
+it("checks the words in fields under a box, whole, and describes none of them", async () => {
+  const { chat } = await import("../chat");
+  await installed();
+  const line = "Book the clinic on Baker Street";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  for (const [html, taken, left = 200] of [
+    [`<input value="${"word ".repeat(99)}${line}">`, false],
+    [`<textarea>${line.replaceAll(" ", "\n")}</textarea>`, false],
+    [`<input placeholder="${line}">`, false],
+    [`<select><option>Other<option selected>${line}</select>`, false],
+    [`<select><option selected>Other<option>${line}</select>`, true],
+    [`<input placeholder="${line}" value="Buy milk">`, true],
+    [`<input type="password" value="${line}">`, true],
+    [`<input style="visibility: hidden" value="${line}">`, true],
+    [`<input value="${line}">`, true, 400],
+  ] as [string, boolean, number?][]) {
+    view.mockClear();
+    document.body.innerHTML = `${html}<div></div>`;
+    vi.spyOn(document.body.firstElementChild!, "getBoundingClientRect").mockReturnValue({ left, top: 200, right: left + 100, bottom: 260 } as DOMRect);
+    for (const [type, x] of [["pointerdown", 150], ["pointermove", 210], ["pointerup", 210]] as const) document.querySelector("div")!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: x + 55 }));
+    await vi.waitFor(() => expect(taken ? view.mock.calls.length : document.querySelector(".yk-box-note")?.textContent, html).toBeTruthy());
+    expect(view.mock.calls.map((call) => (call[2] as { requiresAnnotationToChat: boolean }).requiresAnnotationToChat), html).toEqual(taken ? [true] : []);
+  }
+  chat.threads.delete("p");
+});
+
 it("asks about the whole address of a link that draws it in short", async () => {
   await installed();
   const { markdown } = await import("../components/markdownView");

@@ -104,9 +104,22 @@ function hostOnlyParts(root: ParentNode): Element[] {
   return [...root.querySelectorAll(`[${HOST_ONLY}]`), ...cited];
 }
 
+/** The whole words of each field the box covers, however few of them show. Only for checking: what a person types
+ *  isn't described with a picture, so `visibleText` leaves it out. A password is drawn as dots, and isn't read. */
+function fieldWords(sel: Rect): string {
+  return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input:not([type='password']), textarea, select")]
+    .filter((field) => {
+      const r = visibleRect(field);
+      return r.right > r.left && r.bottom > r.top && intersects(r, sel) && getComputedStyle(field).visibility !== "hidden";
+    })
+    .map((field) => field instanceof HTMLSelectElement ? field.selectedOptions[0]?.text : field.value || field.placeholder)
+    .join("\n");
+}
+
 /** Whether the box covers something only the host sees: its words or its picture would go in a
  *  message without what says they're private. The picture shows what is behind an open dialog too. */
 function coversHostOnly(sel: Rect): boolean {
+  if (hostOnlyWords(fieldWords(sel))) return true;
   const rows = hostOnlyParts(document).map(visibleRect);
   return rows.some((r) => r.right > r.left && r.bottom > r.top && intersects(r, sel)) || hostOnlyWords(visibleText(sel, Infinity, CHAT_ROW, document.body));
 }
