@@ -100,6 +100,51 @@ try {
   await section.getByText('Who can share Yoke with other projects: Owner and Admins').waitFor();
   assert.equal(await section.locator('select').count(), 0, 'an Admin gets no setting to change');
   await admin.shot('admin');
+
+  // A joined project: its Admin, asking the Owner's Yoke, and a Collaborator.
+  const room = 'a'.repeat(32);
+  await Promise.all([['light', 1280, 860], ['dark', 1280, 860], ['light', 640, 480]].map(async ([theme, width, height]) => {
+    const page = await open('&projectlinks&joined&access=owner', { theme, width, height });
+    await app(page, (a, id) => a.select(id), room);
+    await page.locator('.plus-button').press('Enter');
+    for (const key of ['Enter', 'Tab']) await page.keyboard.press(key);
+    await page.locator('.link-dialog select').selectOption({ label: 'Plans' });
+    await page.locator('.link-dialog select').press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.locator('.link-dialog').waitFor({ state: 'detached' });
+    const links = await sharing(page, room);
+    await links.getByText('still an Admin of Tides.').waitFor();
+    await links.getByText("hasn't finished moving to a server.").waitFor();
+    assert.equal(await links.locator('select').count(), 0, 'the setting is plain text');
+    assert.deepEqual(await fits(page, '.sharing-settings'), []);
+    await page.shot('joined-admin');
+    // The Owner's Yoke stops answering.
+    await page.evaluate(() => {
+      const t = window.__TAURI_INTERNALS__, invoke = t.invoke;
+      t.invoke = (cmd, ...rest) => (cmd.startsWith('project_link') ? new Promise((_, no) => { window.giveUp = () => no({ kind: 'failed', message: "The owner's Yoke didn't answer. It has to be open and online for this; try again." }); }) : invoke(cmd, ...rest));
+    });
+    await links.getByRole('button', { name: /^Remove the link/ }).first().press('Enter');
+    await links.getByText('Removing…').waitFor();
+    await page.evaluate(() => window.giveUp());
+    await links.getByText("Marlow's Yoke didn't answer.", { exact: false }).waitFor();
+    assert.equal(await links.locator('li').count(), 0, 'no old links');
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Check again');
+    await page.shot('joined-no-answer');
+    await page.keyboard.press('Enter');
+    await links.getByText("Asking Marlow's Yoke…").waitFor();
+    // No longer an Admin: it goes at the next draw.
+    await app(page, (a) => { a.state.joined[0].access = 'collaborator'; a.render(); });
+    await links.waitFor({ state: 'hidden', timeout: 1000 });
+    console.log(`${kind} ${theme} ${width} joined: ok`);
+  }));
+  const guest = await open('&projectlinks&joined');
+  await app(guest, (a, id) => a.select(id), room);
+  await guest.waitForTimeout(500);
+  assert.equal(await guest.locator('.plus-button').count(), 0, 'a Collaborator gets no +');
+  await app(guest, (a) => a.setMode({ kind: 'settings' }));
+  await guest.locator('.concierge-model-settings, .form-view section').first().waitFor();
+  assert.equal(await guest.locator('.sharing-settings').count(), 0, 'nor a Sharing section');
 } finally {
   await browser.close();
 }

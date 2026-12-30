@@ -3,8 +3,9 @@
 import { Link, Plus } from "lucide";
 import { call } from "../app";
 import { button, h } from "../dom";
-import { plainSentence, type Project } from "../logic";
-import { isGuestIn } from "../role";
+import { plainSentence, toUiError, type Project } from "../logic";
+import { browserGuest } from "../platform";
+import { admittedOwner, callOwner, isGuestIn } from "../role";
 import { closeX } from "./closeX";
 import { icon, iconButton } from "./icons";
 import { modal } from "./modal";
@@ -17,7 +18,7 @@ export type ShareData = "admins" | "owner" | "none";
 /** `way` is `reads` when this project reads `project`, `read_by` when `project` reads this one. */
 export interface ProjectLink {
   id: string; way: "reads" | "read_by"; project: string; name: string; by_name: string; at: number;
-  paused: null | "locked" | "owner_only";
+  paused: null | "locked" | "owner_only" | "offline" | "elsewhere";
   may_remove: boolean;
 }
 
@@ -26,6 +27,20 @@ export type LinksView = { on: false } | {
   on: true; share_data: ShareData; may_set: boolean; links: ProjectLink[];
   offers: { project: string; name: string }[]; left_out: null | "elsewhere";
 };
+
+/** The core's words when the Owner's Yoke is from before links between projects. */
+export const TOO_OLD = "The owner's Yoke needs an update before an Admin can do this.";
+/** The projects that have answered on since Yoke opened. */
+export const answeredOn = new Set<string>();
+
+/** Whose Yoke answers about the links of project `id`: this one, or in a joined project its Owner's,
+ *  which may be away. Null for anyone invited but an Admin, for whom nothing is asked. */
+export function linksFrom(id: string): "here" | "owner" | "away" | null {
+  if (!isGuestIn(id)) return "here";
+  const room = admittedOwner(id);
+  if (!room || room.server || browserGuest) return null;
+  return room.connected && room.host_online ? "owner" : "away";
+}
 
 /** What linking `b` opens up to `a`, said before anyone links. */
 const linkWords = (a: string, b: string): string[] => [
@@ -54,7 +69,7 @@ export function openLinkDialog(p: Project, from: HTMLElement) {
       if (scrim.isConnected) close();
       toast(`${p.name} is linked to ${name}. See it in Settings, under Sharing.`);
     } catch (e) {
-      const why = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't link that project." });
+      const why = callOwner(plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't link that project." }), p.id);
       if (!scrim.isConnected) return toast(why);
       note.textContent = why;
       pick.disabled = link.disabled = false;
@@ -96,7 +111,7 @@ export function openLinkDialog(p: Project, from: HTMLElement) {
     pick.disabled = false;
     if (document.activeElement === card) pick.focus();
   }, (e) => {
-    note.textContent = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this project's links." });
+    note.textContent = callOwner(plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't read this project's links." }), p.id);
   });
 }
 
@@ -104,6 +119,8 @@ export function openLinkDialog(p: Project, from: HTMLElement) {
  *  on the page otherwise. The returned function says which project that is, at each draw. */
 export function plusMenu(next: HTMLElement): (p: Project) => void {
   let at: Project | null = null;
+  let from: ReturnType<typeof linksFrom> = null;
+  let turn = 0, retryAt = Infinity;
   let opened: AbortController | null = null;
   const close = (refocus = false) => {
     if (!opened) return;
@@ -138,15 +155,23 @@ export function plusMenu(next: HTMLElement): (p: Project) => void {
     e.stopPropagation();
   });
   return (p) => {
-    const same = at?.id === p.id && !isGuestIn(p.id);
-    at = p;
+    const now = linksFrom(p.id);
+    const same = at?.id === p.id && from === now && Date.now() < retryAt;
+    [at, from] = [p, now];
     if (same) return;
+    const mine = ++turn;
+    retryAt = Infinity;
+    if (plus.contains(document.activeElement) || menu.contains(document.activeElement)) next.focus();
     close();
     plus.remove();
-    // The core answers only for projects this Mac runs.
-    if (isGuestIn(p.id)) return;
+    if (now !== "here" && now !== "owner") return;
     call<LinksView | null>("project_links", { project: p.id }).then((v) => {
-      if (at?.id === p.id && !isGuestIn(p.id) && v?.on) next.before(plus);
-    }, () => {});
+      if (mine !== turn || !v?.on) return;
+      answeredOn.add(p.id);
+      next.before(plus);
+    }, (e) => {
+      // An Owner's Yoke that didn't answer is asked again later; one too old isn't.
+      if (mine === turn && now === "owner" && toUiError(e).message !== TOO_OLD) retryAt = Date.now() + 30_000;
+    });
   };
 }

@@ -350,9 +350,11 @@ impl<'a> ProjectLinks<'a> {
                 "at": l.at, "paused": paused, "may_remove": true,
             }))
         };
+        // One whose link is paused is offered too: a new link by `by` replaces it and holds.
+        let holds = |source: &str, by: &str| self.holds(&saved, &all, project, source, by);
+        let linked = |id: &str| (saved.between(project, id)).is_some_and(|l| holds(id, &l.by));
         let offers = (all.iter())
-            .filter(|p| p.id != project && self.holds(&saved, &all, project, &p.id, by))
-            .filter(|p| saved.between(project, &p.id).is_none())
+            .filter(|p| p.id != project && holds(&p.id, by) && !linked(&p.id))
             .map(|p| json!({ "project": p.id, "name": p.name }));
         let owner = by.is_empty();
         let elsewhere = owner && (joined || all.iter().any(|p| moved(dir, p)));

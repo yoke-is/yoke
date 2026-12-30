@@ -212,8 +212,12 @@ fn the_window_gets_one_record_seen_from_each_side() {
         desk.view(notes),
         json!({ "on": true, "share_data": "admins", "may_set": true,
             "links": [seen("reads", plans, "Plans")],
-            "offers": [{ "project": launch, "name": "Launch" }], "left_out": null })
+            "offers": [{ "project": plans, "name": "Plans" }, { "project": launch, "name": "Launch" }],
+            "left_out": null }),
+        "the Owner's own link would work, so Plans is offered too"
     );
+    let ana = desk.links().view(notes, "ana", false).unwrap();
+    assert_eq!(ana["offers"], json!([]), "Ana's wouldn't");
     // It goes one way, so Plans can still be linked to Notes. Launch refuses, and nothing says so.
     desk.links().set(launch, "none", "Dana").unwrap();
     assert_eq!(

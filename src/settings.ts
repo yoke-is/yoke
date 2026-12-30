@@ -45,7 +45,7 @@ import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
 import { conciergeModelSection } from "./components/conciergeModel";
-import { sharingSection } from "./sharingSettings";
+import { sharingDrawn, sharingSection } from "./sharingSettings";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -1021,6 +1021,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
 /** Settings is on screen again after the app drew: a sign-out or another account shows at once. */
 export function settingsDrawn() {
   redrawYourMacs?.();
+  sharingDrawn();
 }
 
 export function closeSettings() {
