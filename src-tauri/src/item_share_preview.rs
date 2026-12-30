@@ -18,8 +18,9 @@ pub const TEXT_MAX: usize = 140;
 pub const NAME_MAX: usize = 80;
 /// What a hidden span reads as on the card.
 const HIDDEN: &str = "[hidden]";
-/// What stands for a hidden span until the numbers beside it are masked.
-const MARK: [char; 2] = [redact::OPEN, redact::CLOSE];
+/// What stands for a hidden span until the numbers beside it are masked: shaped as the redactor's
+/// own placeholder, whose letter `Ids` needs to find where a repo's hidden owner starts.
+const MARK: [char; 3] = [redact::OPEN, 'n', redact::CLOSE];
 
 /// Exactly what the relay is sent and keeps for the card: nothing else of the item goes with it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +339,9 @@ mod tests {
             let shown = "See [hidden] /app#•••, ask @ [hidden] #•••, #1 priority";
             assert_eq!(preview.text, shown, "{unseen:?}");
         }
+        // The owner hidden, and part of the repo's name.
+        let preview = build("AP", "See dana/dana-site#1979", people(), &no_ids()).unwrap();
+        assert_eq!(preview.text, "See [hidden] / [hidden] -site#•••");
     }
 
     #[test]
