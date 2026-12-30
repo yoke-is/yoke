@@ -403,8 +403,8 @@ export function mountEmailPage(clerk, config, root = document) {
   // once, so the toggle's reload opens on Sign up, as its label says.
   const marks = marksIn(location.hash);
   let flow = null, result = null, busy = false, signingUp = !marks.includes('log-in') && !connecting, names = false;
-  const invite = () => sayInvited(root, `Sign up or log in to join: use your email address${githubOn(clerk) ? ' or GitHub' : ''}, whether or not you have an account.`);
-  if (!connecting && !returned) invite();
+  const invite = () => connecting || sayInvited(root, `Sign up or log in to join: use your email address${githubOn(clerk) ? ' or GitHub' : ''}, whether or not you have an account.`);
+  if (!returned) invite();
   if (marks.includes('log-in')) {
     const rest = marks.filter((part) => part !== 'log-in').join('&');
     history.replaceState(history.state, '', location.pathname + location.search + (rest && `#${rest}`));
