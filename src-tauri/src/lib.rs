@@ -9798,8 +9798,9 @@ async fn guest_own_agents(
 ) -> R<Vec<serde_json::Value>> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| {
-        from_room(g.with(&id, |_| ()))?;
-        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::list_agents_in(&store::home(), &projects)
+            .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -9816,7 +9817,9 @@ async fn guest_own_agent_stop(
     let g = Arc::clone(g.inner());
     blocking(&b, move |b| {
         let me = from_room(g.with(&id, own_actor))?;
-        node_local::must_be_in(&store::home(), &id, &agent).map_err(BridgeError::Invalid)?;
+        let projects = from_room(g.own_agent_projects(&id))?;
+        node_local::must_be_in_projects(&store::home(), &projects, &agent)
+            .map_err(BridgeError::Invalid)?;
         stop_on_node(b, &id, &agent, me)
     })
     .await

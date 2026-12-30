@@ -21,3 +21,9 @@ jobs:
       - name: Followed move regression
         working-directory: src-tauri
         run: cargo test --locked --lib --features dev-tools,update-e2e guest::tests::own_agents_stay_with_a_followed_move_and_end_before_leaving -- --exact
+      - name: Failed fold keeps node scopes separate
+        working-directory: src-tauri
+        run: cargo test --locked --lib --features dev-tools,update-e2e guest::tests::a_moved_project_stays_as_it_was_until_the_joined_room_has_saved_what_was_unsent -- --exact
+      - name: Folded account keeps local agents stoppable
+        working-directory: src-tauri
+        run: cargo test --locked --lib --features dev-tools,update-e2e guest::tests::own_agents_remain_stoppable_when_a_folded_room_was_joined_as_another_account -- --exact

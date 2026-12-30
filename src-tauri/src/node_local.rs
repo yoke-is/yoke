@@ -899,8 +899,14 @@ const ENDED_SHOWN: usize = 5;
 /// the latest that ended, newest first, or why the node didn't say. A Mac with no node runs none,
 /// and none is started to say so, but agents can outlive a node that died.
 pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
+    list_agents_in(home, &[project.into()])
+}
+
+/// One node read for a project and the room ids it had before moving. Ended agents share the
+/// same display limit across all those ids.
+pub fn list_agents_in(home: &Path, projects: &[String]) -> Result<Vec<Value>, String> {
     match ask(&contract::dir(home), "agent.list", json!({})) {
-        Ok(body) => Ok(shown(&body["agents"], project)),
+        Ok(body) => Ok(shown(&body["agents"], projects)),
         Err(e) if e == NOT_RUNNING && !died(home) => Ok(Vec::new()),
         Err(e) => Err(e),
     }
@@ -909,7 +915,12 @@ pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
 /// Refuses `agent` unless it is one of this Mac's node agents in `project`, by its id now or one it
 /// had before a message woke it.
 pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String> {
-    match list_agents(home, project)?
+    must_be_in_projects(home, &[project.into()], agent)
+}
+
+/// The same ownership check across a joined project's former room ids.
+pub fn must_be_in_projects(home: &Path, projects: &[String], agent: &str) -> Result<(), String> {
+    match list_agents_in(home, projects)?
         .iter()
         .any(|a| goes_by(a, agent))
     {
@@ -921,10 +932,18 @@ pub fn must_be_in(home: &Path, project: &str, agent: &str) -> Result<(), String>
 /// The ids and names of this Mac's node agents in `project` that may still run, or why the node
 /// didn't say, as [`live_agents`] tells it.
 pub fn running_in(home: &Path, project: &str) -> Result<Vec<(String, String)>, String> {
+    running_in_projects(home, &[project.into()])
+}
+
+/// Running agents across the room ids of one joined project, from one node read.
+pub fn running_in_projects(
+    home: &Path,
+    projects: &[String],
+) -> Result<Vec<(String, String)>, String> {
     let text = |a: &Value, key: &str| a[key].as_str().unwrap_or_default().to_string();
     Ok(live_agents(home)?
         .iter()
-        .filter(|a| a["project"] == project)
+        .filter(|a| in_projects(a, projects))
         .map(|a| (text(a, "id"), text(a, "name")))
         .collect())
 }
@@ -1172,12 +1191,16 @@ fn own_of(agents: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn shown(agents: &Value, project: &str) -> Vec<Value> {
+fn in_projects(agent: &Value, projects: &[String]) -> bool {
+    projects.iter().any(|p| agent["project"] == p.as_str())
+}
+
+fn shown(agents: &Value, projects: &[String]) -> Vec<Value> {
     let mut mine: Vec<Value> = agents
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|a| a["project"] == project)
+        .filter(|a| in_projects(a, projects))
         .cloned()
         .collect();
     mine.sort_by_key(|a| std::cmp::Reverse(a["at"].as_u64().unwrap_or(0)));
@@ -3562,7 +3585,7 @@ mod tests {
             agent("unsure", "p1", "unconfirmed", 2),
         ];
         all.extend((0..7).map(|i| agent(&format!("e{i}"), "p1", "exited", 10 + i)));
-        let ids: Vec<String> = shown(&Value::Array(all), "p1")
+        let ids: Vec<String> = shown(&Value::Array(all), &["p1".into()])
             .iter()
             .map(|a| a["id"].as_str().unwrap().to_string())
             .collect();
