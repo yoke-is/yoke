@@ -2,6 +2,7 @@
  *  sentence, the recommended action, and whether one Approve answers it. Built from an agent's
  *  question in the chat, or from a blocked task's Unblock note on the Board. */
 import { APPROVED, type UnblockPlan } from "./boardLogic";
+import { MESSAGE_ID } from "./messageIdLogic";
 import { prReferences } from "./prReferenceLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
@@ -108,16 +109,16 @@ export function taskCard(plan: UnblockPlan | null): InboxCard | null {
 /** Where an item's step is done: a message in the project's chat, or a pull request. */
 export type StepPlace = { kind: "message"; id: string } | { kind: "pr"; repo: string | null; number: number };
 
-const MESSAGE_ID = /(?<![\w./:-])(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})(?![\w-])/g;
+const CITED = new RegExp(`(?<![\\w./:-])(?:Yoke msg |msg-)(${MESSAGE_ID})(?![\\w-])`, "g");
 
 /** The chat messages `text` cites, in order. */
-export const citedMessages = (text: string): string[] => [...text.matchAll(MESSAGE_ID)].map((m) => m[1]);
+export const citedMessages = (text: string): string[] => [...text.matchAll(CITED)].map((m) => m[1]);
 
 /** The first place a step names. Only the step's own words are read: a pull request that explains why
  *  it waits isn't where it is done. A message counts only when `inThread` says this project's chat
  *  holds it, as there is nothing to show otherwise. */
 export function stepPlace(step: string, inThread: (id: string) => boolean): StepPlace | null {
-  const message = [...step.matchAll(MESSAGE_ID)].find((m) => inThread(m[1]));
+  const message = [...step.matchAll(CITED)].find((m) => inThread(m[1]));
   let at = 0;
   for (const run of prReferences(step)) {
     if (run.kind === "pr" && !(message && message.index! < at)) return { kind: "pr", repo: run.repo, number: run.number };
