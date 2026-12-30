@@ -24,7 +24,7 @@ Use the same two variables with `node hosting/scripts/staging-smoke.mjs --run /p
 
 ## Production configuration
 
-User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
+User content uses the founder's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
 
 | Environment | Dispatch namespace | Content domain | `DEPLOY_HOST_SUFFIX` / `HOST_SUFFIX` | Relay origin |
 | --- | --- | --- | --- | --- |
@@ -53,6 +53,10 @@ Each page a person opens sends one `hosted_page_viewed` event with the preview's
 The event leaves out the page's address, path and project name, the referrer, the country and who is signed in. It isn't sent for a page's files, a frame (Safari before 16.4 doesn't say it is loading one, so there it is), a prefetch (nor when the person then opens that page without it loading again), a refused or failed visit, a bot or headless browser that says it is one, or for a visitor who sends Do Not Track or Global Privacy Control. A page that changes view without loading again counts once.
 
 In a minute and Cloudflare location, about 60 views from one address count, 300 of one page, and 1,000 in all; the rest go uncounted. An office behind one address shares its 60. The shared limits hold down PostHog's bill, but a few addresses can use one up, and real views there then go uncounted: treat the counts as approximate. The limits are per location, so set a spending limit in PostHog as well.
+
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret too, the dispatcher sends PostHog one `hosting_hour` event an hour: `pages` (web pages served), `refusals` (visits Yoke turned away, a paused page's included) and `errors` (answers of 500 and up, the page's own included). Page files, redirects and a page's own 'not found' are none of them. It holds nothing about a page or a visitor. `relay/README.md`, 'Hourly totals', says how they are gathered. The two secrets are apart so that each kind can go to its own PostHog project.
 
 ## Isolation, versions and cleanup
 

@@ -227,7 +227,7 @@ describe("@-mentioning the project's people", () => {
       ["MS@mark", true, false],
       ["@marble", false, true],
     ]);
-    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    expect([pills[1].getAttribute("aria-description"), pills[1].hasAttribute("title")]).toEqual(["Mark Smith", false]);
     // Its @ is set apart, as an agent pill's is, so it takes no room but stays in a copy.
     expect([...pills].map((m) => m.querySelector(".mention-at")?.textContent)).toEqual(["@", "@", "@"]);
     expect(pills[0].querySelector(".person-name")?.textContent).toBe("@Ana-Lee");
@@ -303,6 +303,28 @@ describe("@-mentioning the project's people", () => {
     expect(pills.map((m) => [m.textContent, m.classList.contains("agent-pill")])).toEqual([["@fern", true], ["@FERN", false]]);
   });
 
+  it("spells a person's name as they do in their pill's description or hover text, whether or not it opens their page", async () => {
+    members.push({ id: "m4", name: "drodio", admitted: true, role: "collaborator" });
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./threadTestHelpers");
+      chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@drodio look", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      const pill = () => document.querySelector<HTMLElement>(".msg .bubble .person-mention")!;
+      expect([pill().tagName, pill().getAttribute("aria-description")]).toEqual(["BUTTON", "DROdio"]);
+      expect(pill().textContent, "what was written stays").toContain("@drodio");
+      members[3].id = "";
+      chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@drodio look", to: "p", label: "AD" }] as never);
+      document.body.replaceChildren(view.chatView(p as never));
+      expect([pill().tagName, pill().title]).toEqual(["SPAN", "DROdio"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
   it("offers and draws a person typed without their name's accents, or with them", async () => {
     members.push({ id: "m4", name: "Łukasz Nowak", admitted: true, role: "collaborator" }, { id: "m5", name: "Zoë", admitted: true, role: "viewer" });
     try {
@@ -319,7 +341,7 @@ describe("@-mentioning the project's people", () => {
         draw();
         await settle();
       }
-      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("aria-description"))).toEqual(["Łukasz Nowak", "Zoë"]);
     } finally {
       members.splice(3);
     }

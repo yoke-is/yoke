@@ -2,6 +2,7 @@ import { availabilityControl } from "./availability";
 import { boardFilters } from "../board";
 import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
+import { backToCatchUp, catchUpShown } from "./catchUpView";
 import { button, focusKeyed, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName } from "../agentLogic";
@@ -21,6 +22,7 @@ import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "../role";
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
+import { memoryViewSwitch } from "./memoryView";
 import { searchInbox } from "./inboxView";
 import { spelled } from "../spelledName";
 import { ownName } from "../people";
@@ -36,7 +38,7 @@ export function toolbar(): HTMLElement {
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
-  if (crumbs) return crumbBar(crumbs, availability());
+  if (crumbs) return crumbBar(crumbs, availability(), state.mode.kind === "view" && state.view === "memory" ? memoryViewSwitch() : null);
   if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -147,6 +149,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p || p.on_mac) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
+  if (state.view === "catchup" && catchUpShown(p)) return of(p, "Catch up", () => setView("catchup"));
   if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
@@ -169,9 +172,9 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
 }
 
-/** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
-function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
+/** The bar of a top-level page: its breadcrumb and `beside` it the page's own switch, then Here/Away on the right. */
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null, beside: HTMLElement | null = null): HTMLElement {
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), beside, h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
 /** On the People page, Invite people at the top right, beside Here/Away. */
@@ -198,14 +201,15 @@ function inviteButton(p: Project, content: Node[], cls: string): HTMLElement | n
 function projectView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
-  if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
+  const p = selectedProject();
+  if (view === "library" || (view === "catchup" && p && catchUpShown(p)) || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }
 
 /** The bar under the app bar: Chat | Sketch on Discuss, the board's filters on Build. */
 export function buildBar(p: Project): HTMLElement {
-  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, boardFilters(p.id));
+  if (projectView() === "board") return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p), boardFilters(p.id));
   // A Viewer can't attach a sketch, and someone shut out has no message box to draw over.
   // The web app can't either: sketches are kept by Yoke for Mac.
   const canSketch = !browserGuest && !viewing(p.id) && !guestShutOut(p.id);
@@ -216,7 +220,7 @@ export function buildBar(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(pressed));
     return withContext(b, controlContext(says, p));
   };
-  return h("div", { class: "sub-bar build-bar" },
+  return h("div", { class: "sub-bar build-bar" }, backToCatchUp(p),
     h("div", { class: "sub-seg discuss-views", role: "group", "aria-label": "Discuss views" },
       withShortcut(tab(ChatIcon, "Chat", `Show the chat with ${conciergeName(p)}`, !sketching, () => showChat(p)), "chat"),
       canSketch ? tab(SketchIcon, "Sketch", "Draw a sketch for your next message", sketching, () => void openSketch(p)) : null));

@@ -22,7 +22,7 @@ beforeEach(() => {
   bannerAboutTask.mockReset();
   askAboutTask.mockReset();
   state.role = "host";
-  call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? null : {}));
+  call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "Marlow" : cmd === "room_view" ? null : {}));
 });
 
 it("tells the host once when a task they're Accountable for finishes, however often the list is read", async () => {
@@ -64,7 +64,7 @@ it("a task that leaves the list and comes back is told of again; until then it i
 it("says nothing when someone else is Accountable and the host isn't Informed", async () => {
   const { tellArci } = await import("./arciTell");
   call.mockImplementation(async (cmd: string) =>
-    cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t2: "Ana" } : {});
+    cmd === "host_name" ? "Marlow" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t2: "Ana" } : {});
   await tellArci("p", [bead({ id: "t2" })], [bead({ id: "t2", status: "blocked", updated_at: "u9" })]);
   expect(bannerAboutTask).not.toHaveBeenCalled();
 });
@@ -107,7 +107,7 @@ it("doesn't keep news a newer read already showed untrue while this one waited",
   const held = new Promise<void>((r) => (release = r));
   call.mockImplementation(async (cmd: string) => {
     await held;
-    return cmd === "host_name" ? "DROdio" : cmd === "room_view" ? null : {};
+    return cmd === "host_name" ? "Marlow" : cmd === "room_view" ? null : {};
   });
   const blocked = [bead({ id: "w1", status: "blocked", updated_at: "u2" })];
   noteTaskNews("p", blocked);
@@ -123,7 +123,7 @@ it("keeps nothing for the Inbox from a change that concerns someone else", async
   const { tellArci } = await import("./arciTell");
   const { readTaskNews } = await import("./taskNews");
   call.mockImplementation(async (cmd: string) =>
-    cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t3: "Ana" } : {});
+    cmd === "host_name" ? "Marlow" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : cmd === "accountable_list" ? { t3: "Ana" } : {});
   await tellArci("p", [bead({ id: "t3" })], [bead({ id: "t3", status: "closed", closed_at: "c2" })]);
   expect(readTaskNews()).toEqual([]);
 });
@@ -243,7 +243,7 @@ it("a guest's own list, cut to fit, tells no one and reads nothing", async () =>
 
 it("doesn't tell the host they're Accountable for a task filed from someone else's chat message", async () => {
   const { tellArci } = await import("./arciTell");
-  call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "DROdio" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : {}));
+  call.mockImplementation(async (cmd: string) => (cmd === "host_name" ? "Marlow" : cmd === "room_view" ? { members: [{ name: "Ana", admitted: true, role: "owner" }] } : {}));
   const filed = (over: Partial<Bead>) => bead({ id: "f", title: "Asked for", description: "From msg-01ANA.", ...over });
   const ana = (id: string) => (id === "01ANA" ? { name: "Ana", host: false } : null);
   await tellArci("p", [filed({})], [filed({ status: "closed", closed_at: "c9" })], ana);

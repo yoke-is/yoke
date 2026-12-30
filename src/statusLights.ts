@@ -9,7 +9,7 @@ import { askedBy, waitingAgentAsks } from "./components/agentAsks";
 import { chat, loadBeadIds, writableAgents } from "./chat";
 import { openAsksIn } from "./taskAsks";
 import { leadAgents, readPrompts, rereadOpen, tipAgents, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, withoutAgents, type KitchenStatus, type Project, type UiError } from "./logic";
 import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 import { askingToJoin, waitingToJoin } from "./room";
 import { spelled } from "./spelledName";
@@ -56,7 +56,7 @@ function lightFrom(p: Project, prompted: string[], work: Pick<LightFacts, "block
     waitingAgents: waitingAgents(p),
     tipAgents: tipAgents(p),
     leadAgents: leadAgents(p),
-    kitchen: p.kitchen.name,
+    kitchen: withoutAgents(p) ? "" : p.kitchen.name,
     sharedWith: sharers(p),
   };
   const st = state.status.get(p.id);
@@ -80,11 +80,11 @@ function sharers(p: Project): string[] {
 
 /** What a project's status read changes on screen. A redraw rebuilds the whole window, which is
  *  slow on a long thread, so a read that changes none of this draws nothing. The ticket clock
- *  (`active_seconds`) moves on every read but only the live view shows it, from its own reads. */
+ *  (`active_seconds`) and `limits` move often, but only the live view and Settings show them, on their own. */
 export function shownStatus(p: Project): string {
   const st = state.status.get(p.id);
   const seen = remoteProblem(p, st) ? Math.floor((lastSeenRemote(p) ?? 0) / 60000) : null;
-  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" ? undefined : v));
+  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" || k === "limits" ? undefined : v));
 }
 
 async function readAll() {

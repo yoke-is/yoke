@@ -1,40 +1,43 @@
-//! The on-device speech models: Silero VAD and Parakeet-TDT 0.6b v2 (int8), from sherpa-onnx's
-//! published release files. Downloaded once into app support and checked against pinned sizes and
-//! SHA-256 digests.
+//! The on-device speech models: Silero VAD and Parakeet-TDT 0.6b v2 (int8), as sherpa-onnx's
+//! author publishes them. Yoke carries the first (644 KB) and downloads the second once. Both are
+//! kept in app support and checked against pinned sizes and SHA-256 digests.
 //!
 //! Two levels of checking:
-//! - after a download, every file's SHA-256 is checked, then a marker file records that;
+//! - as a file downloads, its SHA-256 is checked; once all are in place a marker file records that;
 //! - before every load, sizes are checked (cheap). A truncated .onnx makes ONNX Runtime throw a
 //!   C++ exception across the FFI boundary, which aborts the process, so nothing reaches the
 //!   runtime without passing this.
 //!
 //! The pinned download and checks themselves live in `crate::pinned`.
 
-use crate::pinned::{check_pinned, check_size, download, Pinned};
-use std::io::Read;
+use crate::pinned::{check_pinned, check_size, download, DownloadError, Pinned};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+/// The address names a commit, so what it serves can't change. sherpa-onnx's GitHub release of the
+/// same model can: its archive was replaced under the same name on 2026-12-25, with the encoder split
+/// in two.
+const ASR_URL: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114";
+/// Silero VAD (MIT, LICENSES/MIT-silero-vad.txt), from sherpa-onnx's `asr-models` release. Carried
+/// because no address for it names a commit, so it could be replaced as the archive was.
+const VAD_BYTES: &[u8] = include_bytes!("../../models/silero_vad.onnx");
 pub const ASR_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
 const VAD_FILE: &str = "silero_vad.onnx";
 const MARKER: &str = ".verified-v1";
 const STAGING_PREFIX: &str = ".incomplete-";
 const ATTEMPTS: u32 = 3;
-/// How download errors name the release host.
-pub(crate) const SERVER: &str = "the model server";
+const RETRY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
 
-/// The release files as published on 2026-11-06 (checked 2026-12-10).
+const CANT_OPEN: &str = "Yoke couldn't open its speech model. Quit and reopen Yoke, then try again. If it still fails, write to us from Help.";
+const CANT_SAVE: &str = "Yoke couldn't save its speech model on this Mac. Quit and reopen Yoke, then try again. If it still fails, write to us from Help.";
+
+/// The published file of July 2025.
 pub const VAD: Pinned = Pinned {
     name: VAD_FILE,
     size: 643_854,
     sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
 };
-pub const ASR_TARBALL: Pinned = Pinned {
-    name: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
-    size: 482_440_461,
-    sha256: "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
-};
+/// The files as published on 2026-11-06.
 pub const ASR_FILES: [Pinned; 4] = [
     Pinned {
         name: "encoder.int8.onnx",
@@ -108,56 +111,61 @@ pub fn is_ready(root: &Path) -> bool {
     root.join(MARKER).is_file() && verify_sizes(&model_paths(root)).is_ok()
 }
 
-/// Progress of a first-run download: bytes so far and the total, per stage.
+/// Progress of a first-run download: bytes so far and the total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    pub stage: Stage,
     pub done: u64,
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    Download,
-    Unpack,
-    Verify,
-}
-
-impl Stage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Stage::Download => "download",
-            Stage::Unpack => "unpack",
-            Stage::Verify => "verify",
+/// What a person reads about a failed download: what to do, with no sizes or addresses. The detail
+/// goes to the log.
+fn plain(e: &DownloadError) -> &'static str {
+    match e {
+        DownloadError::Offline(_) => {
+            "Yoke couldn't download its speech model. Check your internet connection, then try again."
         }
+        DownloadError::Refused(_) => {
+            "Yoke's speech model can't be downloaded right now. Try again in a few minutes. If it still fails, write to us from Help."
+        }
+        DownloadError::Changed(_) => {
+            "This version of Yoke can't download its speech model. Update Yoke, then try again. If it still fails, write to us from Help."
+        }
+        DownloadError::Disk(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+            "This Mac is too full for Yoke's speech model. Free up 1 GB, then try again."
+        }
+        DownloadError::Disk(_) => CANT_SAVE,
     }
 }
 
-/// Make sure the models are present and verified under `root`, downloading what is missing from
-/// the sherpa-onnx release. Callers serialize on one lock across ensure and load (see engine).
-pub fn ensure(root: &Path, progress: &dyn Fn(Progress)) -> Result<ModelPaths, String> {
-    ensure_from(root, RELEASE, progress)
+/// Logs why the model couldn't be put in place, and gives what a person reads.
+pub(crate) fn cant_save(e: std::io::Error) -> String {
+    let e = DownloadError::Disk(e);
+    eprintln!("yoke voice: speech model: {e}");
+    plain(&e).into()
 }
 
-pub(crate) fn ensure_from(
-    root: &Path,
-    base: &str,
-    progress: &dyn Fn(Progress),
-) -> Result<ModelPaths, String> {
+/// Logs why a model on this Mac won't load, and gives what a person reads.
+pub(crate) fn cant_open(why: String) -> String {
+    eprintln!("yoke voice: the speech model won't load: {why}");
+    CANT_OPEN.into()
+}
+
+/// Make sure the models are present and verified under `root`, downloading what is missing. An
+/// error is worded for the person. Callers serialize on one lock across ensure and load (see engine).
+pub fn ensure(root: &Path, progress: &dyn Fn(Progress)) -> Result<ModelPaths, String> {
     let paths = model_paths(root);
     if is_ready(root) {
         return Ok(paths);
     }
-    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root).map_err(cant_save)?;
     clean_stale_staging(root);
-    let staging = Staging::new(root)?;
+    let staging = Staging::new(root).map_err(cant_save)?;
 
     if check_pinned(&paths.vad, VAD).is_err() {
-        let tmp = staging.path.join(VAD_FILE);
-        with_retry("silero_vad.onnx download", || {
-            download(&format!("{base}/{VAD_FILE}"), &tmp, VAD, SERVER, &|_, _| {})
-        })?;
-        std::fs::rename(&tmp, &paths.vad).map_err(|e| e.to_string())?;
+        let staged = staging.path.join(VAD_FILE);
+        std::fs::write(&staged, VAD_BYTES).map_err(cant_save)?;
+        std::fs::rename(&staged, &paths.vad).map_err(cant_save)?;
     }
 
     let asr_dir = root.join(ASR_DIR);
@@ -165,48 +173,41 @@ pub(crate) fn ensure_from(
         .iter()
         .all(|pin| check_pinned(&asr_dir.join(pin.name), *pin).is_ok());
     if !asr_ok {
-        let tarball = staging.path.join(ASR_TARBALL.name);
-        let url = format!("{base}/{}", ASR_TARBALL.name);
-        with_retry("speech model download", || {
-            download(&url, &tarball, ASR_TARBALL, SERVER, &|done, total| {
+        let staged_dir = staging.path.join(ASR_DIR);
+        std::fs::create_dir_all(&staged_dir).map_err(cant_save)?;
+        fetch(ASR_URL, &ASR_FILES, &staged_dir, progress)?;
+        if asr_dir.exists() {
+            std::fs::remove_dir_all(&asr_dir).map_err(cant_save)?;
+        }
+        std::fs::rename(&staged_dir, &asr_dir).map_err(cant_save)?;
+    }
+
+    std::fs::write(root.join(MARKER), b"sha256 verified\n").map_err(cant_save)?;
+    Ok(paths)
+}
+
+/// Downloads `pins` from `base` into `dir`, each checked as it arrives. Progress counts them as one.
+pub(crate) fn fetch(
+    base: &str,
+    pins: &[Pinned],
+    dir: &Path,
+    progress: &dyn Fn(Progress),
+) -> Result<(), String> {
+    let total = pins.iter().map(|p| p.size).sum();
+    let mut before = 0;
+    for pin in pins {
+        let url = format!("{base}/{}", pin.name);
+        with_retry(pin.name, || {
+            download(&url, &dir.join(pin.name), *pin, &|done| {
                 progress(Progress {
-                    stage: Stage::Download,
-                    done,
+                    done: before + done,
                     total,
                 })
             })
         })?;
-        let unpacked = staging.path.join("unpacked");
-        unpack(&tarball, &unpacked, &|done| {
-            progress(Progress {
-                stage: Stage::Unpack,
-                done,
-                total: ASR_TARBALL.size,
-            })
-        })?;
-        let _ = std::fs::remove_file(&tarball);
-        let staged_dir = unpacked.join(ASR_DIR);
-        let total: u64 = ASR_FILES.iter().map(|p| p.size).sum();
-        let mut done = 0;
-        for pin in ASR_FILES {
-            check_pinned(&staged_dir.join(pin.name), pin)?;
-            done += pin.size;
-            progress(Progress {
-                stage: Stage::Verify,
-                done,
-                total,
-            });
-        }
-        if asr_dir.exists() {
-            std::fs::remove_dir_all(&asr_dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&staged_dir, &asr_dir)
-            .map_err(|e| format!("failed to install the speech model: {e}"))?;
+        before += pin.size;
     }
-
-    verify_sizes(&paths)?;
-    std::fs::write(root.join(MARKER), b"sha256 verified\n").map_err(|e| e.to_string())?;
-    Ok(paths)
+    Ok(())
 }
 
 /// A staging folder inside `root` (same volume, so the final rename is atomic), removed on drop.
@@ -215,10 +216,10 @@ struct Staging {
 }
 
 impl Staging {
-    fn new(root: &Path) -> Result<Self, String> {
+    fn new(root: &Path) -> std::io::Result<Self> {
         let path = root.join(format!("{STAGING_PREFIX}{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
 }
@@ -240,76 +241,30 @@ fn clean_stale_staging(root: &Path) {
     }
 }
 
-pub(crate) fn with_retry(
+/// Tries a download a few times. A file that isn't the pinned one or a disk that won't take it is
+/// the same the next time, so neither is tried again.
+fn with_retry(
     what: &str,
-    mut attempt: impl FnMut() -> Result<(), String>,
+    mut attempt: impl FnMut() -> Result<(), DownloadError>,
 ) -> Result<(), String> {
-    let mut last = String::new();
-    for i in 1..=ATTEMPTS {
-        match attempt() {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                eprintln!("yoke voice: {what} attempt {i}/{ATTEMPTS} failed: {e}");
-                last = e;
-                if i < ATTEMPTS {
-                    std::thread::sleep(Duration::from_secs(2 * i as u64));
-                }
-            }
+    let mut i = 1;
+    loop {
+        let Err(e) = attempt() else { return Ok(()) };
+        eprintln!("yoke voice: {what} download attempt {i}/{ATTEMPTS} failed: {e}");
+        let lasting = matches!(e, DownloadError::Changed(_) | DownloadError::Disk(_));
+        if lasting || i == ATTEMPTS {
+            return Err(plain(&e).into());
         }
+        std::thread::sleep(RETRY_WAIT * i);
+        i += 1;
     }
-    Err(format!("{what} failed after {ATTEMPTS} attempts: {last}"))
-}
-
-/// Unpack a .tar.bz2, refusing any entry that would land outside `dest`.
-fn unpack(tarball: &Path, dest: &Path, progress: &dyn Fn(u64)) -> Result<(), String> {
-    struct Counting<'a, R> {
-        inner: R,
-        done: u64,
-        last: u64,
-        progress: &'a dyn Fn(u64),
-    }
-    impl<R: Read> Read for Counting<'_, R> {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = self.inner.read(buf)?;
-            self.done += n as u64;
-            if self.done - self.last >= 4 << 20 {
-                self.last = self.done;
-                (self.progress)(self.done);
-            }
-            Ok(n)
-        }
-    }
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let f = std::fs::File::open(tarball).map_err(|e| e.to_string())?;
-    let size = f.metadata().map_err(|e| e.to_string())?.len();
-    let counting = Counting {
-        inner: std::io::BufReader::new(f),
-        done: 0,
-        last: 0,
-        progress,
-    };
-    let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(counting));
-    for entry in archive
-        .entries()
-        .map_err(|e| format!("unpack failed: {e}"))?
-    {
-        let mut entry = entry.map_err(|e| format!("unpack failed: {e}"))?;
-        // `unpack_in` refuses paths with `..` or absolute roots.
-        if !entry
-            .unpack_in(dest)
-            .map_err(|e| format!("unpack failed: {e}"))?
-        {
-            return Err("unpack failed: the archive has a path outside its folder".into());
-        }
-    }
-    // The tar reader stops at the end-of-archive marker, before the last compressed bytes.
-    progress(size);
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pinned::pin_for;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn not_ready_without_the_marker_even_if_sizes_match() {
@@ -334,39 +289,101 @@ mod tests {
         assert!(verify_sizes(&m).unwrap_err().contains("joiner.int8.onnx"));
     }
 
-    #[test]
-    fn unpack_refuses_paths_that_escape_the_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let tarball = dir.path().join("evil.tar.bz2");
-        {
-            let f = std::fs::File::create(&tarball).unwrap();
-            let enc = bzip2::write::BzEncoder::new(f, bzip2::Compression::fast());
-            let mut b = tar::Builder::new(enc);
-            let mut header = tar::Header::new_gnu();
-            let data = b"x";
-            header.set_size(data.len() as u64);
-            header.set_mode(0o644);
-            // Write the raw name so the builder's own `..` check doesn't stop the test.
-            let name = b"../escaped.txt";
-            header.as_old_mut().name[..name.len()].copy_from_slice(name);
-            header.set_cksum();
-            b.append(&header, &data[..]).unwrap();
-            b.into_inner().unwrap().finish().unwrap();
-        }
-        let dest = dir.path().join("out");
-        assert!(unpack(&tarball, &dest, &|_| {}).is_err());
-        assert!(!dir.path().join("escaped.txt").exists());
+    /// Serves each request the next answer, `(status, body)`, and counts them.
+    fn serve(answers: Vec<(u16, &'static [u8])>) -> (String, std::sync::Arc<AtomicUsize>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for (status, body) in answers {
+                let Ok(req) = server.recv() else { return };
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = req.respond(tiny_http::Response::from_data(body).with_status_code(status));
+            }
+        });
+        (base, asked)
     }
 
-    /// The real first-run download against the published release (about 480 MB).
+    fn fetch_one(answers: Vec<(u16, &'static [u8])>) -> (Result<(), String>, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, asked) = serve(answers);
+        let got = fetch(&base, &[pin_for("a.onnx", b"right")], dir.path(), &|_| {});
+        (got, asked.load(Ordering::SeqCst))
+    }
+
     #[test]
-    #[ignore = "downloads ~480 MB from GitHub; run with --ignored"]
+    fn a_replaced_file_is_refused_at_once_with_words_to_act_on() {
+        for body in [&b"another size"[..], b"wrong"] {
+            let (got, asked) = fetch_one(vec![(200, body), (200, body), (200, body)]);
+            let said = got.unwrap_err();
+            assert!(said.contains("Update Yoke, then try again"), "{said}");
+            assert!(!said.contains("bytes") && !said.contains(".onnx"), "{said}");
+            assert!(!said.chars().any(|c| c.is_ascii_digit()), "{said}");
+            assert_eq!(asked, 1, "the same wrong file would come again");
+        }
+    }
+
+    #[test]
+    fn a_server_error_is_tried_again() {
+        let (got, asked) = fetch_one(vec![(503, b""), (200, b"right")]);
+        assert_eq!((got, asked), (Ok(()), 2));
+        let (got, asked) = fetch_one(vec![(503, b""), (503, b""), (503, b"")]);
+        assert!(got.unwrap_err().contains("Try again in a few minutes"));
+        assert_eq!(asked, 3);
+    }
+
+    #[test]
+    fn a_full_disk_and_a_lost_connection_say_what_to_do() {
+        let full = DownloadError::Disk(std::io::ErrorKind::StorageFull.into());
+        assert!(plain(&full).contains("Free up 1 GB"));
+        let dir = tempfile::tempdir().unwrap();
+        // A fixed port no test listens on: a free one that was let go can go to another test's server.
+        let got = fetch("http://127.0.0.1:9", &[VAD], dir.path(), &|_| {});
+        assert!(got.unwrap_err().contains("Check your internet connection"));
+    }
+
+    #[test]
+    fn progress_counts_the_files_as_one_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(vec![(200, b"first"), (200, b"second")]);
+        let pins = [pin_for("a", b"first"), pin_for("b", b"second")];
+        let seen = std::cell::RefCell::new(vec![]);
+        fetch(&base, &pins, dir.path(), &|p| {
+            seen.borrow_mut().push((p.done, p.total))
+        })
+        .unwrap();
+        assert_eq!(*seen.borrow(), [(5, 11), (11, 11)]);
+        assert_eq!(std::fs::read(dir.path().join("b")).unwrap(), b"second");
+    }
+
+    /// A release file can be replaced under the same address, as this model's archive was.
+    #[test]
+    fn the_speech_model_comes_from_an_address_that_names_a_commit() {
+        for url in [ASR_URL, crate::voice::speaker::MODEL_URL] {
+            let commit = url.rsplit("/resolve/").next().unwrap();
+            assert!(
+                commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_speech_detector_yoke_carries_is_the_pinned_one() {
+        assert_eq!(pin_for(VAD_FILE, VAD_BYTES).sha256, VAD.sha256);
+        assert_eq!(VAD_BYTES.len() as u64, VAD.size);
+    }
+
+    /// The real first-run download (about 660 MB).
+    #[test]
+    #[ignore = "downloads about 660 MB; run with --ignored"]
     fn downloads_and_verifies_the_published_models() {
         let dir = tempfile::tempdir().unwrap();
         let last = std::cell::Cell::new(None);
         let m = ensure(dir.path(), &|p| last.set(Some(p))).expect("download");
         assert!(is_ready(dir.path()));
         assert!(verify_sizes(&m).is_ok());
-        assert_eq!(last.get().map(|p| p.stage), Some(Stage::Verify));
+        assert_eq!(last.get().map(|p| p.done == p.total), Some(true));
     }
 }

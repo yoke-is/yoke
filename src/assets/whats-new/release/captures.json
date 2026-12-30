@@ -1,82 +1,55 @@
 {
-  "version": "0.1.46",
-  "source": "c29fd6609ebbfa15c41515cc2581089726a4389a",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "mention-tint",
-      "file": "mention-tint.png",
-      "alt": "Two chat messages that mention you, tinted blue across their width, and one between them that isn’t",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "This message mentions you, so it’s tinted.",
-          "x": 56.1,
-          "y": 30
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Your name stands out in it.",
-          "x": 42.1,
-          "y": 30.3
-        },
-        {
-          "text": "@all reaches you too.",
-          "x": 41.4,
-          "y": 60.9
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "agents-panel-layout",
-      "file": "agents-panel-layout.png",
-      "alt": "The Agents panel of a project whose agents aren’t running: the note sits under This Mac, with the other Mac’s agents in their usual place below",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "What’s wrong, under the Mac those agents run on.",
-          "x": 88.5,
-          "y": 27.4
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Your other Macs stay where they always are.",
-          "x": 89.3,
-          "y": 52.6
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "library-labels",
-      "file": "library-labels.png",
-      "alt": "The Library showing only items labelled Launch, with the list of labels open and labels on each item",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "Open Labels to find one, or press a label on any item.",
-          "x": 50,
-          "y": 29.7
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Choose a label to see only the items that have it.",
-          "x": 77.8,
-          "y": 43.4
-        },
-        {
-          "text": "This gives an item labels of your own.",
-          "x": 96.3,
-          "y": 51.5
-        }
-      ]
-    },
-    {
-      "id": "short-links",
-      "file": "short-links.png",
-      "alt": "A chat where long web addresses show their site and the start of their path",
-      "steps": [
-        {
-          "text": "A long address shows its site and the start of its path. Click to open it.",
-          "x": 54.9,
-          "y": 31.7
-        },
-        {
-          "text": "Rest your pointer on one to see the whole address.",
-          "x": 56.4,
-          "y": 54.5
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }
