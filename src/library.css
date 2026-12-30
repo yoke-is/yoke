@@ -57,6 +57,7 @@
 .library .lib-items.compact .lib-item + .lib-item { border-top: 1px solid var(--rule); }
 .library .lib-items.compact .lib-item-head { flex: 1 0 min(300px, 100%); }
 .library .lib-item-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.library .lib-item-head[data-drag] { cursor: grab; }
 .library .lib-item-head > svg { flex: none; color: var(--muted); }
 .library .lib-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; text-align: left; }
 .library .lib-name.link { cursor: pointer; }

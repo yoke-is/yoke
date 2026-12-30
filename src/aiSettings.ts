@@ -14,6 +14,8 @@ export interface AiStatus {
 
 export const NO_CREDITS_NOTICE = "Credit-based AI is paused: no credits left. It resumes when credits are added.";
 export const AI_OFF_NOTICE = "AI Enabled is off on this Mac.";
+/** As the core words it for the Credits section (`VERIFY_EMAIL` in src-tauri/src/ai.rs). */
+export const VERIFY_EMAIL_NOTICE = "To use credits, verify an email address on your Yoke account. For help, go to yoke.is/support.";
 export const CREDITS_UNREADABLE_NOTICE = "Can't read your credits. Try again shortly.";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {

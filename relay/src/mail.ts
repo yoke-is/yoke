@@ -270,8 +270,8 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
   }
 
-  /** Drops a project as `dropProject` does, and remembers its room: this person left it, and it still
-   *  holds their device chain, which deleting their account must reach (`notedRooms`). */
+  /** Drops a project as `dropProject` does, and remembers its room: this person is out of it, and it
+   *  still holds something of theirs, which deleting their account must reach (`notedRooms`). */
   async leaveProject(room: string, at: number): Promise<void> {
     this.ctx.storage.transactionSync(() => {
       if (this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at).rowsWritten) this.noteLeft(room);
@@ -303,8 +303,8 @@ export class Directory extends DurableObject<MailEnv> {
     return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
   }
 
-  /** Every room that may hold something of this person's: those listed, those they left that keep their
-   *  device chain, and those they asked to join. Once each, with its two notes for `clearedRoom`. */
+  /** Every room that may hold something of this person's: those listed, those they are out of that
+   *  still do, and those they asked to join. Once each, with its two notes for `clearedRoom`. */
   async notedRooms(): Promise<{ room: string; at: number | null; left: number | null }[]> {
     return this.sql.exec<{ room: string; at: number | null; left: number | null }>(
       "SELECT room, max(at) AS at, max(left_id) AS left FROM (SELECT room, at, NULL AS left_id, rowid AS n FROM listed UNION ALL SELECT room, NULL, rowid, rowid FROM left_rooms) GROUP BY room ORDER BY max(at) IS NULL, max(at), min(n)",
