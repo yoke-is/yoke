@@ -106,8 +106,15 @@ impl Ends for Live<'_> {
 }
 
 /// Undo of [`pair`]: the server revokes this Mac's node key and the node forgets the server,
-/// making a new key, since the server never takes a revoked one again. Pairing again works.
-pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Result<(), String> {
+/// making a new key, since the server never takes a revoked one again. Pairing again works. The
+/// node forgets it only while it is still `user`'s, so a pairing made since for someone else stays.
+pub fn unpair(
+    base: &str,
+    token: &str,
+    home: &std::path::Path,
+    node: &str,
+    user: &str,
+) -> Result<(), String> {
     if !node.starts_with("n-")
         || node.len() != 18
         || !node[2..].bytes().all(|b| b.is_ascii_hexdigit())
@@ -119,7 +126,7 @@ pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Re
         NOT_UNPAIRED,
     )?;
     let dir = crate::yoked::contract::dir(home);
-    crate::node_local::ask(&dir, "node.unpaired", json!({})).map(|_| ())
+    crate::node_local::ask(&dir, "node.unpaired", json!({ "user": user })).map(|_| ())
 }
 
 /// Note a pairing or unpairing in `node-pairing.jsonl` in the app's folder: when, which node,
@@ -490,7 +497,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         for bad in ["../x", "n-xyz", "n-0123456789abcdef/x"] {
             assert_eq!(
-                unpair("https://yoke.is", "t", home.path(), bad).unwrap_err(),
+                unpair("https://yoke.is", "t", home.path(), bad, "user_a").unwrap_err(),
                 NOT_UNPAIRED
             );
         }

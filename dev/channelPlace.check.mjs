@@ -70,8 +70,8 @@ async function run(engine) {
     };
     const record = (event) => page.evaluate(async ([id, event]) => { await (await import('/src/app.ts')).call('chat_record', { id, event }); }, [HERE, event]);
 
-    // The channels were added behind the page's back: a project read again has them.
-    await page.evaluate(async () => { (await import('/@id/@tauri-apps/api/event')).emit?.('channels-changed', '01SEEDLOCAL'); });
+    // The channels were added behind the page's back: the page is told of each project's, as the app tells it.
+    await page.evaluate(async (ids) => { const { emit } = await import('/@id/@tauri-apps/api/event'); for (const id of ids) await emit('channels-changed', id); }, [HERE, OTHER]);
     for (const id of [OTHER, HERE]) {
       await project(id);
       await heard(id, 100);

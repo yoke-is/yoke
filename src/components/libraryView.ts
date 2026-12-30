@@ -14,9 +14,10 @@ import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
-import { editSketch } from "./attachments";
+import { editSketch, inMessageBox } from "./attachments";
 import { openViewer } from "./attachmentViewer";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
+import { keptEntry, projectBox, settingsDraft, type Entry } from "../settingsDrafts";
 import { withHelpAsk } from "./helpAsk";
 import { beadChip } from "./beadChip";
 import { beadLabel } from "../boardLogic";
@@ -68,7 +69,7 @@ interface Editing extends EditState {
 /** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
 let editReads = 0;
 const shelves = new Map<string, Shelf>();
-const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement }>();
+const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement; memoryFile: HTMLInputElement; kept: Record<"paste" | "pasteTitle" | "url", Entry> }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
 const contents = new Map<string, string | "loading" | { error: string }>();
 /** Built previews, reused across redraws so a playing recording keeps playing. */
@@ -112,14 +113,26 @@ let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
+/** The form whose words were typed before a restart, and neither added nor cancelled, to open again. */
+function unsent(id: string): Adder | null {
+  const has = (what: string) => !!settingsDraft(projectBox(what, id));
+  return has("library-paste") || has("library-title") ? "paste" : has("library-url") ? "url" : null;
+}
+
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
     s = { items: "loading", adder: null, saving: [], removed: [], finding: new Map(), labels: labelFilter(), reads: { started: 0, applied: 0, failed: false }, local: [] };
     shelves.set(id, s);
+    s.adder = unsent(id);
   }
   return s;
 }
+
+/** `i` as it is labelled now: what the message box holds is attached before it is sent. */
+const labelled = (project: string, i: LibraryItem): LibraryItem => (!i.attached && i.copied_from && inMessageBox(project, i.copied_from) ? { ...i, attached: true } : i);
+/** The items read so far, as they are labelled now. */
+const listed = (project: string, s: Shelf) => (Array.isArray(s.items) ? s.items.map((i) => labelled(project, i)) : []);
 
 const REFRESH_FAILED = "Couldn't refresh the Library:";
 
@@ -260,7 +273,7 @@ async function remove(p: Project, item: LibraryItem) {
   // Stamped before the core's own clock starts, so Undo is never offered past the core's day.
   const at = Date.now();
   // The Remove button goes with its card: focus moves on rather than dropping to the page.
-  const shown = Array.isArray(s.items) ? matching(withLabels(s.items, s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id) : [];
+  const shown = matching(withLabels(listed(p.id, s), s.labels.chosen), inputs(p).search.value, cardName(p.id)).map((i) => i.id);
   let next: string | null = item.id;
   try {
     await call("library_remove", { id: p.id, item: item.id });
@@ -573,7 +586,12 @@ function inputs(p: Project) {
   paste.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void addPaste(p);
   });
-  f = { search, paste, pasteTitle, url, file, memoryFile };
+  const kept = {
+    paste: keptEntry(projectBox("library-paste", p.id), paste),
+    pasteTitle: keptEntry(projectBox("library-title", p.id), pasteTitle),
+    url: keptEntry(projectBox("library-url", p.id), url),
+  };
+  f = { search, paste, pasteTitle, url, file, memoryFile, kept };
   fields.set(p.id, f);
   return f;
 }
@@ -596,8 +614,8 @@ async function addPaste(p: Project, find = false) {
   const added = await add(p, title.trim() || "the pasted text", { kind: "text", title, titled: true, text });
   if (added) {
     // A save can take seconds: only what it saved is cleared, never what was typed since.
-    if (f.paste.value === text) f.paste.value = "";
-    if (f.pasteTitle.value === title) f.pasteTitle.value = "";
+    if (f.paste.value === text) f.kept.paste.sent();
+    if (f.pasteTitle.value === title) f.kept.pasteTitle.sent();
     if (!f.paste.value && !f.pasteTitle.value) shelf(p.id).adder = null;
     render();
     if (find) void makeMemories(p, added, true);
@@ -637,7 +655,7 @@ async function addUrl(p: Project) {
     return;
   }
   if (await add(p, "the link", { kind: "url", url }) && f.url.value === typed) {
-    f.url.value = "";
+    f.kept.url.sent();
     shelf(p.id).adder = null;
     render();
   }
@@ -746,10 +764,18 @@ function libraryViews(views: Node, ...filter: (Node | null)[]): HTMLElement {
   return withHelpAsk(h("div", { class: "lib-tools" }, name, views, ...filter), name, "the Library's views");
 }
 
+/** The boxes whose words form `a` keeps. */
+function entries(p: Project, a: Adder | null): Entry[] {
+  const { kept } = inputs(p);
+  return a === "paste" ? [kept.pasteTitle, kept.paste] : a === "url" ? [kept.url] : [];
+}
+
 function adderBar(p: Project, s: Shelf): HTMLElement {
   const f = inputs(p);
   const toggle = (a: Adder) => () => {
     s.adder = s.adder === a ? null : a;
+    // Words a Cancel left in the form are kept again once it is opened.
+    for (const e of entries(p, s.adder)) e.keep();
     s.error = undefined;
     render();
     queueMicrotask(() => (a === "paste" ? f.paste : a === "url" ? f.url : null)?.focus());
@@ -774,7 +800,11 @@ function adderBar(p: Project, s: Shelf): HTMLElement {
 
 function adderPanel(p: Project, s: Shelf): HTMLElement | null {
   const f = inputs(p);
-  const close = button("Cancel", () => ((s.adder = null), render()), "lib-btn");
+  const close = button("Cancel", () => {
+    for (const e of entries(p, s.adder)) e.unkeep();
+    s.adder = null;
+    render();
+  }, "lib-btn");
   if (s.adder === "paste") {
     const find = memoryAllowed(p) ? button("Add and find memories", () => void addPaste(p, true), "lib-btn") : null;
     if (find) requireMemoryConnection(find, "library-memory-paste");
@@ -891,7 +921,7 @@ export function openLibraryItem(project: string, item: string) {
   const i = libraryItem(project, item);
   if (f && i && typeof i !== "string" && !matching([i], f.search.value, cardName(project)).length) f.search.value = "";
   const chosen = shelf(project).labels;
-  if (i && typeof i !== "string" && !withLabels([i], chosen.chosen).length) chosen.chosen = [];
+  if (i && typeof i !== "string" && !withLabels([labelled(project, i)], chosen.chosen).length) chosen.chosen = [];
   setView("library");
 }
 
@@ -1131,8 +1161,8 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;
   // Dragged by its head (not the previews, whose controls need the pointer) into the message
-  // box or a memory's text, the item goes in as its reference.
-  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  // box or a memory's text, the item goes in as its reference. `data-drag` keeps drag-to-ask off it.
+  const head = h("div", { class: "lib-item-head", draggable: "true", "data-drag": "" }, icon(KIND_ICON(i)), title, actions(p, i));
   head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   const localFile = density !== "compact" && i.kind === "file" && roleIn(p.id) === "host";
   const local = localFile ? localThumbnailKind(i) : null;
@@ -1198,7 +1228,7 @@ export function libraryView(p: Project): HTMLElement {
     b.setAttribute("aria-pressed", String(density === d.key));
     views.append(b);
   }
-  const all = Array.isArray(s.items) ? s.items : [];
+  const all = listed(p.id, s);
   const shown = matching(withLabels(all, s.labels.chosen), f.search.value, cardName(p.id));
   const may = rights(p);
   let body: HTMLElement;
@@ -1264,6 +1294,7 @@ const requested = new Set<string>();
 
 /** Drop a project's Library once this Mac has left it: joined again, it is read afresh. */
 export function forgetLibrary(id: string) {
+  fields.delete(id);
   shelves.delete(id);
   requested.delete(id);
   for (const key of thumbnails.keys()) if (key.startsWith(`${id}/`)) thumbnails.delete(key);

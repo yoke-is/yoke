@@ -51,11 +51,11 @@ export const readyHelpOffers = (): (HelpOfferText & { open: HelpOfferAction })[]
     return open ? [{ ...o, open }] : [];
   });
 
-/** Files a bug about a selection: its context block, and the picture as the viewer shows it. */
+/** Files a support ticket about a selection: its context block, and the picture as the viewer shows it. */
 export type BugReport = (p: Project, selection: { context: string; picture: string }) => void;
 let reportBug: BugReport | null = null;
 
-/** Called by the piece that files a bug in one press, once it works: until then a selection offers no Bug button. */
+/** Called by the piece that files the ticket in one press: until then a selection offers no Get support button. */
 export function provideBugReport(action: BugReport | null): void {
   reportBug = action;
 }
