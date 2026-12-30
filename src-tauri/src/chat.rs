@@ -15,8 +15,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 mod ask_again;
+mod live_line;
+mod saved_handoff;
 pub(crate) use activity::OBSERVED_NOTE;
 pub(crate) use front_desk::{pick_researcher, HANDOFF, RESEARCHER};
+pub use live_line::{FrontText, HandoffLine};
+pub use saved_handoff::NewMessage;
 pub(crate) mod agent;
 /// The handle that reaches a project's Concierge from another project: its name as a slug.
 pub(crate) use agent::{chief as lead_name, slug as project_handle, uncertain_request};
@@ -38,6 +42,7 @@ pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
+mod people;
 mod reaction;
 mod reply_model;
 mod secret_link;
@@ -401,6 +406,8 @@ pub enum Event {
         /// Yoke's own setup message, sent for the host by a switch they turned: Yoke doesn't
         /// watch whether it is picked up, so an agent that is paused leaves no note asking the
         /// person to act. Its ticket waits in the agent's queue until the agent takes it.
+        /// Also set on a person's message that names only people ([`people::to_people`]), which
+        /// waits on no agent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unwatched: bool,
     },
@@ -493,7 +500,8 @@ pub enum Event {
     /// ticket had failed or couldn't be found, so its words went again under the same id and
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
     /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
-    /// is its retry number, from 1; without one, the person pressed Ask again.
+    /// is its retry number, from 1; without one, the person pressed Ask again. At `FROM_LIST` its
+    /// words went again from the waiting list, which is no retry and isn't shown.
     AskedAgain {
         id: String,
         at: u64,
@@ -566,6 +574,9 @@ pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
     })
 }
 
+/// The `retry` of an `AskedAgain` the waiting list made (`FROM_LIST` in src/thread.ts).
+const FROM_LIST: u8 = 0;
+
 impl Event {
     /// When it was recorded, epoch ms.
     pub fn at(&self) -> u64 {
@@ -590,6 +601,8 @@ impl Event {
 /// plus the messages whose replies couldn't be checked this time (message id → why).
 #[derive(Debug, Serialize)]
 pub struct Polled {
+    /// How each message the front line took and nobody has answered stands; empty in a guest's room.
+    pub handoffs: Vec<HandoffLine>,
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
     /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
@@ -599,6 +612,8 @@ pub struct Polled {
     pub still_asking: Vec<String>,
     /// Those of `still_asking` that wait for their agent's prompt to be answered.
     pub at_prompt: Vec<String>,
+    /// Those of `still_asking` that their agent is at work on, so Yoke isn't asking now.
+    pub at_work: Vec<String>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -611,14 +626,22 @@ pub struct Polled {
 }
 
 impl Polled {
+    fn asks(&mut self, still: ask_again::StillAsking) {
+        self.still_asking = still.asking;
+        self.at_prompt = still.at_prompt;
+        self.at_work = still.at_work;
+    }
+
     /// The whole thread, with no cursor to resume from.
     pub fn whole(events: Vec<Event>) -> Polled {
         Polled {
+            handoffs: Vec::new(),
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -680,11 +703,16 @@ pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops
     ok.then_some((2..alt_end, data..data + url.len()))
 }
 
+/// The marks that open a code fence on `line`, if it opens one.
+pub(crate) fn fence_opening(line: &str) -> Option<&str> {
+    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    fence.captures(line).map(|c| c.get(1).unwrap().as_str())
+}
+
 /// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
 /// format it shows, outside a code fence (three or more marks, closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
-    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
     let mut found = Vec::new();
     if !text.contains("](data:image/") {
         return found;
@@ -707,8 +735,8 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
                 alt: lead + alt.start..lead + alt.end,
                 data: lead + data.start..lead + data.end,
             });
-        } else if let Some(c) = fence.captures(body) {
-            open = Some(c.get(1).unwrap().as_str());
+        } else {
+            open = fence_opening(body);
         }
     }
     found
@@ -748,6 +776,12 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
     bytes
         .get(start - group * 3..start - group * 3 + len)
         .map(<[u8]>::to_vec)
+}
+
+/// All the bytes of a `data:image/...;base64,` URL, read as leniently as the window does.
+pub(crate) fn image_bytes(data: &str) -> Option<Vec<u8>> {
+    let b64 = data.split_once(";base64,")?.1.trim_end_matches('=');
+    base64_bytes(b64, 0, b64.len() * 3 / 4)
 }
 
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
@@ -993,7 +1027,7 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
 
 /// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
 /// three or more marks closes on a line starting with at least as many.
-fn page_references(text: &str) -> String {
+pub(crate) fn page_references(text: &str) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();
@@ -1057,6 +1091,9 @@ pub struct Threads {
     /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
     /// ([`crate::waiting`]): the next poll looks at them without waiting its turn.
     uncancelled: Mutex<HashSet<String>>,
+    /// The agent requests whose sender hasn't been told that an agent didn't get one, by outbox
+    /// file and words, and whether telling it is all that is left to do.
+    untold: Mutex<HashMap<String, bool>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
@@ -1091,6 +1128,12 @@ pub struct Threads {
     retrying: std::sync::atomic::AtomicBool,
     /// Told a thread's name each time lines are saved to it (see `on_change`).
     changed: std::sync::OnceLock<Changed>,
+    /// The messages with a saved handoff that isn't settled (`saved_handoff`), once looked for.
+    handoffs: Mutex<Option<HashMap<String, saved_handoff::Open>>>,
+    /// Told each piece of a front-line reply (see `on_front_text`).
+    front_text: std::sync::OnceLock<live_line::FrontTextSink>,
+    /// The messages whose reply the window shows as it is written.
+    writing: Mutex<HashSet<String>>,
     /// The people's messages being timed.
     timing: crate::message_timing::Tracker,
     /// Bytes read from thread files, for the poll cost tests.
@@ -1112,6 +1155,7 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
+            untold: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
@@ -1127,6 +1171,9 @@ impl Threads {
             links: Default::default(),
             retrying: Default::default(),
             changed: Default::default(),
+            handoffs: Default::default(),
+            front_text: Default::default(),
+            writing: Default::default(),
             timing: Default::default(),
             #[cfg(test)]
             read: Default::default(),
@@ -1239,6 +1286,15 @@ impl Threads {
             (self.dir.parent()).is_some_and(|app| crate::project_chat::synced(app, thread));
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
+        let records = self.handoff_records();
+        let OpenIndex {
+            asked, answered, ..
+        } = &mut *index;
+        // Each look is a file's, so none is taken for a message that is over.
+        let open = |m: &&mut Asked| m.session.is_none() && !m.recorded && !answered.contains(&m.id);
+        for m in asked.iter_mut().filter(open) {
+            m.recorded = records.has(&m.id);
+        }
         Ok(get(index))
     }
 
@@ -1390,11 +1446,13 @@ impl Threads {
         let (lines, cursor, full) = self.read_lines(thread, since)?;
         let (lines, events) = lines.into_iter().unzip();
         Ok(Polled {
+            handoffs: self.handoff_lines(thread),
             events,
             errors: Vec::new(),
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -1443,22 +1501,30 @@ impl Threads {
         let (lines, mut events): (Vec<u64>, Vec<Event>) = read.into_iter().unzip();
         deliver::name_who_took_it(&mut events);
         Ok(Polled {
+            handoffs: self.handoff_lines(thread),
             events,
             errors,
             agent_requests: Vec::new(),
             still_asking: Vec::new(),
             at_prompt: Vec::new(),
+            at_work: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
         })
     }
 
-    /// Call `f` with a thread's name each time this process saves lines to it, once they can be
-    /// read. It runs while the thread is locked for writing, so it must only pass the word on. Set
+    /// Call `f` with a thread's name each time this process saves lines to it, or a handoff in it
+    /// moves on, once that can be read. It runs while the thread is locked for writing, so it must only pass the word on. Set
     /// once; a later call changes nothing.
     pub fn on_change(&self, f: impl Fn(&str) + Send + Sync + 'static) {
         let _ = self.changed.set(Box::new(f));
+    }
+
+    fn tell_changed(&self, thread: &str) {
+        if let Some(changed) = self.changed.get() {
+            changed(thread);
+        }
     }
 
     pub(crate) fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
@@ -1495,9 +1561,7 @@ impl Threads {
             }
         }
         f.write_all(buf.as_bytes())?;
-        if let Some(changed) = self.changed.get() {
-            changed(thread);
-        }
+        self.tell_changed(thread);
         self.time_replies(thread, events);
         Ok(())
     }
@@ -1704,6 +1768,8 @@ impl Threads {
         // An iMessage that names an earlier one has its own mark and swarm already.
         let from_imessage = text.starts_with(IMESSAGE_MARK) && !text.starts_with(IMESSAGE_QUOTED);
         if !from_imessage && quotes_private(&self.load(thread)?, text, context) {
+            // With no agents it stays in the chat, as any message there.
+            let kept = intake && to.without_agents();
             return self.send_ticket(
                 bridge,
                 thread,
@@ -1714,7 +1780,7 @@ impl Threads {
                 &author,
                 group_id,
                 &[],
-                false,
+                kept,
                 false,
                 id,
             );
@@ -1844,7 +1910,12 @@ impl Threads {
                 "This quotes one of your iMessages, so it can't be typed into an agent's session. Press Send to send it as a message.".into(),
             ));
         }
-        let here = bridge.status(to)?;
+        // Their room counts the steer unless it certainly wasn't typed.
+        let unsent = |e: BridgeError| match author.role {
+            Role::Guest => BridgeError::NotDelivered(e.to_string()),
+            _ => e,
+        };
+        let here = bridge.status(to).map_err(unsent)?;
         let Some(agent) = here
             .agents
             .iter()
@@ -1855,7 +1926,7 @@ impl Threads {
                 to.name
             )));
         };
-        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let label = crate::agents::cook_label(bridge, to, cook).map_err(unsent)?;
         // A guest's line is marked once, at its start, so it stays one line.
         if author.role == Role::Guest && text.contains(line_break) {
             return Err(BridgeError::Invalid(format!(
@@ -2083,22 +2154,33 @@ impl Threads {
     ) -> Result<()> {
         let _turn = (self.take_turn(thread, message)?)
             .ok_or_else(|| BridgeError::Invalid(BEING_UPDATED.into()))?;
-        let _route = front_desk::lock_route(bridge, message)?;
+        let route_lock = front_desk::lock_route(bridge, message)?;
+        let recorded = self.handoff_records().has(message);
         let events = self.load(thread)?;
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, sender, to_cook, private)) = events.iter().find_map(|e| match e {
-            Event::Sent {
-                id,
-                to,
-                text,
-                author,
-                cook,
-                ..
-            } if id == message => Some((to, text, author, cook.as_deref(), private_to_host(e))),
-            _ => None,
-        }) else {
+        let Some((to, text, sender, to_cook, private, asked)) =
+            events.iter().find_map(|e| match e {
+                Event::Sent {
+                    id,
+                    to,
+                    text,
+                    author,
+                    cook,
+                    label,
+                    ..
+                } if id == message => Some((
+                    to,
+                    text,
+                    author,
+                    cook.as_deref(),
+                    private_to_host(e),
+                    !label.is_empty(),
+                )),
+                _ => None,
+            })
+        else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
@@ -2129,12 +2211,30 @@ impl Threads {
         {
             // Open but for its age: asked again since, an old one can also be answered or cancelled.
             let aged = (open_messages(&events, 0).iter()).any(|(id, _)| id == message);
-            let why = if aged {
-                "that message is more than a day old"
-            } else {
-                "that message is already answered or cancelled"
+            // One with a saved handoff can still be on its way, and one that never went is only
+            // the person's to drop.
+            let unsent = deliver::handoff_of(&events, message)
+                .is_some_and(|h| h.state == Delivered::Refused);
+            if !(aged && (recorded || unsent)) {
+                let why = if aged {
+                    "that message is more than a day old"
+                } else {
+                    "that message is already answered or cancelled"
+                };
+                return Err(BridgeError::Invalid(why.into()));
+            }
+        }
+        if recorded {
+            let e = Event::Cancelled {
+                id: message.to_string(),
+                at: now_ms(),
+                deleted: deleting.is_some(),
             };
-            return Err(BridgeError::Invalid(why.into()));
+            self.note(thread, &[e])?;
+            // Taken after the record's lock everywhere else.
+            drop(route_lock);
+            self.cancel_handoff(bridge, thread, message);
+            return Ok(());
         }
         let route = ticket_of(&events, message)
             .and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
@@ -2151,9 +2251,11 @@ impl Threads {
             true => IMESSAGE_CANCELLED,
             false => text,
         };
-        // No agent has one that never went out, so there is nobody to tell.
-        let went = deliver::handoff_of(&events, message)
-            .is_none_or(|h| !matches!(h.state, Delivered::Saved | Delivered::Refused));
+        // No agent has one that never went out, or was kept for people (`keep_for_people`), so there
+        // is nobody to tell.
+        let went = asked
+            && deliver::handoff_of(&events, message)
+                .is_none_or(|h| !matches!(h.state, Delivered::Saved | Delivered::Refused));
         let told = match went {
             true => bridge.cancel_to_sous(
                 &bridge.store().get_project(to)?,
@@ -2280,7 +2382,7 @@ impl Threads {
             .insert(thread.to_string())
         {
             let mut polled = self.snapshot(thread, since, Vec::new())?;
-            (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+            polled.asks(self.still_asking(bridge, thread, now_ms()));
             return Ok(polled);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -2318,6 +2420,7 @@ impl Threads {
             eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
         }
         self.settle_waiting(bridge, thread, &unanswered, now_ms());
+        self.follow_handoffs(bridge, thread, &unanswered, now_ms());
         self.resume_deliveries(bridge, thread, &unanswered, now_ms());
         self.retry_unanswered(bridge, thread, &unanswered, now_ms());
         if self.desk_sweep_due(thread) {
@@ -2326,7 +2429,7 @@ impl Threads {
             }
         }
         let mut polled = self.snapshot(thread, since, errors)?;
-        (polled.still_asking, polled.at_prompt) = self.still_asking(bridge, thread, now_ms());
+        polled.asks(self.still_asking(bridge, thread, now_ms()));
         Ok(polled)
     }
 
@@ -2435,6 +2538,9 @@ impl Threads {
         let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
+            if project.without_agents() {
+                return errors;
+            }
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
@@ -2489,9 +2595,7 @@ impl Threads {
         // Read once: an unreadable project list holds back only Plow handoffs, which stay in
         // the outbox for the next poll, never the ordinary posts beside them.
         let concierge = bridge.store().load_projects().map(|ps| {
-            ps.unwrap_or_default()
-                .first()
-                .is_some_and(|p| p.id == project.id)
+            crate::store::concierge_of(&ps.unwrap_or_default()).is_some_and(|p| p.id == project.id)
         });
         let mut held_back = false;
         for post in bridge.poll_outbox(project)? {
@@ -2726,6 +2830,9 @@ impl Threads {
                 let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
+                        if self.only_telling_left(project, &post) {
+                            continue;
+                        }
                         if let Err(error) = self.held_agent_note(thread, &post) {
                             failed.get_or_insert(error);
                         }
@@ -2819,7 +2926,9 @@ impl Threads {
                 .iter()
                 .map(|post| Outgoing {
                     file: post.file.clone(),
-                    text: crate::reply_review::without_attention_markers(&post.text),
+                    text: crate::reply_pictures::with_notes(
+                        &crate::reply_review::without_attention_markers(&post.text),
+                    ),
                 })
                 .collect();
             let shown: Vec<(String, String)> = published
@@ -2890,8 +2999,22 @@ impl Threads {
         Ok(None)
     }
 
+    /// Records what the agents of project `to` wrote for message `id`, and takes back its waiting
+    /// reminders when that answered it.
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
+        let before = self.is_over(thread, id);
+        let read = self.read_replies(bridge, thread, id, to);
+        if !before && self.is_over(thread, id) {
+            self.take_back_or_say(bridge, thread, id, to);
+        }
+        read
+    }
+
+    fn read_replies(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
+        if project.without_agents() {
+            return Ok(());
+        }
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }
@@ -2933,6 +3056,10 @@ impl Threads {
             let route = front_desk::lock_route(bridge, id)?;
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            // It may have been cancelled since its replies were read.
+            if front_desk::cancelled(&events, id) {
+                return Ok(());
+            }
             if route.is_some() {
                 if front_desk::ended(&events, id) {
                     return Ok(());
@@ -2941,8 +3068,13 @@ impl Threads {
                     replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
                 }
             }
-            let mut fresh = agent::replies(&events, id, &replies)
-                .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            // An agent that asked gets the answer as it was written, damaged pictures included.
+            let mut fresh = agent::replies(&events, id, &replies).unwrap_or_else(|| {
+                for reply in &mut replies {
+                    reply.text = crate::reply_pictures::with_notes(&reply.text);
+                }
+                new_replies(&events, id, replies, now_ms())
+            });
             // What a researcher found for a message an earlier Yoke gave it leaves the message open
             // for the lead, whom the next poll asks to answer it.
             if let Some(researcher) = front_desk::researcher_of(bridge, id) {
@@ -3021,6 +3153,39 @@ fn replied(events: &[Event], sends: &[String]) -> bool {
     })
 }
 
+/// The ids of messages their sender deleted, which no one sees any more. One that went to several
+/// agents is gone only once every send of it is deleted, as in the window.
+pub fn deleted_messages(events: &[Event]) -> HashSet<String> {
+    let mut gone: HashSet<String> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let grouped = || {
+        events.iter().filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } => Some((id, g)),
+            _ => None,
+        })
+    };
+    let kept_groups: HashSet<&String> = (grouped())
+        .filter(|(id, _)| !gone.contains(*id))
+        .map(|(_, g)| g)
+        .collect();
+    for (id, g) in grouped() {
+        if kept_groups.contains(g) {
+            gone.remove(id);
+        }
+    }
+    gone
+}
+
 /// (message id, target project id) of messages with no final reply, sent
 /// within the polling window.
 pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
@@ -3097,7 +3262,8 @@ fn own_words(text: &str) -> &str {
 /// about the same `context` and is still waiting for an answer: one of `open`, not cancelled.
 ///
 /// Only a copy sent under `SAME_WORDS_MS` before `now` counts: the same short answer to a later
-/// question ("Yes") goes through while an earlier one still waits.
+/// question ("Yes") goes through while an earlier one still waits. So does a reaction to a picture
+/// pressed again once the host has taken it back, or changed it, in between.
 fn same_just_sent<'a>(
     events: &'a [Event],
     open: &HashSet<String>,
@@ -3114,7 +3280,25 @@ fn same_just_sent<'a>(
             _ => None,
         })
         .collect();
-    events.iter().rev().find_map(|e| match e {
+    let changed = events.iter().rposition(|e| match e {
+        Event::Sent {
+            id,
+            text: said,
+            context: about,
+            author,
+            ..
+        } => {
+            author.role == Role::Host
+                && image_reaction(text, Some(context))
+                && image_reaction(said, about.as_deref())
+                && about.as_deref().map(str::trim) == Some(context)
+                && said.trim() != text.trim()
+                && !cancelled.contains(id.as_str())
+        }
+        _ => false,
+    });
+    let since = changed.map_or(0, |i| i + 1);
+    events[since..].iter().rev().find_map(|e| match e {
         Event::Sent {
             id,
             text: said,
@@ -3174,6 +3358,8 @@ struct Asked {
     session: Option<String>,
     /// Polled for its reply, but not looked up for pickup.
     unwatched: bool,
+    /// Written to people: its agent may answer, but nobody waits on it.
+    to_people: bool,
     /// The host's own message that wants an answer, the only kind Yoke asks again for on its own.
     host: bool,
     /// The agent it was sent to by name, if any.
@@ -3188,12 +3374,17 @@ struct Asked {
     interrupted_at: u64,
     /// How far sending it has got; none for one sent before that was recorded.
     state: Option<Delivered>,
+    /// It goes by a saved handoff (`saved_handoff`), which sends it and asks again for it.
+    recorded: bool,
 }
 
-/// Whether a message is a bare thumbs up or down quoting an image: feedback nobody waits on an
-/// answer to (`isReaction` in src/imageFeedbackLogic.ts).
+/// Whether a message is a thumbs up or down quoting an image, or takes one back: feedback nobody
+/// waits on an answer to (`isReaction` in src/imageFeedbackLogic.ts).
 fn image_reaction(text: &str, context: Option<&str>) -> bool {
-    matches!(text.trim(), "👍" | "👎") && context.is_some_and(|c| c.contains("\"image\":"))
+    matches!(
+        text.trim(),
+        "👍" | "👎" | "Took back my 👍" | "Took back my 👎"
+    ) && context.is_some_and(|c| c.contains("\"image\":"))
 }
 
 impl Asked {
@@ -3254,6 +3445,7 @@ impl OpenIndex {
                     ticket: ticket.clone(),
                     session: None,
                     unwatched: *unwatched,
+                    to_people: people::to_people(event),
                     host: author.role == Role::Host && !image_reaction(text, context.as_deref()),
                     cook: cook.clone(),
                     asked: *at,
@@ -3261,6 +3453,7 @@ impl OpenIndex {
                     interrupted: false,
                     interrupted_at: 0,
                     state: None,
+                    recorded: false,
                 })
             }
             Event::AgentChat {
@@ -3277,6 +3470,7 @@ impl OpenIndex {
                 ticket: None,
                 session: to.session.then(|| to.name.clone()),
                 unwatched: false,
+                to_people: false,
                 host: false,
                 cook: None,
                 asked: *at,
@@ -3284,6 +3478,7 @@ impl OpenIndex {
                 interrupted: false,
                 interrupted_at: 0,
                 state: None,
+                recorded: false,
             }),
             // Only an agent's replies come from a file; a line without one is Yoke's own.
             Event::AgentChat {
@@ -3299,6 +3494,20 @@ impl OpenIndex {
                 reply_to: Some(id), ..
             } => {
                 self.settled.insert(id.clone());
+            }
+            // Sent again from the waiting list: only its ticket changed. An interrupt before that
+            // still leaves Yoke's own retries to the person.
+            Event::AskedAgain {
+                id,
+                at,
+                ticket: Some(ticket),
+                retry: Some(FROM_LIST),
+                ..
+            } => {
+                if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
+                    m.asked = m.asked.max(*at);
+                    m.ticket = Some(ticket.clone());
+                }
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for
             // pickup from then, under the ticket its words went again with. Yoke's own retries
@@ -3383,6 +3592,7 @@ impl OpenIndex {
     fn undelivered(&self) -> Vec<(String, String)> {
         self.asked
             .iter()
+            .filter(|m| !m.recorded)
             .filter(|m| matches!(m.state, Some(Delivered::Saved | Delivered::Sending)))
             .filter(|m| !self.answered.contains(&m.id))
             .map(|m| (m.id.clone(), m.to.clone()))
@@ -3395,6 +3605,7 @@ impl OpenIndex {
     fn retries_left(&self, now: u64) -> impl Iterator<Item = &Asked> {
         self.asked.iter().filter(move |m| {
             m.host
+                && !m.recorded
                 && !m.unwatched
                 && m.session.is_none()
                 && !matches!(m.state, Some(Delivered::Saved | Delivered::Sending))
@@ -3905,6 +4116,40 @@ mod tests {
     }
 
     #[test]
+    fn a_reaction_pressed_again_after_it_was_taken_back_goes_but_a_double_press_goes_once() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let n = std::cell::Cell::new(0);
+        let press = |words: &str, image: u8| {
+            let about = format!(r#"{{"id":"m0","image":{image}}}"#);
+            let id = format!("R{}", n.get() + 1);
+            sent_id(
+                t.send_host_once("P", "P", None, words, Some(&about), None, None, || {
+                    n.set(n.get() + 1);
+                    let mut e = sent(&id, now_ms());
+                    if let Event::Sent { text, context, .. } = &mut e {
+                        *text = words.into();
+                        *context = Some(about.clone());
+                    }
+                    t.append("P", std::slice::from_ref(&e))?;
+                    Ok(e)
+                }),
+            )
+        };
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("👍", 1), "R1", "a double press");
+        // A reaction to another picture changes nothing about this one.
+        assert_eq!(press("👎", 2), "R2");
+        assert_eq!(press("👍", 1), "R1");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("Took back my 👍", 1), "R3");
+        assert_eq!(press("👍", 1), "R4");
+        assert_eq!(press("👎", 1), "R5");
+        assert_eq!(press("👍", 1), "R6");
+        assert_eq!(press("Took back my 👍", 1), "R7");
+    }
+
+    #[test]
     fn the_same_words_go_again_a_minute_after_the_first_though_it_still_waits() {
         let (r, sends) = send_once(&[sent("FIRST", now_ms() - 61_000)], "hi", None);
         assert!(r.is_ok(), "{r:?}");
@@ -4323,7 +4568,15 @@ mod tests {
         assert!(kept.sketch, "it gets the Sketch label");
         assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
+        let attached = || {
+            let items = library.list().unwrap().into_iter();
+            let mut items: Vec<_> = items.map(|i| i.shown(true)).collect();
+            crate::library::mark_attached(&mut items, &threads.load(&p.id).unwrap());
+            items.iter().map(|i| i.attached).collect::<Vec<_>>()
+        };
+        assert_eq!(attached(), [false], "no message carries it yet");
         send(&first);
+        assert_eq!(attached(), [true]);
         assert_eq!(library.list().unwrap().len(), 1);
 
         // Removed before the message goes: sending doesn't bring it back.
@@ -5923,6 +6176,19 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
+        // With the first project made without agents, the next one's lead is the Concierge.
+        let mut projects = rig.bridge.store().load_projects().unwrap().unwrap();
+        projects[0].kitchen = crate::store::KitchenRef::no_swarm(&projects[0].id);
+        rig.bridge.store().save_projects(&projects).unwrap();
+        fs::write(outbox.join("later.md"), "<!-- yoke:plow cedar -->\nmore").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let events = t.load(&p.id).unwrap();
+        let refused = |e: &&Event| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"));
+        assert_eq!(events.iter().filter(refused).count(), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Bot { text, .. } if text == "@cedar more")));
     }
 
     /// A project with channels Product (open) and Plans (private), its thread and its outbox.
@@ -7581,6 +7847,28 @@ exit 5
             "{}",
             err("01COOK")
         );
+        // One that never went is only the person's to drop, however old. One sent again since isn't.
+        let step = |state: Delivered, attempt: u32| Event::Delivery {
+            id: "01OLD".into(),
+            at: now,
+            attempt,
+            state,
+            ticket: None,
+            lead: None,
+        };
+        t.append(
+            &p.id,
+            &[step(Delivered::Refused, 1), step(Delivered::Queued, 2)],
+        )
+        .unwrap();
+        assert!(err("01OLD").contains("more than a day old"));
+        t.append(&p.id, &[step(Delivered::Refused, 3)]).unwrap();
+        t.cancel(&rig.bridge, &p.id, "01OLD").unwrap();
+        let gone = t.load(&p.id).unwrap();
+        assert!(gone
+            .iter()
+            .any(|e| matches!(e, Event::Cancelled { id, deleted: false, .. } if id == "01OLD")));
+        assert!(rig.calls().is_empty(), "no agent has it, so none is told");
         let done = |id: &str| Event::Cancelled {
             id: id.into(),
             at: now,
