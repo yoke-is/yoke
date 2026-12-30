@@ -4,10 +4,10 @@ import type { LinkRow, LinkView } from "../linkDeviceLogic";
 import { devicesSection, linkOffered, openLinkDevice, readLinkOffer } from "./linkDevice";
 
 const view = (more: Partial<LinkView> = {}): LinkView => ({
-  side: "new", code: null, confirmed: false, rows: [], copied: 0, no_list: true, list_failed: false, waiting: false, unreached: false, over: null, until: null, link_again: false, ...more,
+  side: "new", code: null, confirmed: false, rows: [], copied: 0, no_list: true, met: false, list_failed: false, waiting: false, unreached: false, over: null, until: null, link_again: false, ...more,
 });
 const rows = (...states: LinkRow["state"][]): LinkRow[] => states.map((state, i) => ({ name: ["Orchard", "Harbor", null][i], state, chunks: null }));
-const listed = (r: LinkRow[], more: Partial<LinkView> = {}) => view({ confirmed: true, no_list: false, rows: r, copied: r.filter((x) => x.state === "copied").length, ...more });
+const listed = (r: LinkRow[], more: Partial<LinkView> = {}) => view({ confirmed: true, no_list: false, met: true, rows: r, copied: r.filter((x) => x.state === "copied").length, ...more });
 
 let now: LinkView | null;
 let calls: [string, unknown][];
@@ -219,7 +219,7 @@ it.each([true, false])("while Confirm is out (goes through: %s)", async (ok) => 
   expect(text(), "an older read changes nothing").toContain("012 345");
   done();
   await settle();
-  if (ok) expect(text()).toContain("Copying your projects");
+  if (ok) expect(text()).toContain("Now confirm on your other Mac");
   else {
     expect(dialog()!.querySelector("[role=alert]")).not.toBeNull();
     expect(text()).toContain("012 345");
@@ -263,4 +263,14 @@ it("one that couldn't open says so and can try again", async () => {
   await settle();
   expect(calls.at(-1)).toEqual(["device_link_open", { side: "new" }]);
   expect(text()).toContain("Waiting for your other Mac");
+});
+
+it("asks for the other Mac's Confirm until it has come, though the old Mac knows the list", async () => {
+  now = listed(rows("waiting", "waiting"), { side: "old", met: false, waiting: true });
+  await open("old");
+  expect(text()).toContain("press Confirm there too");
+  expect(text()).not.toContain("Copying");
+  now = listed(rows("copying", "waiting"), { side: "old" });
+  await poll();
+  expect(text()).toContain("Copying your projects");
 });

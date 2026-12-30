@@ -3,7 +3,7 @@ import { countWords, overWords, projectName, rowWords, spacedCode, type LinkRow,
 
 const row = (state: LinkRowState, chunks: [number, number] | null = null): LinkRow => ({ name: null, state, chunks });
 const view = (over: string | null, rows: LinkRow[] = [row("copied")]): LinkView => ({
-  side: "new", code: null, confirmed: true, rows, copied: 1, no_list: false, list_failed: false, waiting: false, unreached: false, over, until: null, link_again: false,
+  side: "new", code: null, confirmed: true, rows, copied: 1, no_list: false, met: true, list_failed: false, waiting: false, unreached: false, over, until: null, link_again: false,
 });
 
 it.each<[LinkRowState, string, boolean, string, boolean]>([
@@ -43,6 +43,9 @@ it("counts only the copied, and nothing before there is a list", () => {
 it("says how each link ended", () => {
   expect(overWords(view("finished")).title).toBe("Your Macs are linked");
   expect(overWords(view("finished", [])).title).toBe("Nothing to copy");
+  expect(overWords(view("finished", [])).say).toBe("Your other Mac has no projects you were invited to.");
+  expect(overWords({ ...view("finished", []), side: "old" }).say).toBe("This Mac has no projects you were invited to.");
+  expect(overWords(view("locked")).say).toBe("3 codes didn't match or weren't confirmed. Try again in an hour.");
   expect(overWords(view("mismatch")).say).toBe("The codes don't match. Someone may be in the way.");
   expect(overWords(view("too_many_tries")).say).toBe("Too many tries. Try again in half an hour.");
   const all = ["cancelled", "mismatch", "by_other", "not_confirmed", "no_answer", "no_open", "expired", "too_many_tries", "too_many_projects", "unreadable", "locked", "count_unreadable", "too_many_codes", "broken"];

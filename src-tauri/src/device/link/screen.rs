@@ -265,6 +265,8 @@ pub struct Shows {
     pub rows: Vec<ShownRow>,
     pub copied: usize,
     pub no_list: bool,
+    /// The other Mac has confirmed too.
+    pub met: bool,
     pub list_failed: bool,
     /// The other Mac hasn't been heard from.
     pub waiting: bool,
@@ -673,13 +675,15 @@ impl Session {
             },
             link_again: match &view {
                 Some(v) => v.link_again(),
-                None => self.early.is_some(),
+                // One this window closed, or of an account that left, takes no more presses.
+                None => self.early.is_some() && !self.closed,
             } && !refused.is_some_and(|r| {
                 // A window that has answered all it will is opened again for more.
                 matches!(r, Refused::Locked { .. } | Refused::TooMany)
             }),
             copied: view.as_ref().map_or(0, |v| v.copied),
             no_list: view.as_ref().is_none_or(|v| v.no_list),
+            met: view.as_ref().is_some_and(|v| v.met),
             list_failed: view.as_ref().is_some_and(|v| v.list_failed),
             waiting: view.as_ref().is_some_and(|v| v.waiting),
             rows: (view.map(|v| v.rows).unwrap_or_default().into_iter())

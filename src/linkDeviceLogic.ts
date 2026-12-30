@@ -23,6 +23,8 @@ export interface LinkView {
   rows: LinkRow[];
   copied: number;
   no_list: boolean;
+  /** The other Mac has confirmed too. */
+  met: boolean;
   list_failed: boolean;
   waiting: boolean;
   unreached: boolean;
@@ -72,7 +74,7 @@ const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeri
 export function overWords(v: LinkView): { title: string; say: string } {
   const stopped = (say: string) => ({ title: "Linking stopped", say });
   switch (v.over) {
-    case "finished": return !v.rows.length ? { title: "Nothing to copy", say: "Your other Mac has no projects you were invited to." }
+    case "finished": return !v.rows.length ? { title: "Nothing to copy", say: `${v.side === "new" ? "Your other" : "This"} Mac has no projects you were invited to.` }
       : { title: "Your Macs are linked", say: "" };
     case "mismatch": return stopped("The codes don't match. Someone may be in the way.");
     case "by_other": return stopped("Your other Mac ended it.");
@@ -83,7 +85,7 @@ export function overWords(v: LinkView): { title: string; say: string } {
     case "too_many_tries": return stopped("Too many tries. Try again in half an hour.");
     case "too_many_projects": return stopped("You're in more projects than one link can copy.");
     case "unreadable": return stopped("Yoke couldn't read the projects on this Mac.");
-    case "locked": return stopped(`The codes didn't match 3 times. Try again${v.until ? ` after ${time(v.until)}` : " in an hour"}.`);
+    case "locked": return stopped(`3 codes didn't match or weren't confirmed. Try again${v.until ? ` after ${time(v.until)}` : " in an hour"}.`);
     case "count_unreadable": return stopped("Yoke couldn't read your Keychain, so it can't link safely now.");
     case "too_many_codes": return stopped("Too many codes. Close this and start again.");
     case "broken": return stopped("What came from the other Mac couldn't be read.");

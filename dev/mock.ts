@@ -340,7 +340,7 @@ const mockLink = {
   ] as LinkRow[],
   start(side: "new" | "old") {
     const turn = ++this.turn;
-    this.view = { side, code: null, confirmed: false, rows: [], copied: 0, no_list: true, list_failed: false, waiting: false, unreached: false, over: null, until: null, link_again: false };
+    this.view = { side, code: null, confirmed: false, rows: [], copied: 0, no_list: true, met: false, list_failed: false, waiting: false, unreached: false, over: null, until: null, link_again: false };
     setTimeout(() => { if (this.view && turn === this.turn) this.view = { ...this.view, code: "402917" }; }, 1000);
   },
   confirm() {
@@ -350,7 +350,7 @@ const mockLink = {
   },
   show(rows: LinkRow[], more: Partial<LinkView> = {}) {
     const done = rows.every((r) => !["unlisted", "waiting", "copying", "failed", "unsaved"].includes(r.state));
-    this.view = { ...this.view!, code: null, confirmed: true, waiting: false, no_list: false, rows, copied: rows.filter((r) => r.state === "copied").length, over: done ? "finished" : null, ...more };
+    this.view = { ...this.view!, code: null, confirmed: true, waiting: false, no_list: false, met: true, rows, copied: rows.filter((r) => r.state === "copied").length, over: done ? "finished" : null, ...more };
   },
   retry(project: number | null) {
     if (project !== null) this.show(this.view!.rows.map((r, i) => (i === project ? { ...r, state: "copied" } : r)));

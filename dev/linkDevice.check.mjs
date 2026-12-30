@@ -37,7 +37,7 @@ try {
   await fits('the code');
   await shot('2-new-code');
   await press('Confirm');
-  await dialog.getByText('Press Confirm there too').waitFor();
+  await dialog.getByText('press Confirm there too').waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await dialog.count(), 1, 'Escape stops nothing once it is confirmed');
   const long = 'The quarterly planning and customer research project for the northern region';

@@ -154,10 +154,17 @@ export function openLinkDevice(call: Call, side: LinkSide) {
   const listFailed = (v: LinkView, over: boolean) => !v.list_failed ? null
     : h("p", { class: "error", role: "alert" }, `${LIST_FAILED}. `, side === "new" && !over ? act("Try again", "link-list", () => void press("device_link_retry", { project: null }), "link") : null);
 
+  const unmetBody = () => [
+    title("Now confirm on your other Mac"),
+    say("If it shows the same code, press Confirm there too. Nothing is copied until you have."),
+    status(`${WAITING}…`),
+    actions(cancel()),
+  ];
+
   const copyingBody = (v: LinkView) => [
     title("Copying your projects"),
     say("Keep Yoke open on both Macs."),
-    v.waiting || v.no_list ? status(v.no_list ? `${WAITING}. Press Confirm there too.` : WAITING) : null,
+    v.waiting ? status(WAITING) : null,
     countWords(v) ? h("p", { class: "link-device-count" }, countWords(v)) : null,
     listFailed(v, false),
     rows(v, false),
@@ -185,7 +192,7 @@ export function openLinkDevice(call: Call, side: LinkSide) {
     const scrolled = card.querySelector(".link-device-rows")?.scrollTop ?? 0;
     // Built in here: the name's field moves into the new body, and would lose focus before it is noted.
     keepingFocus(() => {
-      const body: (HTMLElement | null)[] = !v ? waitingBody(null) : v.over ? overBody(v) : v.code ? codeBody(v.code) : v.confirmed ? copyingBody(v) : waitingBody(v);
+      const body: (HTMLElement | null)[] = !v ? waitingBody(null) : v.over ? overBody(v) : v.code ? codeBody(v.code) : v.confirmed ? (v.met ? copyingBody(v) : unmetBody()) : waitingBody(v);
       if (error) body.splice(-1, 0, h("p", { class: "error", role: "alert" }, error));
       card.replaceChildren(...body.filter((x) => x !== null));
     });

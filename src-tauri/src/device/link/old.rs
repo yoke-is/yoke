@@ -124,6 +124,7 @@ impl OldMac {
             rows: rows.collect(),
             copied: self.states.iter().filter(|s| **s == State::Copied).count(),
             no_list: self.open.is_none(),
+            met: self.n > 0,
             list_failed: over.is_some() && self.states.contains(&State::Unlisted),
             waiting: over.is_none() && self.link.confirmed().is_some() && quiet,
             over,

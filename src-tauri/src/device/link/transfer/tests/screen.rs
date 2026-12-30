@@ -299,6 +299,7 @@ fn both_macs_show_one_code_and_nothing_goes_until_both_confirm_in_either_order()
         assert_eq!(t.overs(), (None, None));
         let waits = t.shows(first);
         assert!(waits.waiting && waits.confirmed && waits.code.is_none());
+        assert!(!waits.met, "{first:?}");
         let second = if first == Of::New { Of::Old } else { Of::New };
         t.confirm(second);
         t.run(MIN);
@@ -308,7 +309,7 @@ fn both_macs_show_one_code_and_nothing_goes_until_both_confirm_in_either_order()
             let s = t.shows(side);
             assert_eq!(states(&s), [State::Copied; 2]);
             assert_eq!(called(&s), [Some("Project Ada"), Some("Project Bo")]);
-            assert_eq!((s.copied, s.link_again), (2, false));
+            assert_eq!((s.copied, s.link_again, s.met), (2, false, true));
         }
         assert_eq!((t.counted(Of::New), t.counted(Of::Old)), (0, 0));
     }
@@ -727,6 +728,8 @@ fn another_account_signed_in_ends_the_link_and_nothing_more_goes() {
         t.step(Of::New);
     }
     assert!(t.new.s.finished());
+    let s = t.shows(Of::New);
+    assert_eq!((s.over, s.link_again), (Some("cancelled"), false));
     assert_eq!(t.counted(Of::New), 1);
     assert_eq!(relay.writes.borrow().len(), writes);
     assert_eq!(post.puts.borrow().len(), puts);
