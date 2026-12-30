@@ -457,7 +457,7 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
         !a.ready
             || a.blocked.is_some()
             || a.paused.is_some()
-            || matches!(a.state.as_str(), "starting" | "exited")
+            || matches!(a.state.as_str(), "starting" | "paused" | "exited")
     }) {
         return Ok(false);
     }
