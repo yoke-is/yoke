@@ -7,7 +7,8 @@
 //! ([`crate::adapters`]): each agent is given its first message, and once that turn ends its stdin
 //! is closed, so the runtime ends. `agent.message` starts one that ended again, for one more turn of
 //! the same conversation. Its kitchen and file-watch handlers are interim: they do what the
-//! app's SSH scripts do today, for agents still run by kitchen.
+//! app's SSH scripts do today, for agents still run by kitchen. Beside its agents it runs the
+//! sessions that only talk, for a person's first reply ([`front`]), which global `stop` ends too.
 
 pub mod agents;
 pub mod budget;
@@ -16,6 +17,7 @@ pub mod confirm;
 pub mod contract;
 pub mod data;
 pub mod done;
+pub mod front;
 pub mod key;
 pub mod kitchen;
 pub mod log;
@@ -70,6 +72,10 @@ pub struct Shared {
     /// it runs with now (its launch's, until a lower): how a lower reaches it. Its own lock, so a
     /// write to an agent never waits on the server's.
     pub talks: Mutex<std::collections::HashMap<String, Talking>>,
+    /// The front-line sessions. Its own lock, taken after the server's when both are held.
+    pub front: Mutex<front::Front>,
+    /// The app's data folder, where the accounts a front-line session can run on are kept.
+    pub accounts: crate::store::Store,
 }
 
 /// A running agent's conversation, and the access it runs with now.
@@ -200,26 +206,30 @@ pub fn run(
             if let Some(why) = unlisted {
                 shared.lock().work.keep_ending_stopped(why);
             }
+            type Ended<'a> = Vec<(&'a Agent, Option<String>)>;
             // one-shot: one scoped thread per agent, all joined before the scope ends.
-            let ended: Vec<(&Agent, Option<String>)> = std::thread::scope(|scope| {
+            let (ended, front): (Ended, bool) = std::thread::scope(|scope| {
+                let front = scope.spawn(|| front::stop(shared));
                 let ending: Vec<_> = running
                     .iter()
                     .chain(&unsure)
                     .map(|a| (a, scope.spawn(|| stop_agent(shared, &a.id))))
                     .collect();
-                ending
+                let ended = ending
                     .into_iter()
                     .map(|(a, h)| match h.join() {
                         Ok((State::Done, outcome)) => (a, Some(outcome)),
                         _ => (a, None),
                     })
-                    .collect()
+                    .collect();
+                (ended, front.join().unwrap_or(false))
             });
             // Seen running still, or not known to have ended.
             let left: Vec<&str> = ended
                 .iter()
                 .filter(|(_, outcome)| outcome.is_none())
                 .map(|(a, _)| a.name.as_str())
+                .chain((!front).then_some("an instant-reply session"))
                 .collect();
             // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
             let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
@@ -649,6 +659,18 @@ fn begin_start(
     Ok((s.agents.output(id), tag))
 }
 
+/// Clear the quarantine mark of `adapter`'s program when it is its publisher's own, or say why it
+/// can't run. Before anything runs the program, which would wait on Gatekeeper while it is marked.
+fn approve_runtime(shared: &Shared, adapter: &dyn adapters::Adapter) -> Result<(), String> {
+    if let quarantine::Approved::Cleared(file) = quarantine::approve(adapter.name(), &shared.path)?
+    {
+        let _ = shared.lock().record(
+            json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
+        );
+    }
+    Ok(())
+}
+
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes. `by` is the Concierge that asked for it,
 /// none when a person did.
@@ -691,15 +713,8 @@ fn run_agent(
             format!("no adapter runs {:?}", start.runtime),
         );
     };
-    // The runtime's own check runs its program, which would wait on Gatekeeper if quarantined.
-    match quarantine::approve(adapter.name(), &shared.path) {
-        Ok(quarantine::Approved::Cleared(file)) => {
-            let _ = shared.lock().record(
-                json!({"kind": "runtime.unquarantined", "runtime": adapter.name(), "file": file.to_string_lossy()}),
-            );
-        }
-        Ok(quarantine::Approved::Clean) => {}
-        Err(e) => return (State::Failed, e),
+    if let Err(e) = approve_runtime(shared, adapter) {
+        return (State::Failed, e);
     }
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
@@ -858,7 +873,11 @@ fn heard(shared: &Arc<Shared>, a: &Agent, stdin: &agents::Stdin, event: Event) {
             return;
         }
         // A tool call is answered where it is read, not logged.
-        Event::Ready | Event::TurnStarted | Event::Text(_) | Event::Call { .. } => return,
+        Event::Ready
+        | Event::TurnStarted
+        | Event::Delta(_)
+        | Event::Text(_)
+        | Event::Call { .. } => return,
     };
     body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();

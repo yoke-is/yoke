@@ -16,7 +16,7 @@ afterEach(() => {
   stopBoard();
   vi.useRealTimers();
   document.body.replaceChildren();
-  state.joined = null;
+  state.joined = [];
   state.projects = [];
 });
 
@@ -119,7 +119,7 @@ it.each([
 ])("a joined project's first tasks: %s", async (_, over, says) => {
   const p = project();
   state.projects = [p];
-  state.joined = { room: p.id, member: "m", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over };
+  state.joined = [{ room: p.id, member: "m", name: "Sam", connected: true, host_online: true, admitted: true, access: "viewer", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over }];
   const b = backend([first]);
   b.next("beads_list", { fail: { kind: "not_ready", message: "This project hasn't sent its task list to this browser yet." } });
   const el = boardView(p, b.call as never, false);
@@ -127,7 +127,7 @@ it.each([
   expect(el.querySelector(".board-state button")?.textContent).toBe(says === "Loading tasks…" ? undefined : "Try again");
   // The next draws follow what changed, though each read is refused in the same words.
   const now = (change: object) => {
-    Object.assign(state.joined!, change);
+    Object.assign(state.joined[0], change);
     boardView(p, b.call as never, false);
     return el.querySelector(".board-state")?.textContent;
   };

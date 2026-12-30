@@ -4,7 +4,7 @@
 
 import { callOwner } from "./role";
 import { Link } from "lucide";
-import { call, render, state } from "./app";
+import { call, render } from "./app";
 import { writeClipboard } from "./components/copyButton";
 import { icon } from "./components/icons";
 import { button, h } from "./dom";
@@ -12,7 +12,9 @@ import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { askMembers } from "./ownerRoster";
 import { memberAvatar, photoAt } from "./photos";
+import { joinedIn } from "./role";
 import { ROLES, type Member, type RoomRole } from "./room";
+import { spelled } from "./spelledName";
 import { ASKED_AGAIN, LINK_LASTS, ROLE_CARDS, joinedText, lastsFrom, lastsValue, linkExpiry, linkFor, liveLinks, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
@@ -108,7 +110,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
   const key = readOnly ? JSON.stringify([at.room, me]) : at.room;
   const st = sharing(key);
   const { people, note, busy, removing } = st;
-  const host = state.joined?.host;
+  const host = joinedIn(at.room)?.host;
   const photo = (address: string | null | undefined) => readOnly ? null : photoAt(address);
   const show = button(people ? "Check again" : "See who's here", () => void members(key, at, "list"), "link");
   show.disabled = busy;
@@ -125,7 +127,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
     "div",
     { class: "room" },
     controls,
-    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null), ` ${host.name} · Owner · runs this project`) : null,
+    people && host ? h("div", {}, memberAvatar(initials(host.name), host.name, photo(host.photo), null), ` ${spelled(host.name)} · Owner · runs this project`) : null,
     ...(people ?? [])
       .filter((m) => m.id !== me)
       .map((m) => {
@@ -133,18 +135,18 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
           "div",
           {},
           memberAvatar(initials(m.name), m.name, photo(m.photo), null),
-          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"}`,
+          ` ${spelled(m.name)} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"}`,
         );
         if (readOnly) return row;
         row.append(" · ");
-        if (!m.admitted) row.append(button(`Admit ${m.name}`, () => void members(key, at, "admit", m.id), "link"), " · ");
+        if (!m.admitted) row.append(button(`Admit ${spelled(m.name)}`, () => void members(key, at, "admit", m.id), "link"), " · ");
         row.append(
           removing === m.id
             ? h(
                 "span",
                 {},
-                `Remove ${m.name}? A live secret link to this project would let them back in. `,
-                button(`Remove ${m.name}`, () => ((st.removing = null), void members(key, at, "remove", m.id)), "link"),
+                `Remove ${spelled(m.name)}? A live secret link to this project would let them back in. `,
+                button(`Remove ${spelled(m.name)}`, () => ((st.removing = null), void members(key, at, "remove", m.id)), "link"),
                 " · ",
                 button("Keep", () => ((st.removing = null), render()), "link"),
               )

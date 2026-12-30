@@ -72,6 +72,7 @@ async function standIn(page, signedIn) {
     if (url.pathname === `${p}/tasks`) return send({ seq: 2, tasks: [] });
     if (url.pathname === `${p}/members`) return send({ seq: 2, host: 'user_check', members: [{ id: 'user_check', name: 'Sam Rivera', role: 'owner', admitted: true }] });
     if (url.pathname === `${p}/requests`) return send({ seq: 2, requests: [] });
+    if (url.pathname === `${p}/leases`) return send({ seq: 2, leases: [] });
     if (url.pathname.startsWith(p)) return send({ seq: 2, messages: [], events: [] });
     return send({ error: 'unknown' }, 404);
   });

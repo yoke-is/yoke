@@ -4,9 +4,15 @@ import { openThread } from "../threadOpen";
 import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+/** The project's channels are read once, as on a Mac. A read with no list in it is asked again, and
+ *  drawn again, once it is 30 seconds old, which this file can be on a loaded Mac. */
+const reads = async (cmd?: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }], placed: {} } : null) as null;
+const app = { call: vi.fn(reads), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("../signin", () => ({ signedInPerson: () => null }));
+
+// These draw hundreds of messages several times over: up to 6 s for one test on a slow CI runner, past the usual 5 s limit.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** `n` answered turns: a question and its reply each. */
 const thread = (n: number) => Array.from({ length: n }, (_, i) => [
@@ -152,7 +158,7 @@ it("shows an agent's question in the channel on screen, which draws it", async (
   const view = chatView(own as never);
   expect(currentChannel("lines")).toBe("c1");
   expect(view.querySelector('[data-msg="line"].shown')).not.toBeNull();
-  app.call.mockImplementation(async () => null);
+  app.call.mockImplementation(reads);
 });
 
 it("takes a shown message's highlight away after two seconds, and does nothing once the page is gone", async () => {
@@ -559,7 +565,7 @@ describe("following the end", () => {
     chat.threads.set("q", [...events]);
     await redraw();
     expect(pill().hidden).toBe(false);
-    app.call.mockImplementation(async () => null);
+    app.call.mockImplementation(reads);
   });
 
   it("keeps the reader's place in each channel, and offers what came in while they were in another", async () => {
@@ -607,7 +613,7 @@ describe("following the end", () => {
     expect(pill().hidden).toBe(false);
     expect(await show("c-launch")).toBe(0);
     expect(pill().hidden).toBe(true);
-    app.call.mockImplementation(async () => null);
+    app.call.mockImplementation(reads);
   });
 
   it("brings a thread back by the message being read when it returns at another width", async () => {
@@ -756,6 +762,9 @@ describe("while the reader scrolls", () => {
     tallerWithMore(box, size);
     app.render.mockClear();
     app.render.mockImplementationOnce(() => { draw(); });
+    // However long the tests before it took, the redraw below asks for nothing that is drawn again.
+    const at = Date.now() + 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(at);
     await vi.waitFor(() => expect(turnIds(box)).toHaveLength(100));
     expect(turnIds(box)[0]).toBe("t150");
     await Promise.resolve();
@@ -887,20 +896,20 @@ describe("after a slow redraw", () => {
     const channels = (placed: Record<string, string>) => ({ channels: [{ id: "general", name: "General" }, { id: "c-launch", name: "launch" }], placed, names: {} });
     const state = app.state as Record<string, unknown>;
     try {
-      state.joined = joined;
+      state.joined = [joined];
       chat.threads.set("w", thread(3));
       document.body.replaceChildren(chatView(p as never));
       await Promise.resolve();
       const box = document.querySelector<HTMLElement>(".thread")!;
       expect(turnIds(box)).toEqual(["t0", "t1", "t2"]);
       // The host's channels arrive: the list and the messages change in one piece of work.
-      state.joined = { ...joined, channels: channels({ t1: "c-launch" }) };
+      state.joined = [{ ...joined, channels: channels({ t1: "c-launch" }) }];
       const view = chatView(p as never);
       expect(view.querySelector('[data-channel="c-launch"]')).not.toBeNull();
       expect(turnIds(box)).toEqual(["t0", "t2"]);
       await Promise.resolve();
       // Nothing on screen moves: a later change waits for a still page, as any redraw does.
-      state.joined = { ...joined, channels: channels({ t1: "c-launch", t9: "c-launch" }) };
+      state.joined = [{ ...joined, channels: channels({ t1: "c-launch", t9: "c-launch" }) }];
       chat.threads.set("w", [...thread(3), { type: "sent", id: "new", at: 90_000, to: "w", label: "AD", text: "New" }]);
       chatView(p as never);
       expect(turnIds(box)).toEqual(["t0", "t2"]);
@@ -908,7 +917,7 @@ describe("after a slow redraw", () => {
       pass(60);
       expect(turnIds(box)).toEqual(["t0", "t2", "new"]);
     } finally {
-      state.joined = null;
+      state.joined = [];
       dropScrollers(new Set());
     }
   });
@@ -926,7 +935,7 @@ describe("after a slow redraw", () => {
     try {
       // The last message names them, so its channel's row would count it.
       const said = [...thread(3), { type: "sent" as const, id: "t9", at: Date.now(), to: "w", label: "AD", text: "@Sam the plans?" }];
-      state.joined = joined([general, { id: "c-launch", name: "launch" }], {});
+      state.joined = [joined([general, { id: "c-launch", name: "launch" }], {})];
       chat.threads.set("w", said);
       document.body.replaceChildren(chatView(p as never));
       await Promise.resolve();
@@ -942,7 +951,7 @@ describe("after a slow redraw", () => {
       expect(generalRow()).toBe("#General@");
       await Promise.resolve();
       // The thread was read before they were taken out of plans, the channels after.
-      state.joined = joined([general, { id: "c-launch", name: "launch" }], { t1: "c-plans", t9: "c-plans" });
+      state.joined = [joined([general, { id: "c-launch", name: "launch" }], { t1: "c-plans", t9: "c-plans" })];
       chatView(p as never);
       expect(turnIds(box)).toEqual(["t0", "t2"]);
       await Promise.resolve();
@@ -950,7 +959,7 @@ describe("after a slow redraw", () => {
       expect(generalRow()).toBe("#General");
     } finally {
       showChannel("w", "general");
-      state.joined = null;
+      state.joined = [];
       dropScrollers(new Set());
     }
   });
@@ -1019,6 +1028,42 @@ describe("after a slow redraw", () => {
     pass(100);
     expect(lands()).toBe(true);
     expect(box.scrollTop).toBe(300);
+  });
+
+  it("keeps the older turns around a reader who leaves the end before a redraw made there is shown", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { box, size, lands, redraw, reader } = await shown(150);
+    layOut(box);
+    app.render.mockImplementation(() => { chatView(p as never); });
+    try {
+      const drawn = () => box.querySelectorAll('[data-msg^="t"]').length;
+      // `heard`: their scroll event comes before the redraw is shown.
+      for (const { second, heard } of [{ second: false, heard: true }, { second: true, heard: true }, { second: false, heard: false }]) {
+        const how = JSON.stringify({ second, heard });
+        chat.threads.set("w", thread(150));
+        size.height = 3000;
+        reader(2500); // Up a little: a page of older turns is drawn.
+        box.dispatchEvent(new Event("scroll"));
+        pass(400);
+        await Promise.resolve();
+        pass(200);
+        expect(drawn()).toBe(100);
+        size.height = 10_000;
+        reader(9900); // And back to the end, where a message comes in.
+        box.dispatchEvent(new Event("scroll"));
+        await redraw(1);
+        reader(9600);
+        if (heard) box.dispatchEvent(new Event("scroll"));
+        if (second) await redraw(1);
+        let fewest = 100;
+        for (let i = 0; i < 6; i++) { pass(60); fewest = Math.min(fewest, drawn()); await Promise.resolve(); }
+        expect(lands(), how).toBe(true);
+        expect(fewest, how).toBe(100);
+      }
+    } finally {
+      app.render.mockReset();
+    }
   });
 
   it("puts right a picture that grew above the reader while the page was too busy to at once", async () => {
@@ -1271,7 +1316,7 @@ describe("after a slow redraw", () => {
       expect(box.querySelector('[data-msg="new#0"] .listen-button')).not.toBe(button);
       expect(notice()).toContain("no credits left");
     } finally {
-      app.call.mockImplementation(async () => null);
+      app.call.mockImplementation(reads);
     }
   });
 
@@ -1374,6 +1419,8 @@ describe("the message box taking room from the chat", () => {
     const { box, draw } = await setup();
     const ms = STILL.ms;
     STILL.ms = 50;
+    // A wheel step counts as scrolling for READER_MS of real time, which a slow redraw on a loaded Mac can outlast.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(10_000);
     try {
       draw();
       box.scrollTop = 1422;
@@ -1385,7 +1432,50 @@ describe("the message box taking room from the chat", () => {
       await Promise.resolve();
       expect(box.scrollTop).toBe(1422);
     } finally {
+      clock.mockRestore();
       STILL.ms = ms;
     }
+  });
+});
+
+describe("unopened messages that @-mention the viewer, far from what's drawn", () => {
+  /** 1,000 turns over the last 10 hours; the turns at `at` are another person's, to everyone. */
+  const mentioning = (at: number[]): ChatEvent[] => {
+    const from = Date.now() - 36_000_000;
+    return thread(1000).map((e, i) => ({ ...e, at: from + i * 10, ...(e.type === "sent" && at.includes(i / 2) ? { text: `@all look at ${i / 2}`, author: { id: "user_omar", name: "Omar Diaz", role: "guest" as const } } : {}) }) as ChatEvent);
+  };
+  const blue = (view: HTMLElement) => [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")].map((b) => b.getAttribute("aria-label"));
+  const press = async (view: HTMLElement, i: number) => {
+    view.querySelectorAll<HTMLButtonElement>(".rail-answer")[i].click();
+    await channelsRead();
+    return chatView(p as never);
+  };
+  let chatView: typeof import("./chatView").chatView;
+  beforeEach(async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    chatView = view.chatView;
+    view.dropScrollers(new Set());
+    chat.threads.clear();
+    chat.threads.set("w", mentioning([10, 200, 990]));
+  });
+
+  it("keeps a mark for them without drawing the chat back to them", () => {
+    const view = chatView(p as never);
+    expect(turnIds(view)).toHaveLength(30);
+    expect(blue(view)).toEqual(["Mentions you: @all look at 200 (and 1 more above)", "Mentions you: @all look at 990"]);
+  });
+
+  it("goes to the nearest one when its mark is pressed, and then marks those on either side", async () => {
+    let view = await press(chatView(p as never), 0);
+    expect(view.querySelector('[data-msg="t200"].shown')).not.toBeNull();
+    expect(turnIds(view).length).toBeLessThanOrEqual(130);
+    expect(blue(view)).toEqual(["Mentions you: @all look at 10", "Mentions you: @all look at 990"]);
+    view = await press(view, 1);
+    expect(view.querySelector('[data-msg="t990"].shown')).not.toBeNull();
+    expect(blue(view)).toEqual(["Mentions you: @all look at 10"]);
+    view = await press(view, 0);
+    expect(view.querySelector('[data-msg="t10"].shown')).not.toBeNull();
+    expect(blue(view)).toEqual([]);
   });
 });

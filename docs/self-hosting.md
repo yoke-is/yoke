@@ -96,8 +96,11 @@ gets 421, while `curl -H 'Host: yoke.example.com' http://127.0.0.1:8787/api/heal
 
 Everything the server keeps is in one folder: `./data` next to `yoke-server.mjs`, or the folder
 `YOKE_DATA` names. It holds the rooms, each shared project's log, the mailboxes and the paired Macs, as
-SQLite files. That includes projects moved to the server, in plain text. Keep the folder readable only
-by the user that runs the server. The server warns at start when others can read it.
+SQLite files. That includes projects moved to the server, in plain text. It also holds
+`signup-mailbox.key`, which the server makes the first time it starts unless `SIGNUP_MAILBOX_KEY` is
+set: it names the records of which email mailboxes already had their sign-up credits, and with a new
+key those records are forgotten. Keep the folder readable only by the user that runs the server. The
+server warns at start when others can read it.
 
 To back up, stop the server, copy the folder, and start the server again. To restore, stop the
 server, put the copy back in place, and start it.
@@ -153,15 +156,48 @@ Some of what yoke.is offers depends on accounts only Yoke holds. On your own ser
 |---|---|---|
 | Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. Read-aloud stops once their credits run out. |
 | Memory | Yoke's server can't hand out Memory keys. | Memory uses a Sparkle key that person saved in an earlier version. Without one, it says "Memory is paused. Check your credits and try again shortly." |
-| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite opens a new message in the host's own mail app, which the host sends. |
+| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite says it couldn't email the invite and offers Copy invite link, which the host sends. |
 | Sharing with an email domain | Off, unless you set `CLERK_DOMAIN_ISSUERS` to your `CLERK_ISSUER`, once that is a production Clerk instance. | The Share dialog says "Sharing with a domain isn't set up on this server. Invite people by email instead." |
 | Preview deploys | Off. They publish to Yoke's Cloudflare account. | Deploy preview says "Deploys are open to invited people only for now." |
 | Google natural voice | Off. It uses Yoke's Google account. | Read-aloud uses the Mac's own voice, as when the option is off. |
+| Video calls | Off, unless you run a [call server](#video-calls). No version of the app has a Call button yet. | No Call button. |
 | Push to an iPhone | Off, unless you set `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` and `APNS_KEY` for an iOS app you build and sign yourself. | Nothing is pushed. |
 
 Everything else works as it does on yoke.is: rooms and sharing, the project server, paired Macs, shared
 item links and the web join page. The server serves the join page itself, so invite links are on your
 address.
+
+## Video calls
+
+Yoke's server doesn't carry a call's sound and picture. It decides who may be in a call, and a
+[LiveKit](https://github.com/livekit/livekit) server that you run carries it. The Yoke app has no Call
+button yet, so there is nothing to gain by setting this up today.
+
+1. Run LiveKit 1.14 or later, at a public address that serves `wss://`. Your Yoke server has to reach that
+   address too: it won't connect to a private one.
+2. In LiveKit's config, turn off making rooms for whoever joins one:
+
+   ```yaml
+   room:
+     auto_create: false
+   ```
+
+   This is required. When someone is removed from a project, Yoke deletes the call's room and moves
+   everyone else to a new one, so the removed person's pass opens nothing. With automatic rooms on, that
+   pass would open the old room again. Yoke checks before it offers calls. If the setting is still on, calls
+   stay off and the server's log says why.
+3. In `yoke-server.env`, set `LIVEKIT_URL` to the address (`wss://calls.example.com`), and
+   `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` to a key and secret from LiveKit's `keys`. Then restart the
+   server. Calls are off unless all three are set.
+
+As a second safeguard, LiveKit 1.14 can also cancel passes, with its `token_revocation` setting. Yoke doesn't
+rely on it.
+
+The call server sees each person's network address, when they joined and for how long, under a random name
+that is new for each call. It never sees a Yoke account's id or name, or the key a call is encrypted with. In a
+project kept on your Yoke server, that server makes the key, so whoever runs both servers could open a call.
+
+Before you change `LIVEKIT_URL`, end any calls that are on. Yoke can't delete a room on a server it no longer uses.
 
 ## Updating
 
