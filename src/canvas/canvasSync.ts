@@ -272,6 +272,9 @@ function messageId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => abc[x % abc.length]).join("");
 }
 
+/** A name for one window among those of the same person. */
+export const windowName = () => messageId().slice(0, 8);
+
 /** The id of piece `n` of `of` of the answer to the `sync1` with id `ask`, so whoever asked can tell
  *  which request it answers and when it is whole. `window` tells apart the windows of one person, who
  *  all answer under one member id. An id takes 40 characters at most, so a longer `ask` than any Yoke
@@ -490,8 +493,9 @@ export class CanvasRoom {
    *  until they send what the host lacks. */
   readonly unsynced = new Map<string, Set<string>>();
 
-  /** Names this window in its answers, and in the id of a Send to agents pressed in it. */
-  readonly window = messageId().slice(0, 8);
+  /** Names this window in its answers, and in the id of a Send to agents pressed in it. A guest's Mac
+   *  gives its own name, which outlives a restart (`macName` in live.ts). */
+  window = windowName();
 
   /** Host: who is waited for to send what the host lacks of a canvas, and the requests made since. */
   private readonly catching = new Set<{ doc: string; from: string; window?: string; asks: Set<string>; done: () => void }>();

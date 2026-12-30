@@ -911,6 +911,35 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect(h.scenes.map(shapes)).toEqual([["x", "y", "z"]]);
   });
 
+  it("when the owner approves it after its sender's Yoke restarted", async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    /** The name a guest's window goes by, in a Yoke just started. */
+    const name = async () => {
+      vi.resetModules();
+      return (await import("./live")).guestPanel("r1", (async () => null) as never, "yoke-1", "c1").window;
+    };
+    try {
+      const before = await name();
+      const after = await name();
+      kept.clear();
+      const otherMac = await name();
+      const h = await setup();
+      const m1 = h.join("m1");
+      m1.room.window = after;
+      (await m1.room.open("yoke-1/c1")).edit([box("y")], {});
+      h.s.asks = [{ ...ask, id: `g0a1b2c-${before}` }];
+      void h.take();
+      await h.run(2_000);
+      await h.answered(1);
+      expect(h.refused).toEqual([]);
+      expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
+      expect(otherMac).not.toBe(before);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("and big answers two windows of the same person gave to one request, their parts mixed, are both taken in", async () => {
     const h = await setup();
     const windows = [h.join("m1"), h.join("m1")];
