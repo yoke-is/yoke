@@ -29,8 +29,9 @@ import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { spelled } from "./spelledName";
 import { accountFailure, personEdited, recordedName, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
-import { needsName } from "./joinNameLogic";
-import { askJoinName } from "./components/joinName";
+import { typingNow } from "./typing";
+import { needsName, seenByOthers } from "./joinNameLogic";
+import { ALREADY_IN, askJoinName, askingName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -301,10 +302,46 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
+/** Join with `invite`. The relay can still find no name it would show (one changed since this Mac
+ *  read it): then ask, and use the same link once more. Null when the person closes the dialog. */
+async function redeemNamed(invite: string): Promise<GuestView | null> {
+  const join = () => call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) });
+  try {
+    return await join();
+  } catch (e) {
+    if ((e as UiError).kind !== "name_needed") throw e;
+    if (!(await askJoinName(saveName))) return null;
+    return await join();
+  }
+}
+
+/** The open project, once this open of it has asked. */
+let askedOn: string | null = null;
+/** Another look, while a dialog or someone's typing is in the way: either can end without a redraw. */
+let askAgain: ReturnType<typeof setTimeout> | undefined;
+
+/** Someone whose account has no name has a project open where others know them by it: ask for one,
+ *  once each time they open it, and let them go on without it. Called after every draw, since what
+ *  it depends on (the room, the joined project, the account) can arrive after the project opens. */
+export async function askNameOnOpen(): Promise<void> {
+  const id = state.selected;
+  if (askedOn !== id) askedOn = null;
+  const person = signedInPerson();
+  if (!id || askedOn || busy || askingName() || !person || !needsName(person)) return;
+  if (!seenByOthers(joinedIn(id), id, person.user_id)) return;
+  clearTimeout(askAgain);
+  if (typingNow() || document.querySelector('[aria-modal="true"], dialog[open]:not([aria-modal="false"])')) {
+    askAgain = setTimeout(() => void askNameOnOpen(), 500);
+    return;
+  }
+  askedOn = id;
+  await askJoinName(saveName, ALREADY_IN);
+}
+
 /** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
 async function saveName(name: string): Promise<string | null> {
   const owner = signedInPerson()?.user_id;
-  if (!owner) return "You're signed out now. Sign in again, then join.";
+  if (!owner) return "You're signed out now. Sign in again, then try again.";
   try {
     const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
     personEdited(after);
@@ -326,7 +363,8 @@ async function joinRoom(invite: string, joined: (room: string) => void, failed: 
   joinError = null;
   render();
   try {
-    const room = await call<GuestView>("guest_join", { link: invite, name: recordedName(signedInPerson()) });
+    const room = await redeemNamed(invite);
+    if (!room) return;
     becomeGuest(room);
     if (browserGuest) {
       // An earlier project open can finish late. This successful join owns the selection.
@@ -618,10 +656,10 @@ function hostSetup(start: () => void, joined = false): HTMLElement {
     start();
   };
   return h("div", { class: "add-form" },
-    h("h2", {}, state.relayUp ? "Start your own project" : "Set up this Mac"),
-    h("p", { class: "note" }, joined ? "Set up this Mac to create projects of your own. The project you joined stays in Projects." : `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
+    h("h2", {}, "Start your own project"),
+    h("p", { class: "note" }, `Make a project on this Mac${state.relayUp ? " and invite people to it" : ""}. You don't need agents to make one.${joined ? " The project you joined stays in Projects." : ""}`),
     hostError ? h("p", { class: "error" }, hostError) : null,
-    h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Set up this Mac", () => void host(), "btn"), { disabled: hosting })));
+    h("div", { class: "actions" }, Object.assign(button(hosting ? "Starting…" : "Start a project", () => void host(), "btn"), { disabled: hosting })));
 }
 
 /** A hosting Mac's Add project screen: its own form, and the one to join someone else's project,
@@ -722,7 +760,11 @@ async function rereadRooms() {
   for (const v of came) becomeGuest(v);
   // It moved to a room this Mac was already in, or to a new one.
   const to = from && (m.rooms.find((v) => v.moved_from?.includes(from)) ?? (came.length === 1 ? came[0] : undefined));
-  if (to) state.selected = to.room;
+  if (to) {
+    // The same project, still open: a name asked for in the old room isn't asked for again.
+    if (askedOn === from) askedOn = to.room;
+    state.selected = to.room;
+  }
   await loadProjects();
   await Promise.all(came.map((v) => refreshGuest(v.room)));
 }
@@ -823,7 +865,7 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
-    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: callOwner(COME_BACK, p.id), yes: "Leave project", from: b, act: go })), "trash leave"),
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: callOwner(leaveDetail(p.id), p.id), yes: "Leave project", from: b, act: go })), "trash leave"),
     controlContext("Leave this project"),
   );
   (b as HTMLButtonElement).disabled = leavePending !== null;
@@ -835,6 +877,9 @@ export function guestLeaveButton(p: Project): HTMLElement | null {
 /** Leaving isn't for good: the relay lets them in again through a secret link the host hasn't
  *  revoked, as it does anyone who opens one, while a single-use invite works only once. */
 export const COME_BACK = "To come back, you'd need a secret link the owner hasn't revoked, or a new invite.";
+
+/** What leaving `room` does, before it is confirmed. */
+const leaveDetail = (room: string) => joinedIn(room)?.folder ? `Any agents you started for it on this Mac stop; your folder stays. ${COME_BACK}` : COME_BACK;
 
 /** The room whose Leave in its facts asks to confirm. */
 let leaving: string | null = null;
@@ -852,7 +897,7 @@ export function guestFacts(p: Project): HTMLElement {
     ? h(
         "span",
         {},
-        `Leave? ${callOwner(COME_BACK, v.room)} `,
+        `Leave? ${callOwner(leaveDetail(v.room), v.room)} `,
         confirmLeave,
         " · ",
         stay,
@@ -894,6 +939,8 @@ const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked 
 const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
 type ShutOutNote = { room: string; note: string };
 let untold: ShutOutNote[] = [];
+/** Ends the keeping once the toast is over. */
+let toldTimer: ReturnType<typeof setTimeout> | undefined;
 /** Why leaves of that kind failed, told with the notes but not kept: each is tried again. */
 let leaveFailures: { project: string; why: string }[] = [];
 /** The rooms this window is leaving on its own now, so refreshes meanwhile don't start another
@@ -908,7 +955,8 @@ let autoLeaves: Promise<unknown> = Promise.resolve();
 export function shutOutNote(v: GuestView, project: string): string {
   const host = spelled(v.host?.name ?? "") || "The owner";
   if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
-  return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
+  const agents = v.folder ? " Any agents you started for it on this Mac have stopped." : "";
+  return (v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`) + agents;
 }
 
 /** Leave a project the host shut this guest out of, as Leave does, so the project goes from the
@@ -961,7 +1009,9 @@ function tellNotes() {
   leaveFailures = [];
   if (!text) return;
   toast(text, { lines: true });
-  setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
+  // This toast took the place of the last one, and shows its lines again: they stay kept as long.
+  clearTimeout(toldTimer);
+  toldTimer = setTimeout(() => keepNotes(untold.filter((n) => !told.includes(n))), TOAST_MS);
 }
 
 /** At the window's start, show the notes kept from before it reloaded, once. A project still joined
@@ -1096,7 +1146,7 @@ export function pendingTurns(p: Project, here: (context: string | undefined) => 
     return h(
       "div",
       { class: "msg spoken me pending" },
-      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id)), h("span", { class: "who-at" }, time(m.at))),
+      h("div", { class: "who mine" }, ...ownSpeaker(viewerIn(p.id), p), h("span", { class: "who-at" }, time(m.at))),
       m.context
         ? quotedContext(m.context, { project: p.id, events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
         : null,

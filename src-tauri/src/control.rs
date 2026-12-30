@@ -1303,7 +1303,12 @@ impl AppHost {
             .map_err(|e| e.to_string())
     }
 
+    /// Tell the Concierge of a change already made. A project without agents has none to tell, so
+    /// the change alone is what was asked.
     fn tell(&self, p: &crate::store::Project, text: &str) -> Result<(), String> {
+        if p.without_agents() {
+            return Ok(());
+        }
         self.threads
             .send_with(
                 &self.bridge,
@@ -4805,6 +4810,41 @@ mod tests {
         let out = c.tick(&host);
         let roster = out.iter().find(|f| f.kind == "agents").expect("a roster");
         open(&c, roster)["projects"][0].clone()
+    }
+
+    #[test]
+    fn a_phones_move_and_comment_go_through_where_there_are_no_agents_to_tell() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().join("proj");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut p = rig.project(crate::store::LOCAL, "", folder.to_str().unwrap());
+        p.kitchen = crate::store::KitchenRef::no_swarm(&p.id);
+        rig.bridge.store().save_projects(&[p.clone()]).unwrap();
+        std::fs::write(
+            rig.dir.path().join("show.json"),
+            r#"[{"id":"r-1","title":"T","status":"open","issue_type":"task","assignee":"Pat"}]"#,
+        )
+        .unwrap();
+        let crate::bridge::tests::Rig { dir, bridge } = rig;
+        let store = bridge.store().dir().to_path_buf();
+        // Each call the stand-in bd got is its arguments, each ended by a NUL.
+        let wrote = |start: &str| {
+            let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+            log.split('\u{1e}').filter(|c| c.starts_with(start)).count()
+        };
+        let threads = Arc::new(Threads::new(&store));
+        let host = AppHost {
+            bridge: Arc::new(bridge),
+            threads: Arc::clone(&threads),
+            stop: Arc::new(crate::stop::Stop::load(&store)),
+        };
+        host.move_card(&p.id, "r-1", "in_progress").unwrap();
+        assert_eq!(wrote("update\0"), 1, "moved");
+        host.comment(&p.id, "r-1", "Looks good").unwrap();
+        assert!(
+            threads.load(&p.id).unwrap().is_empty(),
+            "nothing in the chat"
+        );
     }
 
     /// A stand-in for the node of the Mac whose home is `home`, running `agents`.
