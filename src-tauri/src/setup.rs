@@ -1,19 +1,31 @@
 //! Host setup: what a fresh Mac needs before it can host, checked and
-//! installed one step at a time. kitchen, bd and Claude Code go into
-//! `~/.local/bin` from their own releases; tmux comes from the app bundle.
+//! installed one step at a time. bd and Claude Code go into `~/.local/bin` from
+//! their own releases; kitchen goes into Yoke's own folder ([`install_kitchen`]);
+//! tmux comes from the app bundle.
 
 use crate::bridge::{KitchenBridge, KitchenInfo, Result as BResult};
 use crate::store::{self, KitchenRef, Project, LOCAL};
-use minisign_verify::{PublicKey, Signature};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The key kitchen's releases are signed with (the one kitchen's own updater trusts).
-const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
-const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/latest/download";
+/// The kitchen this Yoke is tested with, and the only one it installs: never the newest that day.
+/// To move it, change the version and both checksums to those in that release's `SHA256SUMS`, and
+/// put that file and its signature in `tests/fixtures`, where a test checks them against each other.
+const KITCHEN_VERSION: &str = "0.1.0-39";
+const KITCHEN_SHA256: [(&str, &str); 2] = [
+    (
+        "kitchen-darwin-arm64",
+        "451c20a24bf29af48674ea1ff469634a2cda60feb6c415ac2caa22014cf4b452",
+    ),
+    (
+        "kitchen-darwin-x86_64",
+        "5172c147228d7bdbb6ac12282d84fbfba9ef6054c249a1b8245c4c499d0167c5",
+    ),
+];
+const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/download/v";
 /// The bd setup installs: the one CI runs the read-only bd copy's tests against. A newer bd can
 /// change what that copy depends on (bd 1.4 refuses writes and keys comments differently from
 /// 1.2), so move it only with CI's.
@@ -31,7 +43,7 @@ pub struct Step {
     pub detail: String,
 }
 
-fn bin_dir() -> PathBuf {
+pub(crate) fn bin_dir() -> PathBuf {
     store::home().join(".local/bin")
 }
 
@@ -171,12 +183,12 @@ pub fn status(b: &KitchenBridge) -> Vec<Step> {
     ]
 }
 
-/// Install or start one step. The tools land in `~/.local/bin`.
+/// Install or start one step. The tools land in `~/.local/bin`, kitchen in Yoke's own folder.
 pub fn install(b: &KitchenBridge, id: &str) -> Result<(), String> {
     std::fs::create_dir_all(bin_dir()).map_err(|e| e.to_string())?;
     match id {
         "kitchen" => {
-            let path = install_kitchen(&bin_dir())?;
+            let path = install_kitchen(&store::home().join(".yoke"))?;
             b.set_tool("kitchen", Some(&path))
                 .map_err(|e| e.to_string())?;
         }
@@ -641,17 +653,12 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         return Ok(k);
     }
     let same_folder = |ks: Vec<KitchenInfo>| ks.into_iter().find(|k| matches(k, canonical));
-    let out = b.run(
-        host,
-        Some(canonical),
-        &[
-            "kitchen".into(),
-            "open".into(),
-            "--detach".into(),
-            "--no-wait".into(),
-        ],
-        Duration::from_secs(120),
-    )?;
+    let out = open_swarm(|args| {
+        let argv: Vec<String> = (["kitchen"].iter().chain(args))
+            .map(|a| a.to_string())
+            .collect();
+        b.run(host, Some(canonical), &argv, Duration::from_secs(120))
+    })?;
     if !out.success() {
         return Err(crate::bridge::BridgeError::Failed(
             "Could not start this project's swarm on its Mac.".into(),
@@ -665,6 +672,27 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             "The project's swarm started but is not available yet.".into(),
         )
     })
+}
+
+/// Whether kitchen refused a plain `kitchen open`, changing nothing, because the sous it saved
+/// comes back only with `kitchen open --resume`: it has a conversation, or an unfinished change of
+/// account or model. An older kitchen replaces that conversation and never says the first.
+fn needs_resume(stderr: &str) -> bool {
+    stderr.contains(SAVED_SOUS) && stderr.contains("kitchen open --resume")
+}
+/// The words both of those refusals share.
+pub(crate) const SAVED_SOUS: &str = "sous has a saved ";
+
+/// Start a folder's swarm: a new one, or the saved one with the conversation it had. `open` runs
+/// `kitchen` in the folder with the arguments it is given.
+fn open_swarm(
+    mut open: impl FnMut(&[&str]) -> BResult<crate::exec::Output>,
+) -> BResult<crate::exec::Output> {
+    let out = open(&["open", "--detach", "--no-wait"])?;
+    if out.success() || !needs_resume(&out.stderr) {
+        return Ok(out);
+    }
+    open(&["open", "--resume", "--detach", "--no-wait"])
 }
 
 /// The running kitchen whose folder is `folder`, starting one there when none runs.
@@ -703,24 +731,23 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     crate::accounts::trust_folders(b.store(), &[folder.to_string()]);
     // Everything kitchen's supervisor needs, on the PATH it keeps.
     let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
-    let out = run(
-        &kitchen,
-        &["open", "--detach", "--no-wait"],
-        Path::new(folder),
-        &tools,
-        Duration::from_secs(120),
-    )
-    .map_err(failed)?;
-    if !out.success() {
-        return Err(crate::bridge::BridgeError::Failed(format!(
-            "kitchen open: {}",
-            out.stderr.trim()
-        )));
-    }
+    open_here(&kitchen, folder, &tools)?;
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))
     })?
     .ok_or_else(|| failed("the swarm started but isn't listed".into()))
+}
+
+/// Start the swarm of `folder` on this Mac.
+fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
+    let failed = crate::bridge::BridgeError::Failed;
+    let wait = Duration::from_secs(120);
+    let out =
+        open_swarm(|args| run(kitchen, args, Path::new(folder), tools, wait).map_err(failed))?;
+    if !out.success() {
+        return Err(failed(format!("kitchen open: {}", out.stderr.trim())));
+    }
+    Ok(())
 }
 
 /// The kitchen whose folder is `folder` (the same real path), if listed; with
@@ -869,17 +896,6 @@ fn sum_for<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// `sums`, if kitchen's release key signed it.
-fn signed_sums(sums: &[u8], sig: &str) -> Result<String, String> {
-    let key = PublicKey::from_base64(KITCHEN_KEY).map_err(|e| e.to_string())?;
-    let sig = Signature::decode(sig)
-        .map_err(|e| format!("The swarm runtime's signature can't be read: {e}"))?;
-    key.verify(sums, &sig, false).map_err(|_| {
-        "The swarm runtime's SHA256SUMS isn't signed by its release key".to_string()
-    })?;
-    String::from_utf8(sums.to_vec()).map_err(|e| e.to_string())
-}
-
 fn arch(arm: &'static str, intel: &'static str) -> &'static str {
     if std::env::consts::ARCH == "aarch64" {
         arm
@@ -908,29 +924,53 @@ fn kitchen_asset_for(target_arch: &str) -> Result<&'static str, String> {
     }
 }
 
-fn verified_kitchen_bytes(asset: &str, sums: &str, bin: Vec<u8>) -> Result<Vec<u8>, String> {
-    let want = sum_for(sums, asset)
-        .ok_or_else(|| format!("The swarm runtime's release lists no {asset}"))?;
-    if sha256(&bin) != want {
-        return Err(format!("{asset} doesn't match its signed checksum"));
+/// `bin`, if it is the build of `asset` this Yoke names.
+fn verified_kitchen_bytes(asset: &str, bin: Vec<u8>) -> Result<Vec<u8>, String> {
+    let want = KITCHEN_SHA256.iter().find(|(name, _)| *name == asset);
+    if want.is_none_or(|(_, sum)| sha256(&bin) != *sum) {
+        return Err(format!(
+            "{asset} {KITCHEN_VERSION} isn't the build this Yoke was tested with"
+        ));
     }
     Ok(bin)
 }
 
-/// Fetch a destination-specific executable only after authenticating its checksum manifest.
+/// The named kitchen for the destination Mac, checked against the checksum in this file.
 /// Callers can then transfer these verified bytes through the existing SSH bridge.
 pub(crate) fn kitchen_binary_for(target_arch: &str) -> Result<Vec<u8>, String> {
     let asset = kitchen_asset_for(target_arch)?;
-    let sums = signed_sums(
-        &get(&format!("{KITCHEN_RELEASES}/SHA256SUMS"))?,
-        &String::from_utf8_lossy(&get(&format!("{KITCHEN_RELEASES}/SHA256SUMS.minisig"))?),
-    )?;
-    let bin = get(&format!("{KITCHEN_RELEASES}/{asset}"))?;
-    verified_kitchen_bytes(asset, &sums, bin)
+    verified_kitchen_bytes(
+        asset,
+        get(&format!("{KITCHEN_RELEASES}{KITCHEN_VERSION}/{asset}"))?,
+    )
 }
 
-pub fn install_kitchen(dir: &Path) -> Result<String, String> {
-    place(dir, "kitchen", &kitchen_binary_for(std::env::consts::ARCH)?)
+/// Install the named kitchen under `yoke` (`~/.yoke`), leaving any other kitchen on this Mac alone.
+pub fn install_kitchen(yoke: &Path) -> Result<String, String> {
+    keep_kitchen(yoke, &kitchen_binary_for(std::env::consts::ARCH)?)
+}
+
+/// Write `bin` as `kitchen/VERSION/kitchen` under `yoke`, and point `kitchen/current` at that
+/// folder: where the tool lookup finds it, on this Mac or from another. The version's folder is
+/// then read-only. `kitchen update` replaces the file it runs from and restarts every supervisor
+/// on the Mac, the person's own included; it first makes a lock file beside itself, so from this
+/// folder it stops there, with nothing changed.
+fn keep_kitchen(yoke: &Path, bin: &[u8]) -> Result<String, String> {
+    let all = yoke.join("kitchen");
+    let dir = all.join(KITCHEN_VERSION);
+    let mode = |mode| {
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .map_err(|e| e.to_string())
+    };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    mode(0o755)?;
+    let placed = place(&dir, "kitchen", bin);
+    mode(0o555)?;
+    let placed = placed?;
+    let link = all.join(format!(".current.yoke-{}", ulid::Ulid::new()));
+    std::os::unix::fs::symlink(KITCHEN_VERSION, &link).map_err(|e| e.to_string())?;
+    std::fs::rename(&link, all.join("current")).map_err(|e| e.to_string())?;
+    Ok(placed)
 }
 
 /// Read CPU types directly: lipo is a developer-tools shim on some people's Macs.
@@ -1212,22 +1252,13 @@ mod tests {
     }
 
     #[test]
-    fn worker_engine_bytes_must_match_the_exact_manifest_entry() {
-        let bytes = b"fake signed engine".to_vec();
-        let sums = format!("{}  kitchen-darwin-arm64\n", super::sha256(&bytes));
-        assert_eq!(
-            super::verified_kitchen_bytes("kitchen-darwin-arm64", &sums, bytes.clone()).unwrap(),
-            bytes
-        );
-        assert!(
-            super::verified_kitchen_bytes("kitchen-darwin-x86_64", &sums, bytes.clone()).is_err()
-        );
-        assert!(super::verified_kitchen_bytes(
-            "kitchen-darwin-arm64",
-            &sums,
-            b"corrupted".to_vec()
-        )
-        .is_err());
+    fn a_kitchen_other_than_the_named_build_is_refused() {
+        for asset in ["kitchen-darwin-arm64", "kitchen-darwin-x86_64", "kitchen"] {
+            assert_eq!(
+                super::verified_kitchen_bytes(asset, b"another build".to_vec()).unwrap_err(),
+                format!("{asset} 0.1.0-39 isn't the build this Yoke was tested with")
+            );
+        }
     }
 
     #[test]
@@ -1257,23 +1288,82 @@ mod tests {
 
     use super::*;
 
-    // kitchen v0.1.0-32's own SHA256SUMS and signature.
+    /// The key kitchen's releases are signed with (the one kitchen's own updater trusts).
+    const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
+    // The named kitchen release's own SHA256SUMS and signature.
     const SUMS: &str = include_str!("../tests/fixtures/kitchen-SHA256SUMS");
     const SIG: &str = include_str!("../tests/fixtures/kitchen-SHA256SUMS.minisig");
 
     #[test]
-    fn kitchens_sums_are_taken_only_with_its_release_signature() {
-        let sums = signed_sums(SUMS.as_bytes(), SIG).unwrap();
+    fn the_named_kitchen_is_the_one_its_release_signed() {
+        use minisign_verify::{PublicKey, Signature};
+        let sig = Signature::decode(SIG).unwrap();
+        PublicKey::from_base64(KITCHEN_KEY)
+            .unwrap()
+            .verify(SUMS.as_bytes(), &sig, false)
+            .expect("signed by kitchen's release key");
         assert_eq!(
-            sum_for(&sums, "kitchen-darwin-arm64"),
-            Some("3a33466dee7f08c5c5960838c948e851bf8cd051785ba20f8b3cc83e4f5dc2a8")
+            sig.trusted_comment(),
+            format!("kitchen v{KITCHEN_VERSION}"),
+            "signed for this release"
         );
-        let forged = SUMS.replacen("3a33", "0a33", 1);
+        for (asset, sum) in KITCHEN_SHA256 {
+            assert_eq!(sum_for(SUMS, asset), Some(sum), "{asset}");
+        }
+        assert_eq!(sum_for(SUMS, "kitchen-darwin"), None, "whole names only");
+    }
+
+    /// Lets the test's folder be deleted, also when the test fails.
+    struct Unlock(PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(
+                self.0.join("kitchen").join(KITCHEN_VERSION),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            );
+        }
+    }
+
+    /// A stand-in kitchen whose `update` does what the real one does first, then what it must not
+    /// get to: replace its own file and restart every supervisor.
+    const UPDATER: &str = "#!/bin/sh\nself=$(dirname \"$0\")\n[ \"$1\" = update ] || { echo tested; exit; }\n: > \"$self/.kitchen.update.lock\" || exit 1\nprintf '#!/bin/sh\\necho newest\\n' > \"$self/new\"\nmv -f \"$self/new\" \"$self/kitchen\"\necho restarted > \"$self/../../restarted\"\n";
+
+    #[test]
+    fn yokes_kitchen_leaves_the_persons_own_alone_and_cant_be_updated_from_under_it() {
+        let home = tempfile::tempdir().unwrap();
+        let own = home.path().join(".local/bin");
+        std::fs::create_dir_all(&own).unwrap();
+        place(&own, "kitchen", b"#!/bin/sh\necho theirs\n").unwrap();
+        let yoke = home.path().join(".yoke");
+        let _unlock = Unlock(yoke.clone());
+        let path = keep_kitchen(&yoke, UPDATER.as_bytes()).unwrap();
         assert_eq!(
-            signed_sums(forged.as_bytes(), SIG).unwrap_err(),
-            "The swarm runtime's SHA256SUMS isn't signed by its release key"
+            Path::new(&path),
+            yoke.join("kitchen").join(KITCHEN_VERSION).join("kitchen")
         );
-        assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
+        let says = |program: &Path, arg: &str| {
+            let out = std::process::Command::new(program)
+                .arg(arg)
+                .output()
+                .unwrap();
+            (out.status.success(), String::from_utf8(out.stdout).unwrap())
+        };
+        let ours = Path::new(&path);
+        assert!(!says(ours, "update").0, "an update from Yoke's copy fails");
+        assert!(!yoke.join("restarted").exists(), "nothing was restarted");
+        assert_eq!(says(ours, "ls"), (true, "tested\n".into()));
+        assert_eq!(says(&own.join("kitchen"), "ls"), (true, "theirs\n".into()));
+        // Beside another version, and with a damaged copy of this one: `current` is this one,
+        // replaced and as closed as before.
+        let other = yoke.join("kitchen/0.1.0-100");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::remove_file(yoke.join("kitchen/current")).unwrap();
+        std::os::unix::fs::symlink("0.1.0-100", yoke.join("kitchen/current")).unwrap();
+        assert_eq!(keep_kitchen(&yoke, UPDATER.as_bytes()).unwrap(), path);
+        let current = yoke.join("kitchen/current/kitchen");
+        assert_eq!(says(&current, "ls"), (true, "tested\n".into()));
+        assert!(!says(&current, "update").0);
+        assert_eq!(says(&current, "ls"), (true, "tested\n".into()));
     }
 
     #[test]
@@ -1298,8 +1388,9 @@ mod tests {
     #[ignore]
     fn kitchen_and_bd_install_from_their_releases_and_run() {
         let d = tempfile::tempdir().unwrap();
+        let _unlock = Unlock(d.path().into());
         for (path, version) in [
-            (install_kitchen(d.path()).unwrap(), "kitchen "),
+            (install_kitchen(d.path()).unwrap(), "kitchen 0.1.0 (39)"),
             (install_bd(d.path()).unwrap(), "bd version "),
         ] {
             let out = std::process::Command::new(&path)
@@ -1541,6 +1632,67 @@ mod tests {
         let again = open_named(&rig.bridge, "/work/chef", "Again").unwrap();
         assert_eq!(again.id, p.id);
         assert!(!again.improving);
+    }
+
+    /// What a kitchen with `start-over` says to a plain open over a saved sous, and what any
+    /// says when a change of its account or model wasn't finished.
+    const REFUSALS: [&str; 2] = [
+        "ERR_KITCHEN this kitchen's sous has a saved conversation, and kitchen open doesn't replace it. Run kitchen open --resume to go on with it, or kitchen start-over to start a new one and keep a record of the old one.",
+        "ERR_KITCHEN the sous has a saved change of account or model; use kitchen open --resume",
+    ];
+    fn opens(rig: &crate::bridge::tests::Rig) -> Vec<String> {
+        (rig.calls().iter())
+            .filter(|c| c[0] == "open")
+            .map(|c| c.join(" "))
+            .collect()
+    }
+    /// `open` fails with `says` unless it is given `--resume`, which `resumed` answers.
+    fn refusing(rig: &crate::bridge::tests::Rig, says: &str, resumed: &str, cwd: &str) {
+        rig.kitchen_cases(&format!(
+            r#"  open) case "$*" in *--resume*) {resumed} ;; *) echo {says} >&2; exit 1 ;; esac ;;
+  ls) if [ -e "$(dirname "$0")/resumed" ]; then echo '{{"kitchens":[{{"id":"i7","name":"saved","cwd":"{cwd}","running":true}}]}}'; else echo '{{"kitchens":[{{"id":"i7","name":"saved","cwd":"{cwd}","running":false}}]}}'; fi ;;"#,
+            says = crate::quote::sh_quote(says),
+        ));
+    }
+
+    #[test]
+    fn starting_a_swarm_whose_sous_has_a_conversation_goes_on_with_it() {
+        for says in REFUSALS {
+            let rig = crate::bridge::tests::Rig::new();
+            let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+            refusing(&rig, says, ": > \"$(dirname \"$0\")/resumed\"", &folder);
+            let kitchen = rig.dir.path().join("kitchen");
+            open_here(&kitchen, &folder, &[]).unwrap();
+            let both = [
+                "open --detach --no-wait",
+                "open --resume --detach --no-wait",
+            ];
+            assert_eq!(opens(&rig), both);
+
+            // On another Mac too.
+            std::fs::remove_file(rig.dir.path().join("resumed")).unwrap();
+            let k = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap();
+            assert_eq!((k.id.as_str(), k.running), ("i7", true));
+            assert_eq!(opens(&rig)[2..], both);
+        }
+    }
+
+    #[test]
+    fn a_swarm_that_cannot_resume_says_why_and_any_other_failure_is_not_retried() {
+        let rig = crate::bridge::tests::Rig::new();
+        let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+        let kitchen = rig.dir.path().join("kitchen");
+        let lost = "echo 'ERR_KITCHEN its transcript file is missing' >&2; exit 1";
+        refusing(&rig, REFUSALS[0], lost, &folder);
+        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        assert!(e.contains("its transcript file is missing"), "{e}");
+        assert_eq!(opens(&rig).len(), 2);
+
+        let rex = "ERR_KITCHEN The sous did not start. Run `kitchen open --resume` from a terminal outside Rex.";
+        refusing(&rig, rex, ":", &folder);
+        let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
+        assert!(e.contains("outside Rex"), "{e}");
+        assert_eq!(opens(&rig).len(), 3);
     }
 
     #[test]

@@ -103,15 +103,29 @@ fn with_roots<T>(dir: &Path, then: impl FnOnce(&Roots) -> T) -> T {
 
 /// A Mac's files in `dir`, and the project's own among them.
 pub(super) fn originals(dir: &Path) -> Vec<Source> {
+    small_originals(dir);
+    // Big enough to cross the image's bands, with a last line a kill cut short.
+    let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
+    std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
+    listed(dir)
+}
+
+/// [`originals`] with a short chat, for where only which files are there matters.
+pub(super) fn small_originals(dir: &Path) -> Vec<Source> {
     for path in OWN.iter().map(|(from, _)| *from).chain(OTHERS) {
         let at = dir.join("mac").join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, format!("private words of {path}\n")).unwrap();
     }
     std::fs::create_dir_all(dir.join("mac/temp")).unwrap();
-    // Big enough to cross the image's bands, with a last line a kill cut short.
-    let chat = "{\"text\":\"private words\"}\n".repeat(500_000) + "{\"text\":\"pri";
-    std::fs::write(dir.join("mac/data/threads/p-1.jsonl"), chat).unwrap();
+    listed(dir)
+}
+
+/// A Mac with Yoke's folders and none of the project's files, as they are listed.
+pub(super) fn no_originals(dir: &Path) -> Vec<Source> {
+    for root in roots(dir) {
+        std::fs::create_dir_all(root).unwrap();
+    }
     listed(dir)
 }
 
@@ -288,6 +302,22 @@ fn an_image_a_program_is_using_isnt_closed_under_it() {
     };
     let why = copy_until(&p, &keys, &disk, "p-1", &sources, &busy).unwrap_err();
     assert_eq!(why, "a program is using the image");
+    assert!(disk.mounted(&p.at));
+}
+
+/// 40 tries are 12 seconds of macOS holding the disk by itself.
+#[test]
+fn an_image_macos_holds_after_the_copy_is_waited_for() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let held = |s| {
+        if s == Step::Copied {
+            disk.held.set(40);
+        }
+        Ok(())
+    };
+    assert!(copy_until(&p, &keys, &disk, "p-1", &sources, &held).is_ok());
+    assert_eq!(disk.held.get(), 0);
     assert!(disk.mounted(&p.at));
 }
 

@@ -1,9 +1,10 @@
 import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
-import { call, loadProjects, render, select, state } from "./app";
+import { call, loadProjects, makingProject, render, select, state } from "./app";
 import { button, h } from "./dom";
-import type { Project, UiError } from "./logic";
+import { isRemoteAgent, type Project, type UiError } from "./logic";
+import { isGuestIn } from "./role";
 
 export type Step = { id: string; done: boolean; detail: string };
 
@@ -97,6 +98,18 @@ export async function installAll() {
 }
 let all = false;
 
+/** This person's own project, if there is one already: added over setup, saved before Yoke quit, or
+ *  found from a swarm running here. Setup opens it, so it never makes a second. */
+function ownProject(): Project | undefined {
+  const own = state.projects.filter((p) => !isRemoteAgent(p) && !isGuestIn(p.id));
+  return own.find((p) => p.id === state.selected) ?? own[0];
+}
+
+function openOwn(p: Project) {
+  leave();
+  select(p.id);
+}
+
 async function openSous() {
   if (working || all) return;
   const issue = storage?.error();
@@ -108,11 +121,13 @@ async function openSous() {
   const request = storage?.value();
   const folder = await open({ directory: true, multiple: false });
   if (typeof folder !== "string" || !state.setup || working || all) return;
+  // One was added while the folder window was open.
+  if (ownProject()) return render();
   working = "open";
   error = null;
   render();
   try {
-    const p = await call<Project>("setup_open", { folder, storage: request });
+    const p = await makingProject(() => call<Project>("setup_open", { folder, storage: request }));
     leave();
     await loadProjects();
     select(p.id);
@@ -132,7 +147,9 @@ function disable(b: HTMLButtonElement, off: boolean) {
 export function setupView(): HTMLElement {
   const ready = steps.length > 0 && steps.every((s) => s.done);
   const busy = working !== null || all;
-  if (ready) (storage ??= projectStorage()).element.disabled = busy;
+  const own = ready ? ownProject() : undefined;
+  const making = ready && !own;
+  if (making) (storage ??= projectStorage()).element.disabled = busy;
   const row = (s: Step) => {
     const [name, act] = LABELS[s.id] ?? [s.id, "Do it"];
     return h(
@@ -148,21 +165,26 @@ export function setupView(): HTMLElement {
     "div",
     { class: "add-form setup" },
     h("h2", {}, "Set up this Mac"),
-    h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin; no Homebrew or admin rights needed."),
+    h("p", { class: "note" }, "Yoke runs your swarms with Claude Code and local tools. It installs what's missing into ~/.local/bin and its own ~/.yoke folder; no Homebrew or admin rights needed."),
     steps.length === 0 && !checkError ? h("p", { class: "note" }, "Checking this Mac…") : h("ul", { class: "setup-steps" }, ...steps.map(row)),
     signingIn && !steps.find((s) => s.id === "sign_in")?.done
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
     checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, button("Check again", () => void refreshSetup(), "link")) : null,
-    ready ? storage?.element : null,
-    error ? h("p", { class: "error" }, error) : null,
-    ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
+    making ? storage?.element : null,
+    // Why a folder didn't open is moot once there is a project.
+    error && !own ? h("p", { class: "error" }, error) : null,
+    own ? h("p", { class: "note" }, `You already have a project, ${own.name}. You can rename it, or add more, in the Projects menu.`) : null,
+    making ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
     h(
       "div",
       { class: "actions" },
       ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
-      ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy) : null,
-      button("Skip", () => (leave(), render()), "link"),
+      own ? disable(button(`Open ${own.name}`, () => openOwn(own), "btn"), busy) : null,
+      // Not before the projects are read: there may be one already.
+      making ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy || !state.loaded) : null,
+      // Opening can't be stopped, so it can't be left halfway either.
+      disable(button("Skip", () => (leave(), render()), "link"), working === "open"),
     ),
   );
 }

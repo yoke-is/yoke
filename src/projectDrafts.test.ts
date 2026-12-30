@@ -192,6 +192,22 @@ it("a saved deployment note's form is empty and can be typed in when the project
   expect([box.readOnly, box.value]).toEqual([false, ""]);
 });
 
+it("a saved deployment note's form closes when the project can't be inspected again, though it was drawn open meanwhile", async () => {
+  const s = await open();
+  s.type(".deploy-note-text", "By hand");
+  let failed!: (e: unknown) => void;
+  answers.deploy_note_save = () => null;
+  answers.deploy_inspect = () => new Promise((_, no) => (failed = no));
+  await s.press("Save note");
+  const form = s.box(".deploy-note-write") as unknown as HTMLDetailsElement;
+  expect(form.open, "as saved, until it is read back").toBe(true);
+  form.dispatchEvent(new Event("toggle")); // As a browser does for one drawn open.
+  failed({ kind: "failed", message: "Offline." });
+  await tick();
+  await tick();
+  expect((s.box(".deploy-note-write") as unknown as HTMLDetailsElement).open).toBe(false);
+});
+
 it("the deployment note can't be changed while it is being saved, and can when that fails", async () => {
   let fail!: (e: unknown) => void;
   answers.deploy_note_save = () => new Promise((_, no) => (fail = no));

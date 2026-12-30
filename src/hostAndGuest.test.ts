@@ -148,9 +148,13 @@ async function say(words: string) {
   return sent().at(-1)!;
 }
 
-/** Starts the window, as a launch does. */
+/** Starts the window, as a launch does. The one before it stops first, as quitting stops it:
+ *  left running, its polls go on asking the same backend. */
 async function launch() {
+  stopAppTimers();
   vi.resetModules();
+  // A fresh copy: no pause before a redraw is on the page, as in src/vitestSetup.ts.
+  (await import("./scrollStill")).STILL.ms = 0;
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");
@@ -164,9 +168,18 @@ const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(consol
 // redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
 const timeouts = vi.spyOn(globalThis, "setTimeout");
 const intervals = vi.spyOn(globalThis, "setInterval");
+const cleared = vi.spyOn(globalThis, "clearInterval");
 function stopAppTimers() {
   for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
   for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
+/** Makes every poll still running come due now, as any of them can on a busy Mac. */
+async function pollsComeDue() {
+  const stopped = new Set(cleared.mock.calls.map(([timer]) => timer));
+  intervals.mock.calls.forEach(([poll], i) => {
+    if (!stopped.has(intervals.mock.results[i].value)) (poll as () => void)();
+  });
+  await new Promise((r) => setTimeout(r, 50));
 }
 beforeAll(async () => {
   // Without an observer, each picture loads as soon as it is drawn.
@@ -182,18 +195,23 @@ afterAll(async () => {
   // still waiting when the file ends, and once its time is up nothing may ask for a frame.
   const frame = vi.fn();
   let waiting = 0;
+  // The clock stands still, so the wait is there however long the redraw takes.
+  const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
   try {
     const { render } = await import("./app");
     const { SOON } = await import("./renderSoon");
-    render();
+    // Before the redraw: one that itself asks for a background redraw has set the timer already.
     const armed = timeouts.mock.calls.length;
+    render();
     render(SOON);
-    waiting = timeouts.mock.calls.length - armed;
+    // Rounded: the app works the delay out from fractions of a millisecond.
+    waiting = timeouts.mock.calls.slice(armed).filter(([, ms]) => Math.round(Number(ms)) === SOON_BATCH.ms).length;
   } finally {
+    clock.mockRestore();
     stopAppTimers();
     vi.stubGlobal("requestAnimationFrame", frame);
     await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
-    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    [...quiet, timeouts, intervals, cleared].forEach((spy) => spy.mockRestore());
     vi.unstubAllGlobals();
   }
   expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
@@ -524,6 +542,89 @@ describe("a Mac in two shared projects at once", TESTS, () => {
     Object.assign(otherRoom, was);
     Object.assign(other, { id: OTHER });
   });
+
+  it("keeps a direct message being typed open, with its words, when the project moves to a new room", async () => {
+    inOther = true;
+    await launch();
+    const { state } = await import("./app");
+    const { openDm, closeDm, dmOpen } = await import("./dm");
+    await open("Comet");
+    openDm(OTHER, "user_omar");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "Before you ship the map";
+    const to = "f".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    try {
+      Object.assign(otherRoom, { room: to });
+      Object.assign(other, { id: to });
+      listeners.get("guest-changed")!({ payload: OTHER });
+      await waitFor(() => expect(state.selected).toBe(to));
+      await waitFor(() => expect(box()?.value).toBe("Before you ship the map"));
+      expect(dmOpen(to)).toBe("user_omar");
+      expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(true);
+      closeDm();
+    } finally {
+      Object.assign(otherRoom, was);
+      Object.assign(other, { id: OTHER });
+    }
+  });
+
+  it("takes a direct message to no project when it can't tell which one moved", async () => {
+    joined = true;
+    inOther = true;
+    await launch();
+    await open("Comet");
+    const { openDm, dmOpen } = await import("./dm");
+    openDm(OTHER, "user_omar");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "For Omar alone";
+    const to = "a".repeat(32);
+    const was = { ...otherRoom };
+    threads[to] = threads[OTHER];
+    try {
+      // Both rooms went and one came: it can be either's.
+      joined = false;
+      Object.assign(otherRoom, { room: to });
+      Object.assign(other, { id: to });
+      listeners.get("guest-changed")!({ payload: OTHER });
+      const { state } = await import("./app");
+      await waitFor(() => expect(state.joined.map((v) => v.room)).toEqual([to]));
+      await waitFor(() => expect(state.projects.map((p) => p.id)).toContain(to));
+      expect(dmOpen(to)).toBeNull();
+      expect(asked.some((a) => a.cmd === "dm_conversation" && a.args.id === to)).toBe(false);
+      openDm(to, "user_omar");
+      await waitFor(() => expect(box()?.value).toBe(""));
+    } finally {
+      Object.assign(otherRoom, was);
+      Object.assign(other, { id: OTHER });
+    }
+  });
+
+  it("keeps a direct message being typed when the project moves to a room this Mac was already in", async () => {
+    joined = true;
+    inOther = true;
+    await launch();
+    await open("Rocket");
+    const { openDm, closeDm } = await import("./dm");
+    openDm(ROOM, "user_lena");
+    const box = () => root().querySelector<HTMLTextAreaElement>(".dm-panel .dm-box");
+    await waitFor(() => expect(box()).not.toBeNull());
+    box()!.value = "About the countdown";
+    try {
+      joined = false;
+      Object.assign(otherRoom, { moved_from: [ROOM] });
+      listeners.get("guest-changed")!({ payload: ROOM });
+      const { state } = await import("./app");
+      await waitFor(() => expect(state.selected).toBe(OTHER));
+      await waitFor(() => expect(box()?.value).toBe("About the countdown"));
+      closeDm();
+    } finally {
+      delete otherRoom.moved_from;
+    }
+  });
 });
 
 describe("a Mac that hosts a project, joined to someone else's as a Viewer", TESTS, () => {
@@ -546,6 +647,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", TES
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, false]);
     await (await import("./agentPrompts")).readPrompts(shared, busy("comet") as never);
+    await pollsComeDue();
     expect(asked.some((a) => a.cmd === "agent_prompts" && a.args.id === ROOM)).toBe(false);
     expect(root().querySelector(".agent-prompt")).toBeNull();
   });
@@ -586,6 +688,8 @@ describe("a Mac that hosts a project, waiting to be let in to someone else's", T
     await launch();
   }, 60_000);
   afterAll(() => {
+    // Left on the Board by a failure here, the next launches would open there, with no agents listed.
+    localStorage.removeItem("yoke.view");
     Object.assign(room, { admitted: true });
     threads[ROOM] = said;
   });
@@ -605,7 +709,7 @@ describe("a Mac that hosts a project, waiting to be let in to someone else's", T
     await new Promise((r) => setTimeout(r, 50));
     const after = ownReads();
     window.dispatchEvent(new Event("focus"));
-    await new Promise((r) => setTimeout(r, 50));
+    await pollsComeDue();
     expect(ownReads()).toBe(after);
     app.setView("chat");
   });
@@ -625,7 +729,8 @@ describe("a Mac that hosts a project, removed from someone else's", TESTS, () =>
     const app = await import("./app");
     await open("Rocket");
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
-    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap.view-only textarea")!;
+    expect([box.disabled, box.placeholder]).toEqual([true, "Lena Ortiz removed you from this project"]);
     app.setView("board");
     await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("Lena Ortiz removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
