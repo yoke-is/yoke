@@ -234,6 +234,8 @@
 //   restart=held        the local project's agents run, but the work that waited for them hasn't been
 //                       handed out; mac-held: the other Mac's
 //   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
+//   restart=newer|older the local project's agents were saved by a newer Kitchen than this Mac's, or run
+//                       on an older one; mac-newer|mac-older: the other Mac's
 //   start=up|held|slow|CODE  with restart=off or mac-off: Start agents is offered, and a press brings them
 //                       back, brings them back without their waiting work, takes 3 s, or is refused with
 //                       CODE (src/startAgentsLogic.ts)
@@ -2420,6 +2422,8 @@ mockIPC(async (cmd, args) => {
       if (p && p.kitchen.host === "local" && mockRestart === "starting") throw { kind: "restarting", message: "This project's agents are starting again." };
       if (p && p.kitchen.host === "local" && mockRestart === "failed") throw { kind: "restart_failed", message: "command failed: kitchen open on local: Claude is not logged in. Run claude in Terminal to sign in." };
       if (p && (p.kitchen.host === "local" ? mockRestart === "off" : p.id === "01SEEDREMOTE" && mockRestart === "mac-off")) throw { kind: "not_running", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" };
+      const version = /^(mac-)?(newer|older)$/.exec(mockRestart ?? "");
+      if (p && version && (version[1] ? p.id === "01SEEDREMOTE" : p.kitchen.host === "local")) throw { kind: `agents_${version[2]}`, message: "command failed: kitchen status: ERR_KITCHEN UNSUPPORTED: kitchen format version 9" };
       if (p?.kitchen.host === "local" && mockRestart === "closed") throw { kind: "kitchen_closed", message: "command failed: kitchen status: ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open in /work/chef" };
       if (p?.kitchen.host === "local" && mockRestart === "refused") throw { kind: "failed", message: "command failed: kitchen status on local: ERR_KITCHEN supervisor unavailable: os error 35" };
       if (p?.id === "01SEEDREMOTE" && mockRestart === "mac-starting") throw { kind: "restarting", message: "This project's agents are starting again." };

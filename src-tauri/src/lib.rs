@@ -3258,7 +3258,8 @@ async fn hand_out_work(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, id: 
 
 /// What the window shows for a kitchen that is down: kitchen's own error, or that Yoke is
 /// starting its agents again (`restarting`), or that it couldn't (`restart_failed`), or that they
-/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), each of these
+/// aren't running, saved (`not_running`) or closed with none saved (`kitchen_closed`), or that they
+/// are from a newer Kitchen than that Mac's (`agents_newer`) or an older one (`agents_older`), each
 /// with kitchen's words as the message, which the window keeps out of its own.
 fn revive_error(down: kitchen_revive::Down) -> UiError {
     match down {
@@ -3278,6 +3279,15 @@ fn revive_error(down: kitchen_revive::Down) -> UiError {
         kitchen_revive::Down::NotRunning(problem) => UiError {
             kind: "not_running".into(),
             message: problem,
+        },
+        kitchen_revive::Down::Version { newer, said } => UiError {
+            kind: if newer {
+                "agents_newer"
+            } else {
+                "agents_older"
+            }
+            .into(),
+            message: said,
         },
     }
 }
