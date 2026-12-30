@@ -2579,6 +2579,38 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_plain_paused_supervisor_is_refused_without_a_pause_reason() {
+        let status = r#"{"agents":[{"name":"sous","role":"sous","state":"paused","ready":true}]}"#;
+        let error = wait_for_supervisor(
+            || Ok(status.into()),
+            || false,
+            SupervisorStart::Existing,
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert!(matches!(&error, BridgeError::Refused(_)), "{error}");
+        assert!(error.to_string().contains("paused"), "{error}");
+    }
+
+    #[test]
+    fn a_new_supervisor_waits_until_a_reasonless_pause_clears() {
+        let mut reads = 0;
+        wait_for_supervisor(
+            || {
+                reads += 1;
+                let state = if reads == 1 { "paused" } else { "idle" };
+                Ok(format!(r#"{{"agents":[{{"name":"sous","role":"sous","state":"{state}","ready":true}}]}}"#))
+            },
+            || false,
+            SupervisorStart::Opened(None),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        ).unwrap();
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
     fn a_stopped_setup_stops_waiting_for_the_supervisor() {
         let mut reads = 0;
         let err = wait_for_supervisor(
