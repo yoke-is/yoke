@@ -567,8 +567,12 @@ impl Joined {
             .collect()
     }
 
+    fn may_have_agents(&self) -> bool {
+        self.folder.is_some() || !self.agent_rooms.is_empty()
+    }
+
     fn own_agent_history(&self) -> Vec<String> {
-        if self.folder.is_some() || !self.agent_rooms.is_empty() {
+        if self.may_have_agents() {
             self.own_agent_projects()
         } else {
             Vec::new()
@@ -1068,7 +1072,8 @@ fn new_id() -> String {
 }
 
 impl GuestRoom {
-    /// Redeem the invite and keep the room in `path`.
+    /// Redeem the invite into an unsaved record. The caller must add carried local metadata
+    /// and save it before connecting, so a rejoin replaces the old record atomically.
     fn join(
         dir: &Path,
         path: PathBuf,
@@ -4593,12 +4598,9 @@ impl Guest {
         home: &Path,
         end: &dyn Fn(&str) -> Result<(), String>,
     ) -> Result<(), String> {
-        let Ok((projects, may_have_agents)) = self.with(room, |r| {
-            (
-                r.j.own_agent_projects(),
-                r.j.folder.is_some() || !r.j.agent_rooms.is_empty(),
-            )
-        }) else {
+        let Ok((projects, may_have_agents)) =
+            self.with(room, |r| (r.j.own_agent_projects(), r.j.may_have_agents()))
+        else {
             return Ok(());
         };
         let sentence = |e: String| format!("{}.", e.trim_end_matches('.'));
