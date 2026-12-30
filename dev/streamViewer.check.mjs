@@ -62,9 +62,18 @@ const api = async (who, method, path, body, exact) => {
 /** What only the project's members may see. None of it may reach someone watching with Hide on. */
 const SECRETS = ['zoe@example.com', '415-555-0134', 'Vera', 'Visitor', 'Payroll', 'zqxv', 'user_visitor'];
 
+/** The relay takes ten new rooms a minute from one person, and a quick machine asks for more. */
+async function newRoom(host) {
+  for (let left = 7; ; left--) {
+    try { return await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' }); }
+    catch (e) { if (!left || !e.message.includes('rate_limited')) throw e; }
+    await new Promise(r => setTimeout(r, 10_000));
+  }
+}
+
 /** A project Hana made, with people, an epic, tasks, agents' words and a private channel in it. */
 async function project(host, visitor, old = 0) {
-  const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
+  const { room } = await newRoom(host);
   const at = `projects/${room}`;
   let batch;
   const done = Array.from({ length: old }, (_, i) => ({ id: `old-${i}`, title: `Old job ${i}`, status: 'closed', closed_at: new Date(1.7e12 + i * 6e4).toISOString().replace('.000', '') }));
