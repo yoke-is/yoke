@@ -32,6 +32,8 @@ export interface LivePanel {
   problems(f: (message: string) => void): () => void;
   /** Hand this Mac's unsent edits to the room now. */
   flush(): Promise<void>;
+  /** On a guest's Mac: Send is being pressed here, so the host waits for what this window holds. */
+  sending(): void;
   close(): void;
 }
 
@@ -393,6 +395,7 @@ export class CanvasPanel {
     try {
       // The host snapshots its own copy: what was drawn here goes first, so it's in it.
       await this.live?.flush();
+      this.live?.sending();
       await askHost();
       this.status.textContent = this.words("Asked the project owner to send it to agents. Your message in the chat shows how it went.");
     } catch (e) {

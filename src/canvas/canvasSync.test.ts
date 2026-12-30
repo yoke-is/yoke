@@ -220,7 +220,7 @@ describe("live canvas", () => {
     const ask = (id: string): Incoming => ({ doc: "yoke-1", op: "sync1", id, part: 0, parts: 1, data: "AA==", from: "m1" });
     await r.host.receive([ask("a".repeat(16)), ask("b".repeat(40))]);
     const ids = sent.filter((p) => p.op === "sync2").map((p) => p.id);
-    expect(ids[0]).toBe("re-aaaaaaaaaaaaaaaa-1-1");
+    expect(ids[0]).toMatch(/^re-aaaaaaaaaaaaaaaa-[a-zA-Z0-9]{8}-1-1$/);
     expect(ids[1]).toMatch(/^[a-zA-Z0-9]{16}$/);
   });
 

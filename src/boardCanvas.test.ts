@@ -827,6 +827,10 @@ describe("a card's canvases in a room", () => {
     expect(order.lastIndexOf("update")).toBeGreaterThan(-1);
     expect(order.lastIndexOf("update")).toBeLessThan(order.indexOf("guest_canvas_ask"));
     expect((await host.open("t-1/c1")).elements.has("late")).toBe(true);
+    // Asked again before it takes the snapshot, the host counts this window as the one that sent it.
+    const whole = host.caughtUp("t-1/c1", "m1");
+    await hostAnswers([]);
+    expect(await Promise.race([whole, new Promise((r) => setTimeout(() => r("no answer"), 1_000))])).toBe(true);
     const cmds = call.mock.calls.map((c) => c[0]);
     expect(cmds).not.toContain("canvas_send");
   });

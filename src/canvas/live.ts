@@ -300,6 +300,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean,
       },
     },
     flush: () => room.flushNow(doc),
+    sending: () => room.sending(doc),
     problems(f) {
       listeners.add(f);
       return () => listeners.delete(f);

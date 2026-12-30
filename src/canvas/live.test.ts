@@ -18,7 +18,7 @@ const added = { comments: [{ text: "Canvas: .yoke/canvas/yoke-1/c1.excalidraw (d
 
 /** Guest m1's answers to the host asking, in `parts`, for what it lacks: nothing (an empty Yjs update). */
 const nothingNew = (parts: Part[]): Incoming[] =>
-  parts.filter((p) => p.op === "sync1").map((p) => ({ ...p, op: "sync2", id: `re-${p.id}-1-1`, data: "AAA=", from: "m1", role: "collaborator" }));
+  parts.filter((p) => p.op === "sync1").map((p) => ({ ...p, op: "sync2", id: `rs-${p.id}-abcdefgh-1-1`, data: "AAA=", from: "m1", role: "collaborator" }));
 
 describe("a guest's live canvas tab", () => {
   it("draws what the host sent after the tab read the canvas but before the editor was listening", async () => {
@@ -740,11 +740,29 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
         if (s.parts.length) void take();
       }
     };
-    const send = () => {
+    /** m1 presses Send in window `g`, the first to join when not said. */
+    const send = (g = guests[0]) => {
+      g.room.sending("yoke-1/c1");
       s.asks = [ask];
       void take();
     };
-    return { s, scenes, refused, join, take, run, send };
+    /** Waits, the room's clock still, for `done`: a hash or a picture is slow on a busy Mac. */
+    const until = async (done: () => boolean) => {
+      const from = performance.now();
+      while (!done() && performance.now() - from < 4_000) {
+        await new Promise((next) => setImmediate(next));
+        for (const go of drawing.held.values()) go();
+        drawing.held.clear();
+      }
+    };
+    /** Until `n` Sends have gone or been refused. */
+    const answered = (n: number) => until(() => scenes.length + refused.length >= n);
+    /** What guest `g` answers the host with, not yet handed to it. */
+    const answer = async (g: (typeof guests)[0]) => {
+      await until(() => g.out.some((p) => p.op === "sync2"));
+      return g.out.splice(0).filter((p) => p.op === "sync2");
+    };
+    return { s, scenes, refused, join, take, run, send, answered, answer };
   }
 
   it("after the host's Yoke restarted and lost an edit it hadn't saved", async () => {
@@ -756,6 +774,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     m1.out.length = 0;
     h.send();
     await h.run(2_000);
+    await h.answered(1);
     expect(h.refused).toEqual([]);
     expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
   });
@@ -775,6 +794,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     await h.run(200, true);
     open();
     await h.run(2_000);
+    await h.answered(1);
     expect(h.refused).toEqual([]);
     expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
   });
@@ -795,6 +815,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     m1.online = true;
     h.send();
     await h.run(2_000);
+    await h.answered(2);
     expect([h.scenes.length, h.refused.length]).toEqual([1, 1]);
   });
 
@@ -802,11 +823,13 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     const h = await setup();
     const m1 = h.join("m1");
     const canvas = await m1.room.open("yoke-1/c1");
+    // They sent this canvas before, so only the request tells this answer from the one waited for.
+    m1.room.sending("yoke-1/c1");
     // The host asks m1 for what it lacks; the answer is still on its way when m1 draws more, which is lost.
     h.s.parts = m1.out.splice(0);
     void h.take();
     await h.run(500, true);
-    const early = m1.out.splice(0).filter((p) => p.op === "sync2");
+    const early = await h.answer(m1);
     expect(early.length).toBeGreaterThan(0);
     canvas.edit([box("y")], {});
     await h.run(500, true);
@@ -830,7 +853,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     m1.out.length = 0;
     h.send();
     await h.run(300, true);
-    const answer = m1.out.splice(0).filter((p) => p.op === "sync2");
+    const answer = await h.answer(m1);
     const messages = [...new Set(answer.map((p) => p.id))];
     expect(messages.length).toBeGreaterThan(2);
     for (const id of messages) {
@@ -839,6 +862,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
       void h.take();
       await h.run(300, true);
     }
+    await h.answered(1);
     expect(h.scenes.map(shapes)).toEqual([["f1", "f2", "f3", "x"]]);
   });
 
@@ -852,12 +876,60 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     m1.out.length = 0;
     h.send();
     await h.run(300, true);
-    const answer = m1.out.splice(0).filter((p) => p.op === "sync2");
+    const answer = await h.answer(m1);
     const lost = [...new Set(answer.map((p) => p.id))][1];
     h.s.parts = answer.filter((p) => p.id !== lost);
     void h.take();
     await h.run(11_000, true);
     expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
+  });
+
+  it("from the window that pressed Send, not another of the same person's that answers first", async () => {
+    const h = await setup();
+    const [idle, drew] = [h.join("m1"), h.join("m1")];
+    await idle.room.open("yoke-1/c1");
+    (await drew.room.open("yoke-1/c1")).edit([box("y")], {});
+    await h.run(500, true);
+    idle.out.length = drew.out.length = 0;
+    h.send(drew);
+    await h.run(300, true);
+    const late = await h.answer(drew);
+    h.s.parts = await h.answer(idle);
+    expect(h.s.parts.length).toBeGreaterThan(0);
+    void h.take();
+    await h.run(1_000, true);
+    expect([h.scenes, h.refused]).toEqual([[], []]);
+    h.s.parts = late;
+    void h.take();
+    await h.run(500, true);
+    await h.answered(1);
+    expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
+  });
+
+  it("and big answers two windows of the same person gave to one request, their parts mixed, are both taken in", async () => {
+    const h = await setup();
+    const windows = [h.join("m1"), h.join("m1")];
+    for (const [i, g] of windows.entries()) {
+      const id = `f${i}`;
+      (await g.room.open("yoke-1/c1")).edit([box(id)], { [id]: { id, dataURL: id.repeat(200_000) } });
+    }
+    await h.run(500, true);
+    // One of them syncs, and the host asks for what it lacks: both hear it.
+    h.s.parts = windows[1].out.splice(0).filter((p) => p.op === "sync1");
+    windows[0].out.length = 0;
+    void h.take();
+    await h.run(500, true);
+    const [a, b] = [await h.answer(windows[0]), await h.answer(windows[1])];
+    expect(Math.min(a.length, b.length)).toBeGreaterThan(1);
+    h.s.parts = a.flatMap((p, i) => (b[i] ? [p, b[i]] : [p])).concat(b.slice(a.length));
+    windows[0].online = false;
+    void h.take();
+    await h.run(500, true);
+    h.send(windows[1]);
+    await h.run(1_000);
+    await h.answered(1);
+    expect(h.refused).toEqual([]);
+    expect(h.scenes.map(shapes)).toEqual([["f0", "f1", "x"]]);
   });
 
   it("from a Yoke too old to say which request it answers, whose answer is taken as it comes", async () => {
@@ -868,9 +940,10 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     m1.out.length = 0;
     h.send();
     await h.run(300, true);
-    h.s.parts = m1.out.splice(0).filter((p) => p.op === "sync2").map((p) => ({ ...p, id: "Ab3dEf6hIj9kLm2n" }));
+    h.s.parts = (await h.answer(m1)).map((p) => ({ ...p, id: "Ab3dEf6hIj9kLm2n" }));
     void h.take();
     await h.run(500, true);
+    await h.answered(1);
     expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
   });
 
@@ -884,6 +957,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
       m1.out.length = 0;
       h.send();
       await h.run(1_500);
+      await h.answered(1);
       expect(h.scenes.map((t) => elements(t).map((e) => e.x))).toEqual([[70]]);
       vi.useRealTimers();
     }

@@ -273,10 +273,12 @@ function messageId(): string {
 }
 
 /** The id of piece `n` of `of` of the answer to the `sync1` with id `ask`, so whoever asked can tell
- *  which request it answers and when it is whole. An id takes 40 characters at most, so a longer
- *  `ask` than any Yoke makes isn't named. */
-const answerId = (ask: string, n: number, of: number) => (/^[a-zA-Z0-9]{1,24}$/.test(ask) ? `re-${ask}-${n}-${of}` : undefined);
-const ANSWER = /^re-([a-zA-Z0-9]+)-(\d+)-(\d+)$/;
+ *  which request it answers and when it is whole. `window` tells apart the windows of one person, who
+ *  all answer under one member id; `rs` says a Send of the canvas was pressed in this one. An id takes
+ *  40 characters at most, so a longer `ask` than any Yoke makes isn't named. */
+const answerId = (ask: string, window: string, sent: boolean, n: number, of: number) =>
+  /^[a-zA-Z0-9]{1,16}$/.test(ask) ? `${sent ? "rs" : "re"}-${ask}-${window}-${n}-${of}` : undefined;
+const ANSWER = /^(r[es])-([a-zA-Z0-9]+)-([a-zA-Z0-9]+)-(\d+)-(\d+)$/;
 
 /** A message as the parts that carry it, or null when it is over MAX_BYTES. */
 export function split(doc: string, op: Op, data: Uint8Array, id = messageId()): Part[] | null {
@@ -489,13 +491,23 @@ export class CanvasRoom {
    *  until they send what the host lacks. */
   readonly unsynced = new Map<string, Set<string>>();
 
+  /** Tells this window's answers from those of the same person's other windows. */
+  private readonly window = messageId().slice(0, 8);
+  /** Guest: the canvases a Send was pressed for in this window. */
+  private readonly sent = new Set<string>();
+
+  /** Guest: Send was pressed for this canvas here, so the host waits for this window's answer. */
+  sending(doc: string) {
+    this.sent.add(doc);
+  }
+
   /** Host: who is waited for to send what the host lacks of a canvas, and the requests made since. */
   private readonly catching = new Set<{ doc: string; from: string; asks: Set<string>; done: () => void }>();
   /** Host: how many pieces of each guest's answer have been taken in, while more are to come. */
   private readonly answering = new Map<string, number>();
 
-  /** Host: ask for what this canvas lacks, and wait until guest `from` has sent all of theirs; false
-   *  when they haven't within SYNCING_MS. */
+  /** Host: ask for what this canvas lacks, and wait until guest `from` has sent all that the window
+   *  they pressed Send in holds; false when they haven't within SYNCING_MS. */
   async caughtUp(doc: string, from: string): Promise<boolean> {
     const canvas = await this.open(doc);
     return new Promise((resolve) => {
@@ -513,10 +525,10 @@ export class CanvasRoom {
 
   /** Host: guest `from`'s `sync2` with this id was taken in. Once its answer is whole, nobody waits for it. */
   private answered(doc: string, from: string, id: string) {
-    const [, ask, n, of] = ANSWER.exec(id) ?? [];
+    const [, kind, ask, window, n, of] = ANSWER.exec(id) ?? [];
     // A Yoke from before answers named their request: what it sends is taken as the whole answer.
     if (ask) {
-      const key = `${from}/${ask}`;
+      const key = `${from}/${window}/${ask}`;
       const before = n === "1" ? 0 : this.answering.get(key);
       this.answering.delete(key);
       // One went missing: the rest don't make it whole.
@@ -529,6 +541,8 @@ export class CanvasRoom {
     }
     const waiting = this.unsynced.get(doc);
     if (waiting?.delete(from) && !waiting.size) this.unsynced.delete(doc);
+    // Another window of theirs may lack what they drew where they pressed Send.
+    if (kind === "re") return;
     // One that answers an earlier request may be from before their last edit.
     for (const w of [...this.catching]) if (w.doc === doc && w.from === from && (!ask || w.asks.has(ask))) w.done();
   }
@@ -640,7 +654,7 @@ export class CanvasRoom {
     if (data.length > SHARED_MAX) return refuse(tooBig);
     const updates = op === "sync2" || op === "update" ? pieces(data, MAX_BYTES) : [data];
     if (!updates) return refuse(itemTooBig);
-    const messages = updates.map((u, i) => split(doc, op, u, ask === undefined ? undefined : answerId(ask, i + 1, updates.length)));
+    const messages = updates.map((u, i) => split(doc, op, u, ask === undefined ? undefined : answerId(ask, this.window, this.sent.has(doc), i + 1, updates.length)));
     if (messages.some((m) => !m)) return refuse(itemTooBig);
     const parts = messages.flatMap((m) => m!);
     if (op === "sync1") for (const w of this.catching) if (w.doc === doc) w.asks.add(parts[0].id);
