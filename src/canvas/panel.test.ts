@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { CanvasAdapter } from "./adapter";
+import { CanvasRoom } from "./canvasSync";
 import { CanvasPanel } from "./panel";
+import { guestPanel } from "./live";
 
 /** Numbers from 0 up to `n`, the same ones for the same seed. */
 const dice = (seed: number) => (n: number) => {
@@ -19,6 +21,29 @@ it("sends the last of a live drawing as the window goes away", async () => {
   await panel.start();
   window.dispatchEvent(new Event("pagehide"));
   expect(sent).toBe(1);
+  await panel.close();
+});
+
+it("sends a drag's latest state when the window is hidden, before its batch is due", async () => {
+  const sent: Parameters<CanvasRoom["receive"]>[0] = [];
+  const call = (async (cmd: string, a: { parts: typeof sent }) => void (cmd === "guest_canvas_send" && sent.push(...a.parts))) as never;
+  const live = guestPanel("room", call, "yoke-1", "c");
+  const panel = new CanvasPanel("yoke-1", "p", call, document.createElement("div"), { canvas: "c", attached: true, kind: "task", live } as never, async () => ({ mount: () => ({ destroy() {} }) }) as never);
+  await panel.start();
+  sent.length = 0;
+  const shape = { id: "a", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
+  for (let n = 1; n <= 9; n++) live.link.edit([Object.assign(shape, { x: n, version: n })] as never, {});
+  await settle();
+  expect(sent).toEqual([]);
+  const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  hidden.mockRestore();
+  // Microtasks only: the batch's own timer can't have sent it.
+  await settle();
+  const host = new CanvasRoom({ send: async () => {} }, "host", async () => null);
+  const canvas = await host.open("yoke-1/c");
+  await host.receive(sent.map((p) => ({ ...p, from: "m1", role: "owner" })));
+  expect(canvas.elements.get("a")).toMatchObject({ x: 9, version: 9 });
   await panel.close();
 });
 
