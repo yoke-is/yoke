@@ -1,72 +1,60 @@
 {
-  "version": "0.1.48",
-  "source": "2db92bf02297bdca69dc5608a2f18ccb44a72d13",
+  "version": "0.1.49",
+  "source": "643a7d93755b223206f16de2410b9c297cffb989",
   "images": [
     {
-      "id": "sketch-send",
-      "file": "sketch-send.png",
-      "alt": "The sketch canvas over the whole window, with a drawing and the list of people to send it to as a DM",
+      "id": "send-key",
+      "file": "send-key.png",
+      "alt": "Settings, with ⌘Return picked as the key that sends a message",
       "steps": [
         {
-          "text": "Send the sketch and its note to the chat.",
-          "x": 79.8,
-          "y": 77.3
+          "text": "Pick this, and Return only adds a line.",
+          "x": 48.9,
+          "y": 53.6
         },
         {
-          "text": "Or pick one or more people to send it to as a DM.",
-          "x": 21.1,
-          "y": 85.4
+          "text": "Or keep Return as the key that sends.",
+          "x": 43.5,
+          "y": 50.8
         }
       ]
     },
     {
-      "id": "agent-queue",
-      "file": "agent-queue.png",
-      "alt": "The Inbox, where an approved new agent named Finch waits its turn to start",
+      "id": "ticket-list",
+      "file": "ticket-list.png",
+      "alt": "The list of your support tickets beside the chat, each with where it stands",
       "steps": [
         {
-          "text": "Approved once, this agent starts by itself when it’s its turn.",
-          "x": 46.1,
-          "y": 41.6
+          "text": "Each ticket says where it stands.",
+          "x": 71.7,
+          "y": 32.5
         },
         {
-          "text": "Changed your mind? Deny it before it starts.",
-          "x": 92.3,
-          "y": 36.4
+          "text": "Click a ticket to read it and answer.",
+          "x": 78.6,
+          "y": 20.4
         }
       ]
     },
     {
-      "id": "reply-model",
-      "file": "reply-model.png",
-      "alt": "A Concierge’s reply in a thread, with the model that wrote it beside its time",
+      "id": "inbox-recheck",
+      "file": "inbox-recheck.png",
+      "alt": "The Inbox’s Only you can do list, where Yoke marked an item handled and says why",
       "steps": [
         {
-          "text": "The Concierge’s reply, in the message’s thread.",
-          "x": 58.6,
-          "y": 41.9
+          "text": "What still needs you says what to do.",
+          "x": 42,
+          "y": 55.9
         },
         {
-          "text": "The model that wrote this reply. Rest your pointer on it for its full name.",
-          "x": 61.7,
-          "y": 38.4
-        }
-      ]
-    },
-    {
-      "id": "selection-help",
-      "file": "selection-help.png",
-      "alt": "A selected part of Yoke, with a Help button beside the image’s buttons",
-      "steps": [
-        {
-          "text": "Drag over any part of Yoke to select it.",
-          "x": 50,
-          "y": 48.6
+          "text": "Yoke took this one off your list, and says why.",
+          "x": 40.2,
+          "y": 85.7
         },
         {
-          "text": "Press Help to ask about it.",
-          "x": 63.2,
-          "y": 77.6
+          "text": "Undo puts it back, and Yoke leaves it there.",
+          "x": 27.1,
+          "y": 95.9
         }
       ]
     }

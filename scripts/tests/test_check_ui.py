@@ -39,7 +39,7 @@ server.serve_forever()
         self.command = lambda port: [sys.executable, "-u", str(self.server_script), str(port)]
         self.port = self.free_port()
         # Slots of its own: waiting for one of the Mac's while this test run holds another could deadlock.
-        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1"})
+        slots = patch.dict(os.environ, {"YOKE_SLOT_DIR": str(self.repo / "slots"), "YOKE_SLOTS": "1", "YOKE_SLOT_RETRY": "1"})
         slots.start()
         self.addCleanup(slots.stop)
         os.environ.pop("YOKE_SLOT_HELD", None)
