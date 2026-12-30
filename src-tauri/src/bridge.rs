@@ -3027,21 +3027,24 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Delete the answers from linked projects lying with `reader`'s agents, other than those from
-    /// `sources`. Where that fails, the next read of its outbox does it.
-    pub(crate) fn clear_linked(&self, reader: &Project, sources: &[Project]) {
-        let script = linked_script(reader, sources);
-        let done = self.run_script(&reader.kitchen.host, &script);
-        if !done.as_ref().is_ok_and(Output::success) {
+    /// Delete the answers from linked projects lying with the agents of the project `reader` on
+    /// `host`, other than those from `sources`, and say whether that worked.
+    pub(crate) fn clear_linked(&self, reader: &str, host: &str, sources: &[Project]) -> bool {
+        let script = format!("{}exit $bad\n", linked_script(reader, sources));
+        let done = self.run_script(host, &script);
+        let worked = done.as_ref().is_ok_and(Output::success);
+        if !worked {
             eprintln!("yoke: deleting answers from linked projects: {done:?}");
         }
+        worked
     }
 
     /// Finished files in the project's outbox on the sous's machine, by name.
     pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
         check_id(&project.id)?;
         let sources = crate::project_links::ProjectLinks::new(self).sources(&project.id);
-        let script = format!("{}{OUTBOX_POLL_SCRIPT}", linked_script(project, &sources));
+        let linked = linked_script(&project.id, &sources);
+        let script = format!("{linked}{OUTBOX_POLL_SCRIPT}");
         let out = self.run_script(&project.kitchen.host, &script)?;
         Ok(parse_files(&out.stdout)
             .into_iter()
@@ -3870,19 +3873,20 @@ done
 "#;
 
 /// `set -- READER SOURCE...`: deletes the answers left for the project's agents that aren't from one
-/// of the sources, which their first line names, or are an hour old.
-const LINKED_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"
-for f in "$d/claimed"/*.md.linked "$d/sent"/*.md.linked; do
+/// of the sources, which their first line names, or are an hour old, and one whose writing was cut
+/// off like any other. `bad` is 1 when one couldn't be deleted.
+const LINKED_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; bad=0
+for f in "$d/claimed"/*.md.linked "$d/sent"/*.md.linked "$d/claimed"/.note.linked.*; do
   [ -f "$f" ] || continue
   IFS= read -r l < "$f"; l=${l#"<!-- yoke:linked-read "}; l=${l%" -->"}
   case " $* " in *" $l "*) [ -n "$(find "$f" -mmin +59)" ] || continue ;; esac
-  rm -f "$f"
+  rm -f "$f" || bad=1
 done
 "#;
 
-fn linked_script(reader: &Project, sources: &[Project]) -> String {
+fn linked_script(reader: &str, sources: &[Project]) -> String {
     let sources: Vec<String> = sources.iter().map(|p| p.id.clone()).collect();
-    let (reader, sources) = (sh_quote(&reader.id), sh_join(&sources));
+    let (reader, sources) = (sh_quote(reader), sh_join(&sources));
     format!("set -- {reader} {sources}\n{LINKED_SCRIPT}")
 }
 
@@ -3936,12 +3940,13 @@ fn presence_script(json: &str) -> String {
 }
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
-/// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
-/// `mktemp` makes it. The ack removes a `held` note and moves any other into `sent/`
-/// with its file.
+/// there, replaced whole so its sender never reads half of it, and readable by its account alone,
+/// also when `LINKED_SCRIPT` deletes the unfinished file, which its name lets it find, just before
+/// the text goes in. The ack removes a `held` note and moves any other into `sent/` with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
-t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
+umask 077
+t=$(mktemp "$c/.note.$3.XXXXXXXX") || exit 1
 # One post can fail for several agents: each reason stays, once.
 [ "$3" = why ] && [ -f "$c/$2.why" ] && grep -vxF -e "$4" "$c/$2.why" > "$t"
 printf '%s\n' "$4" >> "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }

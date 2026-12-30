@@ -2527,6 +2527,11 @@ impl Threads {
                     why.unwrap_or_default()
                 );
             }
+        } else if let Ok(Some(all)) = bridge.store().load_projects() {
+            let links = crate::project_links::ProjectLinks::new(bridge);
+            if let Err(e) = links.clear_left(thread, &all) {
+                eprintln!("yoke: forgetting whose answers were left to delete: {e}");
+            }
         }
         errors
     }

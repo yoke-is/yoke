@@ -23,6 +23,7 @@ const SHOWN: usize = 20;
 const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"project\", \"kind\" (\"tasks\" or \"memories\") and one of \"search\" (some words) or \"read\" (an id)";
 /// One answer for a project that isn't linked, is locked or doesn't exist, and for a stranger.
 const NOT_LINKED: &str = "\"project\" isn't one that this project's agents may read now, or \"from\" isn't an agent of this project";
+const UNANSWERED: &str = "Yoke has this request and hasn't answered it yet.";
 const NO_ITEMS: &str = "Yoke couldn't read that project just now. Ask again later";
 
 #[derive(Deserialize)]
@@ -207,7 +208,8 @@ fn answer(source: &Project, ask: &Ask, items: &[&Item], more: bool) -> String {
         out.push_str("\nYoke found nothing there that you can read.\n");
     }
     for i in items {
-        out.push_str(&format!("\n{} {}\n{}", i.id, i.about, quoted(&i.title)));
+        let top = format!("{} {}", i.id, i.about);
+        out.push_str(&format!("\n{}{}", quoted(top.trim_end()), quoted(&i.title)));
         match ask {
             Ask::Read(_) => out.push_str(&quoted(&i.text)),
             Ask::Search(_) if !i.title.is_empty() => {}
@@ -247,6 +249,8 @@ impl Threads {
         let words = match ask {
             None => Err(UNREADABLE.to_string()),
             Some((ask, kind, source)) => {
+                // Where nothing can be left, this fails before an answer is entered in the log.
+                bridge.note_outbox(reader, &post.file, OutboxNote::Held, UNANSWERED)?;
                 match self.linked_answer(
                     bridge,
                     links,
@@ -270,11 +274,15 @@ impl Threads {
                 agent::tell_session(bridge, reader, &from, (&post.file, None), &why, deliver);
             }
             Ok((source, words)) => {
-                bridge.note_outbox(reader, &post.file, OutboxNote::Linked, words.trim_end())?;
-                // The link can end while the file is written, after its answers were deleted.
+                let left =
+                    bridge.note_outbox(reader, &post.file, OutboxNote::Linked, words.trim_end());
+                // The link can end while the file is written, after its answers were deleted, and a
+                // write that failed can still have left it.
                 if links.may_read(&reader.id, &source).is_err() {
-                    bridge.clear_linked(reader, &links.sources(&reader.id));
+                    let now = links.sources(&reader.id);
+                    bridge.clear_linked(&reader.id, &reader.kitchen.host, &now);
                 }
+                left?;
             }
         }
         Ok(true)
