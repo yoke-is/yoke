@@ -544,7 +544,7 @@ export class CanvasRoom {
   async flushNow(doc: string): Promise<void> {
     const e = this.docs.get(doc);
     if (!e) return;
-    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw new Error("the owner is away, so your latest drawing hasn't reached them yet");
+    if (this.role === "guest" && !this.hostOnline && e.pending.length) throw { kind: "away", message: "the owner is away, so your latest drawing hasn't reached them yet" };
     clearTimeout(e.timer);
     const before = e.sending;
     await this.flush(doc, e);

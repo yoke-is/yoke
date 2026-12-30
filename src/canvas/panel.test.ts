@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it } from "vitest";
 import type { CanvasAdapter } from "./adapter";
+import { CanvasRoom } from "./canvasSync";
 import { CanvasPanel } from "./panel";
 
 /** Numbers from 0 up to `n`, the same ones for the same seed. */
@@ -45,6 +46,22 @@ async function open() {
     answer: (how: "added" | "unsure" | "refused") => answer!(how),
   };
 }
+
+it("tells a guest whose Send finds the owner away that their latest drawing hasn't reached them", async () => {
+  const room = new CanvasRoom({ send: async () => {} }, "guest", undefined, undefined, undefined, false);
+  const canvas = await room.open("t-1/c");
+  const live = { saves: false, initial: async () => null, link: {}, problems: () => () => {}, flush: () => room.flushNow("t-1/c"), close: () => {} };
+  let asked = false;
+  const options = { canvas: "c", attached: true, kind: "task", live, askHost: async () => void (asked = true) };
+  const panel = new CanvasPanel("t-1", "p", (async () => null) as never, document.createElement("div"), options as never, async () => ({ mount: () => ({ destroy() {} }) }) as never);
+  await panel.start();
+  canvas.edit([{ id: "a", version: 1, versionNonce: 1 }], {});
+  panel.el.querySelector<HTMLButtonElement>(".send-canvas")!.click();
+  await settle();
+  expect(panel.el.querySelector(".canvas-status")!.textContent).toBe("Couldn't send it: the owner is away, so your latest drawing hasn't reached them yet");
+  expect(asked).toBe(false);
+  await panel.close();
+});
 
 it("never says a drawing is kept when closing would drop it, whatever is drawn, added and answered in between", async () => {
   const seen = new Set<string>();
