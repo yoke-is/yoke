@@ -13849,14 +13849,14 @@ pub(crate) mod tests {
                 g.put(moving);
                 g
             };
-            let home = tempfile::tempdir().unwrap();
+            let before = tempfile::tempdir().unwrap();
             let agents = serde_json::json!([
                 {"id": "old-agent", "name": "builder", "life": "running", "project": ROOM},
                 {"id": "unrelated", "name": "other", "life": "running", "project": SECOND}
             ]);
-            crate::node_local::stand_in_listing(home.path(), agents.clone());
+            crate::node_local::stand_in_listing(before.path(), agents.clone());
             assert_eq!(
-                crate::node_local::running_in(home.path(), ROOM)
+                crate::node_local::running_in(before.path(), ROOM)
                     .unwrap()
                     .len(),
                 1
@@ -13867,6 +13867,7 @@ pub(crate) mod tests {
             let again = opened(&g.dir);
             again.connect_saved();
             let ended = std::cell::RefCell::new(Vec::new());
+            let home = tempfile::tempdir().unwrap();
             crate::node_local::stand_in_listing(home.path(), agents);
             again
                 .end_own_agents(NEW_ROOM, home.path(), &|id| {
