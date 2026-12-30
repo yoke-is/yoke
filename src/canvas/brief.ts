@@ -40,6 +40,13 @@ export function hasDrawing(sceneText: string): boolean {
   }
 }
 
+/** Refuses a scene with an image whose data isn't in it: agents would get a drawing with a hole in it. */
+export function needsImages(sceneText: string) {
+  const { elements = [], files = {} } = JSON.parse(sceneText) as Scene;
+  if (elements.some((e) => e?.type === "image" && !e.isDeleted && !files[e.fileId ?? ""]))
+    throw { kind: "image", message: "an image on the canvas hasn't come through. Images over 1 MB aren't shared live. Delete it or use a smaller one, then send it again" };
+}
+
 /** The scene's file text as markdown, or null when it isn't a scene. */
 export function canvasBrief(sceneText: string, bead: string, canvas: string): string | null {
   let scene: Scene;

@@ -873,17 +873,23 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect(h.scenes.map((t) => elements(t).map((e) => [e.id, e.x]))).toEqual([[["x", 0], ["y", 10]]]);
   });
 
-  it("or is refused when it holds an image too big to share, with its sender online", async () => {
+  it("or is refused at once while an image on it is too big to share, and goes with the rest once that is deleted", async () => {
     const h = await setup();
     const m1 = h.join("m1");
-    (await m1.room.open("yoke-1/c1")).edit([box("img")], { big: { id: "big", dataURL: "d".repeat(1_100_000) } });
+    const canvas = await m1.room.open("yoke-1/c1");
+    const img = box("img", { type: "image", fileId: "big" });
+    canvas.edit([img], { big: { id: "big", dataURL: "d".repeat(1_100_000) } });
     await m1.room.flushNow("yoke-1/c1");
-    expect(m1.problems).toEqual([TOO_BIG]);
+    canvas.edit([box("y")], {});
     await h.send();
-    await h.run(9_000);
-    expect([h.scenes, h.refused]).toEqual([[], []]);
-    await h.run(1_500);
-    expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
+    await h.run(2_000);
+    await h.answered(1);
+    expect([m1.problems, h.scenes, h.refused]).toEqual([[TOO_BIG], [], ["the owner's Yoke couldn't send it: an image on the canvas hasn't come through. Images over 1 MB aren't shared live. Delete it or use a smaller one, then send it again"]]);
+    canvas.edit([{ ...img, version: 2, isDeleted: true }], {});
+    await h.send();
+    await h.run(2_000);
+    await h.answered(2);
+    expect(h.scenes.map((t) => elements(t).filter((e) => !e.isDeleted).map((e) => e.id).sort())).toEqual([["x", "y"]]);
   });
 
   it("and an answer to an earlier request doesn't count", async () => {

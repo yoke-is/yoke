@@ -10,7 +10,7 @@ import { CanvasRoom, mayOpenSoon, type El, type Files, type Incoming, type Part,
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
 import { plainWords, refusedWhilePreparing } from "../logic";
-import { canvasBrief, hasDrawing } from "./brief";
+import { canvasBrief, hasDrawing, needsImages } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
 export interface CanvasAsk {
@@ -224,6 +224,7 @@ async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member:
   mayLack();
   const scene = canvas.text();
   if (!hasDrawing(scene)) throw new Error("there's nothing on the canvas to send");
+  needsImages(scene);
   const brief = canvasBrief(scene, a.bead, a.canvas);
   if (!brief) throw new Error("the canvas couldn't be put into words for agents");
   const png = await loadAdapter()

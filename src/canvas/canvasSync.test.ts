@@ -414,15 +414,54 @@ describe("live canvas", () => {
     expect([...(await r.host.open("yoke-1")).files.keys()].sort()).toEqual(["a", "b", "c"]);
   });
 
-  it("refuses an image over 1 MB, saying so", async () => {
+  const image = (id: string, version = 1, extra = {}) => el(id, version, { type: "image", fileId: id, ...extra });
+  const file = (id: string, size: number) => ({ [id]: { id, dataURL: "x".repeat(size) } });
+
+  it.each(["guest", "host"])("keeps an image over 1 MB to the window it came to (the %s's), saying so once, and shares what comes with and after it", async (who) => {
     const r = room();
-    const g = r.join("m1");
-    const c = await g.open("yoke-1");
+    const g = await r.join("m1").open("yoke-1"), h = await r.host.open("yoke-1");
+    const [from, to] = who === "host" ? [h, g] : [g, h];
     await settle();
-    c.edit([], { big: { id: "big", dataURL: "x".repeat(MAX_BYTES + 10) } });
+    // As the editor pastes: each shape first, then the same one changed in place, with its file.
+    const shapes = ["big", "small"].map((id) => image(id, 1, { fileId: null })), files = { ...file("big", MAX_BYTES), ...file("small", 9) };
+    from.edit(shapes, {});
+    await settle();
+    for (const e of shapes) Object.assign(e, { version: 2, fileId: e.id });
+    from.edit(shapes, files);
+    await settle();
+    expect([...to.elements.values()].map((e) => [e.fileId, to.files.has(e.id)])).toEqual([["big", false], ["small", true]]);
+    from.edit([...shapes, el("after", 1)], files);
     await settle();
     expect(r.problems).toEqual([TOO_BIG]);
-    expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
+    expect([[...to.elements.keys()].sort(), Object.keys(to.scene().files)]).toEqual([["after", "big", "small"], ["small"]]);
+    expect(Object.keys(from.scene().files).sort()).toEqual(["big", "small"]);
+  });
+
+  it("shares the rest of a file that holds an image over 1 MB, or gets one outside Yoke, and tells the owner", async () => {
+    const text = (id: string) => JSON.stringify({ elements: [image("big"), el(id, 1)], files: file("big", MAX_BYTES) });
+    const r = room(text("a"));
+    const g = await r.join("m1").open("yoke-1");
+    await settle();
+    expect([[...g.elements.keys()], r.problems]).toEqual([["big", "a"], [TOO_BIG]]);
+    const h = new Shared();
+    h.reload(text("b"));
+    expect([[...h.files.keys()], Object.keys(h.scene().files)]).toEqual([[], ["big"]]);
+  });
+
+  it("lets a Collaborator undo and redo a paste over 1 MB, and still puts back the owner's own such image", async () => {
+    const r = room();
+    const c = await r.join("m1", true, "collaborator").open("yoke-1"), h = await r.host.open("yoke-1");
+    h.edit([image("owners")], file("owners", MAX_BYTES));
+    c.edit([image("big")], file("big", MAX_BYTES));
+    await settle();
+    for (const [version, isDeleted] of [[2, true], [3, false], [4, true]] as const) {
+      c.edit([image("big", version, { isDeleted })], file("big", MAX_BYTES));
+      await settle();
+      expect(h.elements.get("big")).toMatchObject({ version, isDeleted });
+    }
+    c.edit([image("owners", 2, { isDeleted: true })], {});
+    await settle();
+    expect(c.elements.get("owners")).toMatchObject({ isDeleted: false });
   });
 
   it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
