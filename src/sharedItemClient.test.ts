@@ -971,9 +971,10 @@ it("a reply the host's Yoke wouldn't read is kept to copy, with the note to open
 });
 
 const MSG = "01MA2D3NMW0YXYXP3V0H4ASCWP";
+const WEB_MSG = "3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f";
 const task = {
   kind: "task", id: "yoke-7k2.5", title: "Ask for microphone access", project: "Yoke",
-  text: `Waiting on yoke-7k2.4, then task-7k2.1, not yoke-7k2.45. From msg-${MSG}. <b>kept as words</b>`,
+  text: `Waiting on yoke-7k2.4, then task-7k2.1, not yoke-7k2.45. From msg-${MSG}, then msg-s-${MSG} and msg-s-${WEB_MSG}. <b>kept as words</b>`,
   status: "blocked", priority: 2, size: "M", risk: "medium", labels: ["ui"], parent: "yoke-7k2",
   refs: [
     { id: "yoke-7k2", epic: true, status: "blocked", needs_you: true, priority: 2 },
@@ -1010,6 +1011,9 @@ it("shows a task as its panel in the app: its pill, its details, and its referen
     ["task-7k2.4P1S", appLink("task", "yoke-7k2.4")],
     ["task-7k2.1P2", appLink("task", "yoke-7k2.1")],
     ["msg-" + MSG.slice(-7), appLink("message", MSG)],
+    // Read from the project's server, sent from a Mac and from the web app.
+    ["msg-" + MSG.slice(-7), appLink("message", "s-" + MSG)],
+    ["msg-" + WEB_MSG.slice(-7), appLink("message", "s-" + WEB_MSG)],
   ]);
   // Words stay words: an id it doesn't hold, and markup.
   expect(article.textContent).toContain("not yoke-7k2.45.");
@@ -1089,10 +1093,10 @@ it("names who is signed in on the banner once sign-in comes back", async () => {
   await vi.waitFor(() => expect(link("Sign up or log in")).toBeDefined());
   const account = document.querySelector<HTMLElement>(".banner .account")!;
   expect(account.hidden).toBe(true);
-  signIn(link("Sign up or log in")!, "DROdio");
+  signIn(link("Sign up or log in")!, "Marlow");
   await vi.waitFor(() => expect(account.hidden).toBe(false));
-  expect(account.textContent).toBe("DDROdio");
-  expect(account.title).toBe("Signed in as DROdio");
+  expect(account.textContent).toBe("MMarlow");
+  expect(account.title).toBe("Signed in as Marlow");
 });
 
 it("shows no Description heading over no words, and forgets the project when the item becomes unavailable", async () => {
@@ -1305,6 +1309,100 @@ it.each([
     tab.close();
     newTab.close();
   }
+});
+
+/** A member's reply was refused for an expired sign-in, and its new sign-in link is open in `newTab`. */
+async function waitingOnNewSignIn(answer: () => string | null | undefined) {
+  const { tab, asks } = await memberWithSignInTab(answer);
+  replyBox().value = "Mine";
+  answers = [membersOnly];
+  postButton().click();
+  await vi.waitFor(() => expect(link("Sign up or log in to post")).toBeDefined());
+  const newTab = new BroadcastChannel("yoke-item-share:" + link("Sign up or log in to post")!.getAttribute("href")!.split("/").at(-1));
+  await vi.waitFor(() => expect(postButton().disabled).toBe(false));
+  /** Finish that sign-in, whose read of the item is answered with `read`. Gives what its tab is told. */
+  const signInWith = async (...read: typeof answers) => {
+    answers = read;
+    const told = new Promise<{ reply?: unknown }>((r) => newTab.addEventListener("message", (event) => event.data?.done && r(event.data.done)));
+    newTab.postMessage({ token: sessionToken(60, "user_2") });
+    return told;
+  };
+  return { asks, signInWith, close: () => { tab.close(); newTab.close(); } };
+}
+
+const replyPosts = () => requests.filter((r) => r.url.endsWith("/reply")).length;
+const refusedAsNonMember = () => new Response(JSON.stringify({ error: "not_member" }), { status: 403 });
+
+function expectNoWayToPost() {
+  expect(link("Sign up or log in to post")).toBeUndefined();
+  expect(replyBox().value).toBe("Mine");
+  expect(replyBox().readOnly).toBe(true);
+  expect(document.querySelector(".reply button")).toBeNull();
+}
+
+it.each([
+  ["isn't a member", [refusedAsNonMember, json({ status: "none" })], true],
+  ["finds the item gone", [() => new Response(null, { status: 404 })], false],
+])("a member's waiting reply isn't sent once a new sign-in %s", async (_what, read, mayAsk) => {
+  let old: string | null | undefined = null;
+  const { asks, signInWith, close } = await waitingOnNewSignIn(() => old);
+  old = undefined;
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    postButton().click();
+    await vi.waitFor(() => expect(asks).toHaveLength(2));
+    const before = replyPosts();
+    const told = await signInWith(...read);
+    expect(told.reply).toBe(false);
+    answers = [membersOnly];
+    await vi.advanceTimersByTimeAsync(5000);
+    // Sealing and sending take a few turns of their own.
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    expect(replyPosts()).toBe(before);
+    expectNoWayToPost();
+    expect(!!button("Request to join")).toBe(mayAsk);
+  } finally {
+    vi.useRealTimers();
+    close();
+  }
+});
+
+it.each([
+  ["the old sign-in expired", () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })],
+  ["the chat is on the server", () => new Response(JSON.stringify({ error: "tasks_on_server" }), { status: 409 })],
+])("a member's reply already on its way asks and sends nothing more once a new sign-in isn't a member, when %s", async (_what, late) => {
+  const { signInWith, close } = await waitingOnNewSignIn(() => null);
+  const before = replyPosts();
+  let release!: (response: Response) => void;
+  answers = [() => new Promise<Response>((r) => { release = r; })];
+  postButton().click();
+  await vi.waitFor(() => expect(replyPosts()).toBe(before + 1));
+  const told = await signInWith(refusedAsNonMember, json({ status: "none" }));
+  expect(told.reply).toBe(false);
+  answers = [membersOnly];
+  release(late());
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  expect(replyPosts()).toBe(before + 1);
+  expectNoWayToPost();
+  expect(button("Request to join")).toBeDefined();
+  close();
+});
+
+it("a reply that waited on a sign-in doesn't go by itself with a later member's, after one who isn't a member", async () => {
+  const { signInWith, close } = await waitingOnNewSignIn(() => null);
+  await signInWith(refusedAsNonMember, json({ status: "none" }));
+  const before = replyPosts();
+  answers = [json({ error: "unauthorized" }, 401)];
+  button("Request to join")!.click();
+  await vi.waitFor(() => expect(link("Log in again")).toBeDefined());
+  answers = [member, accepted];
+  signIn(link("Log in again")!);
+  await vi.waitFor(() => expect(link("Open in app")).toBeDefined());
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  expect(replyPosts()).toBe(before);
+  expect(replyBox().value).toBe("Mine");
+  expect(replyBox().readOnly).toBe(false);
+  close();
 });
 
 it("a sign-in tab that went without a word costs one wait, after which Post asks for a sign-in again", async () => {

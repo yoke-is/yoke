@@ -25,6 +25,8 @@ export interface MessageMenuReference {
 export interface MessageMenuDelete {
   allowed: () => boolean;
   run: () => void;
+  /** Set when no agent has the message to answer. */
+  noAgent?: boolean;
   /** What it says when it takes the message back rather than deleting it, and what that does. */
   cancels?: { label: string; title: string };
 }
@@ -58,7 +60,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
       if (remove) {
         const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
         del.setAttribute("role", "menuitem");
-        del.title = remove.cancels?.title ?? "Deletes this message for everyone in the project, and stops the agent answering it.";
+        del.title = remove.cancels?.title ?? `Deletes this message for everyone in the project${remove.noAgent ? "" : ", and stops the agent answering it"}.`;
         items.prepend(del);
       }
       if (addToLibrary) {

@@ -270,25 +270,35 @@ pub(crate) struct Brief {
     pub server_memory: bool,
 }
 
-/// `beads::clear_to_take` in words, for an agent that claims in the tracker itself.
-const CLEAR_TO_TAKE: &str = "Never claim a task that has a child task (one whose parent is it)
+/// `beads::clear_to_take` and the labels in `PULL_SKIPS` in words, for an agent that claims in the
+/// tracker itself. Another agent's word lifts none of them but needs-access.
+fn clear_to_take() -> String {
+    let skips = crate::preamble::PULL_SKIPS.replace(',', ", ");
+    format!(
+        "Never claim a task that has a child task (one whose parent is it)
              not yet closed: what is left of it is in its children. Never claim one labelled
-             one-reading, or one with a task or epic above it, at any level, labelled so.";
+             one-reading, or one with a task or epic above it, at any level, labelled so.
+             Never claim one labelled any of: {skips}.
+             Only this last rule can be lifted: by a person telling you to do that task, or, for
+             needs-access alone, by a ticket to you when you have the access."
+    )
+}
 
 /// What an agent is told about a Linear project's tasks; `scope` names the team, and the Linear
 /// project when there is one.
 fn linear_tasks(scope: &str) -> String {
+    let clear = clear_to_take();
     format!(
         "Use only Linear team {scope}. Use its native issue identifiers, workflow states
              and comments. Label epics epic. Map P0 to Urgent, P1 to High, P2 to Medium,
              P3 to Low and P4 to No priority. Claim an issue only if unassigned.
-             {CLEAR_TO_TAKE} A completed or canceled issue counts as closed."
+             {clear} A completed or canceled issue counts as closed."
     )
 }
 
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
     let id = &project.id;
-    let (registry, _) = store.registry(id, None)?;
+    let registry = store.registry(id)?;
     let plan = registry.storage;
     let tasks = match plan.tasks {
         Tasks::Beads => None,
@@ -299,7 +309,8 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
              if any) in the task JSON object. Insert with project_id and
              task, returning id. Append objects with author, text and created_at to the comments
              JSON array. Scope updates by project_id and id. Claim with a conditional update
-             only if unassigned. {CLEAR_TO_TAKE}"
+             only if unassigned. {}",
+            clear_to_take()
         )),
         Tasks::Linear => {
             let creds = credentials(store.dir(), id)?;
