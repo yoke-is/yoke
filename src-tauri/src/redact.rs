@@ -156,7 +156,11 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         return Vec::new();
     }
     let mut hits = read(text, level, people);
-    if let Some((coded, map)) = terminal_codes(text) {
+    let codes = terminal_codes(text);
+    // Most text has the same codes either way, and is read once.
+    let rarer = rarer_codes(text).filter(|rarer| codes.as_ref() != Some(rarer));
+    let untitled = rarer.as_ref().and_then(|rarer| without_titles(text, rarer));
+    for (coded, map) in [codes, rarer, untitled].into_iter().flatten() {
         hits.extend(
             read(&coded, level, people)
                 .into_iter()
@@ -164,13 +168,6 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         );
     }
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
-    if let Some((left, map)) = without_titles(text) {
-        hits.extend(
-            read(&left, level, people)
-                .into_iter()
-                .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
-        );
-    }
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
     let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
     for (r, kind) in hits {
@@ -194,9 +191,42 @@ pub(crate) const CODE_READ_AS: char = '\u{FFF0}';
 /// ends in a letter, which joins the word after it.
 pub(crate) fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // `ESC (B`, which names a character set, is half of what `tput sgr0` writes to end a colour. The
-    // escape can be written out, as JSON, source code, `cat -v`, `less` and a link's address do, and a
-    // copy can lose it: then only what tools write most counts, a colour, an erased line and a move to
-    // the line's start.
+    // escape can be written out, as JSON, source code and `cat -v` do, and a copy can lose it: then
+    // only a colour counts, with the `[K` that `grep --color` writes after each.
+    static CODE: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?x) (?: (?: \x1b | \\+ (?: u001[bB] | u\{1[bB]\} | x1[bB] | 0?33 | [eE] ) | \^\[ )
+                       (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
+                     | (?: \x{9b} | \\+ (?: u009[bB] | u\{9[bB]\} | x9[bB] ) ) [0-?]* [\x20-/]* [@-Z\\-~]
+                     | (?: \(B )? \[ [0-9;]* m )
+                   (?: \[ [0-2]? K )*",
+        )
+    });
+    let mut coded = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    let mut at = 0;
+    for code in CODE.find_iter(text) {
+        coded.push_str(&text[at..code.start()]);
+        map.extend((at..code.start()).map(|b| b..b + 1));
+        coded.push(CODE_READ_AS);
+        map.extend(std::iter::repeat_n(code.range(), CODE_READ_AS.len_utf8()));
+        at = code.end();
+    }
+    if at == 0 {
+        return None;
+    }
+    coded.push_str(&text[at..]);
+    map.extend((at..text.len()).map(|b| b..b + 1));
+    Some((coded, map))
+}
+
+/// As [`terminal_codes`], with the rarer ways a code is written, and both ends of a window's title and of
+/// a link. Some of those start a word too, `\auth` or `[Key]`, which loses its first letters here, so
+/// this is read as well as `terminal_codes`, never in its place.
+fn rarer_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
+    // The escape as JSON, source code, `cat -v`, `less` and a link's address write it. A copy can lose
+    // it: then only what tools write most counts, a colour, an erased line and a move to the line's
+    // start.
     const ESCAPE: &str = r"(?: \x1b | \x{241b} | ESC | \^\[ | %1[bB]
         | \\+ (?: u001[bB] | U0000001[bB] | x1[bB] | [ux]\{0*1[bB]\} | 0{0,2}33 | [eE] ) )";
     const EIGHT_BIT: &str = r"\\+ (?: u009[bB] | u\{9[bB]\} | x9[bB] )";
@@ -260,11 +290,8 @@ pub(crate) fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> 
         if found.name("close").is_some() {
             // Its text stays: it can hold a secret, or be the value of the label before it. `without_titles`
             // leaves it out.
-            match title {
-                Some(title) => read_as_one(title),
-                // A bell ends a word as it is.
-                None if &text[code.clone()] == "\u{7}" => continue,
-                None => {}
+            if let Some(title) = title {
+                read_as_one(title);
             }
         }
         read_as_one(code);
@@ -344,10 +371,12 @@ fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> 
     hits
 }
 
-/// As [`terminal_codes`], with each window's title and link's address in `text` left out along with its
-/// two ends, since one can split a key. None without one.
-fn without_titles(text: &str) -> Option<(String, Vec<Range<usize>>)> {
-    let (coded, map) = terminal_codes(text)?;
+/// What [`rarer_codes`] makes of `text`, with each window's title and link's address left out along with
+/// its two ends, since one can split a key. None without one.
+fn without_titles(
+    text: &str,
+    (coded, map): &(String, Vec<Range<usize>>),
+) -> Option<(String, Vec<Range<usize>>)> {
     // No other code ends so.
     let opens = |code: &str| [";", "%3b", "%3B"].iter().any(|end| code.ends_with(end));
     let mut left = String::with_capacity(coded.len());
@@ -1975,6 +2004,108 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn each_reading_knows_every_common_code() {
+        let codes = [
+            "\u{1b}[31m",
+            "\u{1b}[?25l",
+            "\u{1b}[0 q",
+            "\u{1b}[200~",
+            "\u{1b}(B",
+            "\u{1b})0",
+            "\u{1b}*0",
+            "\u{1b}+0",
+            "\u{9b}31m",
+            "\u{9b}0 q",
+            "^[[31m",
+            "[31m",
+            "[1;31m",
+            "[m",
+            "(B[m",
+            r"\u001b[31m",
+            r"\u001B[31m",
+            r"\u{1b}[31m",
+            r"\u{1B}[31m",
+            r"\x1b[31m",
+            r"\x1B[31m",
+            r"\33[31m",
+            r"\033[31m",
+            r"\e[31m",
+            r"\E[31m",
+            r"\\u001b[31m",
+            r"\u009b31m",
+            r"\u009B31m",
+            r"\u{9b}31m",
+            r"\u{9B}31m",
+            r"\x9b31m",
+            r"\x9B31m",
+            r"\\x9b31m",
+        ];
+        for code in codes {
+            let text = format!("é {code}b");
+            let read = format!("é {CODE_READ_AS}b");
+            let mut map: Vec<_> = (0..3).map(|b| b..b + 1).collect();
+            map.extend(std::iter::repeat_n(3..3 + code.len(), 3));
+            map.push(3 + code.len()..text.len());
+            let read = Some((read, map));
+            assert_eq!(terminal_codes(&text), read, "{code:?}");
+            assert_eq!(rarer_codes(&text), read, "{code:?}");
+        }
+        for erased in ["[K", "[0K", "[2K", "[K[K"] {
+            let (coded, _) = terminal_codes(&format!("[31m{erased}b")).unwrap();
+            assert_eq!(coded, format!("{CODE_READ_AS}b"), "{erased:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_right_after_an_ending_is_read_whole() {
+        let c = CODE_READ_AS;
+        for next in [r"\u001b[31m", r"\x9b31m"] {
+            // One backslash ends the title, and the other starts the colour.
+            let (coded, _) = rarer_codes(&format!(r"a\u001b]0;t\u001b\{next}b")).unwrap();
+            assert_eq!(coded, format!("a{c}t{c}{c}b"), "{next:?}");
+            // An escape that ends nothing.
+            let (coded, _) = rarer_codes(&format!(r"a\u001b{next}b")).unwrap();
+            assert_eq!(coded, format!(r"a\u001b{c}b"), "{next:?}");
+        }
+    }
+
+    #[test]
+    fn the_character_a_code_is_read_as_can_be_in_the_text() {
+        let text = format!("{CODE_READ_AS}so \u{1b}]0;a{CODE_READ_AS}\u{7}b");
+        let rarer = rarer_codes(&text).unwrap();
+        let (left, map) = without_titles(&text, &rarer).unwrap();
+        assert_eq!(left, format!("{CODE_READ_AS}so {CODE_READ_AS}b"));
+        assert_eq!(map.len(), left.len());
+    }
+
+    #[test]
+    fn a_coloured_word_that_starts_like_a_rarer_code_loses_no_cover() {
+        let e = "\u{1b}";
+        for label in [r"config\auth", r"config\authorization", "map[Key"] {
+            for text in [
+                format!("{e}[36m{label}{e}[39m: hunter2zqx"),
+                format!("{e}[36m{label}{e}[0m=hunter2zqx"),
+                format!("^[[36m{label}^[[39m: hunter2zqx"),
+                format!(r"\u001b[36m{label}\u001b[39m: hunter2zqx"),
+            ] {
+                for level in [Level::Floor, Level::Full] {
+                    let out = redact(&text, level, &People::default());
+                    assert!(!out.contains("hunter2"), "{text:?}: {out:?}");
+                }
+            }
+        }
+        // As `grep --color=always Users` and a prompt print them.
+        for text in [
+            format!(r"src/log.txt:3:C:\{e}[01;31m{e}[KUsers{e}[m{e}[K\alicew\src"),
+            format!(r"{e}[01;31m{e}[KC:{e}[m{e}[K\Users\alicew\src> "),
+            format!(r"PS {e}[36mC:\Users{e}[39m\alicew> dir"),
+        ] {
+            let out = redact(&text, Level::Full, &People::default());
+            assert!(!out.contains("alicew"), "{text:?}: {out:?}");
         }
     }
 
