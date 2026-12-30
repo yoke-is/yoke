@@ -5,7 +5,7 @@ import { normalized, type MessageHit } from "./commandPaletteLogic";
 import { isHelpTurn } from "./help";
 import { mentionsAny } from "./peopleMentionLogic";
 import { answersInThread, groupTurns, threadsIn } from "./threadLogic";
-import { authorName, drawnPlaces, isMine, turns, yokeSentAsHost, type Author, type ChatEvent, type Turn } from "./thread";
+import { authorName, drawnPlaces, isMine, stripMarkers, turns, yokeSentAsHost, type Author, type ChatEvent, type Turn } from "./thread";
 
 export type Toggle = "mine" | "me" | "link" | "thread" | "inbox";
 /** Each toggle as it is drawn, with what it keeps. */
@@ -52,9 +52,11 @@ export interface Viewpoint {
   handles: readonly string[];
   /** The @-names a person there answers to. */
   names: (a: Author) => readonly string[];
+  /** The name shown for each agent the host renamed there, by its handle. */
+  agents: Readonly<Record<string, string>>;
   view: ChannelsView;
   /** What the Inbox lists from there. */
-  inbox: readonly { key: string; at: number }[];
+  inbox: readonly { key: string; at: number; text: string }[];
 }
 
 interface Place {
@@ -96,18 +98,23 @@ const turnOf = (key: string) => key.split("#")[0];
 const isReply = (key: string) => key.includes("#");
 
 /** The messages the Inbox's `items` stand for, as ⌘K keys them. An item is an event of the thread;
- *  a reviewer's edit is found as the reply it is drawn in place of. */
+ *  a reviewer's edit is found as the reply it is drawn in place of. Replies read together share an
+ *  id and a time, so their words tell them apart. */
 function listedKeys(items: Viewpoint["inbox"], events: ChatEvent[], byId: ReadonlyMap<string, Place>): Set<string> {
-  const keys = new Set<string>();
-  if (!items.length) return keys;
-  const listed = new Set(items.map((i) => `${i.key} ${i.at}`));
+  if (!items.length) return new Set();
+  const listed = new Map(items.map((i) => [`${i.key} ${i.at}`, i.text]));
+  const keys = new Map<string, string>();
   const replies = new Map<string, string>();
   for (const { turn } of byId.values()) turn.replies.forEach((r, n) => replies.set(r.key, `${turn.id}#${n}`));
   const drawn = drawnPlaces(events);
   events.forEach((e, i) => {
-    if (listed.has(`${e.id} ${e.at}`)) keys.add(replies.get(drawn[i].key) ?? e.id);
+    const item = `${e.id} ${e.at}`;
+    if (!("text" in e) || !listed.has(item)) return;
+    const reply = replies.get(drawn[i].key);
+    // Of two with the same words, the Inbox lists the later.
+    if ((!reply && e.type !== "reply") || e.text === listed.get(item)) keys.set(item, reply ?? e.id);
   });
-  return keys;
+  return new Set(keys.values());
 }
 
 /** One project's messages, as the person searching sees them. */
@@ -154,16 +161,28 @@ function testsIn(f: Filters, { events, messages, v }: Searched) {
     const listed = listedKeys(v.inbox, events, byId);
     tests.push((m) => listed.has(m.key));
   }
+  const replyOf = (m: MessageHit) => byId.get(turnOf(m.key))!.turn.replies[Number(m.key.split("#")[1])];
   if (f.on.has("me")) {
-    const named = new Set(messages.filter((m) => /[@＠]/.test(m.text) && mentionsAny(m.text, v.handles)).map((m) => m.key));
+    // As written: a found message's own text is one line, and quotes and code are told by theirs.
+    const written = (m: MessageHit) => (isReply(m.key) ? replyOf(m) : byId.get(m.key)!.turn).text;
+    const named = new Set(messages.filter((m) => m.text.includes("@") && mentionsAny(stripMarkers(written(m)), v.handles)).map((m) => m.key));
     const roots = new Set(messages.filter((m) => mine(m) || named.has(m.key)).map(rootOf));
     roots.delete(null);
     tests.push((m) => roots.has(rootOf(m)) || (named.has(m.key) && !mine(m)));
   }
+  // The handles each shown name has stood for: the agents' names now, and as messages were sent to them.
+  const handles = new Map<string, Set<string>>();
+  const shownAs = [...Object.entries(v.agents), ...[...byId.values()].map(({ turn }) => [turn.cook, turn.label] as const)];
+  for (const [handle, shown] of f.with.length ? shownAs : []) if (handle) handles.set(shown, (handles.get(shown) ?? new Set()).add(handle));
+  /** The one agent called `shown`; none when two were, as nothing says which of them wrote. */
+  const handleOf = (shown: string) => (handles.get(shown)?.size === 1 ? [...handles.get(shown)!] : []);
   const namesOf = (m: MessageHit): string[] => {
-    const { author, bot, cook, replies } = byId.get(turnOf(m.key))!.turn;
+    const { author, bot, cook } = byId.get(turnOf(m.key))!.turn;
     // An agent answers to its @-handle as well as to the name shown.
-    if (isReply(m.key)) return [m.who, ...(replies[Number(m.key.split("#")[1])]?.from ? [] : [cook ?? ""]), bot ?? ""].map(nameKey).filter(Boolean);
+    if (isReply(m.key)) {
+      const from = replyOf(m).from;
+      return [m.who, ...(!from ? [cook ?? ""] : bot ? [] : handleOf(from)), bot ?? ""].map(nameKey).filter(Boolean);
+    }
     if (yokes.has(m.key)) return [];
     return [authorName(author), ...v.names(author)].map(nameKey);
   };
