@@ -246,7 +246,7 @@
 //                       CODE (src/startAgentsLogic.ts)
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
-//   shared              a second local project, DROdio's
+//   shared              a second local project, Orchard
 //   invitemail=down     Email invite and Admit can't email the invite: Share offers Copy invite link
 //   sharedlist=down|once  Settings' Shared projects can't be read at all, or only the first time
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
@@ -1243,13 +1243,13 @@ const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.se
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
-  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
-  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
-  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
-  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
+  { name: "sun-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: marlow },
+  { name: "sun-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: marlow, limits: meterOf(47, 73).windows },
+  { name: "sun-3", role: "eng", state: "idle", active: null, backend: "codex", owner: marlow },
+  { name: "sun-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: marlow },
 ] };
-const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-ph${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
-const remoteBrief = { tickets: { "remote-1": "yoke-ph1: Build the remote feature", "remote-2": "yoke-ph2: Review the changes", "remote-4": "yoke-ph4: Check permissions" }, last_reports: {} };
+const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-sun${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
+const remoteBrief = { tickets: { "remote-1": "yoke-sun1: Build the remote feature", "remote-2": "yoke-sun2: Review the changes", "remote-4": "yoke-sun4: Check permissions" }, last_reports: {} };
 if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name: string, state: string | null) => void }).__remoteCookState = (name, state) => {
   if (state === null) remoteStatus.agents = remoteStatus.agents.filter((a) => a.name !== name);
   else { const a = remoteStatus.agents.find((a) => a.name === name); if (a) a.state = state; }
@@ -3799,7 +3799,7 @@ mockIPC(async (cmd, args) => {
     }
     case "codex_limits": {
       await new Promise((r) => setTimeout(r, 300));
-      return a.id === "01SEEDREMOTE" ? { "ph-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
+      return a.id === "01SEEDREMOTE" ? { "sun-1": { windows: [{ name: "7-day", used_percent: 58, resets_at: nowSec() + 300000 }], plan: null, as_of: nowSec() - 60, source: "codex log" } } : {};
     }
     case "op_status": {
       if (opMode === "slow") await new Promise((r) => setTimeout(r, 3000));
