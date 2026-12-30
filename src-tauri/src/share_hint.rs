@@ -311,9 +311,9 @@ mod mac {
                 Stage::Waiting,
                 "Click in your post",
                 if ivars.typed {
-                    "Yoke adds your caption and picture."
+                    "Yoke adds your caption and picture. If it doesn’t, copy them here."
                 } else {
-                    "Yoke adds your picture."
+                    "Yoke adds your picture. If it doesn’t, press ⌘V."
                 },
             );
         }

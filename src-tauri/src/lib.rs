@@ -155,6 +155,7 @@ pub mod session_members;
 pub mod setup;
 mod share_hint;
 mod share_image;
+#[cfg(any(target_os = "macos", test))]
 mod share_paste;
 pub mod share_privacy;
 mod shared_item_link;
