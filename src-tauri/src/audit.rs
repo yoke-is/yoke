@@ -112,11 +112,21 @@ impl Actor {
             id: None,
         }
     }
+
+    /// The person whose Mac this is, as their own projects name them.
+    pub(crate) fn host(app_dir: &Path) -> Actor {
+        Actor {
+            name: host_name(app_dir).unwrap_or_else(|| "The owner".into()),
+            kind: "person".into(),
+            id: None,
+        }
+    }
 }
 
 /// What a caller knows about one thing that happened; `record` adds the rest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fact {
+    /// When it happened, in milliseconds since 1970.
     pub at: u64,
     /// A short word for what happened: message, reply, request, approval, denial, ...
     pub kind: String,
@@ -151,6 +161,11 @@ impl Fact {
             input: None,
             output: None,
         }
+    }
+
+    /// Something `by` did just now on this Mac.
+    pub(crate) fn now(kind: &str, action: String, by: Actor) -> Fact {
+        Fact::new(crate::chat::now_ms(), kind, action, by)
     }
 }
 
@@ -401,12 +416,17 @@ fn record_as(
 /// Enter that the host changed `task` on the Board. The change is already made, so a failed write
 /// is noted and doesn't fail it.
 pub(crate) fn host_changed_task(app_dir: &Path, project: &str, task: &str, at: u64) {
+    host_did_to_task(app_dir, project, task, "changed a task", at);
+}
+
+/// [`host_changed_task`], saying `what` the host did.
+pub(crate) fn host_did_to_task(app_dir: &Path, project: &str, task: &str, what: &str, at: u64) {
     let host = Actor {
         name: host_name(app_dir).unwrap_or_else(|| "The Owner".into()),
         kind: "person".into(),
         id: None,
     };
-    let mut f = Fact::new(at, TASK, format!("{} changed a task", host.name), host);
+    let mut f = Fact::new(at, TASK, format!("{} {what}", host.name), host);
     f.link = Some(format!("task:{task}"));
     if let Err(e) = record(app_dir, project, &[f]) {
         crate::applog::write(&format!("audit log for {project} not written: {e}"));
@@ -1371,6 +1391,17 @@ mod tests {
         let raw = fs::read(&file).unwrap();
         let torn = raw.split(|&b| b == b'\n').nth(1).unwrap();
         assert_eq!(log.entries[1].prev, hash_line(torn));
+    }
+
+    #[test]
+    fn what_the_host_does_is_entered_under_their_name_and_todays_date() {
+        let d = dir();
+        let f = Fact::now("stop", "Stopped an agent".into(), Actor::host(d.path()));
+        record(d.path(), "p", &[f]).unwrap();
+        let e = read(d.path(), "p").unwrap().entries.remove(0);
+        assert_eq!((e.actor.name.as_str(), e.kind.as_str()), ("DROdio", "stop"));
+        // In milliseconds: in seconds, the window dates it January 1970.
+        assert!(e.at > 1_700_000_000_000, "{}", e.at);
     }
 
     #[test]
