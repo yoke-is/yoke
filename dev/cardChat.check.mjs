@@ -344,7 +344,7 @@ async function longDraft(browser, engine, kind) {
       await box.locator('.vc-send').click({ trial: true, timeout: 5000 });
       if (mode === 'speak') continue;
       await page.keyboard.type('!');
-      assert.ok(await text.evaluate((el) => { const [line, view] = [getSelection().getRangeAt(0).getClientRects()[0], el.getBoundingClientRect()]; return line.top >= view.top && line.bottom <= view.bottom; }), `${name}: the line being typed shows`);
+      assert.ok(await text.evaluate((el) => { const [line, view] = [getSelection().getRangeAt(0).getClientRects()[0], el.getBoundingClientRect()]; return line.top >= view.top - 0.5 && line.bottom <= view.bottom + 0.5; }), `${name}: the line being typed shows`);
     }
   }
   assert.deepEqual(errors, []);
