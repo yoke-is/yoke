@@ -1728,6 +1728,8 @@ class ProjectTest(unittest.TestCase):
         (self.home / "link").symlink_to(path / "app")
         self.assertEqual(seen(self.home / "link"), "a project's folder is inside it")
         self.assertEqual(seen(path), "would-remove")
+        (self.home / "saved").symlink_to(path)
+        self.assertEqual(seen(self.home / "saved"), "would-remove")
         # Saved through a link in the worktree, it is somewhere else, and what it links to is in use.
         (path / "app").rmdir()
         project = self.home / "elsewhere"

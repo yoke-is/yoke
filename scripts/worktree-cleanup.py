@@ -533,6 +533,7 @@ def leads(snapshot):
         for folder in snapshot.get("sharing") or trees:
             if there(folder) is None:
                 continue  # git still lists one deleted by hand
+            folder = one_name(folder)
             for name in ARTIFACTS:
                 real = one_name(os.path.join(folder, name))
                 if name == "node_modules" and real not in copies:
