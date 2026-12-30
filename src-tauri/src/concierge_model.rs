@@ -197,6 +197,8 @@ enum End {
     Restarting,
     /// It never left its old model, or was started again on it.
     Kept,
+    /// It is back on its old model, but needs a prompt or pause resolved.
+    Waiting,
     /// It was asked back on its old model and hasn't been seen to come up.
     AskedBack,
     Down,
@@ -242,6 +244,7 @@ fn switch_within(
         End::Restarting => return Ok(Switch::Pending),
         End::NotRunning => return Ok(Switch::Down),
         End::Kept => BridgeError::Refused(format!("{kept}so it's still on the one it had.")),
+        End::Waiting => BridgeError::Refused(format!("{kept}so it is back on the one it had and waiting for attention. Open Agents to answer its prompt or resolve its pause.")),
         End::AskedBack => BridgeError::Refused(format!("{kept}so Yoke asked for it to start again on the one it had. It hasn't come back yet.")),
         End::Down => BridgeError::Refused(format!("{kept}and Yoke couldn't start it again on the one it had. Its conversation and waiting messages are kept.")),
         End::Stopped => BridgeError::Refused(format!("{kept}and everything was stopped before Yoke could start it again on the one it had. Its conversation and waiting messages are kept.")),
@@ -256,6 +259,7 @@ fn log(b: &KitchenBridge, project: &Project, end: End, was: &str, model: &str) {
         End::Switched => "done",
         End::Restarting => "it was still restarting",
         End::Kept => "it didn't start on that, so it stayed on the model it had",
+        End::Waiting => "it is back on its old model and waiting for attention",
         End::AskedBack => "it didn't start on that, so it was asked back on the model it had",
         End::Down => "it didn't start on that, nor again on the model it had",
         End::Stopped => {
@@ -398,7 +402,19 @@ fn put_back(
                 asked = true;
                 break;
             }
-            Started::Unknown { .. } => asked = true,
+            Started::Busy { .. } | Started::Unknown { .. } => {
+                asked = true;
+                break;
+            }
+            Started::Refused { code, .. }
+                if matches!(
+                    code.as_str(),
+                    "lead_blocked" | "lead_paused" | "lead_not_ready"
+                ) =>
+            {
+                asked = true;
+                break;
+            }
             other => eprintln!("yoke: starting the Concierge of {id} again: {other:?}"),
         }
         std::thread::sleep(look);
@@ -408,11 +424,16 @@ fn put_back(
     }
     let until = Instant::now() + wait;
     loop {
-        let up = |a: &AgentState| {
-            is_up(a) && a.blocked.is_none() && !is_moving(a) && a.model.as_deref() != Some(failed)
-        };
-        if b.status(project).is_ok_and(|s| s.sous().is_some_and(up)) {
-            return End::Kept;
+        if let Ok(status) = b.status(project) {
+            if let Some(a) = status.sous().filter(|a| {
+                is_up(a) && a.ready && !is_moving(a) && a.model.as_deref() != Some(failed)
+            }) {
+                return if a.blocked.is_some() || a.paused.is_some() {
+                    End::Waiting
+                } else {
+                    End::Kept
+                };
+            }
         }
         if Instant::now() >= until {
             return End::AskedBack;
@@ -727,6 +748,25 @@ mod tests {
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");
+    }
+
+    #[test]
+    fn a_put_back_that_checks_in_at_a_prompt_is_waiting_not_down_or_busy() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        says(&rig, "null", false, r#"{"reason":"answer the prompt"}"#);
+        answers(
+            &rig,
+            "echo '{}'",
+            r#"d="$(dirname "$0")"; sed 's/"ready":false/"ready":true/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#,
+        );
+        let error = try_switch(&rig, &p, "opus").unwrap_err().to_string();
+        assert!(error.contains("waiting for attention"), "{error}");
+        assert_eq!(ran(&rig, "resume-only").len(), 1);
+        assert!(logged(&rig, &p)
+            .last()
+            .unwrap()
+            .contains("waiting for attention"));
     }
 
     #[test]

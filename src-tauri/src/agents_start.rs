@@ -90,6 +90,10 @@ pub enum Progress {
         attempt: Option<String>,
     },
     Starting,
+    /// The saved session checked in, but cannot take work until its hold is resolved.
+    Waiting {
+        code: String,
+    },
     /// The kitchen isn't running, so no attempt is under way.
     Ended,
 }
@@ -198,7 +202,10 @@ pub fn bring_back(b: &KitchenBridge, stop: &Stop, k: &KitchenRef, id: Option<&st
         std::thread::sleep(BUSY_AGAIN);
     };
     let id = found.borrow();
-    if matches!(started, Started::Up { .. }) && unstopped() {
+    if (matches!(started, Started::Up { .. })
+        || matches!(&started, Started::Refused { code, .. } if code == "lead_not_ready"))
+        && unstopped()
+    {
         crate::kitchen_revive::opened(b.store().dir(), k);
     }
     let started = match &started {
@@ -312,7 +319,16 @@ pub fn hand_out(b: &KitchenBridge, stop: &Stop, id: &str) -> crate::bridge::Resu
         return Ok(false);
     }
     let project = b.store().get_project(id)?;
-    let Some(attempt) = b.status(&project)?.awaiting_release else {
+    let status = b.status(&project)?;
+    if status.sous().is_none_or(|a| {
+        !a.ready
+            || a.blocked.is_some()
+            || a.paused.is_some()
+            || matches!(a.state.as_str(), "starting" | "exited")
+    }) {
+        return Ok(false);
+    }
+    let Some(attempt) = status.awaiting_release else {
         return Ok(true);
     };
     let k = &project.kitchen;
@@ -433,6 +449,18 @@ fn run(
             Ok(Progress::Starting) if since.elapsed() < LOST_FOR => {
                 return Started::Busy { attempt: None }
             }
+            Ok(Progress::Waiting { code }) => {
+                if !unstopped() {
+                    return ended(
+                        stop,
+                        k,
+                        &target.kitchen.id,
+                        key,
+                        Started::Up { attempt: None },
+                    );
+                }
+                return waiting(code);
+            }
             Ok(Progress::Up { attempt }) => {
                 return ended(stop, k, &target.kitchen.id, key, Started::Up { attempt });
             }
@@ -457,8 +485,10 @@ fn run(
             Ok(Progress::Up { .. }) => Started::Up {
                 attempt: attempt.clone(),
             },
-            Ok(Progress::Starting) => Started::Busy {
-                attempt: attempt.clone(),
+            Ok(Progress::Waiting { code }) => waiting(code),
+            Ok(Progress::Starting) => Started::Refused {
+                code: "lead_not_ready".into(),
+                text: "The Concierge has not confirmed it can take work. Its saved conversation is kept. Try again when it is ready.".into(),
             },
             Ok(Progress::Ended) => Started::Refused {
                 code: "start_timed_out".into(),
@@ -646,8 +676,8 @@ fn ask(b: &KitchenBridge, host: &str, kitchen: &KitchenInfo) -> crate::bridge::R
 /// saved lead, whose process is gone.
 fn standing(status: &str) -> Progress {
     let status: serde_json::Value = serde_json::from_str(status).unwrap_or_default();
-    let up = status["agents"].as_array().is_some_and(|agents| {
-        agents.iter().any(|a| {
+    let lead = status["agents"].as_array().and_then(|agents| {
+        agents.iter().find(|a| {
             let agent = if a["agent"].is_object() {
                 &a["agent"]
             } else {
@@ -656,18 +686,40 @@ fn standing(status: &str) -> Progress {
             (agent["name"] == "sous" || agent["role"] == "sous")
                 && agent["ready"] == true
                 && a["alive"] == true
-                && agent["blocked"].is_null()
-                && agent["paused"].is_null()
-                && a["blocked"].is_null()
-                && a["paused"].is_null()
         })
     });
-    if up {
-        Progress::Up {
-            attempt: text(&status["delivery"]["awaiting_release"]),
-        }
+    let Some(lead) = lead else {
+        return Progress::Starting;
+    };
+    let agent = if lead["agent"].is_object() {
+        &lead["agent"]
     } else {
-        Progress::Starting
+        lead
+    };
+    if !agent["paused"].is_null() || !lead["paused"].is_null() {
+        return Progress::Waiting {
+            code: "lead_paused".into(),
+        };
+    }
+    if !agent["blocked"].is_null() || !lead["blocked"].is_null() {
+        return Progress::Waiting {
+            code: "lead_blocked".into(),
+        };
+    }
+    Progress::Up {
+        attempt: text(&status["delivery"]["awaiting_release"]),
+    }
+}
+
+fn waiting(code: String) -> Started {
+    let text = if code == "lead_paused" {
+        "The Concierge is back but paused. Resolve its pause in Agents, then try again to hand out waiting work."
+    } else {
+        "The Concierge is back and waiting for attention. Answer its prompt in Agents, then try again to hand out waiting work."
+    };
+    Started::Refused {
+        code,
+        text: text.into(),
     }
 }
 
@@ -735,10 +787,12 @@ mod tests {
     echo "{\"kitchens\":[$other{\"id\":\"i1\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":$running}],\"operations\":[$ops]}"; exit 0 ;;
   status)
     root=$(dirname "$0"); alive=false; waits=null; ready=true; [ -e "$root/unready" ] && ready=false
+    blocked=null; [ -e "$root/lead-blocked" ] && blocked='{"reason":"needs attention"}'
+    paused=null; [ -e "$root/lead-paused" ] && paused='"usage limit"'
     state=exited; [ -e "$root/up" ] && state=idle
     if [ -e "$root/up" ]; then alive=true; [ -e "$root/releases" ] || waits='"a1"'
     elif [ ! -d "$root/lock" ]; then echo "ERR_KITCHEN supervisor unavailable: kitchen chef is not open; run kitchen open --resume in /work/chef" >&2; exit 1; fi
-    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"agent\":{\"name\":\"sous\",\"ready\":$ready},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
+    echo "{\"kitchen_id\":\"i1\",\"agents\":[{\"name\":\"sous\",\"role\":\"sous\",\"state\":\"$state\",\"agent\":{\"name\":\"sous\",\"ready\":$ready,\"blocked\":$blocked,\"paused\":$paused},\"alive\":$alive}],\"delivery\":{\"awaiting_release\":$waits}}"; exit 0 ;;
   resume-only)
     root=$(dirname "$0")
     if [ -e "$root/elsewhere" ]; then rm "$root/elsewhere"; : > "$root/up"; echo '{"code":"busy","text":"t"}'; exit 0; fi
@@ -1268,10 +1322,32 @@ echo "Connection to box closed by remote host." >&2; exit 255
     }
 
     #[test]
+    fn a_checked_in_lead_at_a_prompt_or_pause_is_not_busy_and_keeps_work_held() {
+        for (marker, code) in [
+            ("lead-blocked", "lead_blocked"),
+            ("lead-paused", "lead_paused"),
+        ] {
+            let f = Fake::on("local");
+            f.set(marker);
+            let k = f.b.store().get_project(&f.id).unwrap().kitchen;
+            assert!(
+                matches!(bring_back(&f.b, &f.stop, &k, Some("i1")), Started::Refused { code: actual, .. } if actual == code)
+            );
+            assert_eq!(f.asked("resume-only"), 1);
+            assert_eq!(f.asked("start-delivery"), 0);
+            assert!(!hand_out(&f.b, &f.stop, &f.id).unwrap());
+            f.unset(marker);
+            assert!(hand_out(&f.b, &f.stop, &f.id).unwrap());
+            assert_eq!(f.leads(), 1);
+            assert_eq!(f.asked("start-delivery"), 1);
+        }
+    }
+
+    #[test]
     fn a_success_reply_does_not_count_an_unready_lead_as_started() {
         let f = Fake::on("local");
         f.set("unready");
-        assert!(matches!(f.press(), Started::Busy { .. }));
+        assert!(matches!(f.press(), Started::Refused { code, .. } if code == "lead_not_ready"));
         assert_eq!(f.asked("start-delivery"), 0);
         f.unset("unready");
         assert_eq!(f.press(), up());
@@ -1325,7 +1401,18 @@ echo "Connection to box closed by remote host." >&2; exit 255
             ),
         ] {
             let status = serde_json::json!({"agents":[{"agent":{"name":"sous", "ready":ready, "blocked":blocked, "paused":paused},"alive":alive}]});
-            assert_eq!(standing(&status.to_string()), Progress::Starting);
+            let expected = if !ready || !alive {
+                Progress::Starting
+            } else {
+                Progress::Waiting {
+                    code: if !status["agents"][0]["agent"]["paused"].is_null() {
+                        "lead_paused".into()
+                    } else {
+                        "lead_blocked".into()
+                    },
+                }
+            };
+            assert_eq!(standing(&status.to_string()), expected);
         }
     }
 

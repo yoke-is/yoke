@@ -1133,11 +1133,19 @@ fn matching_engine<'a>(
     let saved = projects.iter().find(|p| {
         p.kitchen.host == target.host && (p.folder == target.folder || p.folder == canonical)
     });
+    let owned = owned_engines(b)?;
+    let owned = owned.iter().find(|e| {
+        e.host == target.host
+            && (e.folder == target.folder || e.folder == canonical)
+            && kitchens.iter().any(|k| k.id == e.kitchen)
+    });
     Ok(select_engine(
         kitchens,
         target,
         canonical,
-        saved.map(|p| p.kitchen.name.as_str()),
+        saved
+            .map(|p| p.kitchen.name.as_str())
+            .or_else(|| owned.map(|e| e.kitchen.as_str())),
     ))
 }
 fn wait_for_engine(
@@ -1650,7 +1658,7 @@ pub fn act(
                 settle_attempts(&b, &target)?;
                 step.set("listing the swarms on that Mac");
                 // Distinguish an absent engine from a failed remote read; never open on an error.
-                let kitchens = b.list_kitchens(&target.host)?;
+                let mut kitchens = b.list_kitchens(&target.host)?;
                 step.set("reading Yoke's worker records");
                 let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
                 let previous = load(&b)?;
@@ -1666,20 +1674,44 @@ pub fn act(
                             && c.created_engine
                     }) || made_here(&k.id)
                 });
-                if matching.is_some_and(|k| !k.running) {
-                    return Err(failed(
-                        "This folder has a stopped swarm. Resume it before connecting a worker.",
-                    ));
+                if matching.is_some_and(|k| !k.running) && !owned {
+                    return Err(failed("This folder has a stopped swarm belonging to a project. Open that project and use Start agents before connecting a worker."));
                 }
+                let before = kitchens
+                    .iter()
+                    .filter(|k| k.running || !made_here(&k.id))
+                    .map(|k| k.id.clone())
+                    .collect();
+                let resumed = matching.is_some_and(|k| !k.running);
+                if let Some(engine) = matching.filter(|k| !k.running) {
+                    step.set("bringing back the saved supervisor");
+                    let resumed_id = engine.id.clone();
+                    let kitchen = crate::store::KitchenRef {
+                        host: target.host.clone(),
+                        name: engine.name.clone(),
+                    };
+                    match crate::agents_start::bring_back(&b, &stop, &kitchen, Some(&resumed_id)) {
+                        crate::agents_start::Started::Up { .. } => {}
+                        crate::agents_start::Started::Stopped => return Err(failed("Worker setup stopped.")),
+                        crate::agents_start::Started::Unsupported => return Err(failed("Update Yoke on that Mac, then retry connecting this worker. Its saved conversation was kept.")),
+                        crate::agents_start::Started::Refused { code, .. } if matches!(code.as_str(), "lead_blocked" | "lead_paused") => return Err(supervisor_blocked_error("The saved supervisor needs its prompt or pause resolved before a worker can connect.")),
+                        _ => return Err(failed("The saved supervisor hasn't confirmed it can take work. Its conversation was kept. Check the Mac's agent sign-in, then retry.")),
+                    }
+                    kitchens = b.list_kitchens(&target.host)?;
+                    if !kitchens.iter().any(|k| k.id == resumed_id && k.running) {
+                        return Err(failed("The saved supervisor is not listed as running yet. Retry connecting this worker; its conversation was kept."));
+                    }
+                }
+                let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
                 let needs_open = matching.is_none_or(|k| !k.running);
                 let mut created_engine = matching.is_none() || owned;
                 let mut new_engine = NewEngine {
                     bridge: &b,
                     target: &target,
-                    armed: false,
+                    armed: resumed && created_engine,
                     id: matching.filter(|_| owned).map(|k| k.id.clone()),
                     canonical: check.folder.clone(),
-                    before: kitchens.iter().map(|k| k.id.clone()).collect(),
+                    before,
                     attempt: None,
                 };
                 let engine = if needs_open {
@@ -4333,9 +4365,9 @@ esac
     }
     /// `kitchen ls` names no folder for a stopped swarm, so Start can't tell it is this folder's
     /// until kitchen refuses to replace its sous. It goes on with that swarm, which was there
-    /// before: Disconnect takes only the worker out of it.
+    /// Disconnect preserves an owned swarm and its conversation; Start brings that same swarm back safely.
     #[test]
-    fn a_stopped_worker_swarm_is_left_for_safe_resume_even_when_yoke_owns_it() {
+    fn start_disconnect_start_resumes_the_owned_swarm_without_its_folder_in_ls() {
         use std::os::unix::fs::PermissionsExt;
         let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
         let folder = dir.path().join("project");
@@ -4347,7 +4379,7 @@ esac
             signin_code: None,
         };
         let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
-        let sous = serde_json::json!({"name":"sous","role":"sous","state":"idle"});
+        let sous = serde_json::json!({"name":"sous","role":"sous","state":"idle","ready":true,"alive":true});
         let cook =
             serde_json::json!({"name":target.cook(),"role":"eng","state":"idle","backend":"codex"});
         let agents = |a: &[&serde_json::Value]| serde_json::json!({"kitchen_id":"mine","agents":a});
@@ -4357,11 +4389,13 @@ id=''
 if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
 printf '%s\n' "$*" >> {log}
 case "$1" in
-ls) if [ -f {engine} ]; then printf '%s\n' {on}; else printf '%s\n' {off}; fi ;;
+ls) if [ -f {engine} ]; then printf '%s\n' {on}; elif [ -e {saved} ]; then printf '%s\n' {off}; else echo '{{"operations":["resume-only","start-delivery"],"kitchens":[]}}'; fi ;;
 open) case "$*" in
-  *--resume*) touch {engine} ;;
-  *) echo "ERR_KITCHEN this kitchen's sous has a saved conversation, and kitchen open doesn't replace it. Run kitchen open --resume to go on with it" >&2; exit 1 ;;
+  *--help*) echo --no-wait ;;
+  *) [ ! -e {saved} ] || exit 1; touch {saved} {engine} ;;
   esac ;;
+resume-only) [ -e {saved} ] || exit 1; touch {engine}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+start-delivery) echo '{{"code":"released"}}' ;;
 status) [ -f {engine} ] || exit 44; if [ -f {hired} ]; then printf '%s\n' {both}; else printf '%s\n' {alone}; fi ;;
 hire) touch {hired} ;;
 clock-out) rm -f {hired} ;;
@@ -4370,9 +4404,10 @@ esac
 "#,
             log = path("actions"),
             engine = path("engine.started"),
+            saved = path("saved.conversation"),
             hired = path("cook.started"),
-            on = sh_quote(&serde_json::json!({"kitchens":[{"id":"mine","name":"mine","cwd":target.folder,"running":true}]}).to_string()),
-            off = sh_quote(&serde_json::json!({"kitchens":[{"id":"mine","name":"mine","running":false}]}).to_string()),
+            on = sh_quote(&serde_json::json!({"operations":["resume-only","start-delivery"],"kitchens":[{"id":"mine","name":"mine","cwd":target.folder,"running":true}]}).to_string()),
+            off = sh_quote(&serde_json::json!({"operations":["resume-only","start-delivery"],"kitchens":[{"id":"mine","name":"mine","running":false}]}).to_string()),
             both = sh_quote(&agents(&[&sous, &cook]).to_string()),
             alone = sh_quote(&agents(&[&sous]).to_string()),
         );
@@ -4387,6 +4422,7 @@ esac
         );
         for (file, text) in [
             (bin.join("node"), "#!/bin/sh\ncat >/dev/null\n"),
+            (bin.join("uname"), "#!/bin/sh\necho Linux\n"),
             (dir.path().join("ssh"), ssh.as_str()),
         ] {
             std::fs::write(&file, text).unwrap();
@@ -4395,22 +4431,40 @@ esac
         let b = Arc::new(bridge);
         let stop = Arc::new(crate::stop::Stop::load(dir.path()));
         let run = |action| act(Arc::clone(&b), Arc::clone(&stop), target.clone(), action);
-        assert!(run(Action::Start).is_err());
+        assert_eq!(run(Action::Start).unwrap().phase, "running");
+        assert!(load(&b).unwrap()[0].created_engine);
+        run(Action::Disconnect).unwrap();
+        assert!(!dir.path().join("engine.started").exists());
+        assert!(dir.path().join("saved.conversation").exists());
+        assert_eq!(run(Action::Start).unwrap().phase, "running");
+        assert!(load(&b).unwrap()[0].created_engine);
         let actions = std::fs::read_to_string(dir.path().join("actions")).unwrap();
-        assert!(
-            !actions.lines().any(|line| line.starts_with("open ")),
+        assert_eq!(
+            actions
+                .lines()
+                .filter(|line| *line == "open --detach --no-wait")
+                .count(),
+            1,
             "{actions}"
         );
+        assert_eq!(
+            actions
+                .lines()
+                .filter(|line| line.starts_with("resume-only "))
+                .count(),
+            1,
+            "{actions}"
+        );
+        assert!(
+            actions
+                .lines()
+                .any(|line| line == "start-delivery a1 --kitchen-id mine"),
+            "{actions}"
+        );
+        assert!(!actions.contains("--resume"), "{actions}");
+        run(Action::Disconnect).unwrap();
         assert!(!dir.path().join("engine.started").exists());
-        assert!(load(&b).unwrap().is_empty());
-        // Ownership of a stopped engine does not permit an unsafe resume either.
-        remember_engine(&b, &target, "mine").unwrap();
-        assert!(run(Action::Start).is_err());
-        assert!(!dir.path().join("engine.started").exists());
-        assert!(owned_engines(&b)
-            .unwrap()
-            .iter()
-            .any(|e| e.kitchen == "mine"));
+        assert!(dir.path().join("saved.conversation").exists());
     }
     /// SSH drops right after `kitchen open` runs, before Yoke learns the new engine's id. After
     /// reconnecting, undo suspends exactly that engine and retry resumes it; engines that

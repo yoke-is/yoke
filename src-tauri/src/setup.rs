@@ -686,10 +686,9 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
     };
     let listed = b.list_kitchens(host)?;
     let matches = |k: &KitchenInfo, path: &str| {
-        k.running
-            && k.cwd
-                .as_deref()
-                .is_some_and(|cwd| (cwd == "/" && path == "/") || cwd.trim_end_matches('/') == path)
+        k.cwd
+            .as_deref()
+            .is_some_and(|cwd| (cwd == "/" && path == "/") || cwd.trim_end_matches('/') == path)
     };
     if let Some(k) = listed.iter().find(|k| matches(k, folder)) {
         return Ok(k.clone());
@@ -729,7 +728,8 @@ fn open_swarm(
     open(&["open", "--detach", "--no-wait"])
 }
 
-/// The running kitchen whose folder is `folder`, starting one there when none runs.
+/// The saved or running kitchen for `folder`, starting a new one only when none exists.
+/// A stopped one is attached to the project so its Agents panel can offer safe Start agents.
 /// Claude's first-run screens are answered ahead: onboarding done and the folder trusted.
 pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     // Kitchens that can't be listed count as none running; the start that follows says
@@ -738,7 +738,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
         eprintln!("yoke: listing kitchens before starting one in {folder}: {e}");
         Vec::new()
     });
-    if let Some(k) = kitchen_in(&running, folder, true) {
+    if let Some(k) = kitchen_in(&running, folder, false) {
         return Ok(k);
     }
     let failed = crate::bridge::BridgeError::Failed;
@@ -1851,11 +1851,26 @@ mod tests {
             refusing(&rig, says, "exit 99", &folder);
             let kitchen = rig.dir.path().join("kitchen");
             assert!(open_here(&kitchen, &folder, &[]).is_err());
-            assert!(ensure_kitchen_on(&rig.bridge, "box", &folder).is_err());
-            assert_eq!(
-                opens(&rig),
-                ["open --detach --no-wait", "open --detach --no-wait"]
-            );
+            let saved = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap();
+            assert!(!saved.running);
+            assert_eq!(saved.id, "i7");
+            assert_eq!(opens(&rig), ["open --detach --no-wait"]);
+        }
+    }
+
+    #[test]
+    fn adding_a_folder_with_saved_stopped_agents_attaches_them_for_safe_start() {
+        for host in [LOCAL, "box"] {
+            let rig = crate::bridge::tests::Rig::new();
+            let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
+            rig.kitchen_cases(&format!(r#"  ls) echo '{{"operations":["resume-only","start-delivery"],"kitchens":[{{"id":"i7","name":"saved","cwd":"{folder}","running":false}}]}}' ;;"#));
+            let project = open_named_on(&rig.bridge, host, &folder, "Saved project").unwrap();
+            assert_eq!(project.kitchen.name, "saved");
+            assert!(crate::agents_start::offered(&rig.bridge, &project.id).unwrap());
+            assert!(rig
+                .calls()
+                .iter()
+                .all(|c| !matches!(c[0].as_str(), "open" | "resume-only")));
         }
     }
 

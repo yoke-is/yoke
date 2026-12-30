@@ -23,6 +23,9 @@ const SAYS: Record<string, [string, string | null]> = {
   survivor_unknown: ["One of these agents is still running, and Yoke can't tell which. Starting them now could run it twice.", null],
   start_timed_out: ["The Concierge didn't come back within a minute, so Yoke undid the start. Try again.", null],
   still_exiting: ["These agents are still closing. Wait a minute, then try again.", null],
+  lead_blocked: ["The Concierge is back and waiting for attention. Answer its prompt in Agents, then try again to hand out waiting work.", null],
+  lead_paused: ["The Concierge is back but paused. Resolve its pause in Agents, then try again to hand out waiting work.", null],
+  lead_not_ready: ["The Concierge has not confirmed it can take work. Its saved conversation is kept. Try again when it is ready.", null],
 };
 
 it("has words of its own for every code, and a button where the cause has a fix", () => {
@@ -58,4 +61,14 @@ it("says how every other press ended, with the reason only under Details", () =>
   expect(ended({ state: "busy", attempt: null })!.says).toBe("These agents are already being started from somewhere else. Give it a minute.");
   expect(ended({ state: "stopped" })!.says).toBe("Everything is stopped. Resume first.");
   expect(ended({ state: "unsupported" })!.says).toBe("This version of Yoke can't restart them safely yet.");
+});
+
+
+it("names a checked-in lead's prompt or pause without calling it busy", () => {
+  for (const code of ["lead_blocked", "lead_paused"]) {
+    const problem = startProblem(refused(code), null)!;
+    expect(problem.says).toMatch(/prompt|pause/);
+    expect(problem.says).toContain("waiting work");
+    expect(problem.says).not.toMatch(/someone else|starting/);
+  }
 });

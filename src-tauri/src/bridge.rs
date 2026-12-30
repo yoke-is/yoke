@@ -3693,7 +3693,7 @@ impl crate::stop::Kitchens for KitchenBridge {
     }
 
     fn reopen(&self, _k: &KitchenRef, _id: Option<&str>) -> Result<()> {
-        Err(BridgeError::Refused("This Mac’s Kitchen cannot safely resume saved agents. Update Kitchen, then Resume again.".into()))
+        Err(BridgeError::Refused("This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.".into()))
     }
 
     fn brings_back(&self, host: &str) -> Result<bool> {
@@ -3714,6 +3714,13 @@ impl crate::stop::Kitchens for KitchenBridge {
             }
             Started::Stopped => return None,
             // The reason goes by Kitchen's code, and that button has the words for each.
+            Started::Refused { code, .. } if code == "lead_blocked" => Err(
+                "its Concierge is back and waiting for attention; open Agents to answer its prompt"
+                    .into(),
+            ),
+            Started::Refused { code, .. } if code == "lead_paused" => {
+                Err("its Concierge is back but paused; open Agents to see its pause".into())
+            }
             Started::Refused { .. } => {
                 Err("its agents couldn't start (Start agents, in the project, says why)".into())
             }

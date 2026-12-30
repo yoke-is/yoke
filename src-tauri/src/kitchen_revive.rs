@@ -457,14 +457,14 @@ pub fn status(
             }
             if !stop.is_stopped()
                 && !stop.suspended(&kitchen)
-                && !ready(&st)
+                && !checked_in(&st)
                 && (load(b.store().dir())
                     .iter()
                     .any(|seen| seen.is(&kitchen) && matches!(seen.phase, Phase::Reopening { .. }))
                     || with_opened(b.store().dir(), &kitchen, |all, key| all.contains_key(&key)))
             {
                 return Err(Down::Failed(
-                    "The agents did not become ready after starting. Resume to try again safely."
+                    "The agents did not become ready after starting. Use Start agents in this project to try again safely."
                         .into(),
                 ));
             }
@@ -515,13 +515,9 @@ fn up_within(
     !stop.is_stopped()
 }
 
-/// Reopen `s` off the caller's thread: a reopen on another Mac can take a while. It takes Stop's
-/// kitchen turn and checks Stop again there, so a Stop pressed meanwhile opens nothing (`s` goes
-/// back to `before` and `boot_before`, so the restart still counts after Resume), and a Stop
-/// pressed while it opens waits for it, then suspends what it
-/// opened. That pass waits at most the open's call timeout (30 s) and, when the open fails, one
-/// listing's, as it does for Resume's own reopens. Where that Mac's Kitchen can, it is
-/// `agents_start::bring_back` instead, which takes no turn: a Stop ends it.
+/// Bring `s` back off the caller's thread through safe recovery. No kitchen turn is held while
+/// its lead starts: Stop can suspend it immediately, and a late start is suspended too. A Stop
+/// before the attempt leaves its old boot and phase so Resume can retry. Older engines refuse.
 fn reopen_later(
     b: &Arc<KitchenBridge>,
     stop: &Arc<crate::stop::Stop>,
@@ -551,7 +547,7 @@ fn reopen_later(
         let answer = match can {
             Err(_) if stop.is_stopped() => None,
             Ok(true) => brought_back(&b, &stop, &k, s.id.as_deref()),
-            Ok(false) => Some(Err(BridgeError::Refused("This Mac’s Kitchen cannot safely bring saved agents back. Update Kitchen, then Resume.".into()))),
+            Ok(false) => Some(Err(BridgeError::Refused("This Mac cannot safely bring saved agents back yet. Update Yoke on that Mac, then use Start agents in this project.".into()))),
             Err(e) => Some(Err(e)),
         };
         if answer.is_none() {
@@ -611,13 +607,9 @@ pub fn opened(dir: &Path, k: &KitchenRef) {
     with_opened(dir, k, |all, key| all.insert(key, Instant::now()));
 }
 
-fn ready(st: &crate::bridge::KitchenStatus) -> bool {
-    st.sous().is_some_and(|a| {
-        a.ready
-            && a.blocked.is_none()
-            && a.paused.is_none()
-            && !matches!(a.state.as_str(), "exited" | "starting")
-    })
+fn checked_in(st: &crate::bridge::KitchenStatus) -> bool {
+    st.sous()
+        .is_some_and(|a| a.ready && !matches!(a.state.as_str(), "exited" | "starting"))
 }
 
 /// Whether `k`, whose supervisor answered `st`, is still being started: a supervisor answers before
@@ -628,7 +620,7 @@ fn starting(
     k: &KitchenRef,
     st: &crate::bridge::KitchenStatus,
 ) -> bool {
-    let up = ready(st);
+    let up = checked_in(st);
     let dir = b.store().dir();
     if up || stop.is_stopped() {
         with_opened(dir, k, |all, key| all.remove(&key));
@@ -664,6 +656,7 @@ fn brought_back(
     Some(match started {
         Started::Up { .. } | Started::Busy { .. } | Started::Unknown { .. } => Ok(()),
         Started::Stopped => return None,
+        Started::Refused { code, .. } if code == "lead_not_ready" => Ok(()),
         Started::Refused { code, text } => Err(BridgeError::Failed(if text.is_empty() {
             code
         } else {
@@ -1067,6 +1060,35 @@ esac
             .calls()
             .iter()
             .all(|c| !matches!(c[0].as_str(), "open" | "resume-only" | "start-delivery")));
+    }
+
+    #[test]
+    fn a_checked_in_reopened_lead_shows_its_prompt_or_pause_on_the_first_read() {
+        for held in ["blocked", "paused"] {
+            let (f, k) = restarted_on_new("local");
+            opened(f.b.store().dir(), &k);
+            let mut seen = load(f.b.store().dir());
+            seen[0].phase = Phase::Reopening { since: 0 };
+            save(f.b.store().dir(), &seen);
+            let mut lead = serde_json::json!({"name":"sous", "role":"sous", "state":"idle", "ready":true, "alive":true});
+            lead[held] = if held == "blocked" {
+                serde_json::json!({"reason":"answer this prompt"})
+            } else {
+                serde_json::json!("usage limit")
+            };
+            let status = serde_json::json!({"kitchen_id":"i1", "agents":[lead]});
+            fs::write(
+                f.path("kitchen-hook"),
+                format!(
+                    r#"case "$1" in status) echo '{}' ;; *) exit 99 ;; esac"#,
+                    status
+                ),
+            )
+            .unwrap();
+            read(&f, &k).unwrap();
+            assert_eq!(phase(&f.b, &k), Some(Phase::Running));
+            assert!(!with_opened(f.b.store().dir(), &k, |all, key| all.contains_key(&key)));
+        }
     }
 
     #[test]
