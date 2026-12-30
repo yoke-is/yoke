@@ -202,7 +202,7 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             r"(?x) (?P<open> {ESCAPE} (?: \] | %5[dD] ) [0-9]+ (?: ; | %3[bB] ) )
                  | (?P<close> {BELL} | %1[bB]%5[cC] | (?P<escape> {ESCAPE} ) (?P<slashes> \\+ ) )
                  | {ESCAPE} (?: \[ [0-?]* [\x20-/]* [@-Z\\-~] | [()*+] [0-9A-Z] )
-                 | %1[bB] (?: \[ | %5[bB] ) (?: [0-?] | %3[a-fA-F] )* (?: %20 )? [@-Z\\-~]
+                 | %1[bB] (?: (?: \[ | %5[bB] ) (?: [0-?] | %3[a-fA-F] )* (?: [\x20-/] | %2[0-9a-fA-F] )* [@-Z\\-~] | %2[89abAB] [0-9A-Z] )
                  | (?: \x{{9b}} | {EIGHT_BIT} ) [0-?]* [\x20-/]* [@-Z\\-~]
                  | (?: \(B )? \[ [0-9;]* m (?: \(B )?
                  | \[ (?: [0-2]? K | 1G )"
@@ -214,48 +214,61 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     let mut coded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     let mut at = 0;
+    let mut codes: Vec<Range<usize>> = Vec::new();
+    // Whether the last of them, or what it comes right after, follows a part of a word.
+    let mut in_word = false;
     let (mut open, mut from): (Option<Range<usize>>, usize) = (None, 0);
     while let Some(found) = CODE.captures_at(text, from) {
         let mut code = found.get(0).map_or(0..0, |m| m.range());
+        if let (Some(escape), Some(slashes)) = (found.name("escape"), found.name("slashes")) {
+            // Written out, one backslash is as many as the escape has, twice that where its own were not
+            // counted in. Any more start the next code or a word.
+            let own = escape.as_str().bytes().take_while(|b| *b == b'\\').count();
+            let one = own.max(1);
+            let next = STARTS_CODE.is_match(&text[slashes.start()..]);
+            code.end = escape.end()
+                + match slashes.len() {
+                    n if n > 2 * one || (n == 2 * one && !next) => 2 * one,
+                    n if n == 2 * one || (n == one && !next) => one,
+                    _ => {
+                        from = escape.end();
+                        continue;
+                    }
+                };
+        }
+        from = code.end;
         // Another code or a new line before its end cuts a title short: what follows is on the screen.
         let title = open
             .take()
             .filter(|title| !text[title.end..code.start].contains('\n'));
-        if let (Some(escape), Some(slashes)) = (found.name("escape"), found.name("slashes")) {
-            // Written out, the backslash is doubled as often as the escape's own, or was left as it is. Any
-            // more start the next code.
-            let own = escape.as_str().bytes().take_while(|b| *b == b'\\').count();
-            let as_it_is = slashes.len() == own.max(1);
-            code.end = escape.end()
-                + if as_it_is {
-                    slashes.len()
-                } else {
-                    (2 * own).max(1)
-                };
-            let next = as_it_is && STARTS_CODE.is_match(&text[slashes.start()..]);
-            if next || code.end > slashes.end() {
-                from = escape.end();
-                continue;
-            }
-        }
-        from = code.end;
         if found.name("open").is_some() {
             open = Some(code);
             continue;
         }
+        let begun = title.as_ref().map_or(code.start, |title| title.start);
+        if codes.last().is_none_or(|last| last.end < begun) {
+            in_word =
+                text[..begun].ends_with(|c: char| c.is_alphanumeric() || "-_./+@".contains(c));
+        }
         if found.name("close").is_some() {
-            // The end of one that was cut short is a code by itself, but a bell ends a word as it is.
             match title {
-                Some(title) => code.start = title.start,
+                // Its text is left out only inside a word, which it may split. Elsewhere it is read, as it
+                // can hold a secret, or be the value of the label before it.
+                Some(title) if in_word => code.start = title.start,
+                Some(title) => codes.push(title),
+                // A bell ends a word as it is.
                 None if &text[code.clone()] == "\u{7}" => continue,
                 None => {}
             }
         }
+        codes.push(code);
+    }
+    for code in codes {
         coded.push_str(&text[at..code.start]);
         map.extend((at..code.start).map(|b| b..b + 1));
         coded.push(CODE_READ_AS);
-        map.extend(std::iter::repeat_n(code.clone(), CODE_READ_AS.len_utf8()));
         at = code.end;
+        map.extend(std::iter::repeat_n(code, CODE_READ_AS.len_utf8()));
     }
     if at == 0 {
         return None;
@@ -1716,7 +1729,7 @@ mod tests {
     ];
 
     /// Rarer codes, and rarer ways a copy writes one's escape.
-    const RARER_CODES: [&str; 52] = [
+    const RARER_CODES: [&str; 57] = [
         // `less` without `-R`, with grep's own colours.
         "ESC[01;31mESC[K",
         "ESC(BESC[m",
@@ -1738,6 +1751,8 @@ mod tests {
         "%1B%5B2K",
         "%1B%5B%3F25l",
         "%1b%5b%3e4%3b2m",
+        "%1B%5B!p",
+        "%1B%28B%1B%5Bm",
         "%1B%5B2%20q",
         // The escapes lost.
         "[K",
@@ -1768,7 +1783,10 @@ mod tests {
         r"\e]0;my window\a",
         "^[]0;my window^G",
         "ESC]8;;http://a.b/cESC\\",
+        "ESC]8;;http://a.b/cESC\\\\",
+        r"^[]8;;http://a.b/c^[\\\u001b[3G",
         "\u{241b}]0;my window\u{2407}",
+        "\u{1b}]0;my window\u{1b}\\\\x9b3G",
         "%1B]0;my%20window%07",
         "%1b%5d8%3b%3bhttp://a.b/c%1b%5c",
         "\u{1b}]8;;http://a.b/c\u{1b}\\\u{1b}[31m",
@@ -1897,6 +1915,8 @@ mod tests {
             // The key is in the title or the address itself.
             format!("\u{1b}]0;{key}\u{7}"),
             format!("\u{1b}]8;;http://a.b/{key}\u{1b}\\here"),
+            format!("%1B%5D0%3B{key}%07"),
+            format!("so %1b]0%3b{key}%1b%5c"),
         ] {
             let out = redact(&text, Level::Floor, &People::default());
             assert!(!out.contains(key), "{text:?}: {out:?}");
@@ -1913,6 +1933,45 @@ mod tests {
         let (a, b) = ("AKIAABCD", "EFGHIJKLMNOP");
         let said = format!("{a}\u{1b}]0;so\nand\u{7}{b}");
         assert_eq!(redact(&said, Level::Floor, &People::default()), said);
+    }
+
+    #[test]
+    fn a_link_after_a_coloured_label_is_hidden_with_its_value() {
+        let e = "\u{1b}";
+        for (open, close) in [("8;;", "\u{7}"), ("8;;", "\u{1b}\\"), ("0;", "\u{7}")] {
+            for label in ["token", "password"] {
+                for text in [
+                    format!("{e}[36m{label}{e}[39m: {e}]{open}vault:hunter2zqx{close}open"),
+                    format!("{e}[36m{label}{e}[39m={e}[1m{e}]{open}vault:hunter2zqx{close}open"),
+                ] {
+                    for level in [Level::Floor, Level::Full] {
+                        for text in [text.clone(), serde_json::json!(text).to_string()] {
+                            let out = redact(&text, level, &People::default());
+                            assert!(!out.contains("hunter2"), "{text:?}: {out:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_split_by_a_title_after_a_sign_is_hidden() {
+        for (a, b) in [
+            ("ghp_", "ABCDEFGHIJKLMNOPQRSTUVWX"),
+            ("sk-proj-", "ABCDEFGHIJKLMNOPQRSTUVWX"),
+            ("dana@", "example.com"),
+            ("dana.", "example@example.com"),
+            ("dana+", "work@example.com"),
+            ("https://yoke.is/j/", "AbCdEfGh12345678#k=AbCdEfGh12345678"),
+        ] {
+            let level = Level::Full;
+            assert!(!redact(&format!("so {a}{b}"), level, &People::default()).contains(b));
+            let text = format!("so {a}\u{1b}]0;my window\u{7}{b}");
+            let out = redact(&text, level, &People::default());
+            assert_eq!(out.matches('\u{E000}').count(), 1, "{text:?}: {out:?}");
+            assert!(!out.contains(a) && !out.contains(b), "{text:?}: {out:?}");
+        }
     }
 
     #[test]
