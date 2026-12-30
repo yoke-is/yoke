@@ -134,7 +134,7 @@ pub struct Agent {
     pub project: String,
     pub folder: String,
     /// Whether `folder` was its real path when it was saved. An older node saved the folder as it was
-    /// asked for, which may go through a link, and not this.
+    /// asked for, which may go through a link or be spelled another way, and not this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub real_path: bool,
     pub runtime: String,
@@ -384,11 +384,11 @@ pub fn real_folder(folder: &str) -> Result<Place, String> {
 pub const FOLDER_MOVED: &str =
     "The agent's folder changed while it was starting, so it wasn't started. Start it again.";
 
-/// Why a message can't wake an agent an older node saved, whose folder's path has a link in it: that
-/// link may have been there when it started, or may have been put there since. Everyone in the
-/// thread reads this, so it names no folder.
-pub const OLD_LINK: &str =
-    "It was started by an older version of Yoke, and its folder's path goes through a link, so a message can't wake it. Its owner can start a new agent in that folder.";
+/// Why a message can't wake an agent an older node saved whose folder isn't its real path now: it may
+/// only be spelled another way (a `/` at the end, other capitals), or go through a link, put there
+/// before it started or since. Everyone in the thread reads this, so it names no folder.
+pub const OLD_FOLDER: &str =
+    "Its folder was saved by an older version of Yoke, and this one can't confirm it is still the same folder, so a message can't wake it. Its owner can start a new agent in that folder.";
 
 /// Whether the folder at `place`'s path is still that one.
 pub fn folder_stays(place: &Place) -> Result<(), String> {

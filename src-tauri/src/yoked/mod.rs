@@ -720,10 +720,10 @@ fn run_agent(
 ) -> (State, String) {
     let place = match agents::real_folder(&start.folder) {
         // A saved agent's folder was a real path when it started; one that is a link now isn't it.
-        // One an older node saved may always have had a link in it: that isn't followed either.
+        // One an older node saved may never have been one: no link is followed there either.
         Ok(f) if (by.is_some() || from.is_some()) && f.path != start.folder => {
             let why = if from.is_some_and(|from| !from.real_path) {
-                agents::OLD_LINK
+                agents::OLD_FOLDER
             } else {
                 agents::FOLDER_MOVED
             };

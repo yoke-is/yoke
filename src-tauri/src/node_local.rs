@@ -1168,7 +1168,7 @@ fn send_message(dir: &Path, run: &str, params: Value) -> Taken {
 }
 
 fn taken(sent: Sent) -> Taken {
-    use crate::yoked::{agents::OLD_LINK, ALL_STOPPED, CANCELLED};
+    use crate::yoked::{agents::OLD_FOLDER, ALL_STOPPED, CANCELLED};
     match sent {
         Sent::Answer { ok: true, .. } => Taken::Yes,
         Sent::Answer { body, .. } => {
@@ -1184,7 +1184,7 @@ fn taken(sent: Sent) -> Taken {
             } else if why == crate::yoked::confirm::NOT_CONFIRMED {
                 // The node says it to the person; this goes to everyone who reads the thread.
                 Taken::No("its owner didn't confirm it with Touch ID or their password.".into())
-            } else if [CANCELLED, ALL_STOPPED, OLD_LINK].contains(&why) {
+            } else if [CANCELLED, ALL_STOPPED, OLD_FOLDER].contains(&why) {
                 Taken::No(why.into())
             } else {
                 // It can name a folder or a file on this Mac: that stays here.
@@ -2337,8 +2337,8 @@ mod tests {
         );
         let stopped = "It was stopped while it was starting.";
         assert_eq!(why(stopped), Taken::No(stopped.into()));
-        let link = "It was started by an older version of Yoke, and its folder's path goes through a link, so a message can't wake it. Its owner can start a new agent in that folder.";
-        assert_eq!(why(link), Taken::No(link.into()));
+        let old = "Its folder was saved by an older version of Yoke, and this one can't confirm it is still the same folder, so a message can't wake it. Its owner can start a new agent in that folder.";
+        assert_eq!(why(old), Taken::No(old.into()));
         assert_eq!(taken(Sent::Unanswered("x".into())), Taken::Waiting);
         // Everyone who reads the thread sees why, so "your password" would be the wrong person's.
         let unconfirmed = json!({"error": "Not confirmed with Touch ID or your password."});
