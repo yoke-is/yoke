@@ -1,11 +1,12 @@
 // Headless check: every Settings section heading, each Board lane, the Library's add buttons and View,
 // and the Agents panel show a ? on hover that asks about the whole of it.
-//   python3 scripts/check-ui.py -- node dev/helpIcons.check.mjs OUT_DIR
+//   python3 scripts/check-ui.py -- node dev/helpIcons.check.mjs OUT_DIR [chromium|webkit]
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const out = process.argv[2] ?? '.';
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+const kind = process.argv[3] ?? 'chromium';
+const browser = await { chromium, webkit }[kind].launch({ headless: true, ...(kind === 'chromium' && process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
@@ -14,6 +15,10 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached', timeout: 90_000 });
   const app = (fn) => page.evaluate(fn);
 
+  /** The ? fades in over 0.12 s, with no delay; with slow frames that took up to 0.6 s. Found anew each frame, as a redraw replaces it. */
+  const shows = (label) => page.waitForFunction((label) => getComputedStyle(document.querySelector(`button.help-ask[aria-label="${label}"]`)).opacity === '1', label, { timeout: 1000 })
+    .catch((e) => assert.fail(`${label}: shown on hover: ${e.message}`));
+
   /** Hover `host`, check its own ? shows, and screenshot the host and the page. */
   const shot = async (host, name, label) => {
     await host.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
@@ -21,8 +26,7 @@ try {
     assert.equal(await ask.count(), 1, `${label}: one ?`);
     assert.equal(await ask.evaluate((b) => getComputedStyle(b).opacity), '0', `${label}: hidden until hovered`);
     await host.hover({ position: { x: 20, y: 10 } });
-    await page.waitForTimeout(200);
-    assert.equal(await ask.evaluate((b) => getComputedStyle(b).opacity), '1', `${label}: shown on hover`);
+    await shows(label);
     await host.screenshot({ path: `${out}/help-${name}.png` });
     return ask;
   };
@@ -47,7 +51,7 @@ try {
   await page.locator('section.lane').first().waitFor();
   await shot(page.locator('section.lane-in_progress'), 'board-lane', 'Ask about the In progress lane');
   await page.locator('section.lane-in_progress').hover({ position: { x: 20, y: 10 } });
-  await page.waitForTimeout(200);
+  await shows('Ask about the In progress lane');
   await page.screenshot({ path: `${out}/help-board-page.png` });
   const laneAsk = page.locator('section.lane-in_progress h3 > button.help-ask');
   await laneAsk.click();
