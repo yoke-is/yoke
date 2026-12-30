@@ -7,6 +7,7 @@ const room = "0".repeat(32);
 const LIMITED: [what: string, method: string, path: string][] = [
   ["creating a room", "POST", "/api/rooms"],
   ["asking to join", "POST", `/api/rooms/${room}/shares/${room}/join`],
+  ["a page comment", "POST", `/api/rooms/${room}/shares/${room}/comments`],
   ["a new video link", "POST", `/api/rooms/${room}/videos/${room}`],
   ["a profile change", "POST", `/api/rooms/${room}/profile-changed`],
   ["a node's data connection", "GET", "/api/nodes/data?user=user_ana&node=n-0123456789abcdef"],

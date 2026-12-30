@@ -8,6 +8,14 @@ Invite people continues directly into the Share dialog after authorization. Pick
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
+## Shared-page comments: relay foundation
+
+The relay offers a separate comment inbox for shared pages. Page controls and the Mac's intake are not connected yet. Comments are off by default and only the project's creator can open them for a page. A signed-in Viewer can comment on a page they may read, and a signed-in person outside the project can comment on a page shared with anyone. This does not grant project membership or let a Viewer send a chat reply. Authors see only their own comments; blocking an author stops new submissions but preserves their own deletion control, as do closing comments and removing membership.
+
+The API uses `POST /api/rooms/<room>/shares/<share>/comments` with `{id,sealed}`. `GET` on that path returns only the caller's kept or taken comments, and `DELETE .../comments/<id>` removes only their own. The creator uses `PUT .../comments/open` with `{open}`, `GET .../comments/blocked`, and `PUT` or `DELETE .../comments/blocked/<account>`. A shared-page read advertises `comments: true` only while open. The creator polls `GET /api/rooms/<room>/comments`, saves the returned sealed comments, then confirms with `POST .../comments/taken` and `{ids,deleted}`. Polling returns up to 200 comments and 200 deletion tombstones per batch; confirming a batch exposes the next. A late confirmation never swallows a deletion made after the read.
+
+Ciphertext and names expire after 30 days or leave sooner on confirmation or author deletion. Account deletion also erases account ids and times. Deleting a link clears its comment records and switches, but cannot delete a copy already saved by a host. Comment ids stay reserved room-wide. Per person and page, the relay permits 10 new comments per rolling hour and 30 per rolling day, counting those deleted or taken; up to 1,000 sealed comments may await collection on one page. These comments never become agent input automatically. Named audiences, the page's comment form and the host's local collection are separate later steps.
+
 ## Project details
 
 When a project is shared, Yoke sends the people invited to it, and its agents' tickets, the project's ID, the GitHub repositories listed for it and which storage it uses ([project storage](project-storage.md)). The repository list is empty unless one was saved in an earlier version, so sharing a folder never publishes its Git remotes. JSONL stays on the host Mac even when chat is also archived.
