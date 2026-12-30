@@ -10,7 +10,8 @@ import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, focusKeyed, h } from "./dom";
 import { onProjectReadable, projectReadable } from "./app";
-import { isRemote, refusedWhilePreparing, type Project, type UiError } from "./logic";
+import { isRemote, refusedWhilePreparing, withoutAgents, type Project, type UiError } from "./logic";
+import { joinedLine, type Came } from "./joinNameLogic";
 import { isGuestIn } from "./role";
 import type { ChatEvent } from "./thread";
 import { awaitsSignIn, signInAgain, signedIn, signedInPerson } from "./signin";
@@ -95,6 +96,8 @@ export interface RoomView {
   /** It was moved here from Yoke's test server, whose secret links may still let people in. */
   moved?: boolean;
   members: Member[];
+  /** How each member with no name came in, by id, as the relay tells the project's creator. */
+  came?: Record<string, Came>;
   /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
   channel_readers?: string[] | null;
   held: Held[];
@@ -898,6 +901,21 @@ const settingUp = (p: Project) => preparing.has(p.id) || creating.has(p.id) || a
 /** What Share draws until the room is known: its cards, with nobody in it yet. */
 const NOT_YET: RoomView = { online: true, members: [], held: [] };
 /** The Invite people action resumes the same project after sign-in. */
+/** The projects whose Share a button opened on a role of its own choosing (`shareAs`). */
+const sharedAs = new Set<string>();
+/** Open project `id`'s Share on `role`. With none, a role an earlier button chose is forgotten, so it
+ *  is never what the next person is invited as unasked. */
+export function shareAs(id: string, role: RoomRole | null) {
+  if (role) {
+    linkRoles.set(id, role);
+    inviteRoles.set(id, role);
+    sharedAs.add(id);
+  } else if (sharedAs.delete(id)) {
+    linkRoles.delete(id);
+    inviteRoles.delete(id);
+  }
+}
+
 export async function prepareInvite(p: Project) {
   preparing.add(p.id);
   try {
@@ -1113,6 +1131,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               memberAvatar(initials(m.name), m.name, photoAt(m.photo), null),
               h("span", { class: "share-person-name" }, spelled(m.name)),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
+              r.came?.[m.id] ? h("span", { class: "share-person-came" }, joinedLine(r.came[m.id])) : null,
               !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
               m.admitted ? null : tag(button(`Admit ${spelled(m.name)}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${spelled(m.name)} as ${roleLabel(m.role)}`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
@@ -1249,7 +1268,7 @@ export function waitingCards(p: Project): HTMLElement[] {
       { class: "agent-prompt", "aria-label": waitingTitle(m) },
       h("h3", {}, memberAvatar(initials(m.name), m.name, photoAt(m.photo), null), waitingTitle(m)),
       // A Viewer can't send, so there are no messages to wait.
-      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : " Their messages wait until you admit them, then for your Approve."}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}.${m.role === "viewer" ? "" : ` Their messages wait until you admit them${withoutAgents(p) ? "" : ", then for your Approve"}.`}${m.asked_again ? ` ${ASKED_AGAIN_CHECK}` : ""}`),
       h(
         "div",
         { class: "options" },

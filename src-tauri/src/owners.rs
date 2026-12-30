@@ -831,6 +831,7 @@ pub(crate) mod tests {
             photo: None,
             org: None,
             org_name: None,
+            username: None,
         }
     }
 
