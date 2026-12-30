@@ -2,12 +2,18 @@
 
 use super::{Event, Session};
 use std::io::{self, BufRead, Write};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
+
+/// How long an agent gets to confirm a lower.
+pub const LOWER_WAIT: Duration = Duration::from_secs(5);
 
 pub struct Live<W> {
     /// Held while writing, so lines reach the agent in the order the session made them. An agent
     /// that stops reading can block a write; ending its process frees it.
     inner: Mutex<(Session, W)>,
+    /// Told how the lower under way ended, by [`Live::pump`].
+    lowering: Mutex<Option<mpsc::Sender<bool>>>,
 }
 
 impl<W: Write> Live<W> {
@@ -17,6 +23,7 @@ impl<W: Write> Live<W> {
         write(&mut stdin, &lines)?;
         Ok(Live {
             inner: Mutex::new((session, stdin)),
+            lowering: Mutex::default(),
         })
     }
 
@@ -24,18 +31,23 @@ impl<W: Write> Live<W> {
         self.with(true, |s| s.send(text))
     }
 
-    /// Bring the running agent down to `to` now: true once the lines that do it went, false when
-    /// its runtime can't lower it in place.
+    /// Bring the running agent down to `to` now, while [`Live::pump`] reads it: true once the agent
+    /// says it is done, since a pipe takes a line nobody reads; false when its runtime can't lower it
+    /// in place, or refused. Fails when it hasn't said within [`LOWER_WAIT`] of the line going.
     pub fn lower(&self, to: super::Access) -> io::Result<bool> {
-        let mut in_place = true;
-        self.with(false, |s| match s.lower(to) {
-            Some(lines) => lines,
-            None => {
-                in_place = false;
+        let (tx, done) = mpsc::channel();
+        *self.lowering() = Some(tx.clone());
+        self.with(false, move |s| {
+            s.lower(to).unwrap_or_else(|| {
+                let _ = tx.send(false);
                 Vec::new()
-            }
+            })
         })?;
-        Ok(in_place)
+        done.recv_timeout(LOWER_WAIT).map_err(io::Error::other)
+    }
+
+    fn lowering(&self) -> std::sync::MutexGuard<'_, Option<mpsc::Sender<bool>>> {
+        self.lowering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Answer the tool call [`super::Event::Call`] `id`. A call may be answered from another
@@ -60,10 +72,18 @@ impl<W: Write> Live<W> {
                 events = step.events;
                 step.write
             });
-            events.into_iter().for_each(&mut on);
+            for event in events {
+                if matches!(event, Event::Lowered | Event::Broken(_)) {
+                    let lowering = self.lowering().take();
+                    lowering.map(|l| l.send(event == Event::Lowered));
+                }
+                on(event);
+            }
             wrote?;
             line.clear();
         }
+        // It says no more, so a lower under way isn't waited for.
+        self.lowering().take();
         Ok(())
     }
 

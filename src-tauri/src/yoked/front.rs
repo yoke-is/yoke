@@ -589,6 +589,7 @@ fn heard(shared: &Shared, id: &str, event: Event) {
         // It has no tools, and its conversation isn't gone on with.
         Event::Session(_)
         | Event::Ready
+        | Event::Lowered
         | Event::TurnStarted
         | Event::Refused(_)
         | Event::Call { .. } => {}

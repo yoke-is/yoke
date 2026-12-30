@@ -13,7 +13,7 @@ mod codex;
 mod live;
 mod session;
 
-pub use live::Live;
+pub use live::{Live, LOWER_WAIT};
 pub use session::Session;
 
 use std::collections::BTreeMap;
@@ -30,8 +30,8 @@ pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
     ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
-/// How a [`Event::Broken`] begins when the runtime refused to bring a running agent down: the
-/// node stops the agent rather than let it go on with more than its level allows.
+/// How a [`Event::Broken`] begins when the runtime refused to bring a running agent down
+/// ([`Live::lower`]).
 pub const LOWER_REFUSED: &str = "Its permissions couldn't be lowered";
 
 /// What an agent may do without asking. No one is there to answer a permission prompt, so what
@@ -203,6 +203,8 @@ pub enum Event {
     },
     /// It can't take messages at all.
     Broken(String),
+    /// It has done the lower asked of it ([`Live::lower`]).
+    Lowered,
     /// It called one of [`Want::tools`]; the caller answers with [`Live::answer`] and `id`.
     Call {
         id: String,

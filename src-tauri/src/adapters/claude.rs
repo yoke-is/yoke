@@ -385,7 +385,7 @@ impl Protocol for Talk {
                     v["response"]["subtype"].as_str(),
                     v["response"]["error"].as_str(),
                 ) {
-                    (Some("success"), None) => Vec::new(),
+                    (Some("success"), None) => vec![Event::Lowered],
                     (_, why) => vec![Event::Broken(format!(
                         "{}: {}",
                         super::LOWER_REFUSED,

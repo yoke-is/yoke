@@ -1099,7 +1099,8 @@ done
 echo ended > ended.txt
 "#;
 
-/// Stand-ins that start their turn and stay in it, writing down every line they're sent.
+/// Stand-ins that start their turn and stay in it, writing down every line they're sent. With
+/// `deaf.txt` there, a Claude Code named h1 reads nothing more once it has its prompt, and works on.
 const BUSY_CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
 while read -r line; do
@@ -1115,7 +1116,10 @@ while read -r line; do
     *'"type":"user"'*)
       echo '{"type":"system","subtype":"init","session_id":"s1"}'
       echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
-      echo started > started.txt ;;
+      echo started > started.txt
+      case "$*" in *"--name h1 "*)
+        while [ -f deaf.txt ]; do echo tick >> ticks.txt; sleep 0.1; done ;;
+      esac ;;
   esac
 done
 # One that refused stays in its turn after its stdin closes, as a real one may: only a stop ends it.
@@ -1285,8 +1289,9 @@ fn a_lower_claude_code_refuses_stops_the_agent() {
         "agent.autonomy",
         json!({"agent": agent, "autonomy": "intern"}),
     );
-    assert_eq!(body(&r)["result"], "Intern", "{r:?}");
-    // Ended, stopped or gone already as its stdin closed, and the log says why.
+    let why = "con was stopped: its runtime can't drop to Intern while it works. Start it again to go on at Intern.";
+    assert_eq!(body(&r)["result"], why, "{r:?}");
+    // The log says what it answered too.
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         let list = body(&c.ask("list", "agent.list", json!({})));
@@ -8127,14 +8132,19 @@ fn started_by(n: &Node, con: &str, id: &str, runtime: &str) -> String {
 #[test]
 fn an_agent_is_lowered_with_the_concierge_that_started_it_or_ended() {
     use std::os::unix::fs::PermissionsExt;
-    let set = "The agents it started were set to Intern too: h1.";
     let ended = "h1 was stopped: its runtime can't drop to Intern while it works. Its conversation so far is saved.";
+    let deaf = "h1 was stopped: it didn't confirm that it dropped to Intern. Its conversation so far is saved.";
     let con = "con was stopped: its runtime can't drop to Intern while it works. Start it again to go on at Intern.";
-    for (level, runtime, says) in [
-        ("yolo", "claude", format!("Intern. {set}")),
-        ("yolo", "codex", format!("Intern. {set} {ended}")),
+    let set = |to: &str| format!("{to}. The agents it started were set to {to} too: h1.");
+    // The lines that lower the two, and what is said.
+    for (level, to, runtime, lines, says) in [
+        ("yolo", "Intern", "claude", 2, set("Intern")),
+        ("yolo", "Intern", "codex", 1, format!("Intern. {ended}")),
+        ("yolo", "Intern", "claude", 1, format!("Intern. {deaf}")),
         // Its sandbox would go on running commands unasked.
-        ("teammate", "claude", format!("{con} {set} {ended}")),
+        ("teammate", "Intern", "claude", 0, format!("{con} {ended}")),
+        // The same access: only its level changes.
+        ("senior", "Teammate", "claude", 0, set("Teammate")),
     ] {
         let home = tempfile::tempdir().unwrap();
         let (n, con, work) = busy_concierge(home.path(), "c", level);
@@ -8142,18 +8152,24 @@ fn an_agent_is_lowered_with_the_concierge_that_started_it_or_ended() {
         let codex = home.path().join("bin/codex");
         fs::write(&codex, BUSY_CODEX).unwrap();
         fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+        if says.contains(deaf) {
+            fs::write(work.join("deaf.txt"), "").unwrap();
+        }
         let id = started_by(&n, &con, "h1", runtime);
         let now = || n.shared.lock().agents.get(&id).cloned().unwrap();
         wait_for("its conversation", &|| now().session.is_some());
-        let down = json!({"agent": con, "autonomy": "intern"});
-        let r = Client::connected(&n).ask("down", "agent.autonomy", down);
-        assert_eq!(body(&r)["result"], says, "{r:?}");
-        let a = now();
-        assert_eq!(a.autonomy.unwrap().name(), "Intern");
         let runs = !says.contains("h1 was stopped");
-        assert_eq!(super::tree::running(a.pid.unwrap()), runs, "{says}");
-        let sent = fs::read_to_string(work.join("in.txt")).unwrap();
-        assert_eq!(sent.matches("set_permission_mode").count() == 2, runs);
+        // Asked again, one already there is left alone.
+        for (ask, says) in [("down", says.as_str()), ("again", to)] {
+            let down = json!({"agent": con, "autonomy": to.to_lowercase()});
+            let r = Client::connected(&n).ask(ask, "agent.autonomy", down);
+            assert_eq!(body(&r)["result"], says, "{r:?}");
+            let a = now();
+            assert_eq!(a.autonomy.unwrap().name(), to);
+            assert_eq!(super::tree::running(a.pid.unwrap()), runs, "{says}");
+            let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+            assert_eq!(sent.matches("set_permission_mode").count(), lines, "{says}");
+        }
         let events = n.shared.lock().events_after(0).unwrap();
         let logged = |e: &Value| e["kind"] == "agent.autonomy" && e["agent"] == id.as_str();
         assert_eq!(events.iter().map(body).filter(logged).count(), 1);
@@ -8187,32 +8203,72 @@ fn an_agent_lowered_just_before_the_node_can_reach_it_comes_up_lowered() {
 }
 
 #[test]
-fn an_agent_that_cant_be_lowered_or_ended_is_named_and_holds_up_no_other() {
-    /// An agent that reads nothing, so a line to it never goes.
-    struct Stuck;
-    impl super::Lowers for Stuck {
-        fn lower(&self, _: crate::adapters::Access) -> std::io::Result<bool> {
-            std::thread::sleep(Duration::from_secs(60));
-            Ok(true)
-        }
-    }
+fn an_agent_that_cant_be_lowered_or_ended_is_named_each_time_and_holds_up_no_other() {
     let home = tempfile::tempdir().unwrap();
-    let (n, con, _) = busy_concierge(home.path(), "c", "yolo");
+    let (n, con, work) = busy_concierge(home.path(), "c", "yolo");
     let _end = EndAgents(n.shared.clone());
-    let (h1, h2) = (
-        started_by(&n, &con, "h1", "claude"),
-        started_by(&n, &con, "h2", "claude"),
-    );
-    n.shared.talks().get_mut(&h1).unwrap().0 = Arc::new(Stuck);
+    fs::write(work.join("deaf.txt"), "").unwrap();
+    let [h1, h2] = ["h1", "h2"].map(|id| started_by(&n, &con, id, "claude"));
+    let ticks = || fs::read(work.join("ticks.txt")).map_or(0, |t| t.len());
+    let agent = |id: &str| n.shared.lock().agents.get(id).cloned().unwrap();
+    // Once each conversation is saved, nothing else is being saved below.
+    let saved = |id: &str| agent(id).session.is_some();
+    wait_for("h1 to work", &|| ticks() > 0);
+    wait_for("them", &|| saved(&con) && saved(&h1) && saved(&h2));
+    let level = |id: &str| agent(id).autonomy.unwrap().name();
+    let lower = |ask: &str| {
+        let down = json!({"agent": con, "autonomy": "intern"});
+        body(&Client::connected(&n).ask(ask, "agent.autonomy", down))["error"].clone()
+    };
+    // A folder where the new list is written first: nothing can be saved, so nothing changes.
+    let tmp = n.dir.join("agents/agents.json.tmp");
+    fs::create_dir(&tmp).unwrap();
+    assert!(lower("unsaved").as_str().unwrap().contains("couldn't save"));
+    assert_eq!([level(&con), level(&h1)], ["YOLO", "YOLO"]);
+    fs::remove_dir(&tmp).unwrap();
     n.shared.lock().agents.set_listing(unlisted);
-    let down = json!({"agent": con, "autonomy": "intern"});
-    let r = Client::connected(&n).ask("down", "agent.autonomy", down);
-    let why = body(&r)["error"].as_str().unwrap().to_string();
-    assert!(why.contains("Couldn't confirm that h1 stopped."), "{why}");
-    assert!(!why.contains("that h2"), "{why}");
+    // One asked for while the first waits, and one after: its level is saved already.
+    // one-shot: a lower, joined here.
+    let (first, second) = std::thread::scope(|threads| {
+        let first = threads.spawn(|| lower("first"));
+        wait_for("its level", &|| level(&h1) == "Intern");
+        let second = lower("second");
+        (first.join().unwrap(), second)
+    });
+    let left = super::unconfirmed_stop(super::State::Failed, "h1").unwrap();
+    let set = "The agents it started were set to Intern too: h2.";
+    assert_eq!(first, format!("Intern. {set} {left}"));
+    assert_eq!(
+        [second, lower("third")],
+        [(); 2].map(|()| format!("Intern. {left}"))
+    );
     assert_eq!(n.shared.talks()[&h2].1, crate::adapters::Access::Ask);
+    assert!(!n.shared.talks().contains_key(&h1), "a late answer counts");
+    let before = ticks();
+    wait_for("it to work on", &|| ticks() > before);
     // It goes on being ended.
     n.shared.lock().agents.set_listing(super::tree::listed);
-    let life = || n.shared.lock().agents.get(&h1).unwrap().life.clone();
-    wait_for("it to be ended", &|| life() == Life::Stopped);
+    wait_for("it to be ended", &|| agent(&h1).life == Life::Stopped);
+}
+
+#[test]
+fn an_agent_from_before_a_restart_is_ended_by_a_lower_whatever_its_saved_level() {
+    let home = tempfile::tempdir().unwrap();
+    let (pid, _) = survivor_as(home.path(), "t-lowered");
+    let _end = EndSession(pid);
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    // As a node leaves them that died before it brought the agent down.
+    saved["t-lowered"]["by"] = json!("con");
+    saved["t-lowered"]["autonomy"] = json!("intern");
+    saved["con"] = json!({"id": "con", "name": "con", "project": "p1", "folder": "/", "runtime": "claude",
+        "role": "concierge", "autonomy": "intern", "life": "exited", "at": 1});
+    fs::write(&file, saved.to_string()).unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    assert!(super::tree::running(pid));
+    let down = json!({"agent": "con", "autonomy": "intern"});
+    let r = Client::connected(&n).ask("down", "agent.autonomy", down);
+    let says = "Intern. a1 was stopped: what it may do now isn't known.";
+    assert_eq!(body(&r)["result"], says, "{r:?}");
+    assert!(!super::tree::running(pid));
 }
