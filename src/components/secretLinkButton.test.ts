@@ -47,6 +47,18 @@ it("opens only the selected item when its host publisher is available", async ()
   expect(open).toHaveBeenCalledExactlyOnceWith({ ...item, text: "Selected task\n\n[Image: Sketch]", project: "project" }, control);
 });
 
+it("keeps a picture saved as bare data out of the shared text", async () => {
+  const { state } = await import("../app");
+  state.role = "host";
+  state.joined[0].room = "joined";
+  const { registerSecretItemPublisher, secretLinkButton } = await import("./secretLinkButton");
+  const open = vi.fn();
+  registerSecretItemPublisher({ canShare: () => true, open });
+  const text = "Before\r\n  data:image/png;base64,QUFB\r\nDATA:IMAGE/svg+xml;base64,QUFB\nAfter";
+  secretLinkButton("project", () => ({ kind: "message", id: "m", title: "M", text }))!.click();
+  expect(open.mock.calls[0][0].text).toBe("Before\r\n[Image: image]\r\n[Image: image]\nAfter");
+});
+
 it("shows a green check for a few seconds once the publisher copied the link", async () => {
   vi.useFakeTimers();
   try {

@@ -666,7 +666,7 @@ pub const IMAGE_REF: &str = "yoke-image:";
 pub(crate) type Line = (u64, Event);
 
 /// One line of a text that the window draws as an image: the line's byte range, and its alt
-/// text's and data URL's.
+/// text's (empty where the line is only the data URL) and data URL's.
 struct ShownImage {
     line: std::ops::Range<usize>,
     alt: std::ops::Range<usize>,
@@ -692,16 +692,68 @@ pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops
     let alt_end = 2 + rest.find(']')?;
     let data = alt_end + 2;
     let url = line[alt_end..].strip_prefix("](")?.strip_suffix(')')?;
+    is_picture(url).then_some((2..alt_end, data..data + url.len()))
+}
+
+/// Whether `url` is the base64 data URL of a picture in a format markdown.ts shows.
+fn is_picture(url: &str) -> bool {
     let body = ["png", "jpeg", "gif", "webp"].iter().find_map(|t| {
         url.strip_prefix("data:image/")?
             .strip_prefix(t)?
             .strip_prefix(";base64,")
-    })?;
-    let digits = body.trim_end_matches('=');
-    let ok = !digits.is_empty()
-        && body.len() - digits.len() <= 2
-        && digits.bytes().all(|b| BASE64[b as usize]);
-    ok.then_some((2..alt_end, data..data + url.len()))
+    });
+    body.is_some_and(|body| {
+        let digits = body.trim_end_matches('=');
+        !digits.is_empty()
+            && body.len() - digits.len() <= 2
+            && digits.bytes().all(|b| BASE64[b as usize])
+    })
+}
+
+/// Whether `line` starts as an image's data URL does, in any letter case.
+fn is_image_data(line: &str) -> bool {
+    const START: &str = "data:image/";
+    line.get(..START.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(START))
+}
+
+/// Data URL `url` with what comes before its bytes in lower case, the only way `image_line` and
+/// older windows read it.
+fn plain_url(url: &str) -> String {
+    let bytes = url.find(',').unwrap_or(url.len());
+    url[..bytes].to_ascii_lowercase() + &url[bytes..]
+}
+
+/// Whether markdown.ts draws `line` as an image though it is only a data URL, as some earlier
+/// messages were saved.
+fn bare_image(line: &str) -> bool {
+    let head = line.find(',').map_or(line, |bytes| &line[..bytes]);
+    is_image_data(line)
+        && match head.bytes().any(|b| b.is_ascii_uppercase()) {
+            true => is_picture(&plain_url(line)),
+            false => is_picture(line),
+        }
+}
+
+/// `text` with each image it shows as only a data URL written as `![](data:image/...)`, which
+/// every version of the window draws.
+pub(crate) fn marked_images(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut from = 0;
+    for i in shown_images(text) {
+        // A marked image's data URL follows its `](`.
+        if i.alt.end != i.data.start {
+            continue;
+        }
+        out.push_str(&text[from..i.data.start]);
+        out.push_str(&format!("![]({})", plain_url(&text[i.data.clone()])));
+        from = i.data.end;
+    }
+    if from == 0 {
+        return text.into();
+    }
+    out.push_str(&text[from..]);
+    out.into()
 }
 
 /// The marks that open a code fence on `line`, if it opens one.
@@ -711,11 +763,12 @@ pub(crate) fn fence_opening(line: &str) -> Option<&str> {
     fence.captures(line).map(|c| c.get(1).unwrap().as_str())
 }
 
-/// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
-/// format it shows, outside a code fence (three or more marks, closed by at least as many).
+/// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)`, or only
+/// the data URL (`bare_image`), in a format it shows, outside a code fence (three or more marks,
+/// closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
     let mut found = Vec::new();
-    if !text.contains("](data:image/") {
+    if !text.contains("](data:image/") && !text.lines().any(|l| is_image_data(l.trim())) {
         return found;
     }
     let mut open: Option<&str> = None;
@@ -729,7 +782,9 @@ fn shown_images(text: &str) -> Vec<ShownImage> {
             if trimmed.starts_with(marker) {
                 open = None;
             }
-        } else if let Some((alt, data)) = image_line(trimmed) {
+        } else if let Some((alt, data)) =
+            image_line(trimmed).or_else(|| bare_image(trimmed).then_some((0..0, 0..trimmed.len())))
+        {
             let lead = line.start + (body.len() - body.trim_start().len());
             found.push(ShownImage {
                 line,
@@ -788,7 +843,9 @@ pub(crate) fn image_bytes(data: &str) -> Option<Vec<u8>> {
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
 /// in a format the window shows; None when the header can't be read.
 pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
-    let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
+    let (head, b64) = data.split_once(',')?;
+    let head = head.to_ascii_lowercase();
+    let kind = head.strip_prefix("data:image/")?.strip_suffix(";base64")?;
     let at = |start: usize, len: usize| base64_bytes(b64, start, len);
     let be16 = |b: &[u8], i: usize| u32::from(u16::from_be_bytes([b[i], b[i + 1]]));
     let le16 = |b: &[u8], i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]]));
@@ -919,7 +976,7 @@ pub(crate) fn nth_image(e: &Event, n: usize) -> Option<String> {
         .into_iter()
         .flat_map(|t| shown_images(t).into_iter().map(move |i| &t[i.data]))
         .nth(n)
-        .map(str::to_string)
+        .map(plain_url)
 }
 
 /// `text` with its shown images re-encoded smaller (`capture::shrink`) so they take `excess`
@@ -966,6 +1023,7 @@ pub fn with_saved_images(
     mut discard: impl FnMut(&str),
 ) -> std::result::Result<String, String> {
     use base64::Engine;
+    let text = &*marked_images(text);
     let images = shown_images(text);
     let Some(first) = images.first().map(|i| i.line.start) else {
         return Ok(text.to_string());
@@ -1016,19 +1074,26 @@ pub fn text_only(text: &str) -> String {
 
 /// Suppress image tokens even inside prose/code, including unsupported subtypes. A false
 /// positive loses only the encoded token; a false negative could upload private image bytes.
+/// Data with no `![alt](...)` around it is taken for an image only where the window does: alone
+/// on its line, outside a code fence.
 pub fn text_with_image_notice(text: &str, notice: &str) -> String {
     static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let image = IMAGE
         .get_or_init(|| regex::Regex::new(r"(?i)!\[[^\]\r\n]*\]\(data:image/[^()\s]+\)").unwrap());
-    let references = page_references(text);
+    let references = page_references_with_notice(text, Some(notice));
     image
         .replace_all(&references, regex::NoExpand(notice))
         .into_owned()
 }
 
-/// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
-/// three or more marks closes on a line starting with at least as many.
+/// Replace page-preview fences with their summary while leaving pictures for snapshot callers.
 pub(crate) fn page_references(text: &str) -> String {
+    page_references_with_notice(text, None)
+}
+
+/// Keep the renderer's fence and matching closer rules. Text-only callers also replace a line
+/// containing only an image's data outside code with their notice.
+fn page_references_with_notice(text: &str, notice: Option<&str>) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();
@@ -1056,6 +1121,11 @@ pub(crate) fn page_references(text: &str) -> String {
                 output.push_str(line);
             }
             fence = Some((capture[1].to_string(), preview, String::new()));
+        } else if let Some(notice) = notice
+            .filter(|_| is_image_data(line.trim()) && !line.trim().contains(char::is_whitespace))
+        {
+            let (lead, tail) = (line.len() - line.trim_start().len(), line.trim_end().len());
+            output.push_str(&format!("{}{notice}{}", &line[..lead], &line[tail..]));
         } else {
             output.push_str(line);
         }
@@ -4271,6 +4341,24 @@ mod tests {
     }
 
     #[test]
+    fn bare_pictures_and_page_previews_keep_the_text_exports_notice() {
+        let text = "Before\n\n```preview\n{\"url\":\"https://example.test/work\",\"title\":\"Review A\",\"snapshot\":\"data:image/png;base64,c25hcHNob3Q=\"}\n```\n\ndata:image/png;base64,cGljdHVyZQ==";
+        assert_eq!(
+            text_with_image_notice(text, "[Picture hidden]"),
+            "Before\n\nReview A: https://example.test/work\n\n[Picture hidden]"
+        );
+    }
+
+    #[test]
+    fn bare_pictures_and_page_previews_keep_the_shared_snapshots_notice() {
+        let text = "Before\n\n```preview\n{\"url\":\"https://example.test/work\",\"title\":\"Review A\",\"snapshot\":\"data:image/png;base64,c25hcHNob3Q=\"}\n```\n\ndata:image/png;base64,cGljdHVyZQ==";
+        assert_eq!(
+            crate::item_share_snapshots::shared_text(text),
+            "Before\n\nReview A: https://example.test/work\n\n[Image omitted]"
+        );
+    }
+
+    #[test]
     fn page_snapshot_fences_match_renderer_rules() {
         let payload =
             r#"{"url":"https://example.test/work","snapshot":"data:image/png;base64,aGVsbG8="}"#;
@@ -4327,10 +4415,10 @@ mod tests {
             let shown = shown_images(&case.text);
             for s in &shown {
                 let (alt, data) = (&case.text[s.alt.clone()], &case.text[s.data.clone()]);
-                assert_eq!(
-                    case.text[s.line.clone()].trim(),
-                    format!("![{alt}]({data})"),
-                    "{}",
+                let line = case.text[s.line.clone()].trim();
+                assert!(
+                    line == format!("![{alt}]({data})") || (alt.is_empty() && line == data),
+                    "{}: {line}",
                     case.name
                 );
             }
@@ -4394,6 +4482,58 @@ mod tests {
         );
         assert_eq!(torn, Err("image 2 couldn't be read".to_string()));
         assert_eq!(discarded, ["/tmp/shot-0.png"]);
+    }
+
+    #[test]
+    fn a_picture_saved_as_bare_data_is_referred_to_and_fetched_back() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let png = format!("data:image/png;base64,{}", "A".repeat(4096));
+        let text = format!("Look:\r\n  {png}  \r\n```\r\n{png}\r\n```\r\nsee {png}\r\n![B]({png})\r\nDATA:IMAGE/PNG;base64,AAAA");
+        let posted = Event::Posted {
+            id: "P".into(),
+            at: 1,
+            file: "p.md".into(),
+            text: text.clone(),
+            by_concierge: false,
+            answers: None,
+        };
+        t.append("T", &[posted]).unwrap();
+        let Event::Posted { text: window, .. } = &t.history("T").unwrap()[0] else {
+            panic!("posted event");
+        };
+        let len = png.len();
+        assert_eq!(
+            window,
+            &format!("Look:\r\n![](yoke-image:T.0.0.{len})\r\n```\r\n{png}\r\n```\r\nsee {png}\r\n![B](yoke-image:T.0.1.{len})\r\n![](yoke-image:T.0.2.26)")
+        );
+        assert_eq!(t.image("yoke-image:T.0.0.1").unwrap(), png);
+        // As the window's own rule for a marked picture reads it, if it is sent on.
+        assert_eq!(
+            t.image("yoke-image:T.0.2.1").unwrap(),
+            "data:image/png;base64,AAAA"
+        );
+        // What is saved stays as it was.
+        assert!(
+            matches!(&t.load("T").unwrap()[0], Event::Posted { text: saved, .. } if *saved == text)
+        );
+    }
+
+    #[test]
+    fn a_picture_saved_as_bare_data_leaves_a_notice_in_text_only_copies() {
+        let bare = "data:image/png;base64,aGVsbG8=";
+        assert_eq!(
+            text_only(&format!("before\r\n  {bare}\r\nafter\n{bare}")),
+            "before\r\n  [Image attached]\r\nafter\n[Image attached]"
+        );
+        // One the window can't show is still only a picture's data.
+        assert_eq!(
+            text_only("data:image/svg+xml;base64,PHN2Zz4="),
+            "[Image attached]"
+        );
+        for kept in [format!("```\n{bare}\n```"), format!("see {bare}")] {
+            assert_eq!(text_only(&kept), kept);
+        }
     }
 
     #[test]
@@ -7201,6 +7341,9 @@ exit 5
             None
         );
         assert_eq!(image_size("data:image/png;base64,iVBO"), None);
+        // A picture saved as bare data may start in capitals.
+        let capitals = url("webp", &vp8x).replace("data:image/webp", "DATA:IMAGE/WEBP");
+        assert_eq!(image_size(&capitals), Some((300, 200)));
 
         let d = tempfile::tempdir().unwrap();
         let t = Threads::new(d.path());

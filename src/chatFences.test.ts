@@ -16,5 +16,5 @@ it.each(cases)("$name", ({ text, drawn }) => {
   expect(images.map((b) => b.alt)).toEqual(drawn);
   // Each image is a whole line of the text, as chat.rs checks with its line and data ranges.
   const lines = text.split(/\r?\n/).map(trimSpace);
-  for (const b of images) expect(lines).toContain(`![${b.alt}](${b.src})`);
+  for (const b of images) expect(lines.some((l) => l === `![${b.alt}](${b.src})` || (!b.alt && l === b.src))).toBe(true);
 });

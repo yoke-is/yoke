@@ -24,5 +24,10 @@
   {"name": "U+0085 before a fence's marks still opens it", "text": "\u0085```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
   {"name": "U+FEFF before a fence's closing marks leaves it open", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n\ufeff```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": []},
   {"name": "U+0085 before a fence's closing marks closes it", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n\u0085```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
-  {"name": "a no-break space before an image is white space", "text": "\u00a0![A](data:image/png;base64,aGVsbG8=)", "drawn": ["A"]}
+  {"name": "a no-break space before an image is white space", "text": "\u00a0![A](data:image/png;base64,aGVsbG8=)", "drawn": ["A"]},
+  {"name": "a picture's data alone on a line is drawn", "text": "Here:\ndata:image/png;base64,aGVsbG8=\nDone.", "drawn": [""]},
+  {"name": "bare and marked pictures keep their order, in any letter case", "text": "data:image/png;base64,aGVsbG8=\r\n![B](data:image/png;base64,aGVsbG8=)\r\n  DATA:IMAGE/PNG;base64,aGVsbG8=  \r\n", "drawn": ["", "B", ""]},
+  {"name": "a picture's data in a fence is code", "text": "```\ndata:image/png;base64,aGVsbG8=\n```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "a picture's data with other words stays text", "text": "see data:image/png;base64,aGVsbG8=\ndata:image/png;base64,aGVsbG8= here\n- data:image/png;base64,aGVsbG8=", "drawn": []},
+  {"name": "a picture's data in a format chat doesn't show isn't drawn", "text": "data:image/svg+xml;base64,aGVsbG8=\ndata:image/png;base64,", "drawn": []}
 ]
