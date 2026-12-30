@@ -345,6 +345,7 @@ mod tests {
             self.0[host].rosters.clone().map(|ks| {
                 ks.into_iter()
                     .map(|agents| KitchenStatus {
+                        awaiting_release: None,
                         kitchen_id: "k".into(),
                         agents,
                     })
