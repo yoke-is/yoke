@@ -115,6 +115,9 @@ describe('Continue with GitHub', () => {
       mountEmailPage(clerkWith({ client: { signIn: {} } }), { ...config, back: null });
       await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not sign in with GitHub. Try again, or use your email.'));
       expect(said()).toBeNull();
+      // Its address has no name either, for the page that continues with the account to show.
+      expect(location.hash).toBe('');
+      expect(sessionStorage.getItem('yoke-sign-in-invited')).toBeNull();
     } finally { history.replaceState(null, '', location.pathname); }
   });
 
