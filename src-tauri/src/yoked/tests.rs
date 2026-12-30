@@ -850,6 +850,19 @@ echo $$ > root.pid
 wait
 "#;
 
+/// Whether a [`FAKE_CLAUDE`] ran in `work`, by the file it writes first. One spawned just now takes
+/// a moment to write it, so this waits before it says none did.
+fn ran_in(work: &Path) -> bool {
+    let until = Instant::now() + Duration::from_secs(1);
+    while !work.join("args.txt").exists() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 /// Ends every agent the node started when a test ends, passed or not.
 struct EndAgents(Arc<Shared>);
 
@@ -4949,7 +4962,7 @@ fn a_start_the_person_doesnt_confirm_starts_nothing_and_is_asked_again() {
     }
     assert_eq!(n.confirm.asked(), 2);
     assert!(agent_ids(&n).is_empty(), "{:?}", agent_ids(&n));
-    assert!(!work.join("root.pid").exists(), "a process was started");
+    assert!(!ran_in(&work), "a process was started");
 
     // A refusal confirms nothing, so the next start asks again.
     n.confirm.answer(true);
@@ -4993,7 +5006,7 @@ fn a_stop_while_the_person_is_asked_wins_over_their_yes() {
         assert_eq!(n.confirm.asked(), 1);
         assert_eq!(r["ok"], false, "{stops:?}: {r}");
         assert!(agent_ids(&n).is_empty(), "{stops:?}: {:?}", agent_ids(&n));
-        assert!(!work.join("root.pid").exists(), "{stops:?}: it started");
+        assert!(!ran_in(&work), "{stops:?}: it started");
 
         // The yes that came too late confirmed nothing.
         c.ask("go", "resume", json!({}));
