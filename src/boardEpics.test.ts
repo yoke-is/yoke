@@ -106,7 +106,7 @@ describe("the board's layout", () => {
       ["status-col col-in_progress", 1, 0],
       ["status-col col-done", 2, 0],
     ]);
-    expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("e-1.1: Make the button blue");
+    expect(card.querySelector<HTMLElement>(".col-done .task-bar")!.title).toBe("task-1.1: Make the button blue");
     // Its drawing is hidden from assistive tech, whose way in is the panel the card opens.
     expect(card.querySelector(".epic-board")!.getAttribute("aria-hidden")).toBe("true");
     expect(card.textContent).toContain("2 of 3 done");
@@ -160,7 +160,7 @@ describe("the board's layout", () => {
       expect(col.querySelectorAll(":scope > .pills > .task-id-pill")).toHaveLength(pills);
     }
     expect(pill.textContent).toContain("task-1.1");
-    expect(pill.title).toContain("Make the button blue");
+    expect(pill.title).toMatch(/^task-1\.1 · .*\nMake the button blue$/);
     expect(pill.querySelector(".pill-size")?.textContent).toBe("S");
     expect(pill.querySelector(".dot")).not.toBeNull();
     expect(pill.querySelector(".prio")).not.toBeNull();

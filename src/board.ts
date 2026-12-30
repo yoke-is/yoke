@@ -1825,7 +1825,7 @@ class Board {
     const parent = b.parent ? byId.get(b.parent) : undefined;
     // An epic the list doesn't hold still opens, by its id.
     const epic = parent ? this.identityPill(parent, byId) : b.parent ? taskIdPill({ id: b.parent, epic: true }, () => void this.open(b.parent!), { stopPropagation: true }) : null;
-    if (parent && epic) epic.title = `${parent.title}\n${epic.title}`;
+    if (parent && epic) epic.title += `\n${parent.title}`;
     if (epic) focusKeyed(epic.querySelector<HTMLElement>(".pill-open")!, "card-epic");
     // On a project server nothing else changes a task's status without a mouse.
     const state = this.server?.write && !isEpic(b)
@@ -2990,7 +2990,7 @@ class Board {
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
           const child = byId.get(id)!;
           const pill = this.identityPill(child, byId, { open });
-          pill.title = `${child.title}\n${pill.title}`;
+          pill.title += `\n${child.title}`;
           return pill;
         }) : null,
         isEpic(known) && !this.room && !this.server ? this.links.epicDeploy?.(known.id) ?? null : null,

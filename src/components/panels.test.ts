@@ -432,7 +432,7 @@ describe("agents panel", () => {
       expect(pill.querySelector(".pill-id")?.textContent).toBe("task-131");
       expect(pill.querySelector(".prio")?.textContent).toBe("P1");
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
-      expect(pill.title).toBe("yoke-131: Build the panel\ntask-131 · In progress · P1 High · open task details");
+      expect(pill.title).toBe("task-131 · In progress · P1 High · open task details\nBuild the panel");
       // The pill replaces "Working on"; the ticket's words stay.
       expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
       app.setView.mockClear();

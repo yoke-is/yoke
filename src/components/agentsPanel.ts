@@ -599,11 +599,13 @@ function closedOnTask(caret: HTMLElement, shown: string, role: string, state: st
   return caret;
 }
 
-/** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
+/** The agent's task as a board pill: its status dot, and a click opens its card on the Board.
+ *  `ticket`, the line that starts with its id, is on hover as its words alone. */
 export function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
   const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
-  if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
+  const words = ticket && ticketWords(ticket, bead);
+  if (words && words !== ticket) pill.title += `\n${words}`;
   return pill;
 }
 
