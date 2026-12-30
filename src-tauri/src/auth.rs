@@ -1655,6 +1655,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// Closes `l` and waits until its port refuses connections. A child process that another test is
+    /// starting can hold a copy of `l` for a moment, and a connection made then is taken and reset.
+    fn close(l: TcpListener) {
+        let addr = l.local_addr().unwrap();
+        drop(l);
+        let by = Instant::now() + Duration::from_secs(10);
+        while !refuses(addr) {
+            assert!(Instant::now() < by, "{addr} still takes connections");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn refuses(addr: std::net::SocketAddr) -> bool {
+        let got = TcpStream::connect_timeout(&addr, Duration::from_secs(1));
+        matches!(got, Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused)
+    }
+
+    #[test]
+    fn a_closed_port_refuses_even_when_a_copy_of_its_listener_outlived_it() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (addr, copy) = (l.local_addr().unwrap(), l.try_clone().unwrap());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(copy);
+        });
+        close(l);
+        assert!(refuses(addr));
+    }
+
     /// A port that refuses connections until `listen`. The open connection on it keeps it from every
     /// other test, which a port only looked up and let go is free to be given to.
     struct HeldPort {
@@ -1668,6 +1697,7 @@ pub(crate) mod tests {
             let addr = l.local_addr().unwrap();
             let near = TcpStream::connect(addr).unwrap();
             let (far, _) = l.accept().unwrap();
+            close(l);
             HeldPort {
                 port: addr.port(),
                 _open: (near, far),
@@ -1754,7 +1784,7 @@ pub(crate) mod tests {
         let l = held.listen();
         std::thread::spawn(move || {
             let (mut c, _) = l.accept().unwrap();
-            drop(l);
+            close(l);
             let (mut got, mut buf) = (String::new(), [0; 1024]);
             while !got.contains("code_verifier=v-1") {
                 let n = c.read(&mut buf).unwrap();

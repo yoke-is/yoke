@@ -253,7 +253,9 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
 /// tickets the improver with the list itself and still exits 0: kitchen pauses a command schedule
 /// after three failures in a row, so ready lessons must not count as one. A failing bd, jq or
 /// kitchen, or a kitchen without the improver, exits 2, so a broken check isn't silent.
-const IMPROVE_CHECK: &str = "out=$(bd ready --label retro --limit 0 --json) || exit 2; \
+/// `lesson_check` fills in SKIPS.
+const IMPROVE_CHECK: &str = "lessons() { bd ready --label retro --exclude-label SKIPS --limit 0 \"$@\"; }; \
+out=$(lessons --json) || exit 2; \
 n=$(printf %s \"$out\" | jq length) || exit 2; \
 [ \"$n\" = 0 ] && exit 0; \
 k=$(kitchen status) || exit 2; \
@@ -261,10 +263,17 @@ s=$(printf %s \"$k\" | jq -r 'first(.agents[] | select(.name == \"improver\") | 
 if .active == null and .queued == 0 then \"idle\" else \"busy\" end) // \"missing\"') || exit 2; \
 [ \"$s\" = busy ] && exit 0; \
 [ \"$s\" = idle ] || { echo \"No cook named improver in this kitchen.\"; exit 2; }; \
-list=$(bd ready --label retro --limit 0) || exit 2; \
+list=$(lessons) || exit 2; \
 kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads' \"$list\")\" || exit 2";
 
-/// The command that keeps one improver schedule, running IMPROVE_CHECK every 10 minutes, for the
+/// `IMPROVE_CHECK` without the lessons no agent takes by itself: those with a label in
+/// `PULL_SKIPS` other than retro, which every lesson has.
+fn lesson_check() -> String {
+    let skips: Vec<_> = PULL_SKIPS.split(',').filter(|l| *l != "retro").collect();
+    IMPROVE_CHECK.replacen("SKIPS", &skips.join(","), 1)
+}
+
+/// The command that keeps one improver schedule, running `lesson_check` every 10 minutes, for the
 /// project in `folder`. With that schedule in place it does nothing, so running it again never
 /// resets the timer; an older one (the hourly check, or an earlier check) is removed and the new
 /// one added.
@@ -276,7 +285,7 @@ fn improve_schedule(folder: &str) -> String {
         "10m",
         "improver",
         &sh_quote(folder),
-        &sh_quote(IMPROVE_CHECK),
+        &sh_quote(&lesson_check()),
     )
 }
 
@@ -316,12 +325,12 @@ const SERVER_MEMORY: &str =
   request=$(mktemp \"$outbox/memory.tmp.XXXXXXXX\")
   cat > \"$request\" <<'YOKE_MEMORY_JSON'
 <!-- yoke:memory -->
-{\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"text\":\"THE MEMORY{{said}}\"}
+{\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"text\":\"THE MEMORY MEMORY_ENDING\"}
 YOKE_MEMORY_JSON
   mv -f \"$request\" \"$request.md\"
 )
 ```
-  Keep that ending as written: it names who asked and links back to this message. To forget
+  Put this message's MEMORY_ENDING there as written: it names who asked and links back to this message. To forget
   a memory, send {\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"forget\":true} the same way.
   Yoke saves it and says in the chat whether it did, so in your reply say you asked Yoke to
   save mem-short-key rather than that it is saved.
@@ -332,7 +341,7 @@ const SECRET_LINK: &str =
     "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
   an outbox file (single-use name, tmp-then-rename) whose first line is
   <!-- yoke:secret-link --> and whose next line is
-  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
+  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-MESSAGE_ID\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
   with its id in place of \"message\". msg-<id> is the message itself, never an answer to
   it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
   like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
@@ -968,7 +977,7 @@ pub fn render_with_risks(
         String::new()
     };
     if author.role == Role::Host && !agents.is_empty() {
-        agents.push_str(&fill(SECRET_LINK, &[("id", id), ("project", &project.id)]));
+        agents.push_str(&fill(SECRET_LINK, &[("project", &project.id)]));
     }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
@@ -1028,10 +1037,10 @@ pub fn render_with_risks(
         .as_ref()
         .map(|rules| {
             format!(
-                "Work there. {}
+                "- Work in this message's project folder. {}
 - Use your own authorized provider access. Never request credentials in chat.
   If unavailable, report it and leave the tracker unchanged. Search first,
-  file work once, and link msg-{id} in the description or a comment.
+  file work once, and link msg-MESSAGE_ID in the description or a comment.
   Use task- and epic- display ids in replies. For a human blocker, add
   needs-you and an Unblock comment. Remove needs-you when resolved.
   Never auto-claim work for someone else.
@@ -1053,21 +1062,20 @@ pub fn render_with_risks(
         ),
         Some(rules) => format!(
             "- When asked to remember something, use your own authorized access.
-  {} Use a lowercase key. End the text with this attribution exactly: {said}
+  {} Use a lowercase key. End the text with MEMORY_ENDING as this message gives it.
   Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
 ",
             inline(rules)
         ),
         None if project.storage.server_memory => {
-            fill(SERVER_MEMORY, &[("project", &project.id), ("said", &said)])
+            fill(SERVER_MEMORY, &[("project", &project.id)])
         }
-        None => format!(
-            "- If they ask you to remember something for the project, save it with
-  bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
-  Keep that ending as written: it names who asked and links back to this message.
+        None => "- If they ask you to remember something for the project, save it with
+  bd remember --key SHORT-KEY -- \"THE MEMORY MEMORY_ENDING\"
+  Put this message's MEMORY_ENDING there as written: it names who asked and links back to this message.
   Then mention it in your reply as mem-SHORT-KEY (lowercase letters, digits, - . _).
 "
-        ),
+            .into(),
     };
     let (head, tail) = template
         .split_once("{{text}}")
@@ -1081,59 +1089,69 @@ pub fn render_with_risks(
         .lines()
         .collect::<Vec<_>>()
         .join(", ");
-    let head = fill(
-        head,
-        &[
-            ("guest", &guest),
-            ("memory_storage", &memory_storage),
-            ("task_storage", &task_storage),
-            ("registry", &project.storage.registry),
-            ("help", help),
-            ("id", id),
-            ("reply_id", reply_id),
-            ("reply_instructions", &reply_instructions),
-            ("progress", &progress),
-            ("project", &project.id),
-            ("user", &user),
-            ("peers", &peers),
-            ("agents", &agents),
-            ("name", &inline(&project.name)),
-            ("folder", &inline(&project.folder)),
-            ("guidelines", &guidelines),
-            ("improving", &improving),
-            ("risks", &risks),
-            ("act", &act),
-            ("work_order", WORK_ORDER),
-            ("pull_next", &next_task),
-            ("progress_picture", crate::progress_pictures::STEP),
-            ("room_ok", ROOM_OK),
-            (
-                "keep_busy",
-                &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
-            ),
-            ("library", &library),
-            ("jobs", project.jobs.as_deref().unwrap_or_default()),
-            ("waiting", project.waiting.as_deref().unwrap_or_default()),
-            ("asked", &asked_brief(&project.asked)),
-            (
-                "name_thread",
-                if project.names_thread {
-                    NAME_THREAD
-                } else {
-                    ""
-                },
-            ),
-            (
-                "card_discussion",
-                if project.card_discussion {
-                    CARD_DISCUSSION
-                } else {
-                    ""
-                },
-            ),
-            ("agent_names", &agent_names),
-            ("presence_read", &crate::presence::agent_read()),
-        ],
+    let (own, rest) = head
+        .split_once("{{standing}}")
+        .expect("template has {{standing}}");
+    let (standing, more) = rest
+        .split_once("{{/standing}}")
+        .expect("closed standing block");
+    let values: &[(&str, &str)] = &[
+        ("guest", &guest),
+        ("memory_storage", &memory_storage),
+        ("task_storage", &task_storage),
+        ("registry", &project.storage.registry),
+        ("help", help),
+        ("id", id),
+        ("reply_id", reply_id),
+        ("reply_instructions", &reply_instructions),
+        ("progress", &progress),
+        ("project", &project.id),
+        ("user", &user),
+        ("peers", &peers),
+        ("agents", &agents),
+        ("name", &inline(&project.name)),
+        ("folder", &inline(&project.folder)),
+        ("guidelines", &guidelines),
+        ("improving", &improving),
+        ("risks", &risks),
+        ("act", &act),
+        ("work_order", WORK_ORDER),
+        ("pull_next", &next_task),
+        ("progress_picture", crate::progress_pictures::STEP),
+        ("room_ok", ROOM_OK),
+        (
+            "keep_busy",
+            &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
+        ),
+        ("library", &library),
+        ("jobs", project.jobs.as_deref().unwrap_or_default()),
+        ("waiting", project.waiting.as_deref().unwrap_or_default()),
+        ("asked", &asked_brief(&project.asked)),
+        (
+            "name_thread",
+            if project.names_thread {
+                NAME_THREAD
+            } else {
+                ""
+            },
+        ),
+        (
+            "card_discussion",
+            if project.card_discussion {
+                CARD_DISCUSSION
+            } else {
+                ""
+            },
+        ),
+        ("agent_names", &agent_names),
+        ("presence_read", &crate::presence::agent_read()),
+        ("said", said.trim_start()),
+    ];
+    let head = format!(
+        "{}{}{}",
+        fill(own, values),
+        crate::standing::wrap(&fill(standing, values)),
+        fill(more, values)
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
     let agent_text = crate::chat::text_only(text);
@@ -1390,7 +1408,7 @@ mod tests {
         );
         assert!(t.contains("begins \"re: epic-…\""), "{t}");
         assert!(t.contains("--parent with the epic's canonical id"), "{t}");
-        assert!(t.contains("with msg-01JTEST in its description"), "{t}");
+        assert!(t.contains("with msg-MESSAGE_ID in its description"), "{t}");
     }
 
     #[test]
@@ -1478,7 +1496,8 @@ mod tests {
     fn only_the_hosts_own_message_offers_a_secret_link() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
         assert!(t.contains("<!-- yoke:secret-link -->"));
-        assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
+        assert!(t.contains(r#""asked":"msg-MESSAGE_ID""#), "{t}");
+        assert!(t.contains("msg-MESSAGE_ID is\n  msg-01JTEST,"), "{t}");
         assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
         assert!(t.contains(r#"give "answer" and its reply file's name"#));
         let agent = Author {
@@ -2240,10 +2259,32 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert!(one_line.contains(
             "Never start or continue work on a bead labelled one-reading, or one under an epic or task labelled one-reading: it waits until the people agree one reading. If you are part way through, stop at the next safe point, open no PR and merge nothing for it, and say so in your report."
         ));
-        // The Concierge's own "never idle" claim skips it too.
+    }
+
+    /// The lead's list prints no labels, so the rule sends it to the pull's own limits. Each label
+    /// the pull skips is named there, or its tasks never reach the lead's list.
+    #[test]
+    fn the_never_idle_rule_leaves_out_every_label_the_pull_skips() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let between = |from: &str, to: &str| {
+            let (_, rest) = one_line.split_once(from).expect(from);
+            rest.split_once(to).expect(to).0.to_string()
+        };
+        let rule = between("- Never idle:", "Start one at a time");
         assert!(
-            one_line.contains("claim the first task it can take that isn't labelled one-reading")
+            rule.contains("claim (bd update ID --claim) the first task the pull above allows (labels: bd show ID)"),
+            "{rule}"
         );
+        let named = between("work order that agent can take (never ", "; a task another");
+        let (_, unlisted) = WORK_ORDER.split_once("--exclude-label ").unwrap();
+        let unlisted = unlisted.split_once(' ').unwrap().0;
+        for label in PULL_SKIPS.split(',') {
+            assert!(
+                named.contains(label) || unlisted.split(',').any(|l| l == label),
+                "{label}: {named}"
+            );
+        }
     }
 
     #[test]
@@ -2255,7 +2296,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         ));
         // Their own message, as rendered, and a comment people see, not one filed in the audit log.
         assert!(one_line.contains(
-            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-01J, not a "Log: " line."#
+            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-MESSAGE_ID, not a "Log: " line."#
         ));
         assert!(one_line.contains(
             "comments to what you ask the user, your answers, a \"Reading: \", and a feature ask that open work already covers"
@@ -2398,7 +2439,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(after("--cwd"), folder);
-        assert_eq!(after("--run"), IMPROVE_CHECK);
+        assert_eq!(*after("--run"), lesson_check());
         // The hourly schedule gives way to the new one; one already every 10m is left alone.
         let hourly = calls(
             r#"[{"name":"improve","when":"every 1h"},{"name":"main-ci","when":"every 10m"}]"#,
@@ -2407,7 +2448,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
         let current = serde_json::json!([
-            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": IMPROVE_CHECK}}
+            {"name": "improve", "when": "every 10m", "to": "improver", "command": {"cwd": folder, "run": lesson_check()}}
         ]);
         assert!(calls(&current.to_string().replace('\'', "'\\''")).is_empty());
         // An older check every 10 minutes gives way too, so a changed check reaches kitchens.
@@ -2425,14 +2466,16 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert!(!off.contains("schedule add improve"));
     }
 
-    /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise, and a
-    /// stub kitchen answering status with `status` and printing each ticket's arguments.
+    /// Runs `lesson_check` with a stub bd that leaves out of `ready` what --exclude-label names and
+    /// prints the rest as JSON for --json, else their ids, and a stub kitchen answering status with
+    /// `status` and printing each ticket's arguments.
     fn improve_check(ready: &str, status: &str, broken: &str) -> (i32, String) {
         let bd = if broken == "bd" {
             "bd() { echo boom >&2; return 1; }".to_string()
         } else {
             format!(
-                "bd() {{ case \" $* \" in *\" --json \"*) printf '%s' '{ready}';; *) echo listed;; esac; }}"
+                "bd() {{ x=; o='.[].id'; while [ $# -gt 0 ]; do case $1 in --exclude-label) x=$2;; --json) o=.;; esac; shift; done; \
+printf '%s' '{ready}' | command jq -r --arg x \"$x\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not)) | '\"$o\"; }}"
             )
         };
         let jq = if broken == "jq" {
@@ -2450,7 +2493,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!("{bd}; {jq}; {kitchen}\n{IMPROVE_CHECK}"))
+            .arg(format!("{bd}; {jq}; {kitchen}\n{}", lesson_check()))
             .output()
             .unwrap();
         (
@@ -2471,7 +2514,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             improve_check(bead, idle, ""),
             (
                 0,
-                "<ticket><improver><Scheduled check: ready retro beads\nlisted>\n".into()
+                "<ticket><improver><Scheduled check: ready retro beads\nx-1>\n".into()
             )
         );
         assert_eq!(
@@ -2496,6 +2539,26 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             2,
             "unreadable output never wakes the improver"
         );
+    }
+
+    #[test]
+    fn the_improver_is_never_ticketed_a_lesson_agents_must_leave() {
+        let idle = r#"{"agents":[{"name":"improver","active":null,"queued":0}]}"#;
+        for label in PULL_SKIPS.split(',').filter(|l| *l != "retro") {
+            let held = format!(r#"{{"id":"x-1","labels":["retro","{label}"]}}"#);
+            assert_eq!(
+                improve_check(&format!("[{held}]"), idle, ""),
+                (0, String::new()),
+                "{label}"
+            );
+            let both = format!(r#"[{held},{{"id":"x-2","labels":["retro"]}}]"#);
+            let ticket = "<ticket><improver><Scheduled check: ready retro beads\nx-2>\n";
+            assert_eq!(
+                improve_check(&both, idle, ""),
+                (0, ticket.into()),
+                "{label}"
+            );
+        }
     }
 
     /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
@@ -3659,6 +3722,43 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         }
     }
 
+    /// What reads the same in the next message is in the standing part, and what doesn't is not:
+    /// one word of a message's own there would send all of it again every time.
+    #[test]
+    fn the_standing_part_is_the_same_for_every_message_of_its_kind() {
+        let mut s = scope("P");
+        s.hand_off = true;
+        let first = render_with("01JONE", &s, &host("Pat"), "Be brief.", "hi", 1_000_000);
+        s.asked = vec!["Ana asked for task-1.".into()];
+        s.storage.registry = "- Yoke project ID P, revision 7.\n".into();
+        s.names_thread = true;
+        s.card_discussion = true;
+        let text = "@help re: epic-x1 what is this?";
+        let second = render_with("01JTWO", &s, &host("Ana"), "Be brief.", text, 900_000_000);
+        let standing = |t: &str| crate::standing::parts(t).unwrap().text.to_string();
+        assert_eq!(standing(&first), standing(&second));
+        let guest = render_with("01JTWO", &s, &Author::guest("g1", "Sam"), "", "hi", 0);
+        let guests = standing(&guest);
+        for own in [
+            "01JTWO",
+            "Ana",
+            "Sam",
+            "revision 7",
+            "yoke:thread-name",
+            "Brainstorm: say",
+            "msg-01J",
+            "invited to this project",
+        ] {
+            assert!(
+                !standing(&second).contains(own) && !guests.contains(own),
+                "{own}"
+            );
+        }
+        // A changed setting is a new standing part.
+        let changed = render_with("01JTWO", &s, &host("Ana"), "Be thorough.", text, 0);
+        assert_ne!(standing(&second), standing(&changed));
+    }
+
     #[test]
     fn a_persons_message_asks_for_its_threads_name_and_others_dont() {
         let ask = "  <!-- yoke:thread-name Checkout page crash -->\n";
@@ -3674,6 +3774,8 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
+        // What a message carries when the agent's conversation has the standing part already.
+        const OWN: usize = 4 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
         // tickets there are about 7 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
@@ -3702,7 +3804,15 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
         s.names_thread = true;
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
-        println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
+        let own = head(crate::standing::tests::already_there(&render_with(
+            "01J",
+            &s,
+            &host("Pat"),
+            "Be brief.",
+            "hi",
+            0,
+        )));
+        println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}; without its standing part: {own} of {OWN}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";
         assert!(
             plain <= PLAIN,
@@ -3711,6 +3821,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(
             loaded <= LOADED,
             "with every section on the preamble is {loaded} bytes, over {LOADED}. {fix}"
+        );
+        assert!(
+            own <= OWN,
+            "without its standing part the preamble is {own} bytes, over {OWN}. Text that reads the same in every message goes in the standing part."
         );
     }
 
@@ -4055,7 +4169,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let at = 1_797_124_859_000;
         let t = render_with("01JX9", &scope("P"), &host("Pat"), "", "remember this", at);
         assert!(
-            t.contains(r#"bd remember --key SHORT-KEY -- "THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)""#),
+            t.contains(r#"bd remember --key SHORT-KEY -- "THE MEMORY MEMORY_ENDING""#),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "MEMORY_ENDING is\n  (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)\n"
+            ),
             "{t}"
         );
         let g = render_with("01JX9", &scope("P"), &Author::guest("g1", ""), "", "hi", at);
@@ -4074,12 +4194,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(t.contains("refuses bd remember"), "{t}");
         assert!(t.contains(r#"outbox="$HOME/.yoke/outbox/P1""#), "{t}");
         assert!(t.contains("<!-- yoke:memory -->"), "{t}");
-        assert!(
-            t.contains(
-                r#""text":"THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)"}"#
-            ),
-            "{t}"
-        );
+        assert!(t.contains(r#""text":"THE MEMORY MEMORY_ENDING"}"#), "{t}");
         assert!(t.contains(r#""forget":true"#), "{t}");
         // The unmoved project keeps bd remember.
         let t = render_with("01JX9", &scope("P1"), &host("Pat"), "", "remember this", at);
@@ -4103,10 +4218,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
             .find(|l| l.starts_with(r#"{"from":"YOUR_ROSTER_NAME","key""#))
             .unwrap();
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
-        assert!(
-            v["text"].as_str().unwrap().contains("said by Pat PJ Lee"),
-            "{line}"
-        );
+        assert_eq!(v["text"], "THE MEMORY MEMORY_ENDING");
+        // The ending goes inside that JSON string, so the name in it can't close the string.
+        assert!(t.contains("\n  (said by Pat PJ Lee, "), "{t}");
     }
 
     #[test]

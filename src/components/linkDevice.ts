@@ -26,7 +26,7 @@ export async function readLinkOffer(call: Call, then: () => void) {
 export function devicesSection(open: () => void): HTMLElement | null {
   if (!offered) return null;
   return h("section", { class: "devices-section" },
-    h("h2", {}, "Devices"),
+    h("h3", {}, "Devices"),
     h("p", { class: "help" }, "Use Yoke on another Mac too: link it to get the projects you were invited to. Projects you run on this Mac stay here."),
     button("Link a device", open, "btn link-device-open"));
 }
@@ -155,9 +155,8 @@ export function openLinkDevice(call: Call, side: LinkSide) {
     : h("p", { class: "error", role: "alert" }, `${LIST_FAILED}. `, side === "new" && !over ? act("Try again", "link-list", () => void press("device_link_retry", { project: null }), "link") : null);
 
   const unmetBody = () => [
-    title("Now confirm on your other Mac"),
-    say("If it shows the same code, press Confirm there too. Nothing is copied until you have."),
-    status(`${WAITING}…`),
+    title(WAITING),
+    status("If you haven't yet, press Confirm there too. Nothing is copied until both are confirmed."),
     actions(cancel()),
   ];
 

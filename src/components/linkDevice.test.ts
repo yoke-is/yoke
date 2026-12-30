@@ -219,7 +219,7 @@ it.each([true, false])("while Confirm is out (goes through: %s)", async (ok) => 
   expect(text(), "an older read changes nothing").toContain("012 345");
   done();
   await settle();
-  if (ok) expect(text()).toContain("Now confirm on your other Mac");
+  if (ok) expect(text()).toContain("press Confirm there too");
   else {
     expect(dialog()!.querySelector("[role=alert]")).not.toBeNull();
     expect(text()).toContain("012 345");
