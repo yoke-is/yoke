@@ -22,6 +22,12 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(30);
 const KITCHEN_JSON: &str =
     r#"cat "${KITCHEN_HOME:-$HOME/.kitchen}/kitchen.json" 2>/dev/null || true"#;
 
+/// Runs a launcher in the folder that Mac's Kitchen keeps for the account `$0`, its path with links
+/// resolved as Kitchen has it. A name that leads out of Kitchen's folder isn't asked about.
+const IN_KITCHENS_FOLDER: &str = r#"case "/$0/" in //*|*/../*) exit 1 ;; esac
+home=$(cd "${KITCHEN_HOME:-$HOME/.kitchen}" && pwd -P) || exit 1
+exec env "CLAUDE_CONFIG_DIR=$home/accounts/$0" "$@""#;
+
 /// The accounts a Mac's Kitchen can launch, each with how full its agents report it is, and the
 /// command line each starts Claude with there. `kitchen_json` is that Mac's `kitchen.json` (empty
 /// when it has none) and `statuses` the `kitchen status` of each of its kitchens.
@@ -61,6 +67,12 @@ pub fn remote_accounts(
         // Kitchen hands the launcher this folder, so one the launcher sets itself wins.
         if let Some(dir) = entry["config_dir"].as_str() {
             launcher.splice(0..0, ["env".into(), format!("CLAUDE_CONFIG_DIR={dir}")]);
+        } else if !launcher
+            .iter()
+            .any(|a| a.starts_with("CLAUDE_CONFIG_DIR=") || a == crate::account_launch::SERVICE)
+        {
+            let sh = ["/bin/sh", "-c", IN_KITCHENS_FOLDER, name];
+            launcher.splice(0..0, sh.map(String::from));
         }
         listed.push(view(name, &format!("{host}: {name}"), name, &readings, now));
         launchers.insert(name.clone(), launcher);
@@ -345,6 +357,7 @@ mod tests {
         let config = r#"{"accounts": {
             "work": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/w"]},
             "spare": {"launcher": ["/opt/claude-spare"]},
+            "token": {"launcher": ["/y/yoke-claude-account", "is.yoke.app.claude-account", "01"]},
             "broken": {"config_dir": "/x"}}}"#;
         let (accts, launchers) = remote_accounts("imac", config, &[status(NOW + 3600)], NOW);
         let used = |id: &str| {
@@ -352,12 +365,14 @@ mod tests {
             a.view.meter.as_ref().map(|m| m.windows[0].used_percent)
         };
         let ids: Vec<_> = accts.iter().map(|a| a.view.account.id.as_str()).collect();
-        assert_eq!(ids, ["claude-default", "spare", "work"]);
+        assert_eq!(ids, ["claude-default", "spare", "token", "work"]);
         assert_eq!(used("work"), Some(100.0));
         assert_eq!(used("spare"), Some(20.0));
         assert_eq!(used("claude-default"), None);
         assert_eq!(accts[1].view.account.label, "imac: spare");
-        assert_eq!(launchers["spare"], ["/opt/claude-spare", "claude"]);
+        assert!(launchers["spare"].ends_with(&["/opt/claude-spare".into(), "claude".into()]));
+        assert_eq!(launchers["work"], ["env", "CLAUDE_CONFIG_DIR=/w", "claude"]);
+        assert_eq!(launchers["token"][0], "/y/yoke-claude-account");
         assert_eq!(launchers["claude-default"], ["claude"]);
         // A Mac whose Kitchen names no account has only its own login.
         let (alone, _) = remote_accounts("imac", "", &[status(NOW + 3600)], NOW);
@@ -459,7 +474,7 @@ mod tests {
         let config = serde_json::json!({"accounts": {
             "in": {"launcher": ["/usr/bin/env"], "config_dir": "/logins/in"},
             "launcher-wins": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/logins/in"], "config_dir": "/logins/out"},
-            "out": {"launcher": ["/usr/bin/env"], "config_dir": "/pat's logins/out"}}});
+            "signed-out": {"launcher": ["/usr/bin/env"], "config_dir": "/pat's logins/out"}}});
         fs::write(
             rig.dir.path().join(".kitchen/kitchen.json"),
             config.to_string(),
@@ -478,9 +493,43 @@ mod tests {
                 ("claude-default", Some(SignIn::In)),
                 ("in", Some(SignIn::In)),
                 ("launcher-wins", Some(SignIn::In)),
-                ("out", Some(SignIn::Out)),
+                ("signed-out", Some(SignIn::Out)),
             ]
         );
+    }
+
+    #[test]
+    fn an_account_with_no_folder_named_there_is_asked_about_in_the_one_kitchen_keeps_for_it() {
+        let (rig, _) = remote_rig(true);
+        register(&rig, &[]);
+        let d = rig.dir.path().canonicalize().unwrap();
+        let claude = "#!/bin/sh\necho \"$CLAUDE_CONFIG_DIR\" >\"$HOME/asked\"\necho '{\"loggedIn\": true}'\n";
+        fs::write(d.join("claude"), claude).unwrap();
+        fs::create_dir(d.join("real")).unwrap();
+        std::os::unix::fs::symlink(d.join("real"), d.join("pat's link")).unwrap();
+        let stop = crate::stop::Stop::load(&d.join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let asked = |home: &str, name: &str| {
+            let config = serde_json::json!({"accounts": {name: {"launcher": ["/usr/bin/env"]}}});
+            fs::write(d.join(home).join("kitchen.json"), config.to_string()).unwrap();
+            let _ = fs::remove_file(d.join("asked"));
+            let (_, accts, _) = remote.read().unwrap();
+            let said = remote.signed_in(&accts[1].view);
+            let folder = fs::read_to_string(d.join("asked")).ok();
+            assert_eq!(said == Some(SignIn::In), folder.is_some(), "{said:?}");
+            folder.map(|f| f.trim_end().replace(d.to_str().unwrap(), ""))
+        };
+        for name in ["plain", "pat's \"own\" $(login)", "team/one"] {
+            let folder = format!("/.kitchen/accounts/{name}");
+            assert_eq!(asked(".kitchen", name), Some(folder));
+        }
+        for name in ["/logins/in", "..", "../up", "team/../../up"] {
+            assert_eq!(asked(".kitchen", name), None, "{name}");
+        }
+        let ssh = fs::read_to_string(d.join("ssh")).unwrap();
+        let set = "export KITCHEN_HOME=\"$(dirname \"$0\")/pat's link\"";
+        fs::write(d.join("ssh"), ssh.replace("unset KITCHEN_HOME", set)).unwrap();
+        assert_eq!(asked("pat's link", "in"), Some("/real/accounts/in".into()));
     }
 
     /// It keeps its account and its conversation, so once the limit resets it can just go on.
