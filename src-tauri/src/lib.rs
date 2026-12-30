@@ -9557,9 +9557,12 @@ fn start_on_node(
 
 /// What the audit log enters for `name`, which `by` started on this Mac's node as `started`.
 fn node_start_fact(name: &str, folder: &str, started: &str, by: audit::Actor) -> audit::Fact {
-    // Only someone in a project they joined has a room id here (`own_actor`), and this Mac's
-    // records don't say who is Accountable for that project.
-    let joined = by.id.is_some();
+    // Only someone in a project they joined has a room id here (`own_actor`).
+    let said = by.id.as_deref().map(|id| audit_subject::Said {
+        by: Some(chat::Author::guest(id, &by.name)),
+        joined: true,
+        ..Default::default()
+    });
     let mut fact = audit::Fact::now(
         "start",
         format!("Started {name} on this Mac's node; Stop it ends it"),
@@ -9568,10 +9571,7 @@ fn node_start_fact(name: &str, folder: &str, started: &str, by: audit::Actor) ->
     fact.agent = Some(name.to_string());
     fact.workspace = Some(folder.to_string());
     fact.link = Some(format!("node-agent:{started}"));
-    fact.said = joined.then(|| audit_subject::Said {
-        mid_work: true,
-        ..Default::default()
-    });
+    fact.said = said;
     fact
 }
 
@@ -12110,6 +12110,9 @@ mod tests {
             record(d.path(), project, &[fact]).unwrap();
             let e = read(d.path(), project).unwrap().entries.remove(0);
             assert_eq!(e.accountable.as_deref(), Some(accountable), "{project}");
+            assert_eq!(e.first_asked_by.as_deref(), Some("DROdio"), "{project}");
+            let id = (project == "joined").then_some("m-me");
+            assert_eq!(e.first_asked_by_id.as_deref(), id, "{project}");
         }
     }
 

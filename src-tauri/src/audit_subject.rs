@@ -48,6 +48,9 @@ pub struct Said {
     /// It reached an agent partway through work that these words don't have to name, so with no
     /// task named, that work's task and people aren't known.
     pub mid_work: bool,
+    /// It happened in a project this person joined: this Mac's records don't say who is
+    /// Accountable for that project.
+    pub joined: bool,
 }
 
 /// A person as an entry names them, with their room member id when they have one.
@@ -559,7 +562,11 @@ impl<'a> Reader<'a> {
                 let by = words.by.as_ref();
                 return Subject {
                     task: NOT_KNOWN.into(),
-                    accountable: people.project(),
+                    accountable: if words.joined {
+                        Named::unknown()
+                    } else {
+                        people.project()
+                    },
                     first_asked: by.map_or_else(Named::unknown, |a| person(a, &people.host)),
                 };
             }
