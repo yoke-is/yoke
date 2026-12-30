@@ -6322,6 +6322,71 @@ fn a_start_being_spawned_when_all_is_stopped_and_resumed_is_ended() {
 }
 
 #[test]
+fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
+    use super::agents::Tools;
+    let level = |to: &str| ("agent.autonomy", json!({"agent": "con", "autonomy": to}));
+    let stop = ("agent.stop", json!({"agent": "con-h1"}));
+    let all = ("stop", json!({"agents_only": true}));
+    let unlist = format!("{} {}", super::LOWERED, agents::UNLISTED);
+    // Whether a person starts it, what they do before it is spawned, and why it then fails.
+    for (person, during, why) in [
+        (false, vec![level("intern")], super::LOWERED),
+        (false, vec![level("intern")], unlist.as_str()),
+        (false, vec![level("senior")], ""),
+        (false, vec![level("intern"), level("teammate")], ""),
+        (false, vec![level("intern"), stop], super::CANCELLED),
+        (false, vec![level("intern"), all], super::ALL_STOPPED),
+        (true, vec![level("intern")], ""),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let n = agent_node(home.path());
+        let _end = EndAgents(n.shared.clone());
+        let work = home.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let mut c = Client::connected(&n);
+        let r = start_at(&mut c, "con", &work, "concierge", "teammate");
+        assert_eq!(r["ok"], true, "{r}");
+        // Its start writes its settings here before spawning it: a pipe holds it there until read.
+        let held = n.dir.join("agents/con-h1");
+        fs::create_dir_all(&held).unwrap();
+        let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (shared, mut other) = (n.shared.clone(), Client::connected(&n));
+        // one-shot: a test's start, joined below.
+        let started = std::thread::spawn(move || {
+            if person {
+                let r = start_at(&mut other, "con-h1", &work, "agent", "teammate");
+                return r["error"].as_str().unwrap_or("").to_string();
+            }
+            let con = shared.lock().agents.get("con").cloned().unwrap();
+            let r = super::NodeTools(shared).start(&con, "h1", "h1", "help");
+            r.err().unwrap_or_default()
+        });
+        let saved = || n.shared.lock().agents.get("con-h1").cloned();
+        let life = || saved().map(|a| a.life);
+        wait_for("the start", &|| life() == Some(Life::Starting));
+        for (i, (method, params)) in during.iter().enumerate() {
+            let r = body(&c.ask(&format!("d{i}"), method, params.clone()));
+            assert_eq!(r["ok"], true, "{method}: {r}");
+        }
+        if why == unlist {
+            n.shared.lock().agents.set_listing(unlisted);
+        }
+        drop(fs::read(held.join("settings.json")).unwrap());
+        assert_eq!(started.join().unwrap(), why, "{during:?}");
+        n.shared.lock().agents.set_listing(super::tree::listed);
+        if why.is_empty() {
+            assert_eq!(life(), Some(Life::Running), "{during:?}");
+            continue;
+        }
+        wait_for("it to be ended", &|| life() == Some(Life::Stopped));
+        let a = saved().unwrap();
+        assert!(!super::tree::running(a.pid.unwrap()), "{during:?}");
+        assert_eq!(a.session, None, "a message could wake it");
+    }
+}
+
+#[test]
 fn global_stop_ends_an_agent_from_before_a_restart() {
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60\n");
