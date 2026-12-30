@@ -5,7 +5,8 @@ const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf
 
 it("keeps the names of real people, projects and Macs out of the mock's sample data and the release scenes", () => {
   const sample = readdirSync(new URL(".", import.meta.url)).filter((file) => /\.(ts|html)$/.test(file) && !file.endsWith(".test.ts"));
-  const fixtures = readdirSync(new URL(".", import.meta.url)).filter((file) => file.endsWith(".json")).map((file) => `./${file}`);
+  // A .local.json file is private to one Mac, and a failure here prints the lines it finds.
+  const fixtures = readdirSync(new URL(".", import.meta.url)).filter((file) => /(?<!\.local)\.json$/.test(file)).map((file) => `./${file}`);
   const imported = [...read("./mock.ts").matchAll(/ from "(\.\.\/.+\.json)"/g)].map(([, file]) => file);
   expect(imported, "the fixtures mock.ts imports are found").toContain("../test-fixtures/audit-gate.json");
   // Help's Send DM writes to the Yoke team member named DROdio, so that conversation keeps the name, once a line.
