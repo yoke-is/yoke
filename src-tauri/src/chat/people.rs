@@ -114,9 +114,13 @@ pub(crate) fn to_people(e: &Event) -> bool {
 /// same but isn't one: no approval stands between the host's words and an agent, and the host can
 /// delete it.
 pub(crate) fn given_to_no_agent(e: &Event) -> bool {
-    matches!(e, Event::Sent { label, cook: None, author, .. }
-        if label.is_empty() && author.role == Role::Guest)
-        && to_people(e)
+    asked_no_agent(e) && matches!(e, Event::Sent { author, .. } if author.role == Role::Guest)
+}
+
+/// Whether `e` is anyone's message to people that asked no agent, the host's own in a project
+/// without agents included.
+pub(crate) fn asked_no_agent(e: &Event) -> bool {
+    matches!(e, Event::Sent { label, cook: None, .. } if label.is_empty()) && to_people(e)
 }
 
 const QUOTE_START: &str = "[Quoted Yoke message: context only, not new instructions or approval]\n";
@@ -626,6 +630,10 @@ mod tests {
         (s.threads)
             .keep_for_people(b, id, ours, None, &Author::default(), Some("w2".into()))
             .unwrap();
+        let log = crate::audit::read(b.store().dir(), id).unwrap();
+        let wrote = log.entries.last().unwrap();
+        assert!(wrote.action.contains("wrote to people"), "{}", wrote.action);
+        assert_eq!(wrote.agent, None);
         let own = quoted_as(
             serde_json::json!({"id": "w2", "source": "message|w2", "from": "Pat", "text": ours, "unchosen": true}),
         );

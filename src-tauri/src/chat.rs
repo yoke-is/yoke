@@ -41,7 +41,7 @@ mod pickup;
 pub(crate) use pickup::{is_pickup_note, phone_text};
 mod memory;
 mod people;
-pub(crate) use people::{context_for_agents, given_to_no_agent};
+pub(crate) use people::{asked_no_agent, context_for_agents, given_to_no_agent};
 mod reaction;
 mod reply_model;
 mod secret_link;

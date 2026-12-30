@@ -575,7 +575,7 @@ pub fn from_event(e: &Event) -> Fact {
             context,
             ..
         } => {
-            if crate::chat::given_to_no_agent(e) {
+            if crate::chat::asked_no_agent(e) {
                 let action = format!("{} wrote to people in {to}", author.name);
                 let mut f = Fact::new(*at, "message", action, Actor::person(author));
                 f.approval = Some(Approval::NotRequired);
