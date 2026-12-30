@@ -78,6 +78,14 @@ export const answersInThread = (t: Turn): boolean => !t.posted && !isHelpTurn(t)
  *  message there is one of its replies. */
 export const underRoot = (t: Turn, root: string): boolean => (t.posted ? t.id !== root : answersInThread(t));
 
+/** Whether reply `r` to `t`, the first message of a thread, shows in the thread. The front line's shows
+ *  under the message in the channel. */
+export const replyInThread = (t: Turn, r: { front?: boolean } | undefined): boolean => answersInThread(t) && !r?.front;
+
+/** The first message of a thread with only the replies that show in the thread. */
+export const rootInThread = (group: TurnGroup): TurnGroup =>
+  group.map((t) => (t.replies.some((r) => r.front) ? { ...t, replies: t.replies.filter((r) => !r.front) } : t)) as TurnGroup;
+
 export type Participant = { person: Author } | { agent: string; turn: Turn };
 export interface ThreadSummary {
   /** Messages under the first: people's, and agents' answers. */
@@ -95,6 +103,7 @@ export interface ThreadSummary {
 
 /** `project` is the one the thread is in, whose Concierge posts there. */
 export function summarize(root: TurnGroup, replies: readonly TurnGroup[], mine: (t: Turn) => boolean, project: string): ThreadSummary | null {
+  root = rootInThread(root);
   const sum: ThreadSummary = { count: 0, progress: false, who: [], last: 0, lastOther: 0, newest: null };
   const said: { at: number; key: string; by: Participant; own: boolean; text: string }[] = [];
   for (const group of [root, ...replies]) {

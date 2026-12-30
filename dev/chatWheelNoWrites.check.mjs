@@ -13,8 +13,9 @@ assert.ok(process.env.YOKE_MOCK_URL, 'Run this through scripts/check-ui.py.');
 const ID = '01SEEDLOCAL';
 const TURNS = 150;
 const ABOVE = 125;
-/** Turns above the reader still waiting for their answer. */
-const WAITING = 12;
+/** Turns above the reader still waiting for their answer. Each grows by only about 8px: its "Received" goes
+ *  as the answer's line comes. */
+const WAITING = 24;
 /** The wheel goes on this many steps after the app has the answers: an app that holds the drawing
  *  while the wheel moves draws them only once it stops. */
 const AFTER = 20;
