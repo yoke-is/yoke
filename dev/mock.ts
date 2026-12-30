@@ -1089,7 +1089,7 @@ let rejoined = false;
 /** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
 const guestHires: { id: string; name: string; state: "waiting" }[] = [];
 /** This Mac's own agents an Owner guest's Yoke offered to the project (`mode=guest&access=owner&myagents`). */
-const guestOffers: { name: string; runtime: string; state: string; error?: string; chosen?: boolean }[] = params.has("myagents")
+const guestOffers: { name: string; runtime: string; state: string; error?: string; withdraw?: boolean; chosen?: boolean }[] = params.has("myagents")
   ? [{ name: "scout", runtime: "claude", state: "waiting" }, { name: "probe", runtime: "codex", state: "approved" }, { name: "ranger", runtime: "gemini", state: "removed" }, ...(params.has("unclaimed") ? [{ name: "kestrel", runtime: "claude", state: "approved", chosen: false }] : [])]
   : [];
 /** Messages from the project that wait for this person's Approve before their own agent starts (`agentasks`). */
@@ -3281,7 +3281,7 @@ mockIPC(async (cmd, args) => {
       return { state: "added", name: a.name };
     }
     // As GuestRoom::withdraw_offer and offer_again: Withdraw waits for the host's Yoke to take the
-    // agent out (never with myagents=away). Offer again puts it back at once, except one the host
+    // agent out (never with myagents=away; it refuses with myagents=refuses). Offer again puts it back at once, except one the host
     // removed, which the mock host holds for its Approve.
     case "guest_withdraw_agent":
     case "guest_offer_agent": {
@@ -3305,7 +3305,8 @@ mockIPC(async (cmd, args) => {
         if (params.get("myagents") !== "away") {
           setTimeout(() => {
             if (o.state !== "withdrawing") return;
-            o.state = "withdrawn";
+            if (params.get("myagents") === "refuses") Object.assign(o, { state: "refused", withdraw: true, error: "Withdraw didn't go through: relay error" });
+            else o.state = "withdrawn";
             void emit("guest-changed", null);
           }, 1500);
         }

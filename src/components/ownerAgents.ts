@@ -116,6 +116,8 @@ const PRESSED: Record<OfferAct, string> = { add: "Adding…", withdraw: "Withdra
  *  of sight of someone reading the newest messages. */
 const pressed = new Map<string, OfferAct>();
 const cameTo = new Map<string, { text: string; failed: boolean; stood: string }>();
+/** Withdraws that wait for the owner's Yoke, so its refusal is said once. */
+const waits = new Set<string>();
 const offerKey = (p: Project, o: OwnerOffer) => `${p.id} ${o.name.toLowerCase()}`;
 const stands = (o: OwnerOffer | undefined) => JSON.stringify([o?.state, o?.chosen, o?.error]);
 
@@ -133,6 +135,7 @@ async function press(p: Project, o: OwnerOffer, does: OfferAct) {
     if (joined) joined.offers = offers;
     const at = now();
     if (does === "withdraw" && at) say(`${o.name}: ${callOwner(offerLine(at), p.id)}`);
+    if (does === "withdraw" && at?.state === "withdrawing") waits.add(key);
     if (does === "add" && at?.state === "approved") text = "Added. It can take messages now.";
   } catch (e) {
     failed = true;
@@ -155,6 +158,7 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
   const last = cameTo.get(key);
   const said = last?.stood === stands(o) ? last : undefined;
   if (last && !said) cameTo.delete(key);
+  if (o.state !== "withdrawing" && waits.delete(key) && o.state === "refused") say(`${o.name}: ${callOwner(offerLine(o), p.id)}`);
   const act = (does: OfferAct, label: string, cls: string, context: string) => {
     const b = withContext(button(doing === does ? PRESSED[does] : label, () => void press(p, o, does), `btn ${cls}`), controlContext(context, p));
     b.disabled = doing !== undefined;
@@ -172,10 +176,11 @@ function offerRow(p: Project, o: OwnerOffer): HTMLElement {
     said ? h("span", { class: `note owner-offer-said${said.failed ? " error" : ""}` }, said.text) : null,
   );
   if (add || withdraw || again) return li;
-  // With no button while a Withdraw waits, the row holds the focus, then hands it to Offer again.
+  // With no button while a Withdraw waits, the row holds the focus, then hands it to Offer again, or
+  // to Withdraw if that was refused.
   li.tabIndex = -1;
   li.setAttribute("aria-label", o.name);
-  return focusKeyed(li, `offer:row:${key}`, `offer:offer:${key}`);
+  return focusKeyed(li, `offer:row:${key}`, `offer:offer:${key}`, `offer:withdraw:${key}`);
 }
 
 /** A person's heading over their agents. */

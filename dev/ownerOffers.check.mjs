@@ -98,6 +98,17 @@ try {
     assert.equal(await focused(), moves ? 'scout BUTTON' : 'ranger BUTTON');
   }
 
+  // Refused by the host's Yoke: Withdraw, the row's only button then, takes the focus, and the reason
+  // is said once, however often the row is drawn again.
+  await page.goto(urlWith('refuses'));
+  await rows().filter({ hasText: 'probe' }).locator('.owner-offer-withdraw').press('Enter');
+  await rows().filter({ hasText: WITHDRAWING }).waitFor();
+  const refused = "Withdraw didn't go through: relay error";
+  await rows().filter({ hasText: refused }).waitFor();
+  assert.equal(await focused(), 'probe BUTTON');
+  await page.evaluate(async () => (await import('/src/app.ts')).render());
+  assert.equal(await page.locator('body > .visually-hidden[role="status"]').textContent(), `probe: ${refused}`);
+
   // While the host's Yoke is away, the Withdraw keeps waiting: it never says the agent is out.
   await page.goto(urlWith('away'));
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
