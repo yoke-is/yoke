@@ -583,7 +583,8 @@ fn outdated_kitchen(detail: &str) -> bool {
 fn failed(message: &'static str) -> BridgeError {
     BridgeError::Refused(message.into())
 }
-type Jobs = Mutex<HashMap<String, Arc<AtomicBool>>>;
+/// Each setup's cancel flag, and whether its last Start left the worker running.
+type Jobs = Mutex<HashMap<String, (Arc<AtomicBool>, bool)>>;
 static CONNECTION_LOCK: Mutex<()> = Mutex::new(());
 static INSTALLING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 struct InstallGuard(String);
@@ -1550,7 +1551,12 @@ pub fn act(
                 key != &format!("{}:claude", target.host)
                     && key != &format!("{}:codex", target.host)
             });
-        if let Some(flag) = jobs().lock().unwrap().get(&key) {
+        if let Some((flag, finished)) = jobs().lock().unwrap().get(&key) {
+            if *finished && !stop.is_stopped() {
+                let mut check = empty_check(&target, "Setup had already finished, so the worker is running on your other Mac. Press Disconnect worker to stop it.");
+                check.phase = "running";
+                return Ok(connected(&b, &target, check));
+            }
             flag.store(true, Ordering::SeqCst);
         }
         // Dropping SSH can leave the remote shell and its sign-in running; end that
@@ -1588,12 +1594,13 @@ pub fn act(
     }
     let (cancel, fresh) = {
         let mut all = jobs().lock().unwrap();
-        let fresh =
-            !all.contains_key(&key) || all.get(&key).is_some_and(|f| f.load(Ordering::SeqCst));
+        let fresh = (all.get(&key)).is_none_or(|(f, _)| f.load(Ordering::SeqCst));
         if fresh {
-            all.insert(key.clone(), Arc::new(AtomicBool::new(false)));
+            all.insert(key.clone(), Default::default());
         }
-        (Arc::clone(all.get(&key).unwrap()), fresh)
+        let job = all.get_mut(&key).unwrap();
+        job.1 = false;
+        (Arc::clone(&job.0), fresh)
     };
     if fresh {
         let flag = Arc::clone(&cancel);
@@ -2047,21 +2054,40 @@ pub fn act(
                 if !confirmed {
                     return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
                 }
-                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
-                    return Err(failed("Worker setup stopped."));
+                let stopped = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
+                // The last moment a Cancel counts; a later one is told that the worker runs.
+                let finish = || {
+                    let mut all = jobs().lock().unwrap();
+                    if stopped() {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    all.entry(key.clone()).or_default().1 = true;
+                    Ok(())
+                };
+                // A swarm that ran before, or that someone else started too, isn't Cancel's to end.
+                let mut ours = new_engine.armed;
+                if let (true, Some((k, since))) = (ours, &new_engine.recovery) {
+                    ours = false;
+                    crate::agents_start::cleanup_unclaimed(&b, k, *since, || ours = true);
+                }
+                if !ours {
+                    finish()?;
                 }
                 // Its Concierge hears the project's id now, before anyone tickets it.
-                if let Err(e) = crate::concierge_brief::brief(&b, &project, &|| stop.is_stopped()) {
+                if let Err(e) = crate::concierge_brief::brief(&b, &project, &stopped) {
                     crate::applog::write(&format!("Concierge brief for {}: {e}", project.name));
                 }
                 step.set("finishing setup");
                 clear_cleanup(&b, &target)?;
-                new_engine.armed = false;
                 check.phase = "running";
                 check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
                 if !keep_busy(&remote, &target, &engine.id) {
                     check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
                 }
+                if ours {
+                    finish()?;
+                }
+                new_engine.armed = false;
                 check.project = Some(project.id);
                 Ok(check)
             })();
@@ -5088,6 +5114,41 @@ esac
         let stop = Arc::new(crate::stop::Stop::load(dir.path()));
         (dir, Arc::new(bridge), stop, target, log)
     }
+    /// Pressed twice while Start, its worker confirmed, still tells the Concierge or adds the idle
+    /// check, Cancel ends a swarm this Start opened and leaves one that ran before.
+    #[test]
+    fn a_cancel_while_start_finishes_up_stops_the_worker_or_says_it_runs() {
+        let cases = ["ticket", "schedule"].map(|step| [(step, false), (step, true)]);
+        for (step, ran) in cases.into_iter().flatten() {
+            let (dir, b, stop, target, _) = reuse_rig(&[true]);
+            let at = |name: &str| dir.path().join(name);
+            let edit = |name: &str, from: &str, to: &str| {
+                let text = std::fs::read_to_string(at(name)).unwrap();
+                std::fs::write(at(name), text.replacen(from, to, 1)).unwrap();
+            };
+            edit("ssh", "supervisor_signed_in=0", "supervisor_signed_in=1");
+            std::fs::copy(at("ssh"), at(".local/bin/node")).unwrap();
+            std::fs::write(at(".local/bin/node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            edit("kitchen", "\nls) ", &format!("\nopen) touch ~/engine ;;\nsuspend) rm ~/engine ;;\n{step}) touch ~/held; while [ ! -e ~/go ]; do sleep 0.02; done ;;\nls) [ -e ~/engine ] || {{ echo '{{\"kitchens\":[]}}'; exit; }}; "));
+            if ran {
+                std::fs::write(at("engine"), "").unwrap();
+            }
+            let run = |action| act(Arc::clone(&b), Arc::clone(&stop), target.clone(), action);
+            std::thread::scope(|scope| {
+                let start = scope.spawn(|| run(Action::Start));
+                wait_until("Start is finishing up", 30, || at("held").exists());
+                let [first, second] = [(); 2].map(|()| run(Action::Cancel));
+                std::fs::write(at("go"), "").unwrap();
+                let started = start.join().unwrap().is_ok();
+                let said = [first, second, run(Action::Cancel)];
+                let told = said.map(|c| c.unwrap().detail.contains("Press Disconnect worker"));
+                let now = (started, at("engine").exists(), told);
+                assert_eq!(now, (ran, ran, [ran; 3]), "{step}, ran before: {ran}");
+            });
+            let _ = run(Action::Disconnect);
+            assert_eq!(run(Action::Cancel).unwrap().phase, "blocked");
+        }
+    }
     /// `reuse_rig` with a swarm (running or not) in another folder than the one being set up, tools
     /// that work but aren't Yoke's latest, and an `install.sh` that only leaves its stamp.
     fn old_tools_rig(
@@ -6618,7 +6679,7 @@ chmod 755 "$root/bin/$t""#,
         jobs()
             .lock()
             .unwrap()
-            .insert(t.key(), Arc::new(AtomicBool::new(true)));
+            .insert(t.key(), (Arc::new(AtomicBool::new(true)), false));
         let error = act(
             Arc::new(bridge),
             Arc::new(crate::stop::Stop::load(dir.path())),
@@ -6636,6 +6697,7 @@ chmod 755 "$root/bin/$t""#,
             .unwrap()
             .get(&t.key())
             .unwrap()
+            .0
             .load(Ordering::SeqCst));
     }
 }
