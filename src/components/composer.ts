@@ -9,7 +9,7 @@ import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
-import { button, h } from "../dom";
+import { button, h, mount } from "../dom";
 import { afterPrefix, codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, peopleOnly, type Project } from "../logic";
@@ -36,7 +36,7 @@ import { sourceAnchor, sourceAt, sourceImage, sourceWords } from "../replySource
 import { replyQuote } from "./replyQuote";
 import { isOwnerAgentMention, whoseAgent } from "../ownerAgentsLogic";
 import { answersAgent } from "../chat";
-import { knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
+import { focusKept, knownMentions, mentionWorld, openThreadOf, showInChat, threadReply } from "./chatView";
 import { mentionedAgent } from "../agentMentionLogic";
 import { kindOf } from "../agentLogic";
 import { used } from "../called";
@@ -533,16 +533,23 @@ function showRef(b: Built) {
   }, "attach-x")));
   const reply = replyFor(p.id);
   const events = chat.threads.get(p.id) ?? [];
-  const anchor = reply && sourceAnchor(events, reply);
-  b.ref.replaceChildren(
-    ...(reply ? [replyQuote(reply, anchor ? () => showInChat(p.id, anchor) : null, () => {
-      clearReply(p.id);
-      showRef(b);
-      b.text.focus();
-    }, sourceImage(events, reply), p.id, sourceWords(events, reply))] : []),
+  const anchor = () => reply && sourceAnchor(chat.threads.get(p.id) ?? [], reply);
+  const quote = reply && focusKept(replyQuote(reply, anchor() ? () => {
+    const at = anchor();
+    if (at) showInChat(p.id, at);
+  } : null, () => {
+    clearReply(p.id);
+    showRef(b);
+    b.text.focus();
+  }, sourceImage(events, reply), p.id, sourceWords(events, reply)), `quote:${reply.source}:${reply.image ?? ""}`);
+  const was = b.ref.firstElementChild;
+  mount(b.ref, [
+    // One that says the same stays on the page: a button replaced while Space is down never gets its click.
+    quote && was?.isEqualNode(quote) ? was : quote,
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
-  );
+  ]);
+  focusKept(b.ref, "ref");
   // A chosen Reply can change who the message reaches.
   showTo(b);
   label(b, p);

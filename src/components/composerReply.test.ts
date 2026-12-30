@@ -92,6 +92,35 @@ describe("reply drafts in the composer", () => {
     expect(document.body.textContent).toContain("Remove the quote to open Help");
     expect(text.value).toBe("@help");
   });
+  it("leaves focus on a button above the box through a redraw, and never gives it to another quote's", async () => {
+    const [{ referTo, composer }, { chooseReply }, { chat }, { keepingFocus }] = await Promise.all([import("./composer"), import("../replyDrafts"), import("../chat"), import("../dom")]);
+    const draw = (words?: string) => {
+      if (words !== undefined) chat.threads.set("p", words ? [{ type: "sent", id: "m1", at: 1, text: words, to: "p", label: "AD" }] : []);
+      keepingFocus(() => document.body.replaceChildren(composer(p as never)));
+    };
+    const at = (button: string) => document.querySelector<HTMLButtonElement>(`.ref-slot ${button}`)!;
+    const ref = { id: "m1", source: "message|m1", from: "Host", text: "Which release?" };
+    chooseReply("p", ref);
+    referTo(p as never, "yk-1");
+    for (const button of [".msg-pill", ".attach-x", ".reply-cancel"]) {
+      draw("Which release?");
+      const was = at(button);
+      was.focus();
+      draw();
+      // The same button, so a Space held down across the redraw still presses it.
+      if (button !== ".attach-x") expect(at(button)).toBe(was);
+      draw("Which release, then?");
+      expect(at(button)).not.toBe(was);
+      expect(document.activeElement).toBe(at(button));
+    }
+    draw("");
+    expect([at(".msg-pill").disabled, document.activeElement === at(".reply-cancel")]).toEqual([true, true]);
+    chooseReply("p", { ...ref, id: "m2", source: "message|m2" });
+    draw();
+    expect(document.activeElement).toBe(document.body);
+    at(".reply-cancel").click();
+    expect(at(".reply-quote")).toBeNull();
+  });
 });
 
 describe("a Viewer's composer", () => {
