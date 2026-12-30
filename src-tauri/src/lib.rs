@@ -144,6 +144,7 @@ mod reply_pictures;
 pub mod reply_review;
 pub mod report;
 pub mod request_cap;
+mod reserved;
 mod retire_finished;
 pub mod risk;
 pub mod room;
