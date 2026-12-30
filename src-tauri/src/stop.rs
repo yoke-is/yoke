@@ -1292,6 +1292,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_back", "move an agent back"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_plan", "read which agents can move"),
+    ("agent_restart", "restart an agent"),
     ("agent_retire", "retire an agent"),
     ("agent_retire_finished", "retire an agent"),
     ("bd_init", "set up beads"),
@@ -1310,6 +1311,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
     ("guest_offer_agent", "offer an agent"),
+    ("guest_own_agent_start", "start an agent"),
     ("guest_withdraw_agent", "withdraw an agent"),
     ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),
@@ -1357,6 +1359,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("support_dm_list", "read your messages with the Yoke team"),
     ("support_dm_send", "send a message to the Yoke team"),
     ("support_dm_team", "find the Yoke team"),
+    ("support_ticket_updates", "read your support tickets"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1416,6 +1419,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "reading_answer",
     "reading_undo",
     "readings_list",
+    // A task's priority here, as `bead_set_priority` changes it: this Mac's own tracker only.
+    "urgent_keep",
+    "urgent_look",
+    "urgent_lower",
+    "urgent_undo",
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
@@ -1464,7 +1472,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_note_read",
     "nearby_macs",
     "node_agent_stop",
+    // Ends an agent, as `node_agent_stop` does.
+    "guest_own_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
+    "guest_own_agents",
     "node_agents",
     "own_agents_here",
     // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.

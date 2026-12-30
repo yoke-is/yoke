@@ -5,7 +5,7 @@ import type { BeadDetail } from "../boardLogic";
 import { decodeReply } from "../replyLogic";
 
 const app = vi.hoisted(() => ({
-  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" } },
+  state: { role: "host", projects: [{ id: "p", name: "Yoke", chief: "AD", kitchen: { host: "local" } }], mode: { kind: "inbox" }, status: new Map<string, unknown>() },
   call: vi.fn(),
   render: vi.fn(),
   select: vi.fn(),
@@ -246,6 +246,26 @@ it.each([
   expect(await approve(source)).toBe(false);
   expect((await shown()).textContent).toContain(words);
   closeInboxCard();
+});
+
+it("a task approved in a project without agents is done with: nobody else is told", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : cmd === "bead_write" ? "DROdio" : null));
+  app.state.status.set("p", { kitchen_id: "", agents: [], without_agents: true });
+  const { openInboxCard, closeInboxCard, approve } = await import("./inboxCard");
+  const approved = vi.fn();
+  const source = { kind: "task" as const, news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn(), approved };
+  try {
+    openInboxCard(source);
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+    expect((await shown()).querySelector<HTMLElement>("button.approve")!.title).toBe('Posts "Approved. Go ahead." on the task');
+    expect(await approve(source)).toBe(true);
+    expect(approved).toHaveBeenCalledTimes(1);
+    expect(chat.tellConcierge).not.toHaveBeenCalled();
+    expect((await shown()).textContent).not.toContain("Concierge wasn't told");
+  } finally {
+    closeInboxCard();
+    app.state.status.delete("p");
+  }
 });
 
 it.each<[string, boolean | Error]>([["says no", false], ["throws", new Error("outbox full")]])("a task approved but not passed on to the Concierge stays listed: telling it %s", async (_, told) => {
@@ -1054,4 +1074,25 @@ it("says on the one message of a card that may not have reached the lead, as a d
   expect([...inboxCardOverlay()!.querySelectorAll(".card-chat-lines > *")].map((l) => l.hasAttribute("data-host-only"))).toEqual([true, false, false]);
   closeInboxCard();
   chat.chat.threads.clear();
+});
+
+it("a task held for one reading names a Concierge only where there is one", async () => {
+  const { openInboxCard, closeInboxCard, inboxCardOverlay } = await import("./inboxCard");
+  const held = { bead: { ...detail.bead, status: "blocked", labels: ["one-reading"] }, comments: [] };
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? held : null));
+  const kitchen = app.state.projects[0].kitchen as { host: string; name?: string };
+  const says = async () => {
+    openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+    await vi.waitFor(() => expect(inboxCardOverlay()!.textContent).toContain("held"));
+    const words = inboxCardOverlay()!.textContent!;
+    closeInboxCard();
+    return words;
+  };
+  expect(await says()).toContain("Concierge");
+  kitchen.name = "no-swarm:p";
+  try {
+    expect(await says()).not.toContain("Concierge");
+  } finally {
+    delete kitchen.name;
+  }
 });
