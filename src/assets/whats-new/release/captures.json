@@ -1,38 +1,55 @@
 {
-  "version": "0.1.37",
-  "source": "626cf875eb57c0898da419d09dbd5c7df7ed1c90",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "several-shared-projects",
-      "file": "several-shared-projects.png",
-      "alt": "The project list with two projects shared by other people, the second just joined",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Each project you joined is in your list, with who shared it.",
-          "x": 9.6,
-          "y": 56.7
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Leave one here. The others stay.",
-          "x": 40.1,
-          "y": 43
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "yoke-team-mention",
-      "file": "yoke-team-mention.png",
-      "alt": "The @ list with a person marked Yoke support, beside a conversation with that person",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Type @ and a name. People on the Yoke team are marked Yoke support.",
-          "x": 26.3,
-          "y": 78.1
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Pick one and write here. It goes to that person, not into the project’s chat.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
+        }
+      ]
+    },
+    {
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
+      "steps": [
+        {
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
+        },
+        {
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

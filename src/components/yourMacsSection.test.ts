@@ -315,7 +315,7 @@ it.each([
   ["fails", "Yoke couldn't remove that Mac. It is still paired. Try again."],
 ])("when the server %s, Remove says so and leaves the row as it was", async (_case, words) => {
   const call = vi.fn(async (cmd: string) => {
-    if (cmd === "node_revoke") throw words;
+    if (cmd === "node_revoke") throw { kind: "refused", message: words };
     return [mine, studio, air];
   });
   const s = yourMacsSection(call as never, () => NOW, () => "user_a");
@@ -358,8 +358,8 @@ it("a failed Remove followed by a failed read keeps the rows and says both", asy
   vi.useFakeTimers();
   let reads = 0;
   const call = vi.fn(async (cmd: string) => {
-    if (cmd === "node_revoke") throw "Yoke couldn't remove that Mac. It is still paired. Try again.";
-    if (++reads > 1) throw "Yoke couldn't reach its server. Check your connection and try again.";
+    if (cmd === "node_revoke") throw { kind: "refused", message: "Yoke couldn't remove that Mac. It is still paired. Try again." };
+    if (++reads > 1) throw { kind: "refused", message: "Yoke couldn't reach its server. Check your connection and try again." };
     return [mine, studio];
   });
   const s = yourMacsSection(call as never, () => NOW, () => "user_a");
@@ -380,9 +380,9 @@ it("a failed Remove followed by a failed read keeps the rows and says both", asy
 
 it("a read already under way when Remove fails doesn't end the rows' protection for the read after it", async () => {
   vi.useFakeTimers();
-  const reads: { ok: (m: NodeMac[]) => void; no: (e: string) => void }[] = [];
+  const reads: { ok: (m: NodeMac[]) => void; no: (e: unknown) => void }[] = [];
   const call = vi.fn((cmd: string) => {
-    if (cmd === "node_revoke") return Promise.reject("Yoke couldn't remove that Mac. It is still paired. Try again.");
+    if (cmd === "node_revoke") return Promise.reject({ kind: "refused", message: "Yoke couldn't remove that Mac. It is still paired. Try again." });
     return new Promise<NodeMac[]>((ok, no) => reads.push({ ok, no }));
   });
   const s = yourMacsSection(call as never, () => NOW, () => "user_a");
@@ -396,10 +396,10 @@ it("a read already under way when Remove fails doesn't end the rows' protection 
   document.querySelector<HTMLButtonElement>("dialog.confirm-dialog .confirm-dialog-yes")!.click();
   await vi.advanceTimersByTimeAsync(0);
   // The read that began before Remove fails; then the one begun after it fails too.
-  reads.shift()!.no("Yoke couldn't reach its server. Check your connection and try again.");
+  reads.shift()!.no({ kind: "refused", message: "Yoke couldn't reach its server. Check your connection and try again." });
   await vi.advanceTimersByTimeAsync(0);
   expect(reads).toHaveLength(1);
-  reads.shift()!.no("Yoke couldn't reach its server. Check your connection and try again.");
+  reads.shift()!.no({ kind: "refused", message: "Yoke couldn't reach its server. Check your connection and try again." });
   await vi.advanceTimersByTimeAsync(0);
   expect(texts(s.element)).toEqual(["MacBook ProThis MacOnlineUnpair", "StudioOnlineRemove", "AirLast seen 2 h agoRemove"]);
   expect(s.element.querySelector(".your-macs-error")!.textContent).toBe("Yoke couldn't remove that Mac. It is still paired. Try again.");
@@ -407,7 +407,7 @@ it("a read already under way when Remove fails doesn't end the rows' protection 
   expect(removeOf(s.element, "Air")!.disabled).toBe(false);
   // Once that read has ended, a failed read drops them again.
   await vi.advanceTimersByTimeAsync(10_000);
-  reads.shift()!.no("Yoke couldn't reach its server. Check your connection and try again.");
+  reads.shift()!.no({ kind: "refused", message: "Yoke couldn't reach its server. Check your connection and try again." });
   await vi.advanceTimersByTimeAsync(0);
   expect(texts(s.element)).toEqual([]);
 });

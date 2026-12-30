@@ -22,6 +22,9 @@ use std::time::Duration;
 pub const MAX_FILES: usize = 2000;
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
 const LOG: &str = "deploys.jsonl";
+
+/// Why a deploy that a Stop overtook was refused.
+pub(crate) const STOPPED: &str = "Everything is stopped. Resume to deploy a preview.";
 /// Where a build usually puts a static site, in the order they're tried; "" is the project folder.
 const SITE_DIRS: [&str; 5] = ["dist", "build", "out", "public", ""];
 
@@ -478,6 +481,9 @@ fn takedown_reason(status: u16) -> String {
 
 /// Why a rollback didn't go through, in words a person can act on.
 fn rollback_reason(status: u16, error: &str) -> String {
+    if crate::ai::needs_verified_email(status, Some(error)) {
+        return crate::ai::VERIFY_EMAIL.into();
+    }
     match (status, error) {
         (401, _) => "Log in to Yoke to roll the preview back.".into(),
         (403, "blocked") => {
@@ -499,6 +505,9 @@ fn rollback_reason(status: u16, error: &str) -> String {
 /// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`); the price is its
 /// `DEPLOY_CREDITS_PER_MONTH` and `DEPLOY_PERIOD_MS` (`relay/src/deployMeter.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
+    if crate::ai::needs_verified_email(status, Some(error)) {
+        return crate::ai::VERIFY_EMAIL.into();
+    }
     match (status, error) {
         (401, _) => "Sign up or log in to Yoke to deploy.".into(),
         (403, "blocked") => {
@@ -829,7 +838,7 @@ pub fn send(
         Err(e) => return refused(no_token(e)),
     };
     if stopped() {
-        return refused("Everything is stopped. Resume to deploy a preview.");
+        return refused(STOPPED);
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut body = serde_json::json!({
@@ -876,7 +885,10 @@ pub fn deploy_at(
     }
 }
 
-/// Who can open the caller's preview, as the relay answers: `public`, `permissioned`, or `ungated`
+/// What a preview's access can be set to: anyone, the project's people, or only its owner and Admins.
+const ACCESS: [&str; 3] = ["public", "permissioned", "admins"];
+
+/// Who can open the caller's preview, as the relay answers: one of `ACCESS`, or `ungated`
 /// for one uploaded before previews had a sign-in gate, which anyone with its address can open.
 pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access")).ok()?;
@@ -897,7 +909,7 @@ pub fn access_at(base: &str, token: &Token, id: &str) -> Option<String> {
             .map(|_| "ungated".into()),
         access => access
             .as_str()
-            .filter(|v| ["public", "permissioned"].contains(v))
+            .filter(|v| ACCESS.contains(v))
             .map(str::to_owned),
     }
 }
@@ -909,8 +921,8 @@ pub fn set_access_at(
     access: &str,
     room: Option<&str>,
 ) -> Result<String, String> {
-    if !["public", "permissioned"].contains(&access) {
-        return Err("Choose Public or Permissioned.".into());
+    if !ACCESS.contains(&access) {
+        return Err("Choose Public, Permissioned or Admins only.".into());
     }
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/access"))
         .map_err(|_| "Untrusted server address.")?;
@@ -941,7 +953,7 @@ pub fn set_access_at(
     value
         .get("before")
         .and_then(|v| v.as_str())
-        .filter(|v| ["public", "permissioned"].contains(v))
+        .filter(|v| ACCESS.contains(v))
         .map(str::to_owned)
         .ok_or_else(|| "Couldn't read the access change receipt.".into())
 }
@@ -1032,8 +1044,8 @@ pub fn log_access(
     )
 }
 
-/// Every change to who can open a preview: Public or Permissioned (`log_access`), and each link
-/// made or removed (`product_links`).
+/// Every change to who can open a preview: Public, Permissioned or Admins only (`log_access`), and
+/// each link made or removed (`product_links`).
 pub const ACCESS_LOG: &str = "deploy-access.jsonl";
 
 pub fn append_access(store: &Store, line: &serde_json::Value) -> Result<(), String> {
@@ -1240,12 +1252,22 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     }
 }
 
-/// Re-point project `id`'s preview to the upload before the one it shows now.
-pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
+/// Re-point project `id`'s preview to the upload before the one it shows now. `refusal` is asked
+/// for a reason not to after the token, which can take a while to renew, and comes before its error.
+pub fn roll_back_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    refusal: &dyn Fn() -> Option<String>,
+) -> Outcome {
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
         return refused("Yoke's server address isn't one it can deploy through.");
     };
-    let token = match token(base) {
+    let token = token(base);
+    if let Some(why) = refusal() {
+        return refused(why);
+    }
+    let token = match token {
         Ok(token) => token,
         Err(e) => return not_rolled_back(e),
     };
@@ -1318,6 +1340,15 @@ pub(crate) fn not_rolled_back(e: String) -> Outcome {
         NoToken::Keychain => "Yoke couldn't read or save your sign-in in the Keychain, so nothing was rolled back. Try again, and allow Yoke if your Mac asks. If it keeps happening, log in again.",
         NoToken::Unchecked => "Yoke couldn't check your sign-in, so nothing was rolled back. Check the connection and try again.",
     })
+}
+
+/// `not_rolled_back` for an account that couldn't be settled as Roll back was pressed. It may be said
+/// after a wait, to someone who has logged in since.
+pub(crate) fn not_settled(e: String) -> Outcome {
+    match crate::auth::no_token(&e) {
+        crate::auth::NoToken::SignedOut => refused("You weren't logged in to Yoke when you pressed Roll back, so nothing was rolled back. Once you're logged in, roll back again."),
+        _ => not_rolled_back(e),
+    }
 }
 
 /// Who is signed in, as their id and the name the log shows.
@@ -1442,6 +1473,9 @@ pub struct Entry {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Refused only because everything was stopped, so `reason` holds until Resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// How to undo it, for a deploy that went through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
@@ -1523,6 +1557,7 @@ fn entry_for(
             Outcome::Refused { reason } => Some(reason.clone()),
             _ => None,
         },
+        stopped: matches!(outcome, Outcome::Refused { reason } if reason == STOPPED),
         undo: match outcome {
             Outcome::Deployed { .. } => Some("take the preview down".into()),
             Outcome::RolledBack { .. } => Some("roll back again".into()),
@@ -1653,9 +1688,10 @@ pub struct Listed {
 }
 
 /// `project`'s named products that are up, in the order they were first deployed.
-pub fn named(store: &Store, project: &str) -> Vec<Listed> {
+/// An error when the log can't be read: that says nothing of what is up.
+pub fn named(store: &Store, project: &str) -> io::Result<Vec<Listed>> {
     let mut products: Vec<(String, Option<Named>)> = Vec::new();
-    for e in log_text(store)
+    for e in read_log(store)?
         .lines()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .filter(|e| e.ok && e.project != project && project_of(&e.project) == project)
@@ -1671,7 +1707,7 @@ pub fn named(store: &Store, project: &str) -> Vec<Listed> {
             products.push((e.project, product));
         }
     }
-    products
+    Ok(products
         .into_iter()
         .filter_map(|(id, product)| {
             Some(Listed {
@@ -1679,7 +1715,7 @@ pub fn named(store: &Store, project: &str) -> Vec<Listed> {
                 product: product?,
             })
         })
-        .collect()
+        .collect())
 }
 
 /// The preview's address while it is up: its newest successful deploy, unless a takedown came
@@ -1692,6 +1728,12 @@ pub fn live(store: &Store, project: &str) -> Option<String> {
 pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     let last = history(store, project).into_iter().next()?;
     (last.action != "take_down").then_some(last)
+}
+
+/// `live_deploy`, or an error when the log can't be read: that doesn't say the preview is down.
+pub fn read_live_deploy(store: &Store, project: &str) -> io::Result<Option<Entry>> {
+    read_log(store)?;
+    Ok(live_deploy(store, project))
 }
 
 /// Every preview `deploys.jsonl` names, newest first, each once.
@@ -1785,6 +1827,20 @@ pub(crate) mod tests {
             serde_json::json!({"access":"public", "room":"0123456789abcdef0123456789abcdef"})
         );
         assert!(set_access_at(&base, &token(), "p", "unknown", None).is_err());
+    }
+
+    #[test]
+    fn sets_a_preview_to_admins_only_and_reads_it_back() {
+        let (base, seen) = relay(vec![
+            ("200 OK", r#"{"access":"admins","before":"permissioned"}"#),
+            ("200 OK", r#"{"access":"admins"}"#),
+            ("200 OK", r#"{"access":"public","before":"admins"}"#),
+        ]);
+        let set = |access| set_access_at(&base, &token(), "p", access, None);
+        assert_eq!(set("admins").unwrap(), "permissioned");
+        assert_eq!(access_at(&base, &token(), "p").as_deref(), Some("admins"));
+        assert_eq!(set("public").unwrap(), "admins");
+        assert_eq!(seen.lock().unwrap()[0].1, r#"{"access":"admins"}"#);
     }
 
     #[test]
@@ -1945,7 +2001,7 @@ pub(crate) mod tests {
         assert_eq!(pack_at(&base, &token, "p"), None);
         assert_eq!(hosted_at(&base, &token), None);
         let _ = take_down_at(&base, &token, "p");
-        let _ = roll_back_at(&base, &token, "p");
+        let _ = roll_back_at(&base, &token, "p", &|| None);
         let asked = asked.lock().unwrap();
         assert!(asked.len() >= 7, "{asked:?}");
         assert!(asked.iter().all(|s| *s == base), "{asked:?}");
@@ -2317,6 +2373,33 @@ pub(crate) mod tests {
         ] {
             assert!(!secret(name), "{name} should be sent");
         }
+    }
+
+    #[test]
+    fn a_log_that_can_t_be_read_doesn_t_say_the_preview_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        assert_eq!(read_live_deploy(&store, "p1").unwrap(), None);
+        let up = Outcome::Deployed {
+            url: "https://own".into(),
+            skipped: vec![],
+        };
+        let entry = log(&store, "p1", "deploy", &up, 1);
+        assert_eq!(read_live_deploy(&store, "p1").unwrap(), Some(entry));
+        std::fs::write(dir.path().join(LOG), [0xff, 0xfe, b'\n']).unwrap();
+        assert!(read_live_deploy(&store, "p1").is_err());
+    }
+
+    #[test]
+    fn a_refusal_says_when_only_a_stop_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let site = site(&[("index.html", "x")]);
+        let stopped = deploy_at("http://127.0.0.1:9", &token(), "p1", site.path(), &|| true);
+        assert!(log(&store, "p1", "deploy", &stopped, 1).stopped);
+        let entry = log(&store, "p1", "deploy", &refused("nope"), 2);
+        assert!(!entry.stopped);
+        assert!(!serde_json::to_string(&entry).unwrap().contains("stopped"));
     }
 
     #[test]
@@ -3415,6 +3498,10 @@ pub(crate) mod tests {
                 ("502 Bad Gateway", r#"{"error":"credits_unavailable"}"#),
                 "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute.",
             ),
+            (
+                ("409 Conflict", r#"{"error":"verified_email_required"}"#),
+                crate::ai::VERIFY_EMAIL,
+            ),
         ] {
             let (base, _) = relay(vec![answer]);
             assert_eq!(
@@ -3458,6 +3545,7 @@ pub(crate) mod tests {
         let (base, seen) = relay(vec![
             ("200 OK", r#"{"url":"https://a.workers.dev"}"#),
             ("409 Conflict", r#"{"error":"no_previous"}"#),
+            ("409 Conflict", r#"{"error":"verified_email_required"}"#),
             ("404 Not Found", r#"{"error":"nothing_live"}"#),
             ("403 Forbidden", r#"{"error":"blocked"}"#),
             (
@@ -3466,7 +3554,7 @@ pub(crate) mod tests {
             ),
         ]);
         assert_eq!(
-            roll_back_at(&base, &token(), "01PROJECT"),
+            roll_back_at(&base, &token(), "01PROJECT", &|| None),
             Outcome::RolledBack {
                 url: "https://a.workers.dev".into()
             }
@@ -3476,11 +3564,12 @@ pub(crate) mod tests {
             .starts_with("POST /api/deploys/01PROJECT/rollback "));
         for want in [
             "There's no earlier upload to roll back to.",
+            crate::ai::VERIFY_EMAIL,
             "This preview isn't live for the account you're logged in with. If another account deployed it, log in with that one to roll it back.",
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {
-            assert_eq!(roll_back_at(&base, &token(), "01PROJECT"), refused(want));
+            assert_eq!(roll_back_at(&base, &token(), "01PROJECT", &|| None), refused(want));
         }
     }
 
@@ -3675,7 +3764,7 @@ pub(crate) mod tests {
         log(&store, "p1", "deploy", &deployed("https://own"), 1);
         add("p1.b", "Blog", &refused("nope"), 2);
         assert_eq!(
-            named(&store, "p1"),
+            named(&store, "p1").unwrap(),
             [],
             "a refused first deploy adds nothing"
         );
@@ -3686,11 +3775,11 @@ pub(crate) mod tests {
         let again = log(&store, "p1.a", "deploy", &deployed("https://docs"), 6);
         assert_eq!(again.product, Some(pick("Docs", "site")));
         assert_eq!(
-            named(&store, "p1"),
+            named(&store, "p1").unwrap(),
             [up("p1.a", "Docs"), up("p1.b", "Blog")],
             "oldest first, and a redeploy keeps its place"
         );
-        assert_eq!(named(&store, "p1.a"), []);
+        assert_eq!(named(&store, "p1.a").unwrap(), []);
 
         assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
         assert_eq!(history(&store, "p1").len(), 1);
@@ -3700,7 +3789,7 @@ pub(crate) mod tests {
 
         let down = log(&store, "p1.a", "take_down", &Outcome::TakenDown, 7);
         assert_eq!(down.product, Some(pick("Docs", "site")));
-        assert_eq!(named(&store, "p1"), [up("p1.b", "Blog")]);
+        assert_eq!(named(&store, "p1").unwrap(), [up("p1.b", "Blog")]);
         assert_eq!(live(&store, "p1").as_deref(), Some("https://own"));
         let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         assert!(!text.lines().next().unwrap().contains("product"));

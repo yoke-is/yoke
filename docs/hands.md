@@ -8,11 +8,12 @@ the existing prompt controls, including their fresh-screen and authority checks.
 
 An agent's replies and posts are shown as written: nothing reviews them, and none adds
 to this list. What does is a sweep of open `needs-you` tasks with their current comments.
-It sends each task to the project's Concierge as a review ticket, judged against the
-current owner's autonomy policy, which can answer with `human_only: {title, steps}` and
-`urgent: true`: a label alone does not establish that a person must act. A task is
+It asks the project's Concierge about all the tasks that wait for a review in one ticket,
+judged against the current owner's autonomy policy, which can answer for each with
+`human_only: {title, steps}` and `urgent: true`: a label alone does not establish that a
+person must act. A task is
 reviewed again when its title, description, labels or comments change. Audit-log notes
-(comments that start with `Log:` and ask nothing) are left out of the review,
+(comments that start with `Log:` and ask nothing) are left out of the review identity,
 so a new one doesn't repeat it, and neither does a changed status or claim.
 While a review waits, the sweep reads its task again only once the task's list entry
 changes, and it reads the comments of more than two tasks at once in one tracker call.
@@ -25,12 +26,29 @@ which Yoke asks its author to post; Yoke never writes the comment itself. If a
 checklist item can't be saved, the task stays unchecked and is tried again.
 This is a quality convenience, not an authorization boundary.
 
-Reviews are recorded in `reply-reviews/` before the ticket goes, so a restart doesn't
-send one twice, and an unanswered one is sent once more after 15 minutes. Stop and AI
-Enabled off pause them. `no_reply_review: true` in config.json turns them off.
+A Concierge has one review ticket at a time. While it hasn't read or answered it, no other
+goes, and tasks that need a review meanwhile share the next one. What doesn't fit in a
+ticket (about 100 KB of task text) goes in a later one, longest-waiting first.
+If it read the ticket but hasn't answered an hour after Yoke sees that, or the swarm no longer
+has the ticket, the next one asks about those tasks once more. A task waits 17 minutes at
+most: then it goes on without its review, and a verdict that comes later still counts.
+
+Reviews are recorded in `reply-reviews/`, and the ticket in `review-tickets.json`, before it
+goes, so a restart doesn't send one twice. Stop and AI Enabled off pause them.
+`no_reply_review: true` in config.json turns them off.
+
+Before a verdict says nothing waits on the person, the reviewer looks for a step only
+they can do in the task's comments (its Log notes too), the tasks it names or depends on,
+and its earlier reviews (`review_policy` in `risk.rs`). This is an instruction to the
+reviewer; Yoke doesn't check that it was followed.
 
 Earlier versions could hold a reply until a reviewer answered, and asked the person
 here to restore the reviewer. Yoke publishes each such reply and clears its item.
+
+Items that came from a reply or a post are rechecked on a schedule by the review in
+[automatic-unblocking.md](automatic-unblocking.md#the-hosts-inbox). One it finds settled, or that
+the agents decided, is marked handled with the reason and an Undo; one that still needs the host
+says what to do in one line.
 
 ## Which agent posts notify the host
 
@@ -75,3 +93,31 @@ State and acknowledgement history live in `hands.json` in Yoke's local data
 folder. A review's identity includes project, task, text and policy; repeated
 sweeps do not duplicate it. Only the host's app can read these records over IPC.
 Personal details are never placed in a public Board task by this code.
+
+## Task corrections and attention
+
+Priority changes also request a fresh review. Whole notes of at most 4,000 characters
+among the three latest audit-log notes accompany the ask as evidence, without changing
+its review identity. A longer note is omitted rather than clipped, and so is every note
+older than it, which it may have reversed; read the full task when needed. A reviewed P0
+human action also shows a warning if its verdict omitted urgency.
+
+The reviewer can propose a corrected Unblock with `replacement_basis`, quoting the exact
+latest Unblock comment or an attached evidence note. The reviewer must explain how that
+source supports changed factual claims. An open related task alone does not prove its
+main work is unfinished. Matching a quotation establishes provenance, not factual truth.
+Yoke asks the author to verify the changed facts before posting; it never writes the
+comment itself. An unsupported proposal leaves the earlier Unblock in place.
+
+An absent, stale or unmatched basis prevents forwarding. Citations are checked against
+the current ask and bounded notes when read; a note that has rolled out of that context
+no longer supports a handoff. A new Unblock with current facts requests a fresh review;
+an audit Log alone does not repeat one.
+
+Rejected tasks keep their original Unblock, including while a quoted proposal waits for
+its author. Proposed steps do not replace the original action until the author posts a
+verified correction and it passes review. Old checklist items retire so the current task
+appears directly in Inbox, rather than being hidden by obsolete or handled steps. The
+original question keeps needs-answer attention; internal attention markers are removed
+from proposed tracker comments. A rejected P0 request keeps urgent attention. Closed or
+unlabelled tasks still leave the list. A checklist item that cannot be saved is retried.

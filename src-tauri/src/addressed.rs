@@ -84,7 +84,7 @@ impl Names {
             .map(String::as_str);
         let leads = projects.iter().map(crate::chat::agent::chief);
         // The window mentions them by their signed-in name, agents by the Mac's.
-        let signed_in = crate::auth::known_person().map(|p| p.name);
+        let signed_in = crate::auth::last_known_person().map(|p| p.name);
         let author = b.host_author().name;
         let host = [Some(author.as_str()), signed_in.as_deref()];
         Self::new(host.into_iter().flatten(), leads, agents)
@@ -168,7 +168,7 @@ impl Names {
                 || by_name
                     .captures(said)
                     .is_some_and(|m| and.split(&m[1]).all(|name| self.listed(&bare(name))));
-            // Everyone it opens by naming: "For Dragon, AP and DROdio: …".
+            // Everyone it opens by naming: "For Dragon, AP and Marlow: …".
             let named = said
                 .split([':', '：', '—', '–', '\n'])
                 .next()

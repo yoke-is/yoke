@@ -20,8 +20,6 @@ try {
   const consulted = drawer.locator('.arci-consulted');
   const input = drawer.getByRole('combobox', { name: 'Consulted', exact: true });
   for (const name of ['Sam Ortiz', 'Priya Nair']) {
-    // Once someone is listed, + opens the box for the next.
-    if (!(await input.count())) await consulted.locator('.task-people-add').click();
     await input.click();
     await drawer.getByRole('listbox', { name: 'Consulted suggestions' }).getByRole('option', { name, exact: true }).click();
     await page.getByText(`${name} is Consulted now.`).waitFor();

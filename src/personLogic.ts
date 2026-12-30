@@ -1,6 +1,7 @@
 // What a person's card says about them: from what this Mac knows of the project's room.
 
 import { authorName, type Author } from "./thread";
+import { spelled } from "./spelledName";
 import { roleName } from "./roleNames";
 
 export interface KnownMember {
@@ -13,8 +14,8 @@ export interface KnownMember {
 
 export interface PersonFacts {
   name: string;
-  /** Their role in the project, or what is known of it. */
-  role: string;
+  /** Their role in the project; null when this window isn't told it. */
+  role: string | null;
   photo: string | null;
   /** A fact a reader needs that the role doesn't give, such as no longer being let in. */
   note: string | null;
@@ -28,16 +29,16 @@ export function personFacts(
   host: { name: string; photo?: string | null } | null,
 ): PersonFacts {
   if (who.role === "host") {
-    return { name: host?.name.trim() || authorName(who), role: "Owner, runs this project", photo: host?.photo ?? null, note: null };
+    return { name: spelled(host?.name.trim() ?? "") || authorName(who), role: "Owner, runs this project", photo: host?.photo ?? null, note: null };
   }
   const m = who.id ? members?.find((x) => x.id === who.id) : undefined;
-  const name = m?.name.trim() || authorName(who);
+  const name = spelled(m?.name.trim() ?? "") || authorName(who);
   if (!m) {
-    return { name, role: "Invited", photo: null, note: members ? "No longer in this project." : null };
+    return { name, role: null, photo: null, note: members ? "No longer in this project." : null };
   }
   return {
     name,
-    role: `${roleName(m.role ?? "collaborator")}, invited`,
+    role: roleName(m.role ?? "collaborator"),
     photo: m.photo ?? null,
     note: m.admitted ? null : "Waiting to be let in.",
   };

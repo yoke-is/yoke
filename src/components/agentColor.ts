@@ -1,10 +1,11 @@
 // An agent's mark colour in the agents panel and its live view's header, from its kitchen
-// state, its questions waiting in the thread, an optional tip it alone is held at, a prompt the lead has, and its task bead (the one its ticket starts with, else the one claimed under its name).
+// state, its questions waiting in the thread, a prompt that waits on the person, an optional tip it alone is held at, a prompt the lead has, and its task bead (the one its ticket starts with, else the one claimed under its name).
 
 import { agents } from "../agents";
-import { atTip, leadAgents } from "../agentPrompts";
+import { atTip, leadAgents, waitingAgents } from "../agentPrompts";
 import { agentColor, colorWhy, taskBead, type TaskFacts } from "../agentLogic";
 import { chat, writableAgents } from "../chat";
+import { stillAsked } from "../taskAsks";
 import { asksByAsker, CONCIERGE, type AgentAsk } from "../thread";
 import type { LightColor } from "../agentLogic";
 import type { AgentState, Project } from "../logic";
@@ -25,13 +26,15 @@ function beadFacts(project: string, bead: string): { bead: string } & TaskFacts 
  *  Concierge's for the project's sous, else those in answer to messages sent to `a`. */
 export function questionsOf(p: Project, a: Pick<AgentState, "name" | "role">): readonly AgentAsk[] {
   const by = asksByAsker(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p));
-  return by.get(a.role === "sous" ? CONCIERGE : a.name) ?? [];
+  // Every agent's, since another may have asked the same again.
+  const still = new Set(stillAsked(p.id, [...by.values()].flat()));
+  return (by.get(a.role === "sous" ? CONCIERGE : a.name) ?? []).filter((e) => still.has(e));
 }
 
 /** `borrowed`: the task a row shows from another project's board (a remote agent working the
  *  panel's tasks), whose state colours the mark as the agent's own task would. */
 export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; project: string }): { color: LightColor; why: string } {
   const facts = borrowed ? beadFacts(borrowed.project, borrowed.bead) : taskFacts(p.id, a);
-  const task = { ...facts, asked: questionsOf(p, a).length > 0, tip: atTip(p, a.name), lead: leadAgents(p).includes(a.name) };
+  const task = { ...facts, asked: questionsOf(p, a).length > 0 || waitingAgents(p).includes(a.name), tip: atTip(p, a.name), lead: leadAgents(p).includes(a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }
