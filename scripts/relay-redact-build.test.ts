@@ -118,7 +118,7 @@ describe("a direct vitest run in relay/", () => {
   const NOT_BUILT = "relay/src/redact.wasm is not built from this source: run npm run build:redact in relay/";
   const check = (env?: Record<string, string>) => run(env, [at("relay/scripts/build-redact.mjs"), "--check"]);
   // What vitest does with a globalSetup file before any test.
-  const setup = () => run({}, ["--input-type=module", "-e", `await (await import(${JSON.stringify(pathToFileURL(at("relay/scripts/redact-built.mjs")).href)})).default()`]);
+  const setup = (command = "npx") => run({ npm_lifecycle_event: command }, ["--input-type=module", "-e", `await (await import(${JSON.stringify(pathToFileURL(at("relay/scripts/redact-built.mjs")).href)})).default()`]);
 
   it("goes on when redact.wasm is built from this source", () => {
     run();
@@ -136,6 +136,12 @@ describe("a direct vitest run in relay/", () => {
     expect(check()).toEqual({ status: 1, out: `${NOT_BUILT}\n` });
     expect(setup()).toEqual({ status: 1, out: `${NOT_BUILT}\n` });
     expect(builds()).toHaveLength(1);
+  });
+
+  it("leaves npm test, which has just built, to go on after a build that couldn't be noted", () => {
+    run({ EDIT: "1" });
+    expect(check().status).toBe(1);
+    expect(setup("test")).toEqual({ status: 0, out: "" });
   });
 
   it("asks before any test", () => {
