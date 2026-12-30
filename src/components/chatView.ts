@@ -2362,8 +2362,9 @@ function receivedLine(p: Project): HTMLElement {
 /** The front line's reply as it is written, in the lead's name, whoever the message names. The thread
  *  has its own copy once it is whole. */
 function writingNow(p: Project, t: Turn, target: Project, text: string): HTMLElement {
-  const loud = speaksToPerson(text, () => namesYou(p, stripMarkers(text), false, true) !== "");
-  return h("div", { class: `msg spoken under-ask being-written${loud ? " needs-person" : ""}`, "aria-busy": "true" },
+  const named = namesYou(p, stripMarkers(text), false, true);
+  const loud = speaksToPerson(text, () => named !== "");
+  return h("div", { class: `msg spoken under-ask being-written${loud ? " needs-person" : ""}${named}`, "aria-busy": "true" },
     h("div", { class: "who" }, agentFace(kindOf(leadOf(target)?.backend)), h("b", {}, conciergeName(target)), h("span", { class: "who-at" }, time(Date.now()))),
     h("div", { class: "reply-body" }, ...paragraphs(p, stripMarkers(text), `${p.id}:${t.id}#writing`)));
 }
@@ -2380,8 +2381,9 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const active = roster.find((a) => a.role === "sous")?.active;
   // An agent has had it this long with no answer, and the lead isn't writing one from the findings.
   const long = slow && isLate(t, line, Date.now()) && !(line.lead_ticket && line.lead_ticket === active && !blocked);
-  // It takes no more tickets. An empty roster is one not read yet.
-  const gone = !!line.to && line.to !== "sous" && roster.length > 0 && !has && ["sent", "picked_up", "unconfirmed"].includes(line.stage);
+  // It takes no more tickets. A roster read before it was given this may be from before it joined.
+  const known = roster.length > 0 && (state.statusReadAt?.get(target.id) ?? 0) > (line.since ?? Infinity);
+  const gone = !!line.to && line.to !== "sous" && known && !has && ["sent", "picked_up", "unconfirmed"].includes(line.stage);
   const words = (gone ? `${to} isn't in this project's swarm any more` : handoffWords(line, conciergeName(target), to, active, time, blocked)) + (long && !gone ? " · no answer after 10 minutes" : "");
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";

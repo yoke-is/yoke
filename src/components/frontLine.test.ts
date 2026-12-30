@@ -22,12 +22,14 @@ beforeEach(() => {
   state.projects = [p] as never;
   state.role = "host";
   const agent = (name: string, role: string, active: string | null) => ({ name, role, state: active ? "busy" : "idle", active });
+  state.statusReadAt = new Map([["p", Date.now()]]);
   state.status = new Map([["p", { kitchen_id: "k", agents: [agent("sous", "sous", "t2"), agent("researcher-1", "researcher", null)] }]]) as never;
 });
 afterEach(() => {
   stands(null);
   tookFrontText({ thread: "p", id: "m1", text: null });
   state.status = new Map();
+  state.statusReadAt = new Map();
   vi.restoreAllMocks();
 });
 
@@ -135,7 +137,7 @@ it("heads the front line's reply with the lead, who it speaks as, on a message t
     expect(by(draw())).toEqual(["Dragon"]);
     expect(face(draw())).toMatch(/Claude/);
     // As the Mac saves it, with who wrote it. It is no researcher's findings.
-    stands({ stage: "sent", to: "eng1" });
+    stands({ stage: "sent", to: "eng1", since: at });
     const el = draw(reply("front-m1", false, "Passing it on.", { from: "Dragon" }));
     expect(by(el)).toEqual(["Dragon"]);
     expect(face(el)).toMatch(/Claude/);
@@ -154,14 +156,14 @@ it("heads the front line's reply with the lead, who it speaks as, on a message t
   }
 });
 
-it("draws the reply being written as dark as it will be once saved", () => {
-  const loud = (el: HTMLElement) => el.querySelector(".msg.under-ask")!.classList.contains("needs-person");
-  for (const [text, dark] of [["When did it start?", true], ["Passing it on.", false]] as const) {
+it("draws the reply being written as it will be once saved: dark when it speaks to you, and set apart when it names you", () => {
+  const loud = (el: HTMLElement) => ["needs-person", "names-you"].filter((c) => el.querySelector(".msg.under-ask")!.classList.contains(c));
+  for (const [text, marks] of [["When did it start?", ["needs-person"]], ["Passing it on.", []], ["@all it is down.", ["needs-person", "names-you"]]] as const) {
     tookFrontText({ thread: "p", id: "m1", text });
     const written = draw();
     expect(written.querySelector(".being-written")).not.toBeNull();
-    expect(loud(written), text).toBe(dark);
-    expect(loud(draw(reply("front-m1", false, text))), text).toBe(dark);
+    expect(loud(written), text).toEqual(marks);
+    expect(loud(draw(reply("front-m1", false, text))), text).toEqual(marks);
   }
 });
 
@@ -173,23 +175,32 @@ it("says that an agent left, and offers Cancel where nothing can take the messag
   // Yoke has nothing more to ask by itself, so the wait counts as slow.
   chat.stillAsking.set("p", new Set());
   try {
-    for (const line of [{ stage: "sent", since: sent.at }, { stage: "sent", ask: true }, { stage: "unconfirmed", ask: true }] as const) {
-      stands({ ...line, to: "eng1", unseen: true });
+    for (const line of [{ stage: "sent" }, { stage: "sent", ask: true }, { stage: "unconfirmed", ask: true }] as const) {
+      stands({ ...line, to: "eng1", unseen: true, since: sent.at });
       expect(lines(draw()), line.stage).toEqual([`${left}Cancel`]);
       expect(press(draw())).toEqual(["Cancel"]);
     }
     // Yoke takes a file back and gives it to the lead by itself, or when asked.
-    stands({ stage: "sent", to: "eng1", since: Date.now() });
+    stands({ stage: "sent", to: "eng1", since: state.statusReadAt.get("p")! - 1000 });
     expect(lines(draw())).toEqual([left]);
-    stands({ stage: "unconfirmed", to: "eng1", ask: true });
+    stands({ stage: "unconfirmed", to: "eng1", ask: true, since: sent.at });
     expect(press(draw())).toEqual(["Ask again"]);
     // Nor does it take back one the lead gave on itself.
     stands({ stage: "picked_up", to: "sous", given: { to: "eng1", since: sent.at } });
     expect(lines(draw(reply("m1.1.md", false, "<!-- yoke:front-desk-receipt -->@eng1 is on it."))).at(-1)).toBe(`${left}Cancel`);
+    // One a usage limit just moved it to, or the lead just gave it to, may have joined since the
+    // swarm was last read.
+    const joined = Date.now() - 1000;
+    state.statusReadAt.set("p", joined);
+    stands({ stage: "picked_up", to: "eng1-moved", unseen: true, since: joined });
+    expect(lines(draw())).toEqual(["With eng1-moved"]);
+    stands({ stage: "picked_up", to: "sous", given: { to: "eng2", since: joined } });
+    expect(lines(draw(reply("m1.1.md", false, "<!-- yoke:front-desk-receipt -->@eng2 is on it."))).at(-1)).toBe("Dragon passed this to eng2");
+    state.statusReadAt.set("p", Date.now());
     // A swarm not read yet says nothing of who is in it.
     const agents = roster.agents;
     roster.agents = [];
-    stands({ stage: "sent", to: "eng1", unseen: true, since: Date.now() });
+    stands({ stage: "sent", to: "eng1", unseen: true, since: state.statusReadAt.get("p")! - 1000 });
     expect(lines(draw())).toEqual(["Sent to eng1"]);
     roster.agents = [...agents, { name: "eng1", role: "eng", state: "idle", active: null }];
     expect(lines(draw())).toEqual(["Sent to eng1"]);

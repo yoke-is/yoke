@@ -2268,6 +2268,9 @@ mod tests {
             says(State::Unconfirmed, n, n, n, y),
             Some((Unconfirmed, y, y, y))
         );
+        let mut unsure = sent.clone();
+        unsure.handoff.as_mut().unwrap().state = State::Unconfirmed;
+        assert!(HandoffLine::of(&unsure).unwrap().since.is_some());
         assert_eq!(says(State::Taken, n, n, y, n), Some((PickedUp, y, n, n)));
         assert_eq!(says(State::Taken, y, n, y, n), Some((PickedUp, y, n, y)));
         assert_eq!(

@@ -166,6 +166,7 @@ impl HandoffLine {
             },
             Progress::Unconfirmed => HandoffLine {
                 unseen: a.to.words,
+                since: a.sent_at.or(a.at),
                 ask: true,
                 ..line(Stage::Unconfirmed, to)
             },
