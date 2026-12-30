@@ -1,3 +1,4 @@
+import { pageDrawn, startUsage, usageNote } from "./usage";
 import { markNarrowChat } from "./chatNarrow";
 import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
@@ -9,7 +10,7 @@ import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
+import { addOrJoin, askNameOnOpen, becomeGuest, finishCreate, landInBrowser, laterView, setBrowserStart, webStartShown, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { waitingRoom } from "./components/waitingRoom";
 import { callOwner, admittedOwner, featuresIn, guestHere, guestShutOut, guestWindow } from "./role";
 import { browserGuest } from "./platform";
@@ -33,6 +34,7 @@ import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { readsSame, shows } from "./arrivalRedraw";
+import { catchUpShown, catchUpView, leaveCatchUp } from "./components/catchUpView";
 import { chat, loadBots, noteDraw, startPolling, threadTurns, watchThreads } from "./chat";
 import { noteSeen, openTaskChatWith, watchBanners } from "./attention";
 import { chatAboutTask } from "./components/taskAsks";
@@ -54,7 +56,7 @@ import { installPersonCard, redrawPersonCard } from "./components/personCard";
 import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
-import { closeSettings, focusSettingsSection, settingsView } from "./settings";
+import { closeSettings, focusSettingsSection, settingsDrawn, settingsView } from "./settings";
 import { OPEN_SETTINGS_EVENT } from "./settingsLink";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
@@ -67,7 +69,7 @@ import { startLights } from "./statusLights";
 import { toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
-import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
+import { startUpdates, updatePrompt, upgradeNoticeDue, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
 import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { copyLogsModal, offerCopyLogs } from "./components/copyLogs";
@@ -182,6 +184,7 @@ function render(came?: ReadonlySet<string>) {
   });
   followModal(focused);
   announceRestarts(root);
+  void askNameOnOpen().catch((e) => console.warn("Yoke: asking for a name:", e));
   noteDraw(performance.now() - began, chat.threads.get(state.selected ?? "")?.length ?? 0, building, document.hidden);
 }
 
@@ -242,6 +245,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   if (stays) main = drawn!.main;
   else if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
+    settingsDrawn();
   } else if (browserGuest && webStartShown()) main = welcome(start);
   else if (later) main = laterView(later);
   else if (state.mode.kind === "add") main = state.role === "guest"
@@ -270,9 +274,11 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   else if (waiting) main = h("main", { class: "form-view waiting-room" }, waiting);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
+  else if (state.view === "catchup" && catchUpShown(p)) main = catchUpView(p);
   else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
   else markNarrowChat(main = threadsListed(p.id) ? threadsView(p) : chatView(p));
   if (!stays) withBuildBar(main, p);
+  leaveCatchUp();
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
   if (!stays && p && guestShutOut(p.id) && state.mode.kind === "view" && !main.classList.contains("chat")) {
     const notice = guestBanner(p);
@@ -317,7 +323,7 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   dropComposers(ids);
   dropScrollers(ids);
   dropAgentChatLogs(ids);
-  showPanel(!!panel && !side);
+  showPanel(!!panel && !side, !!side);
   const route = compact ? JSON.stringify([state.selected, state.view, state.mode.kind]) : null;
   // History and keyboard navigation also reveal the new destination. Poll redraws keep the pane.
   if (guestPane === "projects" && guestRoute !== route) guestPane = null;
@@ -369,8 +375,10 @@ function draw(top: HTMLElement[], came?: ReadonlySet<string>) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available,
   // Add agents opened from its Mac setup among them.
   const dialog = dialogOverlay(state.mode.kind === "settings");
+  pageDrawn();
+  const autonomyCard = autonomyReviewCard(upgradeNoticeOpen());
   const afterDialog = [
-    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
+    inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyCard, usageNote(upgradeNoticeDue() || upgradeNoticeOpen() || !!autonomyCard),
     reportModal(), copyLogsModal(), shortClipModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
   // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
@@ -434,6 +442,7 @@ function start() {
   provideSelectionTicket(roomForTicket);
   // The browser's web app can't reach these commands (src/web/tauri.ts), so it offers none.
   if (!browserGuest) {
+    void startUsage();
     offerSupportDm(clearForSupport);
     offerCopyLogs();
     startSupportPolling(() => signedInPerson()?.user_id ?? null);

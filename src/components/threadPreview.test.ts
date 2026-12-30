@@ -512,6 +512,20 @@ describe("the preview of a thread", () => {
     expect(list().scrollTop, "10 px into the same reply, two rows higher").toBe(190);
   });
 
+  it("keeps the later of two replies that look the same in place", async () => {
+    layOut(100, () => 60);
+    const same = [answer("a", 10, "Done."), answer("a", 11, "Checking the rest."), answer("a", 12, "Done."), answer("a", 13, "All good."), answer("a", 14, "Bye.")];
+    const t = await start([sent("a", 1, "Go"), ...same]);
+    await rest();
+    expect(rows()[0], "alike in all that shows").toEqual(rows()[2]);
+    scrollTo(130);
+    t.chat.threads.set("p", [sent("a", 1, "Go"), ...same, answer("a", 40, "One more.")] as never);
+    t.draw();
+    await wait(50);
+    expect(rows()).toHaveLength(6);
+    expect(list().scrollTop, "10 px into the third").toBe(130);
+  });
+
   it("stays where the person scrolled when newer progress replaces what they are reading", async () => {
     layOut(100, (text) => (text.startsWith("Step") ? 400 : 60));
     const step = (n: number) => answer("a", 9 + n, `Step ${n}`, { is_final: false });
@@ -527,7 +541,8 @@ describe("the preview of a thread", () => {
 
   it("draws the ids of messages, tasks and epics as the chat's pills, which open what they name and not the thread", async () => {
     const msg = "01MADQTHXVTZV6469905F58PJ6";
-    const t = await start([sent("a", 1, "Go"), answer("a", 2, `See msg-${msg} (yoke-7k2) and yoke-7k2.1, not yoke-zzz.`)]);
+    const t = await start([sent("a", 1, "Go"), answer("a", 2, `See msg-${msg} (yoke-7k2) and yoke-7k2.1, not yoke-zzz.`), sent(msg, 3, "The plan")]);
+    const { chatTask } = await import("./chatTaskPanel");
     t.chat.beadIds.set("p", new Set(["yoke-7k2", "yoke-7k2.1"]));
     t.chat.beadMarks.set("p", new Map([["yoke-7k2", { epic: true, color: "green", words: "Epic" }]]) as never);
     t.draw();
@@ -541,12 +556,17 @@ describe("the preview of a thread", () => {
     words.querySelector<HTMLElement>(".msg-pill")!.click();
     expect(card()).toBeNull();
     expect(t.openThread("p")?.root, "the pill's press isn't the thread's").toBeUndefined();
+    t.draw();
+    await wait(50);
+    expect([...document.querySelectorAll<HTMLElement>(".thread .msg.shown")].map((m) => m.dataset.msg), "the message it names").toEqual([msg]);
+    expect(chatTask("p")).toBeNull();
     leave();
     await rest();
     // The whole of a task's pill is its own, its badges and edges too.
     card()!.querySelector<HTMLElement>(".bead-pill")!.click();
     expect(card()).toBeNull();
     expect(t.openThread("p")?.root).toBeUndefined();
+    expect(chatTask("p"), "the task it names").toBe("yoke-7k2");
     t.setThread("p", "a");
     t.draw();
     expect(shown).toEqual(pills(document.querySelector('.thread-panel [data-msg="a#0"] .reply-body')!));

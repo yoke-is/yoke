@@ -41,9 +41,14 @@ pub struct Scope {
     pub asked: Vec<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
+    /// The message is a person's, so its answer goes in a thread, which the answer names.
+    pub names_thread: bool,
     /// The message is the host's, to a project lead with researchers it can hand slow
     /// questions to.
     pub hand_off: bool,
+    /// The person's message was posted in a card's Discussion ([`in_card_discussion`] of what
+    /// they wrote, before Yoke wraps it in a hand-off or a quoted context).
+    pub card_discussion: bool,
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
@@ -189,7 +194,10 @@ const LIBRARY: &str =
 const CARD_DISCUSSION: &str =
     "- This message was posted in a card's Discussion: the \"re: epic-…\" or
   \"re: task-…\" at its start names the card. Your reply shows there under it, and
-  the person's answer comes back as another message from that Discussion.
+  the person's answer comes back as another message from that Discussion. An
+  answer that names no agent may go to another agent, so when a reply asks the
+  person something, ask them to start their answer with @ and your name, before
+  your questions, and still end the reply with a question.
   When it asks you to grill an idea or a plan, or to brainstorm it, use your own
   grilling or brainstorming skill if you have one; otherwise:
   Grill: walk the decisions the card leaves open, one round at a time. Ask a few
@@ -204,9 +212,17 @@ const CARD_DISCUSSION: &str =
   outcome, and keep each reply short enough to read on the card.
 ";
 
+/// How the answer to a person's message names the thread it goes in.
+const NAME_THREAD: &str = "- End with a hidden title (2-6 plain words):
+  <!-- yoke:thread-name Checkout page crash -->
+";
+
+/// The same, for an ask to the lead for an answer it still owes.
+pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows, naming in 2 to 6 plain words what the conversation is about: <!-- yoke:thread-name Checkout page crash -->";
+
 /// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
 /// "re: task-…", after any leading @mention.
-fn in_card_discussion(text: &str) -> bool {
+pub(crate) fn in_card_discussion(text: &str) -> bool {
     let t = text.trim_start();
     let t = match t.strip_prefix('@') {
         Some(rest) => rest
@@ -313,12 +329,14 @@ YOKE_MEMORY_JSON
 
 /// How an agent gets a secret link for the host, offered only on the host's own messages.
 const SECRET_LINK: &str =
-    "- If this message asks for a secret link to a message, task or epic, make it yourself:
+    "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
   an outbox file (single-use name, tmp-then-rename) whose first line is
   <!-- yoke:secret-link --> and whose next line is
   {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
   with its id in place of \"message\". msg-<id> is the message itself, never an answer to
-  it: for an answer, say it can be shared from its own Secret link button. It opens for project members only. Add
+  it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
+  like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
+  for project members only. Add
   \"visibility\":\"anyone\" only if this message asks for a link anyone can open.
   Yoke leaves the link in ~/.yoke/outbox/{{project}}/sent/<name>.md.link, or the reason
   there is none in <name>.md.why. Give the link only to the owner, in a chat nobody else
@@ -535,7 +553,8 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 }
 
 /// The next tasks to take, first line first: ready, unclaimed, non-retro tasks by
-/// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
+/// priority, then those a person asked for (the task or a bead above it cites a chat
+/// message, msg and its id, or is labelled asked), then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
 /// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
 /// up; 64 only guards a parent loop), is left out, as the label on the task is. So is a task with
@@ -543,7 +562,7 @@ pub(crate) fn refuse_help(name: &str) -> Result<(), HelpName> {
 /// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading,yoke:idea --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); def asked($b; $n): $n > 0 and $b != null and (($b.description // "" | test("\\bmsg[-_: ]+[\\w-]{20}")) or ($b.labels // [] | index("asked")) != null or asked($ep[$b.parent // ""]; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, (asked(.; 64) | not), ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (human-only) only a person can do the work, whether or not it is asked of them now,
@@ -804,7 +823,9 @@ fn scope(id: &str) -> Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
+        card_discussion: false,
         owner: false,
         next_task_script: true,
     }
@@ -1095,8 +1116,16 @@ pub fn render_with_risks(
             ("waiting", project.waiting.as_deref().unwrap_or_default()),
             ("asked", &asked_brief(&project.asked)),
             (
+                "name_thread",
+                if project.names_thread {
+                    NAME_THREAD
+                } else {
+                    ""
+                },
+            ),
+            (
                 "card_discussion",
-                if in_card_discussion(text) {
+                if project.card_discussion {
                     CARD_DISCUSSION
                 } else {
                     ""
@@ -1310,6 +1339,22 @@ mod tests {
     }
 
     #[test]
+    fn a_design_answer_leads_with_a_labelled_picture_and_other_answers_need_none() {
+        let t = render("01JTEST", "P", &host("Pat"), "Make epics stand out").replace("\n  ", " ");
+        for line in [
+            "Lead UI or design answers and UI change reports with a picture labelled concept or actual, then briefly explain and recommend.",
+            "Show finished changes as actual before/after at one window size",
+            "interactions as a prototype or mock-data recording, never their screen.",
+            "Before the rename, fix what perl ~/.yoke/check-pictures.pl FILE lists.",
+            "Draw concepts from the app's parts and status colors.",
+            "Show options before departing from a look they named.",
+            "Other answers need none.",
+        ] {
+            assert!(t.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn an_image_is_labelled_once_by_its_alt_text() {
         let t = render("01JTEST", "P", &host("Pat"), "Show the options");
         assert!(t.contains("Yoke shows the alt text as the image's caption"));
@@ -1350,8 +1395,11 @@ mod tests {
 
     #[test]
     fn a_cards_discussion_can_ask_for_a_grilling_or_a_brainstorm() {
+        // As the bridge does: whether it was posted there is read from what the person wrote.
         let brief = |text: &str| {
-            let t = render("01JTEST", "01JPROJ", &host("Pat"), text);
+            let mut project = scope("01JPROJ");
+            project.card_discussion = in_card_discussion(text);
+            let t = render_with("01JTEST", &project, &host("Pat"), "", text, 0);
             let head = t.split_once("[End of Yoke preamble").unwrap().0;
             head.split_whitespace().collect::<Vec<_>>().join(" ")
         };
@@ -1378,6 +1426,11 @@ mod tests {
                 t.contains("file or change no task from it until the person confirms"),
                 "{text}"
             );
+            // An answer that names no agent goes to the card's holder, not necessarily this agent.
+            assert!(
+                t.contains("ask them to start their answer with @ and your name, before your questions, and still end the reply with a question"),
+                "{text}"
+            );
         }
         for text in [
             "grill this plan",
@@ -1393,6 +1446,7 @@ mod tests {
     fn a_card_discussion_post_keeps_its_waiting_note() {
         let mut project = scope("P");
         project.waiting = Some("- WAITING NOTE\n".into());
+        project.card_discussion = in_card_discussion("re: epic-x1 grill it");
         let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
         let waiting = t.find("- WAITING NOTE").expect("waiting note");
         let card = t.find("posted in a card's Discussion").expect("card brief");
@@ -1403,6 +1457,7 @@ mod tests {
     fn a_card_discussion_brief_does_not_need_beads() {
         let mut project = scope("P");
         project.storage.tasks = Some("Use Linear.".into());
+        project.card_discussion = in_card_discussion("re: epic-x1 grill it");
         let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
         assert!(!t.contains("bd create"), "{t}");
         assert!(t.contains("posted in a card's Discussion"), "{t}");
@@ -1425,6 +1480,7 @@ mod tests {
         assert!(t.contains("<!-- yoke:secret-link -->"));
         assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
         assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
+        assert!(t.contains(r#"give "answer" and its reply file's name"#));
         let agent = Author {
             name: "ash".into(),
             role: Role::Agent,
@@ -1509,9 +1565,9 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // Two needs-answer messages carried one choice; resolving only the first left the other
         // still waiting, and the person answered the same choice again.
-        assert!(t.contains(
-            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
-        ));
+        assert!(
+            t.contains("so it stops waiting.\n  Put one such line for each message that asked it.")
+        );
     }
 
     #[test]
@@ -1702,6 +1758,44 @@ mod tests {
         );
     }
 
+    /// Within a priority, a task that cites a message in its description or is labelled asked, or
+    /// sits under such a bead, goes ahead of one agents thought up, whatever its epic's place. The
+    /// lead is told that order, and to label work a person asks for later.
+    #[test]
+    fn work_order_puts_what_people_asked_for_first_within_a_priority() {
+        let open = r#"[
+          {"id":"e1","issue_type":"epic","status":"open","metadata":{"rank":1}},
+          {"id":"e2","issue_type":"epic","status":"open","metadata":{"rank":2},"description":"Yoke msg 01MAKC1VPYCZP095D3SJHFAK9N."},
+          {"id":"sub","status":"open","parent":"e2"}
+        ]"#;
+        let ready = r#"[
+          {"id":"agents-top","priority":2,"parent":"e1","description":"Seen while testing."},
+          {"id":"under-ask","priority":2,"parent":"sub","created_at":"2026-05-01"},
+          {"id":"asked","priority":2,"description":"From msg-01MAKC57A40TRDXKHTHB3QDMQY: a CSV."},
+          {"id":"asked-top","priority":2,"parent":"e1","description":"DM msg_tIEf3yww_3JJ-iN74AVYyg"},
+          {"id":"names-none","priority":2,"created_at":"2026-01-01","description":"Link msg-<id>; each msg received in 01M9HVYV5NYG2WAZ2W2D2HCSFV."},
+          {"id":"asked-later","priority":2,"labels":["asked"],"created_at":"2026-06-01"},
+          {"id":"agents-bug","priority":1},
+          {"id":"asked-low","priority":3,"description":"msg-01MAKC57A40TRDXKHTHB3QDMQY"}
+        ]"#;
+        assert_eq!(
+            work_order(open, ready),
+            [
+                "agents-bug",
+                "asked-top",
+                "under-ask",
+                "asked-later",
+                "asked",
+                "agents-top",
+                "names-none",
+                "asked-low"
+            ]
+        );
+        let told = render("01J", "P", &host("Pat"), "hi").replace("\n  ", " ");
+        assert!(told.contains("then what a person asked for (it, or a bead above it, cites a message in its description or is labelled asked), then the epic's place"));
+        assert!(told.contains("not a \"Log: \" line. If a person asked, add the label asked."));
+    }
+
     /// What is left of a task split into children is in them, so only they are handed out, each at
     /// its own place. The parent comes back once they are all closed: `bd list` then names none.
     #[test]
@@ -1781,7 +1875,7 @@ mod tests {
         // The schedules that keep that true between tickets, for the project's own folder.
         assert!(
             t.contains(
-                "Keep this swarm's idle check and backlog drain scheduled by running this script\n  (skip it while the script is missing; it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
+                "Keep the idle check and backlog drain scheduled: run this script if it exists\n  (it does nothing when both already run):\n  `sh \"$HOME/.yoke/keep-busy/keep.sh\" /work/proj sous`\n"
             ),
             "{t}"
         );
@@ -2093,7 +2187,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             // Conflicting asks: no work, the hold label, and the marker naming the task and both asks.
             "if they conflict (either would undo, drop or contradict part of the other), ticket no work for it. Label it: bd update ID --add-label one-reading",
             // The skips read a task's own labels, so a hold on an epic's scope labels its tasks too.
-            "label each of its open tasks the conflict touches as well",
+            "(for an epic's scope, the epic and each open task the conflict touches)",
             "<!-- yoke:one-reading bead=task-x a=msg-<earlier ask's id> b=msg-<this message's id> -->",
             "If an agent already holds the bead, tell it to stop at the next safe point.",
             "The same person asking twice is not this case: their later message wins.",
@@ -2108,11 +2202,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     fn an_agreed_reading_is_recorded_and_the_hold_taken_off() {
         let t = render("01J", "P", &host("Pat"), "x");
         let one_line = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(one_line
+            .contains("If a person objects once the hold is off, put it back on the same beads."));
         assert!(one_line.contains(
-            "If a person objects to a reading once the hold is off, put it back on the same beads: bd update ID --add-label one-reading for each."
-        ));
-        assert!(one_line.contains(
-            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on (the epic and each task labelled): bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
+            "When the people agree one reading in their own words (the host; the bead's Accountable person when they aren't one of the two askers; or both askers), record it with bd comment ID \"Reading: <the agreed reading>. Agreed by <name>, from msg-<a> and msg-<b>.\" and in the same step take the hold off every bead it was put on: bd update ID --remove-label one-reading for each. Then ticket the work and tell both askers with [I]."
         ));
     }
 
@@ -3567,6 +3660,17 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
     }
 
     #[test]
+    fn a_persons_message_asks_for_its_threads_name_and_others_dont() {
+        let ask = "  <!-- yoke:thread-name Checkout page crash -->\n";
+        let mut s = scope("P");
+        assert!(!render_with("01J", &s, &host("Pat"), "", "hi", 0).contains("yoke:thread-name"));
+        s.names_thread = true;
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(ask), "{head}");
+    }
+
+    #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
@@ -3596,6 +3700,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        s.names_thread = true;
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
         println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";

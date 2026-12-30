@@ -17,7 +17,7 @@ async function setup(labels: string[] = [], id = "demo-1") {
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "beads_list") return [bead];
     if (cmd === "bead_show") return { bead, comments: [] };
-    if (cmd === "host_name") return "DROdio";
+    if (cmd === "host_name") return "Marlow";
     if (cmd === "room_view") return { online: true, members, member_names: {}, held: [] };
     if (cmd === "accountable_list") return { [id]: "Ana" };
     if (cmd === "arci_lists") return { [id]: { consulted: ["fern"], informed: [] } };

@@ -81,6 +81,9 @@ pub enum Sealed {
         /// It also takes messages for that person's own agents (`Ask`).
         #[serde(default)]
         asks: bool,
+        /// It is a browser, which runs no agents: its `asks` says nothing of that person's Mac.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        browser: bool,
     },
     /// From the host's app, to the person whose own agent it names: a message for that agent.
     Ask(Ask),
@@ -164,6 +167,10 @@ pub struct SharedChannels {
     /// Message id → channel, for messages the room was sent before each said its own.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub placed: std::collections::BTreeMap<String, String>,
+    /// A thread's first message → the name the host gave it, for threads in General and in those
+    /// channels.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub threads: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

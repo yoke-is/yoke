@@ -106,7 +106,8 @@ impl Drop for Turn<'_> {
 /// How a message that is in the thread stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
-    /// Sent, or saved and about to be.
+    /// Sent, or saved and about to be. One to people is, once it is in the thread they read, and
+    /// counts against its sender's day as any other.
     Sent,
     /// It couldn't be sent after a restart, and the thread says so.
     NotSent,
@@ -212,12 +213,38 @@ impl Threads {
         let Ok(events) = self.load(thread) else {
             return Some(Fate::Sent);
         };
-        sent_with_id(&events, id)?;
+        let sent = sent_with_id(&events, id)?;
         if !handoff_of(&events, id).is_some_and(|h| h.state == Delivered::Refused) {
             return Some(Fate::Sent);
         }
         let over = (events.iter()).any(|e| matches!(e, Event::Cancelled { id: i, .. } if i == id));
-        (!over).then_some(Fate::NotSent)
+        // One to people reached them in the chat, whether or not the lead got it too.
+        (!over).then_some(match people::to_people(sent) {
+            true => Fate::Sent,
+            false => Fate::NotSent,
+        })
+    }
+
+    /// Whether message `id` of `thread` went to its swarm, or may have; `None` while it is saved and
+    /// nobody knows yet, or the thread can't be read.
+    pub(crate) fn sent_yet(&self, thread: &str, id: &str) -> Option<bool> {
+        let left = self.open_index(thread, |index| index.undelivered()).ok()?;
+        if left.iter().any(|(i, _)| i == id) {
+            return None;
+        }
+        let events = self.load(thread).ok()?;
+        if sent_with_id(&events, id).is_none() {
+            return Some(false);
+        }
+        let mut states = (events.iter()).filter_map(|e| match e {
+            Event::Delivery { id: i, state, .. } if i == id => Some(*state),
+            _ => None,
+        });
+        // Every step of one that never went: saved, tried and put back, refused, or cancelled first.
+        let last = states.clone().next_back();
+        let never = matches!(last, Some(Delivered::Saved | Delivered::Refused))
+            && !states.any(|s| matches!(s, Delivered::Queued | Delivered::Unconfirmed));
+        Some(!never)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -259,6 +286,15 @@ impl Threads {
             }
             (None, None) => lead_label(to),
         };
+        // `cook` can be an agent the person didn't name: one of the channel's, or the last to ask
+        // something, which the window puts in the lead's place.
+        let named =
+            cook.is_some_and(|c| people::says_name(text, c) || people::says_name(text, &label));
+        let unwatched = unwatched
+            || (intake
+                && !named
+                && group_id.is_none()
+                && people::only_people(bridge, to, text, context, author));
         let id = id.unwrap_or_else(crate::store::new_id);
         let at = now_ms();
         let mut e = Event::Sent {
@@ -342,7 +378,8 @@ impl Threads {
 
     /// Hand the saved message `e` to `to`'s swarm: to `desk` when it is routed there, else to the
     /// agent it names or the lead. Saves each step, fills in `e`'s ticket, and says whether the
-    /// swarm confirmed it. `may_hand_off`: the lead is told it can have a researcher look into it.
+    /// swarm confirmed it, or it is for people, who have it. `may_hand_off`: the lead is told it can
+    /// have a researcher look into it.
     #[allow(clippy::too_many_arguments)]
     fn hand_over(
         &self,
@@ -409,6 +446,7 @@ impl Threads {
                 thread,
                 self,
                 hand_off,
+                crate::preamble::in_card_discussion(own_words(&text)),
             )
         };
         let mut left = None;
@@ -450,7 +488,9 @@ impl Threads {
             ticket: ticket.clone(),
             lead: lead.clone(),
         }];
-        if state == Delivered::Unconfirmed {
+        // The people it names read it in the chat, whether or not the lead got it too.
+        let to_people = people::to_people(e);
+        if state == Delivered::Unconfirmed && !to_people {
             came.push(maybe_sent_note(&id, &label));
         }
         // It went, or may have: failing to record that mustn't invite sending it twice. The next
@@ -476,7 +516,7 @@ impl Threads {
         if let Some(desk) = left {
             self.note_desk_left(bridge, thread, to, desk);
         }
-        Ok(state == Delivered::Queued)
+        Ok(state == Delivered::Queued || to_people)
     }
 
     /// Say in `thread`, once, that `desk` has left the swarm and the lead takes its messages.
@@ -628,7 +668,7 @@ impl Threads {
         };
         // A day on, what it asks for may be done or no longer wanted: the person says.
         if now.saturating_sub(e.at()) >= POLL_FOR_MS {
-            self.not_sent(thread, id, &label, attempt, &author)?;
+            self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
             return Ok(true);
         }
         if waits || crate::remote_recovery::running(bridge).is_err() {
@@ -643,7 +683,7 @@ impl Threads {
         if author.role == Role::Guest {
             let room = crate::room::HostRoom::load(bridge.store().dir(), thread)?;
             if !room.is_some_and(|r| r.may_send(&author.id, id, cook.as_deref())) {
-                self.not_sent(thread, id, &label, attempt, &author)?;
+                self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
                 return Ok(true);
             }
         }
@@ -697,14 +737,15 @@ impl Threads {
                 if asked || matches!(error, BridgeError::Refused(_)) =>
             {
                 eprintln!("yoke: message {id} in {thread} couldn't be sent: {error}");
-                self.not_sent(thread, id, &label, attempt, &author)?;
+                self.not_sent(thread, id, &label, attempt, &author, people::to_people(&e))?;
                 Ok(true)
             }
             Err(Undelivered { error, .. }) => Err(error),
         }
     }
 
-    /// Record that nobody knows whether message `id` went, with the note saying so, once.
+    /// Record that nobody knows whether message `id` went, with the note saying so, once. One for
+    /// people gets no note: they read it in the chat.
     pub(super) fn unconfirmed(
         &self,
         thread: &str,
@@ -717,7 +758,7 @@ impl Threads {
         let said =
             (events.iter()).any(|e| matches!(e, Event::Posted { file: f, .. } if *f == file));
         let mut lines = vec![delivery(id, attempt, Delivered::Unconfirmed, None)];
-        if !said {
+        if !said && !sent_with_id(events, id).is_some_and(people::to_people) {
             lines.push(maybe_sent_note(id, label));
         }
         self.note(thread, &lines)
@@ -732,7 +773,13 @@ impl Threads {
         label: &str,
         attempt: u32,
         author: &Author,
+        to_people: bool,
     ) -> io::Result<()> {
+        let refused = delivery(id, attempt, Delivered::Refused, None);
+        // They read it in the chat: there is nothing for its sender to do.
+        if to_people {
+            return self.note(thread, &[refused]);
+        }
         // Only the host's own can be asked again.
         let (what, next) = match author.role {
             Role::Guest => ("an invited person's message", "They can send it again."),
@@ -741,7 +788,7 @@ impl Threads {
         self.note(
             thread,
             &[
-                delivery(id, attempt, Delivered::Refused, None),
+                refused,
                 Event::Posted {
                     id: crate::store::new_id(),
                     at: now_ms(),
@@ -1278,6 +1325,37 @@ mod tests {
     }
 
     #[test]
+    fn whether_a_saved_message_went_is_known_only_once_it_is_settled() {
+        for (ends, went) in [("sent", true), ("refused", false), ("cancelled", false)] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let dir = rig.bridge.store().dir();
+            let id = saved_from_sam(&rig, &p, None);
+            let t = restarted(&rig);
+            assert_eq!(t.sent_yet(&p.id, "not-there"), Some(false));
+            assert_eq!(t.sent_yet(&p.id, &id), None, "{ends}");
+            match ends {
+                "refused" => std::fs::remove_dir_all(dir.join("rooms")).unwrap(),
+                "cancelled" => t.cancel_by(&rig.bridge, &p.id, &id, "m1").unwrap(),
+                _ => {}
+            }
+            t.poll(&rig.bridge, &p.id).unwrap();
+            assert_eq!(tickets(&rig), usize::from(went), "{ends}");
+            assert_eq!(t.sent_yet(&p.id, &id), Some(went), "{ends}");
+        }
+        // Yoke quit just as its ticket was asked for: it may have gone.
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let first = Threads::new(rig.bridge.store().dir());
+        quits_at("sending", || first.send(&rig.bridge, &p.id, &p, "Ship it"));
+        let t = restarted(&rig);
+        let (id, _) = only_sent(&t.load(&p.id).unwrap());
+        assert_eq!(t.sent_yet(&p.id, &id), None);
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(t.sent_yet(&p.id, &id), Some(true));
+    }
+
+    #[test]
     fn a_message_saved_a_day_ago_is_said_not_to_have_gone_rather_than_sent() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
@@ -1351,16 +1429,7 @@ exit $rc"#,
     fn a_ticket_that_never_reached_its_mac_leaves_the_message_as_it_was() {
         let s = Swarm::on("box");
         let id = saved_and_quit(&s);
-        let ssh = s.rig.dir.path().join("ssh");
-        let up = fs::read_to_string(&ssh).unwrap();
-        // Its Mac answers everything until the ticket itself.
-        let asleep = r#"said=$(cat)
-case "$said" in *"kitchen ticket "*)
-  echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255 ;; esac
-printf '%s\n' "$said" | "#;
-        let (head, run) = up.split_at(up.rfind("\nHOME=").unwrap() + 1);
-        let run = run.replacen("exec /bin/sh", "/bin/sh", 1);
-        fs::write(&ssh, format!("{head}{asleep}{run}")).unwrap();
+        let wake = s.rig.unreachable_for_tickets();
         let (t, project) = (restarted(&s.rig), &s.project.id);
         let resume = |hours: u64| {
             let now = now_ms() + hours * 3_600_000;
@@ -1380,7 +1449,7 @@ printf '%s\n' "$said" | "#;
         assert_eq!(state(&events, &id), Some(Delivered::Refused));
         assert_eq!(notes(&events, "send-unconfirmed-"), 0);
 
-        fs::write(&ssh, &up).unwrap();
+        wake();
         ask().unwrap();
         assert_eq!(
             state(&t.load(project).unwrap(), &id),
