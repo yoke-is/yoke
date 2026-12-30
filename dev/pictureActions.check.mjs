@@ -32,10 +32,11 @@ try {
     return { name, data: c.toDataURL(i === 2 ? "image/jpeg" : "image/png") };
   }), [CAPTIONS, COLORS]);
   const text = ["Five concepts for the landing page.", ...pictures.map((p) => `![${p.name}](${p.data})`)].join("\n\n");
-  await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), [`yoke-mock-thread-${HERE}`, [
+  const seed = [`yoke-mock-thread-${HERE}`, [
     { type: "sent", id: "01CONCEPTS", at: now - 180_000, to: HERE, label: "AD", text: "Draw five concepts" },
     { type: "reply", id: "01CONCEPTS", at: now - 120_000, file: "a.md", seq: null, is_final: true, text },
-  ]]);
+  ]];
+  await page.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), seed);
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
   await page.locator("html[data-mock-ready]").waitFor({ state: "attached" });
   await openReplies(page, "Five concepts for the landing page.");
@@ -91,8 +92,9 @@ try {
   await all.hover();
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${out}/picture-download-all-${tag}.png` });
-  await page.evaluate(() => { window.__downloadMs = 600; });
+  await page.evaluate(() => { window.__downloadMs = 3000; });
   await all.click();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".thread-panel .download-all")).opacity === "0.5", null, { timeout: 5000 });
   await all.click();
   await toast("Saved 5 pictures to Downloads.");
   await page.screenshot({ path: `${out}/picture-saved-${tag}.png` });
@@ -112,6 +114,24 @@ try {
     const box = await el.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 820, JSON.stringify(box));
   }
+
+  // On a touch screen the actions always show, and a long time or place stops short of them.
+  const touch = await browser.newContext({ viewport: { width: 1280, height: 860 }, hasTouch: true, isMobile: true });
+  const tapped = await touch.newPage();
+  await tapped.addInitScript(([key, events]) => localStorage.setItem(key, JSON.stringify(events)), seed);
+  await tapped.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&silent=1&update=none`);
+  await tapped.locator("html[data-mock-ready]").waitFor({ state: "attached" });
+  await openReplies(tapped, "Five concepts for the landing page.");
+  const row = await tapped.locator(".thread-panel .msg", { has: tapped.locator(".download-all") }).last().evaluate((m) => {
+    const at = m.querySelector(".who > .who-at");
+    at.textContent = "another project, ".repeat(12);
+    const tools = m.querySelector(".who-tools");
+    return { at: at.getBoundingClientRect().right, tools: tools.getBoundingClientRect().left, all: getComputedStyle(tools.querySelector(".download-all")).opacity };
+  });
+  console.log(`touch: ${JSON.stringify(row)}`);
+  await tapped.screenshot({ path: `${out}/picture-touch-${tag}.png` });
+  assert.equal(row.all, "1");
+  assert.ok(row.at <= row.tools, "the time stops short of the actions");
   assert.deepEqual(errors, []);
   console.log("ok picture actions");
 } finally {

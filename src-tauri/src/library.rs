@@ -1726,7 +1726,16 @@ fn file_name(title: &str) -> String {
         })
         .collect();
     let clean = clean.trim().trim_start_matches('.').trim();
-    let clean: String = clean.chars().take(120).collect();
+    // A file name takes 255 bytes, and a number and an extension go after this.
+    let mut bytes = 0;
+    let clean: String = clean
+        .chars()
+        .take(120)
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= 230
+        })
+        .collect();
     let clean = clean.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if clean.is_empty() {
         "Library item".into()
@@ -2475,6 +2484,7 @@ mod tests {
     fn pictures_save_their_own_bytes_under_their_captions_with_the_format_they_are_in() {
         let out = tempfile::tempdir().unwrap();
         // "hello", "there" and "again".
+        let long = "\u{7D75}".repeat(130);
         let png = "data:image/png;base64,aGVsbG8=";
         let jpeg = "data:image/jpeg;base64,dGhlcmU=";
         let saved = save_pictures(
@@ -2488,6 +2498,8 @@ mod tests {
                 picture("Version 1.2", "data:image/gif;base64,YWdhaW4="),
                 picture("../../.secret/plan", "data:image/webp;base64,YWdhaW4="),
                 picture(" .png", png),
+                picture(&long, png),
+                picture(&long, png),
             ],
             &[],
         )
@@ -2503,6 +2515,9 @@ mod tests {
                 "Version 1.2.gif",
                 "-..-.secret-plan.webp",
                 "Picture.png",
+                // 230 bytes at most, at three a character.
+                &format!("{}.png", "\u{7D75}".repeat(76)),
+                &format!("{} 2.png", "\u{7D75}".repeat(76)),
             ]
         );
         assert!(saved.iter().all(|p| p.parent().unwrap() == out.path()));

@@ -325,6 +325,15 @@ it("puts Copy and Download on every picture of a reply, your message, an attachm
   expect(seen("t3")).toEqual([[], each, []]);
   expect(seen("a1")).toEqual([["Download all 2 pictures"], [...each, ...each], []]);
 
+  // Drawn again while a picture's button says Copied, the kept message still counts as up to date.
+  vi.stubGlobal("ClipboardItem", class {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write: async () => {} } });
+  const copy = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .message-media [aria-label="Copy picture"]')!;
+  copy.click();
+  await vi.waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Copied"));
+  expect(() => c.draw()).not.toThrow();
+  expect(copy.getAttribute("aria-label")).toBe("Copied");
+
   // The attached one saves from its own file, which only the host's Mac holds.
   answers.picture_download = () => ["shot.png"];
   document.body.replaceChildren(el);

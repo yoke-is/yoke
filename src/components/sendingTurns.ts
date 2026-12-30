@@ -7,6 +7,7 @@ import { sentAttachmentStrip } from "./attachmentTile";
 import { currentChannel } from "./channelsPanel";
 import { quotedContext } from "./chatReply";
 import { ownSpeaker } from "./messageFace";
+import { attachedButtons, messagePictures, pictureTools } from "./pictureActions";
 import { viewerIn } from "../role";
 import { knownMentions, sentWords, showInChat, time } from "./chatView";
 
@@ -14,11 +15,12 @@ import { knownMentions, sentWords, showInChat, time } from "./chatView";
  *  `role` is who the viewer is in `p`: only the host's own files can be shown in Finder. */
 export function sendingBubble(p: Project, m: { id: string; text: string }, role: "host" | "guest"): HTMLElement {
   const files = sentAttachments(m.text);
+  const body = files ? files.body : m.text;
   return h(
     "div",
     { class: "bubble" },
-    ...sentWords(p, files ? files.body : m.text, knownMentions(p, role), `${p.id}:${m.id}`),
-    files ? sentAttachmentStrip(files.files, p.id, role === "host", m.id) : null,
+    ...sentWords(p, body, knownMentions(p, role), `${p.id}:${m.id}`, pictureTools(p.id, m.id)),
+    files ? sentAttachmentStrip(files.files, p.id, role === "host", m.id, attachedButtons(p.id, m.id, files.files, messagePictures(body, files.files))) : null,
   );
 }
 

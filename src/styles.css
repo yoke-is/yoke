@@ -989,6 +989,7 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
   :is(main.chat.narrow, .thread-panel) .msg.spoken .who-tools { position: absolute; top: 15px; right: 0; padding: 0; }
   .thread-panel .msg.spoken > .who > .who-tools:has(.listen-notice) { position: static; }
   :is(main.chat.narrow, .thread-panel) .msg.spoken > .who > .who-at { max-width: calc(100% - 156px); }
+  :is(main.chat.narrow, .thread-panel) .msg.spoken > .who:has(> .who-tools > .download-all) > .who-at { max-width: calc(100% - 182px); }
 }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. Above the
    expanded sketch (60) and the drag popovers (61), so what those do still shows; below the
@@ -1008,7 +1009,8 @@ main.chat.narrow .msg.spoken > .who > .who-tools:has(.listen-notice) { position:
 .speak-refusal span { flex: 1 1 240px; }
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
 .msg .copy.failed { color: var(--danger); }
-.msg .download-all[aria-disabled="true"], .attach-action[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+/* Being saved: dimmed under the pointer too. */
+.msg .who .download-all[data-saves][aria-disabled="true"], .attach-tile .attach-action[data-saves][aria-disabled="true"] { cursor: default; opacity: 0.5; }
 .msg .copy:hover::after, .msg .download-all:hover::after, .msg .copy.copied::after, .msg .copy.failed::after, .troubleshoot .copy:is(:hover, .copied, .failed)::after, .msg .message-reply:hover::after, .msg .message-secret-link:hover::after, .msg .message-secret-link.copied::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: var(--white); font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 /* Code and commands, Slack-style: monospace, dark red on light gray, rounded; a copy button after each. */
 .code-chip code, .code-block pre { font: 12.5px/1.5 ui-monospace, "SF Mono", monospace; color: var(--code-ink); background: var(--code-bg); border: 1px solid var(--code-line); }

@@ -53,3 +53,11 @@ it("draws what is attached as the thread does, never as raw paths or picture dat
   expect(drawn(alone)).toBe("data:image/png;base64,iVBORw0KGgo=");
   expect(alone.querySelector(".bubble")?.textContent).not.toMatch(/base64|Attached:/);
 });
+
+it("offers Copy and Download on a picture on its way, as the thread's own copy will", () => {
+  const picture = (name: string) => `![${name}](data:image/png;base64,iVBORw0KGgo=)`;
+  chat.sending.set("p", [{ id: "01F", at: 1, text: `Look\n\n${picture("Pasted")}\n\nAttached:\n- /tmp/yoke/shot.png\n\n${picture("shot.png")}`, channel: "general" }]);
+  const [message] = sendingTurns(p as never);
+  const labels = (sel: string) => [...message.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/.test(l ?? ""));
+  expect([labels(".message-media"), labels(".attach-sent")]).toEqual([["Copy picture", "Download picture"], ["Copy picture", "Download picture"]]);
+});

@@ -87,7 +87,7 @@ import { isReaction, takenBack } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { sentAttachments, sketchId, type SentFile } from "../attachLogic";
 import { sentAttachmentStrip } from "./attachmentTile";
-import { downloadAll, messagePictures, pictureButtons, pictureTools } from "./pictureActions";
+import { attachedButtons, downloadAll, messagePictures, pictureTools } from "./pictureActions";
 import { editSketch } from "./attachments";
 import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
@@ -1857,8 +1857,8 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     };
     // A file is on this Mac only for one the host attached in a project here.
     const pictures = messagePictures(body, files?.files, hostFiles && p.kitchen.host === "local" ? t.id : undefined);
-    const pictured = files?.files.filter((f) => f.picture && !f.pdf) ?? [];
     const beside = drawing?.panel ? "thread" : "chat";
+    const attached = attachedButtons(p.id, t.id, files?.files ?? [], pictures, beside);
     const sentTools = [...downloadAll(p.id, t.id, pictures, beside), copyButton(copySent, "Copy message"), ...replyActions(t.id, copySent, replies, {
       share: messageSecretLink(p, t.id, authorName(t.author), sentText),
       addToLibrary: keepRow(p.id, t.id, sentText, "Message"),
@@ -1886,14 +1886,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
         // A guest's message names its files itself: the host's Finder never goes where a guest points it.
         files ? sentAttachmentStrip(
           files.files, p.id, hostFiles, t.id,
-          (f) => {
-            // The attached ones come last, in the order of their files.
-            const picture = pictured.includes(f) ? pictures[pictures.length - pictured.length + pictured.indexOf(f)] : null;
-            return [
-              ...(picture ? pictureButtons(p.id, t.id, picture, "attach-action picture-action", beside) : []),
-              ...(keepable && f.path ? [keepAttachmentButton(p.id, t.id, f.path, f.name)] : []),
-            ];
-          },
+          (f) => [...attached(f), ...(keepable && f.path ? [keepAttachmentButton(p.id, t.id, f.path, f.name)] : [])],
           (image, opener, step) => openChatScreenshot(p, t.id, image, opener, step), editFile,
         ) : null,
         isReaction(t) && read(() => takenBack(folded(chat.threads.get(p.id) ?? []), t)) ? h("div", { class: "taken-back" }, "Taken back") : null,

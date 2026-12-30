@@ -34,6 +34,17 @@ export function messagePictures(text: string, files: SentFile[] = [], original?:
 
 const dataOf = (project: string, src: string): string | Promise<string> => (imageRef(src) ? imageData(src, project) : src);
 
+/** The buttons for each attached file of `files` that is a picture among `pictures`, as
+ *  `messagePictures` listed them. */
+export function attachedButtons(project: string, key: string, files: SentFile[], pictures: MessagePicture[], where = "chat"): (f: SentFile) => HTMLElement[] {
+  // The attached ones come last, in the order of their files.
+  const pictured = files.filter((f) => f.picture && !f.pdf);
+  return (f) => {
+    const at = pictured.indexOf(f);
+    return at < 0 ? [] : pictureButtons(project, key, pictures[pictures.length - pictured.length + at], "attach-action picture-action", where);
+  };
+}
+
 /** Downloads under way, with the buttons drawn for each, so another press doesn't save it twice.
  *  Marked rather than disabled: a disabled button drops the keyboard's focus. */
 const saving = new Map<string, Set<HTMLButtonElement>>();
@@ -105,6 +116,7 @@ export function pictureButtons(project: string, key: string, picture: MessagePic
     );
   }, cls);
   const save = saves(iconButton(Download, "Download picture", () => void download(id, project, [picture]), cls), id);
+  copy.classList.add("picture-copy");
   return [focusKeyed(copy, `picture-copy:${where}:${id}`), focusKeyed(save, `picture-save:${where}:${id}`)];
 }
 

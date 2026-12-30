@@ -2,7 +2,7 @@
 // again would.
 
 /** Parts the page changes by itself once a message is drawn. */
-const ITS_OWN = ".copy, .listen-button, .listen-notice, .reaction-picker, .msg-menu > .items, .message-media > .message-image, .media-missing, .attach-thumb, .page-tools, .page-status";
+const ITS_OWN = ".copy, .picture-copy, .listen-button, .listen-notice, .reaction-picker, .msg-menu > .items, .message-media > .message-image, .media-missing, .attach-thumb, .page-tools, .page-status";
 
 function shown(nodes: Node[]): string {
   return nodes.map((n) => {
