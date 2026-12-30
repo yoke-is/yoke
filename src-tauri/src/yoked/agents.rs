@@ -142,9 +142,14 @@ pub struct Agent {
     /// Whether it may start agents follows its current level from its next ask, on its connection or
     /// over its stdin and stdout alike; they start at the lower of that and the level it was started
     /// at. A raise changes its [`access`] at its next start; a lower brings its running
-    /// access down now, or stops it when its runtime can't (`agent_autonomy`).
+    /// access down now, or stops it when its runtime can't, and does the same to each agent it
+    /// started (`agent_autonomy`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
+    /// The Concierge that started it, which it never has more autonomy than. None for one a person
+    /// started, and for one saved before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
@@ -250,6 +255,9 @@ pub struct Start {
     pub role: Role,
     #[serde(default)]
     pub autonomy: Option<Autonomy>,
+    /// The Concierge that asked for it, set by the node: no request can name one.
+    #[serde(skip)]
+    pub by: Option<String>,
 }
 
 /// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
@@ -286,6 +294,7 @@ impl Wake {
             effort: a.effort.clone(),
             role: a.role,
             autonomy: self.autonomy,
+            by: a.by.clone(),
         }
     }
 }
@@ -694,6 +703,7 @@ impl Agents {
                 runtime: s.runtime.clone(),
                 role: s.role,
                 autonomy: s.autonomy,
+                by: s.by.clone(),
                 life: Life::Starting,
                 pid: None,
                 tag: Some(tag.clone()),
@@ -750,13 +760,21 @@ impl Agents {
         self.save()
     }
 
-    /// Set agent `id`'s autonomy.
-    pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
-        if let Some(a) = self.by_id.get_mut(id) {
-            a.autonomy = Some(autonomy);
-            a.at = now_secs();
+    /// Set Concierge `id`'s autonomy to `to`, and that of each agent it started that is above it:
+    /// those agents, as they were. Nothing changes when it can't be saved.
+    pub fn set_autonomy(&mut self, id: &str, to: Autonomy) -> io::Result<Vec<Agent>> {
+        let before = self.by_id.clone();
+        let mut started = Vec::new();
+        for a in self.by_id.values_mut() {
+            if a.by.as_deref() == Some(id) && a.autonomy > Some(to) {
+                started.push(a.clone());
+            } else if a.id != id {
+                continue;
+            }
+            (a.autonomy, a.at) = (Some(to), now_secs());
         }
-        self.save()
+        self.save().inspect_err(|_| self.by_id = before)?;
+        Ok(started)
     }
 
     pub fn set(

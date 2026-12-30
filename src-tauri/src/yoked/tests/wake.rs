@@ -528,3 +528,31 @@ fn a_message_doesnt_follow_a_link_put_at_an_ended_agents_folder() {
     assert_eq!(m.list()[0]["id"], "a1");
     assert!(!elsewhere.join("args.txt").exists(), "it was woken there");
 }
+
+#[test]
+fn a_concierge_whose_turn_ended_is_lowered_and_a_message_wakes_none_of_its_agents_above_it() {
+    let mut m = Mac::new();
+    m.start("con", json!({"role": "concierge", "autonomy": "yolo"}));
+    m.start("own", json!({"autonomy": "yolo"}));
+    let h1 = started_by(&m.n, "con", "h1", "claude");
+    ["con", "own", &h1].iter().for_each(|id| m.ended(id));
+    let asked = m.n.confirm.asked();
+    let mut set = |id: &str, to: &str| {
+        let to = json!({"agent": "con", "autonomy": to});
+        body(&m.c.ask(id, "agent.autonomy", to))
+    };
+    let says = "Intern. The agents it started were set to Intern too: h1.";
+    assert_eq!(set("down", "intern")["result"], says);
+    assert_eq!(set("up", "yolo")["error"], "finch isn't running.");
+    let shared = m.n.shared.clone();
+    let level = |id: &str| shared.lock().agents.get(id).unwrap().autonomy;
+    assert_eq!(level("own"), Some(crate::risk::Autonomy::Yolo));
+    // Woken twice: each run is still that Concierge's.
+    for (run, agent) in [("m1", h1.as_str()), ("m2", "m1")] {
+        let r = m.message_ended(run, agent, "again");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(level(run), Some(crate::risk::Autonomy::Intern));
+        m.ended(run);
+    }
+    assert_eq!(m.n.confirm.asked(), asked, "a lower level needs no yes");
+}

@@ -76,7 +76,12 @@ pub struct Levels(HashMap<Scope, Autonomy>);
 impl Levels {
     /// Whether an agent may start at `level` without asking. The lowest level always may.
     pub fn cover(&self, scope: &Scope, level: Autonomy) -> bool {
-        level == Autonomy::Intern || self.0.get(scope).is_some_and(|&upto| level <= upto)
+        level <= self.upto(scope)
+    }
+
+    /// The highest level an agent may start at without asking.
+    pub fn upto(&self, scope: &Scope) -> Autonomy {
+        self.0.get(scope).copied().unwrap_or(Autonomy::Intern)
     }
 
     pub fn raise(&mut self, scope: Scope, level: Autonomy) {

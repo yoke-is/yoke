@@ -176,6 +176,7 @@ impl Adapter for Claude {
     fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
         Box::new(Talk {
             tools: want.tools.to_vec(),
+            sandboxed: want.access == Access::Edit,
             ..Talk::default()
         })
     }
@@ -202,6 +203,8 @@ struct Talk {
     /// This turn was told to end, so an error is how it ended, not a failure.
     interrupted: bool,
     tools: Vec<Tool>,
+    /// It was launched with the sandbox, whose commands run unasked in any mode.
+    sandboxed: bool,
     /// Each tool call not yet answered: its control request's id, and its JSON-RPC id.
     calls: std::collections::HashMap<String, Value>,
 }
@@ -353,8 +356,12 @@ impl Protocol for Talk {
     }
 
     /// Claude Code switches a running session's permission mode on a control request, for the
-    /// tool calls that follow, the running turn's too.
+    /// tool calls that follow, the running turn's too. One launched with the sandbox would still
+    /// change its folder's files with commands, so it can't be lowered to only read.
     fn lower(&mut self, to: Access) -> Option<Vec<String>> {
+        if self.sandboxed && to == Access::Ask {
+            return None;
+        }
         let mode = match to {
             Access::Ask => "default",
             Access::Edit => "acceptEdits",

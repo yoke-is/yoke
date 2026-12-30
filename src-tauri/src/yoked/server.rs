@@ -281,6 +281,11 @@ impl Server {
         self.stopped || self.starting.get(id) == Some(&Some(Halt::All))
     }
 
+    /// Whether the start or message `id` is still under way.
+    pub fn is_starting(&self, id: &str) -> bool {
+        self.starting.contains_key(id)
+    }
+
     /// Stop start `id` alone, before its agent is saved. Whether it was under way.
     pub fn cancel_start(&mut self, id: &str) -> bool {
         match self.starting.get_mut(id) {
@@ -693,6 +698,15 @@ impl Server {
                     let waking = self.waking.get(&agent).cloned();
                     self.cancel_start(waking.as_deref().unwrap_or(&agent));
                     self.work.stopping([agent.clone()]);
+                    // Nor does an agent it was starting come up without it.
+                    let by = |a: &&super::agents::Agent| a.by.as_ref() == Some(&agent);
+                    let its: Vec<_> = self
+                        .agents
+                        .saved()
+                        .filter(by)
+                        .map(|a| a.id.clone())
+                        .collect();
+                    its.iter().for_each(|a| _ = self.cancel_start(a));
                     params.insert("agent".into(), agent.into());
                 }
                 if let Some(e) = self.done.begin(id)? {

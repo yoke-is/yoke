@@ -5026,28 +5026,21 @@ fn a_concierges_start_never_asks_and_never_goes_above_its_confirmed_level() {
         super::start_agent(&n.shared, id, &params, Some(by))
     };
     use super::done::State;
-    for (id, by, level) in [
-        ("h1", "con", "senior"),
-        ("h2", "con", "yolo"),
-        ("h3", "nobody", "intern"),
-    ] {
-        let (state, why) = start(id, by, level);
-        assert_eq!(
-            (state, why.as_str()),
-            (State::Failed, super::ABOVE_CONCIERGE)
-        );
-    }
+    let (state, why) = start("h1", "nobody", "intern");
+    assert_eq!((state, why.as_str()), (State::Failed, super::NO_CONCIERGE));
     assert_eq!(agent_ids(&n), ["con"]);
-    let (state, why) = start("h4", "con", "teammate");
-    assert_eq!(state, State::Done, "{why}");
+    let level = |id: &str| n.shared.lock().agents.get(id).unwrap().autonomy;
+    for (id, asked) in [("h2", "yolo"), ("h3", "teammate")] {
+        let (state, why) = start(id, "con", asked);
+        assert_eq!(state, State::Done, "{why}");
+        assert_eq!(level(id).unwrap().name(), "Teammate");
+    }
     // Lowered between its asking and the start: held to the level it has now.
     let down = json!({"agent": "con", "autonomy": "intern"});
     assert_eq!(body(&c.ask("down", "agent.autonomy", down))["ok"], true);
     let (state, why) = start("h5", "con", "teammate");
-    assert_eq!(
-        (state, why.as_str()),
-        (State::Failed, super::ABOVE_CONCIERGE)
-    );
+    assert_eq!(state, State::Done, "{why}");
+    assert_eq!(level("h5").unwrap().name(), "Intern");
     assert_eq!(n.confirm.asked(), 1, "a Concierge's start asked the person");
 }
 
@@ -5264,7 +5257,7 @@ fn after_a_concierge_is_lowered_starting_one_higher_asks_again() {
     assert_eq!(n.confirm.asked(), 1);
     let down = json!({"agent": "con", "autonomy": "apprentice"});
     let r = c.ask("down", "agent.autonomy", down);
-    assert_eq!(body(&r)["result"], "Apprentice", "{r:?}");
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = start_at(&mut c, "con2", &work, "concierge", "apprentice");
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(n.confirm.asked(), 1, "lowering asks nobody");
@@ -6325,18 +6318,24 @@ fn a_start_being_spawned_when_all_is_stopped_and_resumed_is_ended() {
 fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
     use super::agents::Tools;
     let level = |to: &str| ("agent.autonomy", json!({"agent": "con", "autonomy": to}));
-    let stop = ("agent.stop", json!({"agent": "con-h1"}));
+    let stop = |id: &str| ("agent.stop", json!({ "agent": id }));
     let all = ("stop", json!({"agents_only": true}));
     let unlist = format!("{} {}", super::LOWERED, agents::UNLISTED);
-    // Whether a person starts it, what they do before it is spawned, and why it then fails.
-    for (person, during, why) in [
-        (false, vec![level("intern")], super::LOWERED),
-        (false, vec![level("intern")], unlist.as_str()),
-        (false, vec![level("senior")], ""),
-        (false, vec![level("intern"), level("teammate")], ""),
-        (false, vec![level("intern"), stop], super::CANCELLED),
-        (false, vec![level("intern"), all], super::ALL_STOPPED),
-        (true, vec![level("intern")], ""),
+    let (sr, con, cancelled) = ("senior", Some("concierge"), super::CANCELLED);
+    // The level both are asked for at, the role of one a person starts, what they do before it is
+    // spawned, and why it then fails or the level it comes up at.
+    for (at, person, during, why) in [
+        (sr, None, vec![level("intern")], "Intern"),
+        (sr, None, vec![level("teammate")], "Teammate"),
+        (sr, None, vec![level("intern")], unlist.as_str()),
+        (sr, None, vec![level("senior")], "Senior"),
+        ("yolo", None, vec![level("intern"), level("yolo")], "Intern"),
+        (sr, None, vec![stop("con")], cancelled),
+        (sr, None, vec![level("intern"), stop("con-h1")], cancelled),
+        (sr, None, vec![level("intern"), all], super::ALL_STOPPED),
+        (sr, Some("agent"), vec![level("intern")], "Senior"),
+        (sr, con, vec![level("intern")], "Intern"),
+        (sr, con, vec![level("teammate")], "Teammate"),
     ] {
         let home = tempfile::tempdir().unwrap();
         let n = agent_node(home.path());
@@ -6344,8 +6343,14 @@ fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
         let work = home.path().join("work");
         fs::create_dir_all(&work).unwrap();
         let mut c = Client::connected(&n);
-        let r = start_at(&mut c, "con", &work, "concierge", "teammate");
+        fs::write(home.path().join("bin/claude"), BUSY_CLAUDE).unwrap();
+        let r = start_at(&mut c, "con", &work, "concierge", at);
         assert_eq!(r["ok"], true, "{r}");
+        // How many agents were told what to do.
+        let sent = work.join("in.txt");
+        let told =
+            || fs::read_to_string(&sent).map_or(0, |s| s.matches(r#""type":"user""#).count());
+        wait_for("the Concierge", &|| told() == 1);
         // Its start writes its settings here before spawning it: a pipe holds it there until read.
         let held = n.dir.join("agents/con-h1");
         fs::create_dir_all(&held).unwrap();
@@ -6354,8 +6359,8 @@ fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
         let (shared, mut other) = (n.shared.clone(), Client::connected(&n));
         // one-shot: a test's start, joined below.
         let started = std::thread::spawn(move || {
-            if person {
-                let r = start_at(&mut other, "con-h1", &work, "agent", "teammate");
+            if let Some(role) = person {
+                let r = start_at(&mut other, "con-h1", &work, role, at);
                 return r["error"].as_str().unwrap_or("").to_string();
             }
             let con = shared.lock().agents.get("con").cloned().unwrap();
@@ -6372,16 +6377,29 @@ fn a_start_goes_by_the_level_its_concierge_has_once_it_is_spawned() {
         if why == unlist {
             n.shared.lock().agents.set_listing(unlisted);
         }
-        drop(fs::read(held.join("settings.json")).unwrap());
-        assert_eq!(started.join().unwrap(), why, "{during:?}");
+        // Gone before it is read: one started again writes a file of its own.
+        let mut pipe = fs::File::open(held.join("settings.json")).unwrap();
+        fs::remove_file(held.join("settings.json")).unwrap();
+        std::io::copy(&mut pipe, &mut std::io::sink()).unwrap();
+        let runs = ["Intern", "Teammate", "Senior"].contains(&why);
+        assert_eq!(
+            started.join().unwrap(),
+            if runs { "" } else { why },
+            "{during:?}"
+        );
         n.shared.lock().agents.set_listing(super::tree::listed);
-        if why.is_empty() {
+        if runs {
             assert_eq!(life(), Some(Life::Running), "{during:?}");
+            assert_eq!(saved().unwrap().autonomy.unwrap().name(), why, "{during:?}");
+            wait_for("its words", &|| told() == 2);
+            let runs_with = n.shared.talks()["con-h1"].1;
+            assert_eq!(runs_with, agents::access(saved().unwrap().autonomy));
             continue;
         }
         wait_for("it to be ended", &|| life() == Some(Life::Stopped));
         let a = saved().unwrap();
         assert!(!super::tree::running(a.pid.unwrap()), "{during:?}");
+        assert_eq!(told(), 1, "{during:?}");
         assert_eq!(a.session, None, "a message could wake it");
     }
 }
@@ -6484,6 +6502,7 @@ fn an_agent(id: &str) -> Agent {
         model: None,
         effort: None,
         session: None,
+        by: None,
         was: Vec::new(),
         at: 0,
     }
@@ -8096,4 +8115,104 @@ fn a_start_reusing_a_forgotten_id_of_an_agent_that_may_still_run_is_refused() {
         n.shared.lock().agents.get("a1").unwrap().tag.as_deref(),
         Some(tag.as_str())
     );
+}
+
+/// Start agent `id` as Concierge `con` asks for it, on `runtime`: its id.
+fn started_by(n: &Node, con: &str, id: &str, runtime: &str) -> String {
+    let mut by = n.shared.lock().agents.get(con).cloned().unwrap();
+    by.runtime = runtime.into();
+    super::agents::Tools::start(&super::NodeTools(n.shared.clone()), &by, id, id, "help").unwrap()
+}
+
+#[test]
+fn an_agent_is_lowered_with_the_concierge_that_started_it_or_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let set = "The agents it started were set to Intern too: h1.";
+    let ended = "h1 was stopped: its runtime can't drop to Intern while it works. Its conversation so far is saved.";
+    let con = "con was stopped: its runtime can't drop to Intern while it works. Start it again to go on at Intern.";
+    for (level, runtime, says) in [
+        ("yolo", "claude", format!("Intern. {set}")),
+        ("yolo", "codex", format!("Intern. {set} {ended}")),
+        // Its sandbox would go on running commands unasked.
+        ("teammate", "claude", format!("{con} {set} {ended}")),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let (n, con, work) = busy_concierge(home.path(), "c", level);
+        let _end = EndAgents(n.shared.clone());
+        let codex = home.path().join("bin/codex");
+        fs::write(&codex, BUSY_CODEX).unwrap();
+        fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+        let id = started_by(&n, &con, "h1", runtime);
+        let now = || n.shared.lock().agents.get(&id).cloned().unwrap();
+        wait_for("its conversation", &|| now().session.is_some());
+        let down = json!({"agent": con, "autonomy": "intern"});
+        let r = Client::connected(&n).ask("down", "agent.autonomy", down);
+        assert_eq!(body(&r)["result"], says, "{r:?}");
+        let a = now();
+        assert_eq!(a.autonomy.unwrap().name(), "Intern");
+        let runs = !says.contains("h1 was stopped");
+        assert_eq!(super::tree::running(a.pid.unwrap()), runs, "{says}");
+        let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+        assert_eq!(sent.matches("set_permission_mode").count() == 2, runs);
+        let events = n.shared.lock().events_after(0).unwrap();
+        let logged = |e: &Value| e["kind"] == "agent.autonomy" && e["agent"] == id.as_str();
+        assert_eq!(events.iter().map(body).filter(logged).count(), 1);
+    }
+}
+
+#[test]
+fn an_agent_lowered_just_before_the_node_can_reach_it_comes_up_lowered() {
+    let home = tempfile::tempdir().unwrap();
+    let (n, con, _) = busy_concierge(home.path(), "c", "yolo");
+    let _end = EndAgents(n.shared.clone());
+    let h1 = || n.shared.lock().agents.get("start-h1").cloned();
+    let is = |want: Life| h1().is_some_and(|a| a.life == want);
+    let set = || h1().unwrap().autonomy.unwrap().name() == "Intern";
+    let reach = n.shared.talks();
+    // one-shot: a start and a lower, joined here.
+    std::thread::scope(|threads| {
+        let started = threads.spawn(|| started_by(&n, &con, "h1", "claude"));
+        wait_for("it to be spawned", &|| is(Life::Running));
+        let down = json!({"agent": con, "autonomy": "intern"});
+        let lowered = threads.spawn(|| Client::connected(&n).ask("down", "agent.autonomy", down));
+        wait_for("its level", &set);
+        drop(reach);
+        let r = lowered.join().unwrap();
+        let says = "Intern. The agents it started were set to Intern too: h1.";
+        assert_eq!(body(&r)["result"], says, "{r:?}");
+        started.join().unwrap();
+    });
+    assert!(is(Life::Running) && set());
+    assert_eq!(n.shared.talks()["start-h1"].1, crate::adapters::Access::Ask);
+}
+
+#[test]
+fn an_agent_that_cant_be_lowered_or_ended_is_named_and_holds_up_no_other() {
+    /// An agent that reads nothing, so a line to it never goes.
+    struct Stuck;
+    impl super::Lowers for Stuck {
+        fn lower(&self, _: crate::adapters::Access) -> std::io::Result<bool> {
+            std::thread::sleep(Duration::from_secs(60));
+            Ok(true)
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let (n, con, _) = busy_concierge(home.path(), "c", "yolo");
+    let _end = EndAgents(n.shared.clone());
+    let (h1, h2) = (
+        started_by(&n, &con, "h1", "claude"),
+        started_by(&n, &con, "h2", "claude"),
+    );
+    n.shared.talks().get_mut(&h1).unwrap().0 = Arc::new(Stuck);
+    n.shared.lock().agents.set_listing(unlisted);
+    let down = json!({"agent": con, "autonomy": "intern"});
+    let r = Client::connected(&n).ask("down", "agent.autonomy", down);
+    let why = body(&r)["error"].as_str().unwrap().to_string();
+    assert!(why.contains("Couldn't confirm that h1 stopped."), "{why}");
+    assert!(!why.contains("that h2"), "{why}");
+    assert_eq!(n.shared.talks()[&h2].1, crate::adapters::Access::Ask);
+    // It goes on being ended.
+    n.shared.lock().agents.set_listing(super::tree::listed);
+    let life = || n.shared.lock().agents.get(&h1).unwrap().life.clone();
+    wait_for("it to be ended", &|| life() == Life::Stopped);
 }
