@@ -171,14 +171,6 @@ pub(crate) fn project_removed(dir: &Path) -> io::Result<()> {
     load(dir).map(|_| ())
 }
 
-/// Delete the answers from linked projects lying with `project`'s agents, before it is removed.
-pub(crate) fn leaving(bridge: &KitchenBridge, project: &str) {
-    let links = ProjectLinks::new(bridge).holding();
-    if let Some((reader, _)) = links.iter().find(|(reader, _)| reader.id == project) {
-        bridge.clear_linked(reader, &[]);
-    }
-}
-
 /// Why something here was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -324,19 +316,19 @@ impl<'a> ProjectLinks<'a> {
             .collect()
     }
 
-    /// Make `change`, then delete at once the answers lying with agents who may no longer read the
+    /// Make `change` to the links or to a project, then delete at once the answers lying with agents who may no longer read the
     /// project they came from. A link that ends another way has them deleted when Yoke next looks in
     /// that project's outbox.
-    pub fn change(&self, change: impl FnOnce(&Self) -> Result<(), Refused>) -> Result<(), Refused> {
+    pub fn change<T, E>(&self, change: impl FnOnce(&Self) -> Result<T, E>) -> Result<T, E> {
         let before = self.holding();
-        change(self)?;
+        let done = change(self)?;
         for (reader, source) in before {
             let now = self.sources(&reader.id);
             if !now.iter().any(|s| s.id == source.id) {
                 self.bridge.clear_linked(&reader, &now);
             }
         }
-        Ok(())
+        Ok(done)
     }
 
     /// Set who may share `project`'s data, as the Owner, named `by`.

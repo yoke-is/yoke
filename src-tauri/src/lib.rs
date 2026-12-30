@@ -2114,9 +2114,10 @@ async fn remove_project(
     let stop = Arc::clone(s.inner());
     let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
-        project_links::leaving(b, &id);
-        b.store()
-            .remove_project_with_preview_cleanup(&id, &relay::base())?;
+        project_links::ProjectLinks::new(b).change(|_| {
+            b.store()
+                .remove_project_with_preview_cleanup(&id, &relay::base())
+        })?;
         preview_cleanup::start(bridge, stop);
         if let Err(e) = epic_deploy::forget_project(b.store().dir(), &id) {
             eprintln!("yoke: couldn't forget where the removed project's epics deploy: {e}");

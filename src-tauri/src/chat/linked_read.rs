@@ -25,19 +25,12 @@ const UNREADABLE: &str = "Yoke can't read this request. It takes \"from\", \"pro
 const NOT_LINKED: &str = "\"project\" isn't one that this project's agents may read now, or \"from\" isn't an agent of this project";
 const NO_ITEMS: &str = "Yoke couldn't read that project just now. Ask again later";
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Of {
-    Tasks,
-    Memories,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     from: String,
     project: String,
-    kind: Of,
+    kind: String,
     #[serde(default)]
     search: Option<String>,
     #[serde(default)]
@@ -75,42 +68,31 @@ struct Item {
     names: String,
 }
 
-fn items(bridge: &KitchenBridge, source: &Project, of: Of) -> Result<Vec<Item>> {
-    let task = |b: crate::beads::Bead| Item {
-        about: match b.priority {
-            Some(p) => format!("({}, P{p})", b.status),
-            None => format!("({})", b.status),
-        },
-        names: [
-            &b.title,
-            &b.description,
-            b.close_reason.as_deref().unwrap_or_default(),
-            &b.labels.join("\n"),
-        ]
-        .join("\n"),
-        id: b.id,
-        title: b.title,
-        text: b.description,
+fn items(bridge: &KitchenBridge, source: &Project, kind: Kind) -> Result<Vec<Item>> {
+    let item = |id: String, about, title: String, text: String, more: String| Item {
+        names: format!("{id}\n{title}\n{text}\n{more}"),
+        id,
+        about,
+        title,
+        text,
     };
-    let memory = |m: crate::beads::SavedMemory| Item {
-        about: String::new(),
-        names: [
-            m.key.clone(),
-            m.text.clone(),
-            m.said.map(|s| s.trailer()).unwrap_or_default(),
-        ]
-        .join("\n"),
-        id: m.key,
-        title: String::new(),
-        text: m.text,
+    let task = |b: crate::beads::Bead| {
+        let more = b.close_reason.unwrap_or_default() + "\n" + &b.labels.join("\n");
+        let priority = b.priority.map_or("–".into(), |p| p.to_string());
+        let about = format!("({}, P{priority})", b.status);
+        item(b.id, about, b.title, b.description, more)
     };
-    Ok(match of {
-        Of::Tasks => (crate::beads::list(bridge, source)?.into_iter())
-            .map(task)
-            .collect(),
-        Of::Memories => (crate::beads::memories(bridge, source)?.into_iter())
+    let memory = |m: crate::beads::SavedMemory| {
+        let said = m.said.map(|s| s.trailer()).unwrap_or_default();
+        item(m.key, String::new(), String::new(), m.text, said)
+    };
+    use crate::beads::{list, memories};
+    Ok(match kind {
+        Kind::Task => list(bridge, source)?.into_iter().map(task).collect(),
+        Kind::Memory => (memories(bridge, source)?.into_iter())
             .map(memory)
             .collect(),
+        Kind::Library => Vec::new(),
     })
 }
 
@@ -124,7 +106,10 @@ impl Open {
         let view = crate::channels::view(dir, project)?;
         let written = crate::channels::written(dir, project)?.through(&view, &events);
         let ids = private_ids(&events);
-        let known = |channel: &String| view.channels.iter().any(|c| c.id == *channel);
+        let past = |id: &str| crate::channels::past_unknown(dir, project, id);
+        let known: Vec<&String> = (view.channels.iter().map(|c| &c.id))
+            .filter(|id| *id == crate::channels::GENERAL || !past(id))
+            .collect();
         // Whether each has a line that a person or agent wrote for everyone, and one that shuts it.
         let mut lines: HashMap<String, (bool, bool)> = HashMap::new();
         for (at, e) in events.iter().enumerate() {
@@ -141,7 +126,7 @@ impl Open {
             };
             *shut |= host_only(e, &ids)
                 || matches!(e, Event::Cancelled { deleted: true, .. })
-                || !view.placed.get(id).is_none_or(known)
+                || !view.placed.get(id).is_none_or(|c| known.contains(&c))
                 || crate::channels::private_at(&view, &written, at, e).is_some();
         }
         let open = |(id, (message, shut))| (id, message && !shut);
@@ -181,7 +166,8 @@ fn shown(text: &str) -> String {
 
 /// `text` with each line marked, so none of it reads as Yoke's own words.
 fn quoted(text: &str) -> String {
-    let text = text.replace('\r', "\n");
+    let breaks = ['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+    let text = text.replace("\r\n", "\n").replace(breaks, "\n");
     text.lines().map(|line| format!("> {line}\n")).collect()
 }
 
@@ -224,12 +210,9 @@ fn answer(source: &Project, ask: &Ask, items: &[&Item], more: bool) -> String {
         out.push_str(&format!("\n{} {}\n{}", i.id, i.about, quoted(&i.title)));
         match ask {
             Ask::Read(_) => out.push_str(&quoted(&i.text)),
+            Ask::Search(_) if !i.title.is_empty() => {}
             // A memory has no title, so its start stands in for one.
-            Ask::Search(_) if i.title.is_empty() => {
-                let start: String = i.text.chars().take(200).collect();
-                out.push_str(&quoted(&start));
-            }
-            Ask::Search(_) => {}
+            Ask::Search(_) => out.push_str(&quoted(&i.text.chars().take(200).collect::<String>())),
         }
     }
     if more {
@@ -250,15 +233,29 @@ impl Threads {
         post: &Outgoing,
         deliver: &dyn Fn() -> bool,
     ) -> Result<bool> {
+        if !deliver() {
+            return Ok(false);
+        }
         let body = post.text.strip_prefix(MARKER).unwrap_or_default().trim();
         let request = serde_json::from_str::<Request>(body).ok();
         let from = request.as_ref().map_or("", |r| r.from.trim()).to_string();
-        let ask = request.and_then(|r| Some((r.ask()?, r.project, r.kind)));
+        let ask = request.and_then(|r| match r.kind.as_str() {
+            "tasks" => Some((r.ask()?, Kind::Task, r.project)),
+            "memories" => Some((r.ask()?, Kind::Memory, r.project)),
+            _ => None,
+        });
         let words = match ask {
             None => Err(UNREADABLE.to_string()),
-            Some((ask, source, of)) => {
-                match self.linked_answer(bridge, links, (reader, &from), &source, of, &ask, deliver)
-                {
+            Some((ask, kind, source)) => {
+                match self.linked_answer(
+                    bridge,
+                    links,
+                    (reader, &from),
+                    &source,
+                    kind,
+                    &ask,
+                    deliver,
+                ) {
                     Ok(None) => return Ok(false),
                     Ok(Some(words)) => Ok((source, words)),
                     Err(Refused::No) => Err(NOT_LINKED.into()),
@@ -273,7 +270,7 @@ impl Threads {
                 agent::tell_session(bridge, reader, &from, (&post.file, None), &why, deliver);
             }
             Ok((source, words)) => {
-                bridge.note_outbox(reader, &post.file, OutboxNote::Linked, &words)?;
+                bridge.note_outbox(reader, &post.file, OutboxNote::Linked, words.trim_end())?;
                 // The link can end while the file is written, after its answers were deleted.
                 if links.may_read(&reader.id, &source).is_err() {
                     bridge.clear_linked(reader, &links.sources(&reader.id));
@@ -291,7 +288,7 @@ impl Threads {
         links: &ProjectLinks,
         (reader, from): (&Project, &str),
         source: &str,
-        of: Of,
+        kind: Kind,
         ask: &Ask,
         deliver: &dyn Fn() -> bool,
     ) -> std::result::Result<Option<String>, Refused> {
@@ -302,17 +299,13 @@ impl Threads {
         };
         let source = &(bridge.store().get_project(source)).map_err(|e| unread(e.into()))?;
         let open = || Open::read(self, bridge.store().dir(), &source.id).map_err(unread);
-        let mut all = items(bridge, source, of).map_err(unread)?;
+        let mut all = items(bridge, source, kind).map_err(unread)?;
         let now = open()?;
         all.retain(|i| now.lets(&i.names));
         let (found, more) = find(all, ask);
         if !deliver() {
             return Ok(None);
         }
-        let kind = match of {
-            Of::Tasks => Kind::Task,
-            Of::Memories => Kind::Memory,
-        };
         let ids = found.iter().map(|i| i.id.clone()).collect();
         let granted = grant.answer(from, kind, ids)?;
         // A message can be deleted or made private while the agent list is read for the grant.

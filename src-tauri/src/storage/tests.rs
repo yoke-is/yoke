@@ -81,7 +81,10 @@ pub(crate) fn with_linear_issue(store: &Store, id: &str, title: &str, descriptio
     on_linear(store, id);
     let issue = serde_json::json!({"id":"u1","identifier":"ENG-2","title":title,"description":description,"priority":1,"team":{"id":"t"},"project":{"id":"p"},"state":{"type":"started","name":"Doing"},"labels":{"nodes":[],"pageInfo":{"hasNextPage":false}}});
     let page = serde_json::json!({"data":{"team":{"issues":{"nodes":[issue],"pageInfo":{"hasNextPage":false}}}}});
-    LINEAR.set(responses(vec![("200 OK", page.to_string().leak())]).0);
+    let (api, asked) = responses(vec![("200 OK", page.to_string().leak())]);
+    LINEAR.set(api);
+    // The stand-in stops without anyone to tell what it was asked.
+    std::mem::forget(asked);
 }
 
 #[test]

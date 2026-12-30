@@ -2745,10 +2745,6 @@ impl Threads {
                     continue;
                 }
                 if post.text.starts_with(linked_read::MARKER) {
-                    // It starts an agent's work on another project's data, so it waits for Resume.
-                    if !deliver() {
-                        continue;
-                    }
                     let links = crate::project_links::ProjectLinks::new(bridge);
                     match self.linked_read(bridge, &links, project, &post, deliver) {
                         Ok(true) => files.push(post.file),

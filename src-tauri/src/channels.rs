@@ -1386,6 +1386,30 @@ pub fn threads_shared(view: &View, channels: &[Channel]) -> BTreeMap<String, Str
         .collect()
 }
 
+/// Whether channel `id` may have been private with no record of what was written then, which Yoke
+/// once didn't keep: its log lacks its adding, can't be read, or has it turn private or open more
+/// often than is known.
+pub(crate) fn past_unknown(dir: &Path, project: &str, id: &str) -> bool {
+    let read = || -> Option<bool> {
+        let log = std::fs::read_to_string(file(dir, project).ok()?.with_extension("jsonl")).ok()?;
+        let (mut added, mut turned) = (false, 0);
+        for line in log.lines() {
+            let l: serde_json::Value = serde_json::from_str(line).ok()?;
+            let add = l["action"] == "channel_add";
+            if l["channel"] == *id && (add || l["action"] == "channel_people") {
+                added |= add;
+                turned += usize::from(l["people"].is_array() != l["before"].is_array());
+            }
+        }
+        let known = load(dir, project).ok()?.private.get(id).map_or(0, |p| {
+            let times = p.ended.iter().filter(|e| !e.allowed_for()).count();
+            2 * times + usize::from(p.since.is_some())
+        });
+        Some(!added || turned > known)
+    };
+    read().unwrap_or(true)
+}
+
 /// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
