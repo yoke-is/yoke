@@ -168,10 +168,12 @@ async function run(engine) {
     await away();
 
     // From the keyboard. WebKit's Tab goes to buttons only with Option held.
+    // Asked in one step: a line found first could be replaced before it is compared.
+    const focused = (root) => page.evaluate((root) => document.activeElement.matches(`.thread .thread-bar[data-thread="${root}"]`), root);
     const tabTo = async (root) => {
       await page.evaluate((root) => { const all = [...document.querySelectorAll('.thread button, .thread summary, .thread a')]; const i = all.findIndex((b) => b.matches(`[data-thread="${root}"]`)); all.slice(0, i).filter((b) => b.checkVisibility()).at(-1).focus({ preventScroll: true }); }, root);
-      for (let i = 0; i < 8 && !(await bar(root).evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
-      assert.ok(await bar(root).evaluate((el) => el === document.activeElement), 'Tab reaches the line');
+      for (let i = 0; i < 8 && !(await focused(root)); i++) await page.keyboard.press(name === 'webkit' ? 'Alt+Tab' : 'Tab');
+      assert.ok(await focused(root), 'Tab reaches the line');
     };
     await tabTo('few');
     await card.waitFor();
@@ -208,7 +210,7 @@ async function run(engine) {
     }, [ID, answer('few2', soon + 2.5, 'And in the footer.')]);
     await page.waitForFunction(() => !window.oldLine.isConnected);
     await page.waitForTimeout(800);
-    assert.ok(await bar('few').evaluate((el) => el === document.activeElement), 'focus stays on the line');
+    assert.ok(await focused('few'), 'focus stays on the line');
     assert.equal(await card.count(), 0, 'no preview for a line out of view');
     await page.evaluate(() => { document.querySelector('.thread').scrollTop = window.back; });
     await page.waitForTimeout(500);
