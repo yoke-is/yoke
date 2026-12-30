@@ -25,8 +25,8 @@
 //! can't be looked for, and one to another Mac while its agent's screen reports a blocked state,
 //! shows a prompt, or can't be read. A retry whose own send fails is tried again after the gap that
 //! follows. Once a copy of the words arrived before a pause cut it off, or may have arrived, they
-//! say from then on that they may be a second copy (known limit: not after Yoke restarts, which
-//! forgets it).
+//! say from then on that they may be a second copy (known limit: Yoke forgets this when it
+//! restarts, except of a message that went again from the waiting list).
 //!
 //! While the agent is at work on the message ([`Threads::at_work`]), or the swarm can't be read to
 //! tell, no retry goes, and the gap counts from when it was last seen at work on it.
