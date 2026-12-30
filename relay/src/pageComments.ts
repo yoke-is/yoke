@@ -94,8 +94,8 @@ export class PageComments {
     return true;
   }
 
-  forget(author: string): void {
-    this.sql.exec("UPDATE page_comments SET state = 'deleted', sealed = NULL, name = NULL, circle = NULL, author = NULL, issuer = NULL, at = NULL, pending_deleted = 1 WHERE author = ?", author);
+  forget(author: string, issuer: string): void {
+    this.sql.exec("UPDATE page_comments SET state = 'deleted', sealed = NULL, name = NULL, circle = NULL, author = NULL, issuer = NULL, at = NULL, pending_deleted = 1 WHERE author = ? AND issuer = ?", author, issuer);
     this.sql.exec("DELETE FROM page_comment_blocks WHERE author = ?", author);
   }
 

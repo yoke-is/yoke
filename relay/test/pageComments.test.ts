@@ -13,6 +13,14 @@ const id = (n: number) => `comment_${String(n).padStart(10, "0")}`;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
+function allowAccountPurge() {
+  const fetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
+    if (new URL(String(input)).origin === "https://sparkle.test" && init?.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
+    return fetch(input, init);
+  });
+}
+
 async function page(moved = false, visibility = "anyone") {
   const p = await project({ moved });
   const make = async (share = SHARE) => {
@@ -280,11 +288,7 @@ describe("comments on a shared page", () => {
     await p.post(a, 1);
     expect(await runInDurableObject(p.stub, (_, state) => state.storage.sql.exec("SELECT 1 FROM people WHERE id = ?", a.user).toArray())).toEqual([]);
     expect((await env.DIRECTORY.get(env.DIRECTORY.idFromName(a.user)).notedRooms()).map((r) => r.room)).toContain(p.room);
-    const fetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
-    vi.mocked(globalThis.fetch).mockImplementation((input, init) => {
-      if (new URL(String(input)).origin === "https://sparkle.test" && init?.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
-      return fetch(input, init);
-    });
+    allowAccountPurge();
     expect(await call(a, "DELETE", "/api/account")).toEqual({ status: 204, body: {} });
     expect((await p.waiting()).body).toEqual({ comments: [], deleted: [{ share: SHARE, id: id(1) }] });
     await p.taken([], [id(1)]);
@@ -294,6 +298,55 @@ describe("comments on a shared page", () => {
     expect((await env.DIRECTORY.get(env.DIRECTORY.idFromName(blocked.user)).notedRooms()).map((r) => r.room)).toContain(p.room);
     expect(await call(blocked, "DELETE", "/api/account")).toEqual({ status: 204, body: {} });
     expect((await p.comments(p.host, "GET", "/blocked")).body).toEqual({ blocked: [] });
+  });
+
+  it("keeps erasure within the verified identity instance", async () => {
+    const p = await page();
+    const a = await person("reader");
+    await p.open();
+    await p.post(a, 1);
+    await runInDurableObject(p.stub, (_, state) => {
+      state.storage.sql.exec("INSERT INTO page_comment_ids (id, share) VALUES (?, ?)", id(2), SHARE);
+      state.storage.sql.exec("INSERT INTO page_comments (id, share, author, issuer, name, circle, at, sealed, state) VALUES (?, ?, ?, ?, 'Other account', 'link', ?, ?, 'kept')", id(2), SHARE, a.user, "https://other-instance.test", Date.now(), SEALED);
+    });
+    expect((await p.comments(a, "GET")).body.comments.map((c: { id: string }) => c.id)).toEqual([id(1)]);
+    expect((await p.comments(a, "DELETE", `/${id(2)}`)).status).toBe(404);
+    await p.stub.forgetJoined(a.user, env.CLERK_ISSUER);
+    const waiting = (await p.waiting()).body;
+    expect(waiting.comments.map((c: { id: string }) => c.id)).toEqual([id(2)]);
+    expect(waiting.deleted).toEqual([{ share: SHARE, id: id(1) }]);
+  });
+
+  it("clears every comment table when the creator deletes their account", async () => {
+    const p = await page();
+    const a = await person("reader");
+    await p.open();
+    await p.post(a, 1);
+    await p.comments(p.host, "PUT", `/blocked/${a.user}`);
+    allowAccountPurge();
+    expect(await call(p.host, "DELETE", "/api/account")).toEqual({ status: 204, body: {} });
+    expect(await runInDurableObject(p.stub, (_, state) => {
+      return ["page_comments", "page_comment_ids", "page_comment_blocks", "page_comment_settings"].map((table) => state.storage.sql.exec<{ n: number }>(`SELECT count(*) n FROM ${table}`).one().n);
+    })).toEqual([0, 0, 0, 0]);
+    expect((await p.comments(a, "GET")).status).toBe(404);
+  });
+
+  it("schedules expiry and erases an idle page from its alarm without a comment read", async () => {
+    const p = await page();
+    const a = await person("reader");
+    await p.open();
+    await runInDurableObject(p.stub, async (_, state) => {
+      for (const table of ["frames", "invites", "join_requests", "address_invites", "unlisted"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+      await state.storage.deleteAlarm();
+    });
+    await p.post(a, 1);
+    await runInDurableObject(p.stub, async (room, state) => {
+      const { at } = state.storage.sql.exec<{ at: number }>("SELECT at FROM page_comments WHERE id = ?", id(1)).one();
+      expect(await state.storage.getAlarm()).toBe(at + 30 * DAY);
+      state.storage.sql.exec("UPDATE page_comments SET at = at - ?", 31 * DAY);
+      await room.alarm();
+      expect(state.storage.sql.exec("SELECT state, sealed, name FROM page_comments WHERE id = ?", id(1)).one()).toEqual({ state: "expired", sealed: null, name: null });
+    });
   });
 
   it.each(["close", "revoke", "block", "forget", "unavailable"])("rechecks after identity waits: %s", async (change) => {

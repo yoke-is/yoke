@@ -666,16 +666,17 @@ export class Room extends DurableObject<RoomEnv> {
    *  record. Never its creator: their own rooms go by `closeItemShares`. Throws ClerkUnavailable. */
   async forgetJoined(user: string, issuer?: string): Promise<void> {
     this.commentGeneration++;
-    await this.forget(user, await this.addressesOf(user, issuer));
+    await this.forget(user, await this.addressesOf(user, issuer), issuer);
   }
 
   /** `forgetJoined`, with the addresses the room may not know are theirs. */
-  private async forget(user: string, theirs: string[]): Promise<void> {
+  private async forget(user: string, theirs: string[], issuer?: string): Promise<void> {
     // A room with an owner always has its other tables: `init` makes them all in the statement that
     // makes `meta` and sets the owner after, nothing drops `members`, and deleting a room forgets
     // `made`. So a throw from here is a storage failure, which the Worker answers with a retry.
     if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
-    this.pageComments.forget(user);
+    this.commentGeneration++;
+    this.pageComments.forget(user, askedOf(this.env, issuer) ?? "");
     // Invites waiting for their addresses go even with no membership left, read before the person
     // row that holds those addresses. That row goes before `takeOut`, which would take an account
     // email Clerk never verified for theirs.
@@ -2319,7 +2320,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof ClerkUnavailable) return this.accountEmail(member);
       throw e;
     });
-    await this.forget(member, theirs);
+    await this.forget(member, theirs, issuer || undefined);
     return false;
   }
 
