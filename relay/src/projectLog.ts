@@ -346,12 +346,18 @@ export class ProjectLog {
     const about = this.sql.exec<Row>("SELECT * FROM events WHERE kind IN ('message', 'message_deleted') AND json_extract(data, '$.id') = ? ORDER BY seq DESC", id).toArray().filter((e) => sees(eventOf(e)));
     // The same answer for one that doesn't exist and one in a channel they aren't in.
     if (!about.length) throw new Refused("no_message", 404);
-    const mine = about.find((e) => e.by === author.user);
-    if (!mine) throw new Refused("not_yours", 403);
-    if (mine.kind === "message_deleted") return { status: 200, body: { id, seq: mine.seq } };
-    for (const r of this.each("seq = ? AND state = 'waiting'", mine.seq)) this.settle(author, r, "cancelled");
-    this.sql.exec("DELETE FROM events WHERE seq = ?", mine.seq);
-    return { status: 200, body: { id, seq: this.append(author, "message_deleted", mine.ref, { id }) } };
+    const mine = about.filter((e) => e.by === author.user);
+    if (!mine.length) throw new Refused("not_yours", 403);
+    // Ids are forgotten in time, so several can have this one. They all go: clients drop every
+    // message with the id once one is deleted, and couldn't ask again for the rest.
+    const stored = mine.filter((e) => e.kind === "message");
+    if (!stored.length) return { status: 200, body: { id, seq: mine[0].seq } };
+    for (const e of stored) {
+      for (const r of this.each("seq = ? AND state = 'waiting'", e.seq)) this.settle(author, r, "cancelled");
+      this.sql.exec("DELETE FROM events WHERE seq = ?", e.seq);
+    }
+    const seqs = [...new Set(stored.map((e) => e.ref))].map((channel) => this.append(author, "message_deleted", channel, { id }));
+    return { status: 200, body: { id, seq: seqs.at(-1)! } };
   }
 
   /** The requests `user` sent or whose agent is theirs, in channels they can read, each with its message. */
@@ -475,6 +481,11 @@ export class ProjectLog {
    *  a name they have taken since, so a live stream goes on hiding the one they had. */
   member(id: string, role: string | null, name: string | undefined) {
     this.commit(() => this.place(id, role, name));
+  }
+
+  /** The same for several people at once. */
+  members(people: { id: string; role: string; name: string }[]) {
+    this.commit(() => people.forEach((p) => this.place(p.id, p.role, p.name)));
   }
 
   private place(id: string, role: string | null, name: string | undefined) {

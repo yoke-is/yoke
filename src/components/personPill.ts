@@ -1,5 +1,5 @@
-// A person's name as a pill: pressing it opens their side panel (personPanel.ts), and pressing it
-// again closes it.
+// A person's name as a pill, and their picture beside it: pressing either opens their side panel
+// (personPanel.ts), and pressing it again closes it.
 
 import { button, h } from "../dom";
 import type { Project } from "../logic";
@@ -21,6 +21,16 @@ export function personPill(p: Project, who: Author): HTMLElement {
   // Not a `title`: its tooltip would show over their card (personCard.ts).
   pill.setAttribute("aria-description", `About ${facts.name}`);
   return pill;
+}
+
+/** `face`, the picture beside `who`'s name on a message, pressing as the name does. Screen readers and
+ *  Tab still pass it by: the name next to it says who it is and does the same. */
+export function personFace(p: Project, who: Author, face: HTMLElement): HTMLElement {
+  face.classList.add("person-face");
+  // What tells a press on a control from one on the message around it.
+  face.setAttribute("role", "button");
+  face.addEventListener("click", () => togglePersonPanel(p, who));
+  return face;
 }
 
 /** Marks `pill` as opening `who`'s side panel: whether it is open now, and who it is for, so
