@@ -828,7 +828,7 @@ pub fn record(dir: &std::path::Path, user: &str, s: &Shows) -> std::io::Result<(
 }
 
 /// Tells `note` of the confirmed link that `s` is no longer, or no longer running.
-fn note_end(running: &mut Option<Shows>, s: &Shows, note: &dyn Fn(&Shows)) {
+pub(super) fn note_end(running: &mut Option<Shows>, s: &Shows, note: &dyn Fn(&Shows)) {
     if s.confirmed && s.over.is_none() {
         *running = Some(s.clone());
     } else if let Some(mut was) = running.take() {

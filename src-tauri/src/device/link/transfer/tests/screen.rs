@@ -1,8 +1,8 @@
 //! Two Link a device windows ([`Session`]) with a pairing mailbox and a transfer between them.
 
 use super::super::super::screen::{
-    record, Frame, Line as Relayed, Links, Mail, NotPut, Outside, Press, Session, Shared, Shows,
-    Side as Of, World,
+    note_end, record, Frame, Line as Relayed, Links, Mail, NotPut, Outside, Press, Session, Shared,
+    Shows, Side as Of, World,
 };
 use super::*;
 use crate::device::code::{Answerer, Newcomer, Refused};
@@ -483,6 +483,24 @@ fn a_newer_exchange_takes_the_old_code_off_the_screen_and_a_press_on_it_does_not
     t.confirm(Of::New);
     t.run(MIN);
     assert_eq!(t.overs(), FINISHED);
+}
+
+#[test]
+fn a_finished_link_is_noted_once_with_how_much_it_copied() {
+    let (relay, post): (Relay, Post) = Default::default();
+    let mut t = Two::coded(&relay, &post, 2);
+    let (mut running, noted) = (None, RefCell::new(vec![]));
+    t.confirm(Of::New);
+    t.confirm(Of::Old);
+    for _ in 0..60 {
+        let s = t.shows(Of::New);
+        note_end(&mut running, &s, &|s| {
+            noted.borrow_mut().push((s.over, s.copied))
+        });
+        t.run(SEC);
+    }
+    assert_eq!(t.overs(), FINISHED);
+    assert_eq!(noted.into_inner(), [(Some("finished"), 2)]);
 }
 
 #[test]
