@@ -71,6 +71,45 @@ describe('Continue with GitHub', () => {
     expect(backFromGithub()).toBe(false);
   });
 
+  it('still names the project an invite is for after the trip to GitHub, which is not told of it', async () => {
+    const said = () => { const line = document.querySelector<HTMLElement>('.invited')!; return line.hidden ? null : line.textContent; };
+    const open = () => { document.body.innerHTML = PAGE.replace('</h1>', '</h1><p class="invited" hidden></p>'); };
+    const JOIN = "You're invited to Garden. Sign up or log in to join: use your email address or GitHub, whether or not you have an account.";
+    const leave = async () => {
+      open();
+      const clerk = clerkWith();
+      mountEmailPage(clerk, config);
+      press('.github');
+      await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+      expect(JSON.stringify(clerk.client.signIn.create.mock.calls)).not.toContain('Garden');
+      history.replaceState(null, '', location.pathname);
+      assign.mockClear();
+      open();
+    };
+    try {
+      history.replaceState(null, '', '#invited=Garden');
+      await leave();
+      mountEmailPage(clerkWith({ client: { signIn: { firstFactorVerification: { error: { code: 'oauth_access_denied' } } } } }), config);
+      await vi.waitFor(() => expect(said()).toBe(JOIN));
+
+      // The address names it again, so a second try does too.
+      await leave();
+      const signUp = { status: 'missing_requirements', missingFields: ['email_address'] };
+      mountEmailPage(clerkWith({ client: { signIn: { firstFactorVerification: { status: 'transferable' } }, signUp: { create: async () => signUp } } }), config);
+      // Not while it is still finishing.
+      expect(said()).toBeNull();
+      await vi.waitFor(() => expect(said()).toBe("You're invited to Garden. Add your email address to join."));
+
+      // A later trip with no invite names none, not even one left by a trip nobody came back from.
+      sessionStorage.setItem('yoke-sign-in-invited', 'invited=Garden');
+      history.replaceState(null, '', location.pathname);
+      await leave();
+      mountEmailPage(clerkWith({ client: { signIn: {} } }), config);
+      await vi.waitFor(() => expect(text('[role="alert"]')).toBe('Could not sign in with GitHub. Try again, or use your email.'));
+      expect(said()).toBeNull();
+    } finally { history.replaceState(null, '', location.pathname); }
+  });
+
   it('makes an account for someone with none, then goes on', async () => {
     const create = vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_new' });
     const clerk = comeBack({ client: { signIn: { firstFactorVerification: { status: 'transferable' } }, signUp: { create } } });
