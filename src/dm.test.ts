@@ -67,6 +67,19 @@ describe("direct message state", () => {
     }
   });
 
+  it("names someone as the project's people do now, not as on a message they wrote before", async () => {
+    const dm = await import("./dm");
+    const { chat } = await import("./chat");
+    chat.threads.set("p", [{ author: { id: "kim", name: "Kimberly" } }, { author: { id: "gone", name: "Noor" } }] as never);
+    app.guest = true;
+    try {
+      expect(["kim", "gone"].map((id) => dm.dmName("p", id))).toEqual(["Kim Lee", "Noor"]);
+    } finally {
+      app.guest = false;
+      chat.threads.delete("p");
+    }
+  });
+
   it("asks only for pictures it lacks, and shows every one, also after a close and reopen", async () => {
     const dm = await import("./dm");
     const pic = (n: number) => `data:image/png;base64,AAA${n}`;

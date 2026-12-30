@@ -235,12 +235,13 @@ export function dmName(p: string, member: string): string {
   // The host sends the names of the people in a person's groups; an id or NO_NAME is no name.
   const now = isGuestIn(p) ? joinedIn(p)?.channels?.names?.[member]?.trim() : undefined;
   if (now && now !== member && now !== NO_NAME) return spelled(now);
-  // An invited person knows the others by the names on their messages, or as the project's people.
+  // An invited person knows the others as the project's people, by their names now, or by those on their messages.
+  const known = project && isGuestIn(p) && projectPeople(project).find((x) => x.id === member)?.name.trim();
+  if (known) return spelled(known);
   const events = chat.threads.get(p) ?? [];
   for (let i = events.length - 1; i >= 0; i--) {
     const a = (events[i] as { author?: { id?: string; name?: string } }).author;
     if (a?.id === member && a.name?.trim()) return spelled(a.name.trim());
   }
-  const known = project && isGuestIn(p) && projectPeople(project).find((x) => x.id === member);
-  return spelled((known && known.name.trim()) || "") || UNNAMED;
+  return UNNAMED;
 }
