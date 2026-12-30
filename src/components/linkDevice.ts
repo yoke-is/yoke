@@ -27,7 +27,7 @@ export function devicesSection(open: () => void): HTMLElement | null {
   if (!offered) return null;
   return h("section", { class: "devices-section" },
     h("h2", {}, "Devices"),
-    h("p", { class: "help" }, "Use Yoke on another Mac too: link it to get the projects you were invited to. Projects this Mac hosts stay here."),
+    h("p", { class: "help" }, "Use Yoke on another Mac too: link it to get the projects you were invited to. Projects you run on this Mac stay here."),
     button("Link a device", open, "btn link-device-open"));
 }
 
@@ -137,7 +137,7 @@ export function openLinkDevice(call: Call, side: LinkSide) {
       h("output", { class: "link-device-code", "aria-label": `Code ${[...code].join(" ")}` }, spacedCode(code)),
       say("If your other Mac shows the same code, press Confirm on both. Nothing is copied until you have."),
       side === "old"
-        ? h("label", { class: "link-device-name" }, h("span", {}, "Name for your new Mac"), name, h("span", { class: "link-device-say" }, "The people who host your projects see it."))
+        ? h("label", { class: "link-device-name" }, h("span", {}, "Name for your new Mac"), name, h("span", { class: "link-device-say" }, "Each project's Owner sees it."))
         : null,
       actions(cancel(), act("They don't match", "link-mismatch", () => void press("device_link_mismatch", { code }), "btn"), act("Confirm", "link-confirm", confirm, "btn primary")),
     ];

@@ -15,7 +15,7 @@ it.each<[LinkRowState, string, boolean, string, boolean]>([
   ["held", "Already on this Mac", false, "Already on this Mac", false],
   ["failed", "Didn't finish", true, "Didn't finish", false],
   ["unsaved", "Didn't finish. It couldn't be saved on this Mac", true, "Didn't finish. It couldn't be saved on this Mac", false],
-  ["ask_host", "Can't be copied. Ask the host to confirm this Mac. Older messages may stay on your other Mac only", false, "Can't be copied. Ask the host to confirm this Mac. Older messages may stay on your other Mac only", false],
+  ["ask_host", "Can't be copied. Ask the project's Owner to confirm this Mac. Older messages may stay on your other Mac only", false, "Can't be copied. Ask the project's Owner to confirm this Mac. Older messages may stay on your other Mac only", false],
   ["removed", "Can't be copied. This Mac was removed from the project", false, "Can't be copied. This Mac was removed from the project", false],
   ["not_member", "Can't be copied. Yoke's server says you're no longer in this project", false, "Can't be copied. Yoke's server says you're no longer in this project", false],
   ["other_server", "Can't be copied. This project is on a server this Mac doesn't use", false, "Can't be copied. This project is on a server this Mac doesn't use", false],
@@ -56,7 +56,7 @@ it("on the old Mac names the new one, and offers no try there", () => {
   expect(said("held").text).toBe("Already on your new Mac");
   expect(said("unsaved")).toMatchObject({ text: "Didn't finish. It couldn't be saved on your new Mac", retry: false });
   expect(said("failed").retry).toBe(false);
-  expect(said("ask_host").text).toBe("Can't be copied. Ask the host to confirm your new Mac. Older messages may stay on this Mac only");
+  expect(said("ask_host").text).toBe("Can't be copied. Ask the project's Owner to confirm your new Mac. Older messages may stay on this Mac only");
   expect(said("removed").text).toBe("Can't be copied. Your new Mac was removed from the project");
   expect(said("other_server").text).toBe("Can't be copied. This project is on a server your new Mac doesn't use");
 });

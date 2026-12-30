@@ -163,7 +163,7 @@ It then saves that project's keys, host key, chain id and countersignatures in o
 | Copied | Saved on the new Mac |
 | Already on this Mac | The new Mac holds the room and can open its newest announced epoch, so it doesn't ask |
 | Didn't finish | 3 tries failed, or it couldn't be saved on the new Mac, which the row then says. Try again is beside it |
-| Can't be copied | Another try won't change it. The row says why: "Ask the host to confirm this Mac. Older messages may stay on your other Mac only" (K4, which gives the current epoch only, K6b) when the old Mac has no key for the room, isn't trusted in its chain or finds the hand-over too big, or when a whole hand-over failed step 2 or 3; "This Mac was removed from the project"; "Yoke's server says you're no longer in this project"; or "This project is on a server this Mac doesn't use" |
+| Can't be copied | Another try won't change it. The row says why: "Ask the project's Owner to confirm this Mac. Older messages may stay on your other Mac only" (K4, which gives the current epoch only, K6b) when the old Mac has no key for the room, isn't trusted in its chain or finds the hand-over too big, or when a whole hand-over failed step 2 or 3; "This Mac was removed from the project"; "Yoke's server says you're no longer in this project"; or "This project is on a server this Mac doesn't use" |
 
 The words above are the new Mac's; the old Mac's say "your new Mac" where they mean that one. The old Mac draws its rows from the newest signed ask or End, never from the relay, so it can't show "Copied" for a project the new Mac didn't save. The new Mac sends an ask that wants nothing when a state changes and it has nothing to fetch.
 

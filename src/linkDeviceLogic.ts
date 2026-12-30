@@ -53,7 +53,7 @@ export function rowWords(r: LinkRow, over: boolean, side: LinkSide): { text: str
     case "held": return { text: `Already on ${newMac}`, tone: "ok", retry: false };
     case "failed": return { text: "Didn't finish", tone: "warn", retry };
     case "unsaved": return { text: `Didn't finish. It couldn't be saved on ${newMac}`, tone: "warn", retry };
-    case "ask_host": return cant(`Ask the host to confirm ${newMac}. Older messages may stay on ${oldMac} only`);
+    case "ask_host": return cant(`Ask the project's Owner to confirm ${newMac}. Older messages may stay on ${oldMac} only`);
     case "removed": return cant(`${NewMac} was removed from the project`);
     case "not_member": return cant("Yoke's server says you're no longer in this project");
     case "other_server": return cant(`This project is on a server ${newMac} doesn't use`);
