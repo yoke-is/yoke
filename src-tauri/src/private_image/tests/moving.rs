@@ -121,6 +121,14 @@ pub(super) fn small_originals(dir: &Path) -> Vec<Source> {
     listed(dir)
 }
 
+/// A Mac with Yoke's folders and none of the project's files, as they are listed.
+pub(super) fn no_originals(dir: &Path) -> Vec<Source> {
+    for root in roots(dir) {
+        std::fs::create_dir_all(root).unwrap();
+    }
+    listed(dir)
+}
+
 fn listed(dir: &Path) -> Vec<Source> {
     with_roots(dir, |r| project_sources(r, "p-1", "acct-1", Some("room-1"))).unwrap()
 }
@@ -294,6 +302,22 @@ fn an_image_a_program_is_using_isnt_closed_under_it() {
     };
     let why = copy_until(&p, &keys, &disk, "p-1", &sources, &busy).unwrap_err();
     assert_eq!(why, "a program is using the image");
+    assert!(disk.mounted(&p.at));
+}
+
+/// 40 tries are 12 seconds of macOS holding the disk by itself.
+#[test]
+fn an_image_macos_holds_after_the_copy_is_waited_for() {
+    let (d, keys, disk, p) = stand_ins();
+    let sources = originals(d.path());
+    let held = |s| {
+        if s == Step::Copied {
+            disk.held.set(40);
+        }
+        Ok(())
+    };
+    assert!(copy_until(&p, &keys, &disk, "p-1", &sources, &held).is_ok());
+    assert_eq!(disk.held.get(), 0);
     assert!(disk.mounted(&p.at));
 }
 

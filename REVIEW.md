@@ -25,10 +25,12 @@ Yoke can't do it in-app.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
+  Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
+  safe recovery of saved swarms on Resume and after a confirmed Mac restart, only through the swarm engine's advertised `resume-only` and `start-delivery`, respecting Stop and verifying a live, ready lead before reporting success (`src-tauri/src/agents_start.rs`, `src-tauri/src/kitchen_revive.rs`; DROdio's 2026-12-24 Plow DM, Owner fast-lane ticket 73f95a62),
   the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
   a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
@@ -36,6 +38,13 @@ Yoke can't do it in-app.
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
   retire only agents it created. It requires the host's opt-in, respects Stop and Autonomy, and
   records changes with Undo. Yoke still does not call model APIs.
+- Code that restarts, starts or messages an agent, before its first commit: list every way it can end
+  (answered, taken but slow, answer lost, down, at a prompt, stopped meanwhile) and what Yoke knows in each;
+  check Stop in the same step as the action (`Stop::unless_stopped_in_turn` in `src-tauri/src/stop.rs` does,
+  for a restart); write the Audit log entry; and add it to the exceptions above, and to `AGENTS.md` where that
+  says the same. Each message that says something worked or is under way names the observed field that proves
+  it (a running process, not a setting or an accepted command), and is tested with that field saying down and
+  with it unreadable.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.
@@ -50,6 +59,8 @@ When one chunk produces a file, frame or response that another consumes, the spe
 Otherwise a consumer built beside its producer waits on fields still being invented.
 A spec or amendment with an order line ("A's first PR, then B, then C") lands with a `bd dep add` for each edge.
 The review checks that `bd dep list` on each chunk's task matches that line: `bd ready` follows dependencies, not prose.
+A design that changes how a "sent once" record is keyed, or adds a rule to one, says what happens to the records already there, and a Done-when line tests it with something sent before the change.
+Keying sent posts by a new id could have sent again a post already recorded by its address.
 
 ## What the bar is
 
@@ -207,10 +218,13 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    clears, not a neighbour that is usually there with it, with a test holding data in its
    oldest shape. A check for one table, before an erase that drops every log table, misses
    a log that holds the others, and that log goes without being listed.
-18. **A redaction is tested against everything it hides.** Any cleanup that can join two
-   spans (stripping control, format or private-use characters) runs before the pattern
-   match, not after: a key split by U+0001 passes the redactor and is joined back on the
-   card (`unseen` in `src-tauri/src/item_share_preview.rs` runs first for that reason). The
+18. **A redaction is tested against everything it hides.** Where a cleanup drops
+   characters (control, format or private-use ones), the pattern match reads the text both
+   as written and cleaned, and what either finds is hidden. Read only as written, a key split
+   by one can pass and the cleanup joins it back; read only cleaned, a key just after one is
+   joined to the word before it and passes too (`plain` in
+   `src-tauri/src/item_share_preview.rs`). Test with such characters inside the value and
+   beside it at once, some that the cleanup drops and some it keeps. The
    test starts from the data's own fields, not the ones the fix traced: put the hidden value
    in every field that can hold it (every task field the board writes, every event kind) and
    assert the whole output is free of it. Before proposing or taking a redaction, name what
@@ -229,6 +243,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    ask again"), and each of three review rounds found one more: "Yes, and use auto mode", "Yes
    (for this session)", "No, and block this host in the future". Naming the few answers that
    settle one prompt (`one_off`) ended it. Its test also tries wordings the list doesn't name.
+21. **Yoke doesn't ask what it can work out.** Fail a new question in the app (a banner, a
+   dialog, a card, a setup step) unless the PR says why Yoke can't know the answer, and a test
+   shows no question when only one answer is possible.
 
 ## Checks
 

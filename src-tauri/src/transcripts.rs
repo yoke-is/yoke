@@ -30,6 +30,8 @@ const MAX_CHUNK_CHARS: usize = 7_900;
 pub const MIN_GAP_MS: u64 = 60_000;
 /// Most chunks kept per project (its newest); older ones have gone or never will.
 const MAX_CHUNKS: usize = 200;
+/// Swarms a project left whose last screens are kept, for when it returns.
+const MAX_LEFT: usize = 5;
 /// What a session turn's id starts with, so the turn builder can cap these apart from the
 /// agents' conversation.
 pub const ID_PREFIX: &str = "session-";
@@ -98,6 +100,29 @@ struct Log {
     read_at: u64,
     #[serde(default)]
     chunks: Vec<Chunk>,
+    /// The swarm runtime's id for the swarm `seen` is from. None in a log from before it was
+    /// kept, whose `seen` is taken to be of the swarm read next.
+    #[serde(default)]
+    seen_of: Option<String>,
+    /// The runtime id and `seen` of the last `MAX_LEFT` swarms the project left, latest last.
+    #[serde(default)]
+    left: Vec<(String, BTreeMap<String, Vec<String>>)>,
+}
+
+impl Log {
+    /// Make `seen` that of `swarm`: an agent there can share its name with one in another swarm,
+    /// and its screen can still show what was taken from it before the project left.
+    fn look_at(&mut self, swarm: &str) {
+        let before = self.seen_of.replace(swarm.to_string());
+        if let Some(before) = before.filter(|b| b != swarm) {
+            let at = self.left.iter().position(|(s, _)| s == swarm);
+            let back = at.map(|at| self.left.remove(at).1).unwrap_or_default();
+            self.left
+                .push((before, std::mem::replace(&mut self.seen, back)));
+            let drop = self.left.len().saturating_sub(MAX_LEFT);
+            self.left.drain(..drop);
+        }
+    }
 }
 
 fn path(dir: &Path, project: &str) -> PathBuf {
@@ -388,6 +413,7 @@ fn add<R: Into<Read>>(
         }
         Err(e) => return Err(e),
     };
+    log.look_at(swarm);
     log.read_at = now;
     if log.cursors_of.as_deref() != Some(swarm) {
         log.cursors.clear();
@@ -492,6 +518,18 @@ pub fn events(dir: &Path, project: &str, swarm: &str) -> Vec<Event> {
             thread: None,
         })
         .collect()
+}
+
+/// The event id of every chunk in the project's log, whichever swarm it was read from; None when
+/// the log can't be read.
+pub fn ids(dir: &Path, project: &str) -> Option<BTreeSet<String>> {
+    let log = read_json::<Log>(&path(dir, project)).ok()?;
+    let chunks = log.unwrap_or_default().chunks;
+    Some(
+        (chunks.iter())
+            .map(|c| format!("{ID_PREFIX}{}", c.id))
+            .collect(),
+    )
 }
 
 pub fn forget(dir: &Path, project: &str) {
@@ -965,5 +1003,32 @@ mod tests {
         assert_eq!(text("i1"), ["(terminal session)\nin one"]);
         assert_eq!(text("i2"), ["(terminal session)\nin two"]);
         assert!(text("i3").is_empty());
+    }
+
+    #[test]
+    fn a_swarm_left_for_long_is_compared_with_its_own_last_screens() {
+        let d = tempfile::tempdir().unwrap();
+        let read = |swarm: &str, screen: &[&str], now| {
+            let screens = vec![("eng1".to_string(), lines(screen))];
+            capture(d.path(), "P", swarm, screens, now).unwrap();
+        };
+        read("i1", &["one"], 1);
+        for i in 0..=MAX_CHUNKS as u64 {
+            read("i2", &[&format!("two {i}")], 2 + i);
+        }
+        assert!(events(d.path(), "P", "i1").is_empty());
+        read("i1", &["one", "three"], 1_000);
+        let back = events(d.path(), "P", "i1");
+        let [Event::AgentChat { text, .. }] = &back[..] else {
+            panic!("{back:?}")
+        };
+        assert_eq!(text, "(terminal session)\nthree");
+        // Only the last few swarms are kept.
+        for i in 3..20 {
+            read(&format!("i{i}"), &["x"], 1_000 + i);
+        }
+        let log = read_json::<Log>(&path(d.path(), "P")).unwrap().unwrap();
+        let left: Vec<_> = log.left.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(left, ["i14", "i15", "i16", "i17", "i18"]);
     }
 }

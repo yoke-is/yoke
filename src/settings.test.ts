@@ -88,6 +88,39 @@ describe("Settings section navigation", () => {
     }
   });
 
+  it("keeps a sign-in on another Mac open through a save", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "remote_logins") return [{ host: "mini", logins: 1, added: [] }];
+      if (cmd === "remote_signin_start" || cmd === "remote_signin_poll") return { state: "open", provider: "claude", url: "https://claude.com/cai/oauth/authorize?code=true", code: null };
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    const reads = (cmd: string) => call.mock.calls.filter(([c]) => c === cmd).length;
+    try {
+      await flush();
+      el.querySelector<HTMLButtonElement>(".mac-sign-in")!.click();
+      await flush();
+      const code = el.querySelector<HTMLInputElement>('.mac-logins input[name="signin-code"]')!;
+      code.value = "half-typed";
+      const before = reads("get_settings");
+      const guidelines = el.querySelector<HTMLTextAreaElement>('textarea[name="guidelines"]')!;
+      [...guidelines.closest("section")!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      await vi.waitFor(() => expect(reads("get_settings")).toBeGreaterThan(before));
+      await flush();
+      expect(code.isConnected).toBe(true);
+      expect(code.value).toBe("half-typed");
+      expect(reads("remote_logins"), "a redraw asks no Mac again").toBe(1);
+    } finally {
+      el.remove();
+      closeSettings();
+    }
+  });
+
   it("lists each section, jumps to it, and follows scrolling after a save", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" };
@@ -701,6 +734,61 @@ describe("Settings lead audit", () => {
       expect(call).toHaveBeenCalledWith("set_lead_audit", { on: false });
       expect(box().checked).toBe(true);
       expect(el.textContent).toContain("Everything is stopped");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
+
+describe("Settings commit matching", () => {
+  it("is off until turned on, says when Kitchen is too old, and keeps the saved choice if a change is refused", async () => {
+    let saved = false;
+    let old = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, commit_sessions: saved, commit_sessions_old_kitchen: old, guidelines: "", instructions: "" };
+      if (cmd === "set_commit_sessions") {
+        if (args?.on === false) throw { kind: "io", message: "The disk is full" };
+        saved = args?.on === true;
+      }
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    const open = async () => {
+      closeSettings();
+      const el = settingsView(call as never);
+      document.body.append(el);
+      await flush();
+      return el;
+    };
+    let el = await open();
+    const box = () => el.querySelector<HTMLInputElement>('input[name="commit_sessions"]')!;
+    const section = () => box().closest("section")!;
+    try {
+      expect(section().querySelector("h2")?.textContent).toBe("Pull requests");
+      expect(box().closest("label")?.textContent).toBe("Match commits to agent sessions on this Mac");
+      expect(section().textContent).toContain("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept.");
+      expect(box().checked).toBe(false);
+      old = true;
+      box().click();
+      expect(box().disabled).toBe(true);
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions", { on: true });
+      expect(box().checked).toBe(true);
+      expect(box().disabled).toBe(false);
+      box().click();
+      await flush();
+      expect(call).toHaveBeenCalledWith("set_commit_sessions", { on: false });
+      expect(box().checked).toBe(true);
+      expect(el.textContent).toContain("Yoke couldn't save that.");
+      el.remove();
+      el = await open();
+      expect(section().querySelector('[role="status"]')?.textContent).toBe("The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.");
+      saved = false;
+      el.remove();
+      el = await open();
+      expect(section().querySelector('[role="status"]')).toBeNull();
     } finally {
       closeSettings();
       el.remove();
