@@ -438,6 +438,17 @@ describe("live canvas", () => {
     }
   });
 
+  it.each(["apply", "applyKeeping"] as const)("keeps a shape marked deleted that a peer's copy holds only an older entry of, gone: %s", (take) => {
+    for (let i = 0; i < 12; i++) {
+      const [host, peer] = [new Shared(), new Shared()];
+      host.edit([el("x", 3, { isDeleted: true })], {});
+      peer.edit([el("x", 1)], {});
+      peer.doc.transact(() => peer.elements.delete("x"));
+      host[take](peer.answer(Y.encodeStateVector(host.doc)), "remote");
+      expect(host.elements.get("x")).toMatchObject({ version: 3, isDeleted: true });
+    }
+  });
+
   it("keeps the newer of an Owner's and the host's edits to one element, as the room takes it", async () => {
     // Yjs picks by random client ids: over twelve goes, the older one would win at least once.
     for (let i = 0; i < 12; i++) {
