@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { annotationScene, captionOption, chosenImage, imageReactions, imageReference, REACTION_TEXT } from "./imageFeedbackLogic";
+import { annotationScene, captionOption, chosenImage, imageReactions, imageReference, REACTION_TEXT, takenBack } from "./imageFeedbackLogic";
 import { decodeReply, encodeReply } from "./replyLogic";
 import { turns, type Author, type ChatEvent } from "./thread";
 
@@ -109,6 +109,27 @@ describe("image reactions", () => {
     expect(imageReactions(turns(events), message.source, 2, ann)).toEqual({ up: 1, down: 1, mine: "up" });
   });
 
+  it("drop only the reaction its sender took back, also after an agent answered it", () => {
+    const answer = { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "Noted." } as unknown as ChatEvent;
+    const events = [sent("s1", "👍", 2), answer, sent("s2", "👍", 2, guest), sent("s3", "Took back my 👍", 2)];
+    expect(imageReactions(turns(events), message.source, 2, host)).toEqual({ up: 1, down: 0, mine: null });
+    const [first, theirs] = turns(events);
+    expect([takenBack(turns(events), first), takenBack(turns(events), theirs)]).toEqual([true, false]);
+    // Reacting again counts again, and the first one stays taken back.
+    const again = [...events, sent("s4", "👎", 2)];
+    expect(imageReactions(turns(again), message.source, 2, host)).toEqual({ up: 1, down: 1, mine: "down" });
+    expect(turns(again).map((t) => takenBack(turns(again), t))).toEqual([true, false, false, false]);
+  });
+
+  it("stand when taking one back named another image or never went", () => {
+    const refused = { type: "delivery", id: "s2", at: 3, attempt: 1, state: "refused" } as unknown as ChatEvent;
+    const all = [turns([sent("s1", "👍", 2), sent("s2", "Took back my 👍", 1)]), turns([sent("s1", "👍", 2), sent("s2", "Took back my 👍", 2), refused])];
+    for (const t of all) {
+      expect(imageReactions(t, message.source, 2, host)).toEqual({ up: 1, down: 0, mine: "up" });
+      expect(takenBack(t, t[0])).toBe(false);
+    }
+  });
+
   it("drop a reaction that was cancelled before it was answered", () => {
     const events = [sent("s1", REACTION_TEXT.up, 2), { type: "cancelled", id: "s1", at: 2 } as ChatEvent];
     expect(imageReactions(turns(events), message.source, 2, host)).toEqual({ up: 0, down: 0, mine: null });
@@ -130,9 +151,9 @@ describe("annotation scene", () => {
 });
 
 describe("reaction turns", () => {
-  it("are a bare reaction quoting an image", async () => {
+  it("are a bare reaction quoting an image, or one taken back", async () => {
     const { isReaction } = await import("./imageFeedbackLogic");
-    const [reaction, words, plain] = turns([sent("s1", REACTION_TEXT.up, 2), sent("s2", "Bigger, please", 2), sent("s3", REACTION_TEXT.up, null)]);
-    expect([isReaction(reaction), isReaction(words), isReaction(plain)]).toEqual([true, false, false]);
+    const [reaction, words, plain, back] = turns([sent("s1", REACTION_TEXT.up, 2), sent("s2", "Bigger, please", 2), sent("s3", REACTION_TEXT.up, null), sent("s4", "Took back my 👎", 2)]);
+    expect([isReaction(reaction), isReaction(words), isReaction(plain), isReaction(back)]).toEqual([true, false, false, true]);
   });
 });
