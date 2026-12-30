@@ -354,6 +354,7 @@ import type { HandoffLine } from "../src/handoffLogic";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
+import { pictureFiles } from "../src/web/pictureFiles";
 
 const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
@@ -2925,6 +2926,15 @@ mockIPC(async (cmd, args) => {
     case "canvas_export":
       (window as unknown as { exported?: unknown[] }).exported = [...((window as unknown as { exported?: unknown[] }).exported ?? []), a];
       return `/Users/me/Downloads/${a.name}`;
+    // Saved nowhere: `saved` holds what was asked for, and `__downloadFails` or `__downloadMs` refuse or delay it.
+    case "picture_download": {
+      const w = window as unknown as { saved?: unknown[]; __downloadFails?: boolean; __downloadMs?: number };
+      if (w.__downloadMs) await new Promise((r) => setTimeout(r, w.__downloadMs));
+      if (w.__downloadFails) throw { kind: "failed", message: "No space left on device" };
+      const { pictures } = args as { pictures: { name: string; data: string }[] };
+      w.saved = [...(w.saved ?? []), pictures];
+      return pictureFiles(pictures).map((f) => f.name);
+    }
     case "canvas_send": {
       const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
       const dir = `.yoke/canvas/${a.bead}/sends/${stamp}-${a.canvas}`;

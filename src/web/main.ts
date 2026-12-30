@@ -4,6 +4,7 @@ import { createWebClient, dropSignInLinks, keepSignInLink, takeSignInInvite, tak
 import { keepSharedItem, takeKeptSharedItem, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
 import { showCount } from "./attention";
+import { pictureFiles } from "./pictureFiles";
 import { startTheme } from "../theme";
 import "./shell.css";
 
@@ -25,11 +26,12 @@ function notice(message: string, role = "alert") {
 }
 
 function browserFile(args: Record<string, unknown>) {
-  const name = String(args.name);
-  const body = typeof args.png === "string"
-    ? Uint8Array.from(atob(args.png), c => c.charCodeAt(0))
-    : String(args.scene ?? "");
-  const type = typeof args.png === "string" ? "image/png" : String(args.type ?? "application/json");
+  return typeof args.png === "string"
+    ? saveFile(String(args.name), Uint8Array.from(atob(args.png), c => c.charCodeAt(0)), "image/png")
+    : saveFile(String(args.name), String(args.scene ?? ""), String(args.type ?? "application/json"));
+}
+
+function saveFile(name: string, body: BlobPart, type: string) {
   const object = URL.createObjectURL(new Blob([body], { type }));
   const a = document.createElement("a");
   a.href = object;
@@ -159,6 +161,7 @@ async function bootWeb() {
         return undefined as T;
       }
       case "canvas_export": return browserFile(args) as T;
+      case "picture_download": return pictureFiles(args.pictures as { name: string; data: string }[]).map(f => saveFile(f.name, f.bytes, f.type)) as T;
       case "calendar_open": return browserFile({ name: "event.ics", scene: args.text, type: "text/calendar" }) as T;
       case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
