@@ -72,8 +72,8 @@ export function restartsItself(a: Pick<AgentState, "blocked">): boolean {
 /**
  * Kitchen gave up handing the agent a ticket ("Claude stopped picking up
  * tickets; ticket requeued; restart the cook."). Kitchen reports it as
- * blocked, but nothing waits on an answer: the agent's own screen sits idle
- * and done, and its queued work waits until it is restarted or released.
+ * blocked. Its screen usually sits idle and done, though it can still show a prompt;
+ * its queued work waits until it is restarted or released.
  */
 export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
   const kind = blockKind(a);
@@ -406,7 +406,7 @@ export type LightColor = "red" | "amber" | "green" | "gray";
 export interface TaskFacts {
   column?: Column | null;
   needsYou?: boolean;
-  /** A question it asked in the thread waits on the person's answer. */
+  /** A question it asked in the thread, or a prompt on its screen, waits on the person's answer. */
   asked?: boolean;
   /** Its only open prompt is an optional tip of its tool, which kitchen reports as blocked. */
   tip?: boolean;

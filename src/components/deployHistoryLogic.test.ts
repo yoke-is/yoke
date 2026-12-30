@@ -28,3 +28,7 @@ it("says a second rollback went back to the newer upload, and offers Undo only w
   expect(historyLines(thrice, now)[0]).toBe("Rolled back to the upload before · 5 min ago");
   expect([deployed, once, twice, thrice].map(undoesRollBack)).toEqual([false, true, false, true]);
 });
+
+it("spells who did it as they do", () => {
+  expect(historyLine({ at: at(5), project: "p", action: "deploy", ok: true, by: "drodio" }, now)).toBe("Deployed · DROdio · 5 min ago");
+});

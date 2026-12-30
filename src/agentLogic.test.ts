@@ -320,7 +320,7 @@ describe("an agent whose kitchen says which kind of block it is", () => {
 
   it("goes by the kind, whatever the reason says", () => {
     for (const reason of [STALLED, ASKS, STARTING, UNSURE, STOPPED, "new words"]) {
-      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 0]);
+      expect(read("unclaimed", reason), reason).toEqual(["not taking tickets", "problem", expect.stringMatching(/^Not taking tickets: /), 1]);
       expect(read("approval", reason), reason).toEqual(["blocked", "blocked", reason === ASKS ? "Needs your OK: Bash(git push)" : OK_ON_SCREEN, 1]);
       expect(read("unconfirmed", reason), reason).toEqual(["blocked", "blocked", NOT_REACHED, 1]);
     }

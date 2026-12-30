@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
+import { LifeBuoy } from "lucide";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shareBoxSvg from "../assets/share-box.svg?raw";
 import { openViewer, useViewerBackend } from "./attachmentViewer";
 import { attachmentTile, sentAttachmentStrip, useReveal } from "./attachmentTile";
-import { CanvasIcon, icon } from "./icons";
+import { icon, ScreenRecordIcon, SketchPencilIcon } from "./icons";
 import { createViewerAnnotation } from "./viewerAnnotation";
 
 vi.mock("./viewerAnnotation", () => ({ createViewerAnnotation: vi.fn() }));
@@ -48,6 +49,44 @@ describe("the attachment viewer", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("asks Help beside Chat, and gets support from a life-buoy set apart, each once with the image", () => {
+    const act = { copy: vi.fn(async () => {}), download: vi.fn(async () => true), chat: vi.fn() };
+    const help = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
+    const bug = vi.fn();
+    const open = (more: object) => openViewer({ name: "Selection", picture: page(0) }, null, { ...act, ...more })!;
+    let viewer = open({ help, bug, video: vi.fn() });
+    const groups = [...viewer.querySelectorAll('.viewer-action-groups > [role="group"]')];
+    expect(groups.map((g) => [g.getAttribute("aria-label"), ...[...g.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))]))
+      .toEqual([["Image actions", "Copy", "Download", "Sketch", "Video", "Share", "Chat", "Ask Help"], ["Support", "Get support"]]);
+    const askHelp = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    const support = groups[1].querySelector("button")!;
+    expect(support.querySelector("svg")!.innerHTML).toBe(icon(LifeBuoy).innerHTML);
+    expect(askHelp.querySelector("svg")!.innerHTML).not.toBe(icon(LifeBuoy).innerHTML);
+    expect(support.title).toBe("Get support: sends this picture and its text to Yoke's support team");
+    const tab = () => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); return document.activeElement; };
+    const passed = Array.from({ length: 7 }, tab);
+    expect(passed).toContain(groups[0].querySelector(".camera-toggle input"));
+    expect(tab()).toBe(askHelp);
+    expect(tab()).toBe(support);
+    askHelp.click();
+    expect(help).toHaveBeenCalledExactlyOnceWith(page(0));
+    viewer = open({ help });
+    expect(viewer.querySelector(".viewer-support")).toBeNull();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
+    // With nothing in it to ask about, Ask Help says why; the picture alone is still worth a ticket.
+    viewer = open({ help, bug, requiresAnnotationToChat: true });
+    const off = viewer.querySelector<HTMLButtonElement>('[aria-label="Ask Help"]')!;
+    expect([off.title, off.getAttribute("aria-disabled")]).toEqual(["No text or labeled items in this selection.", "true"]);
+    off.click();
+    expect(viewer.isConnected).toBe(true);
+    const alone = viewer.querySelector<HTMLButtonElement>('[aria-label="Get support"]')!;
+    expect(alone.hasAttribute("aria-disabled")).toBe(false);
+    alone.click();
+    alone.click();
+    expect(bug).toHaveBeenCalledExactlyOnceWith(page(0));
+    expect(help).toHaveBeenCalledTimes(1);
+  });
+
   it("closes on a click outside the picture, not on one inside it", () => {
     openViewer({ name: "shot.png", picture: page(0) });
     document.querySelector<HTMLElement>(".image-dialog img")!.click();
@@ -62,9 +101,9 @@ describe("the attachment viewer", () => {
     const chat = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy, download, chat })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Share", "Chat"]);
     expect(buttons.slice(2, 4).map((b) => b.querySelector("svg")?.innerHTML))
-      .toEqual([icon(CanvasIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
+      .toEqual([icon(SketchPencilIcon).innerHTML, icon(shareBoxSvg).innerHTML]);
     expect(buttons.every((b) => b.textContent === "" && b.title !== "")).toBe(true);
     expect(buttons[2].getAttribute("aria-disabled")).toBeNull();
     expect(buttons[3].getAttribute("aria-expanded")).toBe("false");
@@ -94,7 +133,10 @@ describe("the attachment viewer", () => {
     const video = vi.fn(() => expect(document.querySelector(".image-scrim")).toBeNull());
     const viewer = openViewer({ name: "Selection", picture: page(0) }, null, { copy: vi.fn(), download: vi.fn(), chat: vi.fn(), video })!;
     const buttons = [...viewer.querySelectorAll<HTMLButtonElement>(".viewer-actions button")];
-    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Annotate", "Video", "Share", "Chat"]);
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Copy", "Download", "Sketch", "Video", "Share", "Chat"]);
+    expect(buttons[3].querySelector("svg")!.innerHTML).toBe(icon(ScreenRecordIcon).innerHTML);
+    expect(buttons.map((b) => b.querySelector("svg")!.getAttribute("width"))).toEqual(["16", "16", "16", "20", "16", "16"]);
+    expect(buttons[3].querySelector("svg")!.getAttribute("height")).toBe("16");
     buttons[3].click();
     expect(video).toHaveBeenCalledOnce();
     expect(viewer.isConnected).toBe(false);
@@ -181,13 +223,57 @@ describe("the attachment viewer", () => {
     expect(document.activeElement).toBe(share);
   });
 
-  it("opens the browser destinations without writing the clipboard or sending the image to them", async () => {
+  it("copies the picture shown, then opens X with the caption, each time it's pressed", async () => {
+    const done: string[] = [];
+    const write = vi.spyOn(navigator.clipboard, "write").mockImplementation(async ([item]) => {
+      done.push(await (await item.getType("image/png")).text());
+    });
+    call.mockImplementation(async (_cmd: string, a: { url: string }) => { done.push(a.url); });
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    viewer.querySelector("img")!.src = page(1);
+    const share = shareButton(viewer);
+    share.click();
+    setCaption(viewer, "Look");
+    const x = shareChoice(viewer, "Open X composer");
+    // Beside the button, so it's read before the browser covers Yoke.
+    const said = x.nextElementSibling!;
+    const before = [said.id, said.textContent];
+    x.click();
+    await flush();
+    expect(done).toEqual(["page1", "https://x.com/intent/tweet?text=Look"]);
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Picture copied. Paste it into your post in X (⌘V).");
+    // Back from signing in, with something else on the clipboard: the same press starts the post over.
+    share.click();
+    x.click();
+    await flush();
+    expect(done.slice(2)).toEqual(["page1", "https://x.com/intent/tweet?text=Look"]);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(before).toEqual([x.getAttribute("aria-describedby"), "X can't take a picture from Yoke, so this copies it: paste it into your post (⌘V). If X asks you to sign in, do that, then come back and press this again."]);
+  });
+
+  it("leaves X closed when the picture can't be copied, or the viewer closes first", async () => {
+    let copied!: () => void;
+    const write = vi.spyOn(navigator.clipboard, "write").mockRejectedValueOnce(new Error("Clipboard refused"))
+      .mockReturnValueOnce(new Promise((resolve) => { copied = resolve; }));
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    const press = () => { shareButton(viewer).click(); shareChoice(viewer, "Open X composer").click(); };
+    press();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Couldn't copy the picture, so X wasn't opened. Try again.");
+    press();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Close image"]')!.click();
+    copied();
+    await flush();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("opens LinkedIn and Facebook without writing the clipboard or sending the image to them", async () => {
     call.mockResolvedValue(undefined);
     const write = vi.spyOn(navigator.clipboard, "write");
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     for (const [label, url] of [
-      ["Open X composer", "https://x.com/intent/tweet"],
       ["Open LinkedIn composer", "https://www.linkedin.com/feed/?shareActive=true"],
       ["Open Facebook", "https://www.facebook.com/"],
     ]) {
@@ -196,7 +282,7 @@ describe("the attachment viewer", () => {
       await flush();
       expect(call).toHaveBeenLastCalledWith("open_url", { url });
     }
-    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenCalledTimes(2);
     expect(write).not.toHaveBeenCalled();
     expect(writeText).not.toHaveBeenCalled();
     expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Add the image to your post in Facebook.");
@@ -204,6 +290,7 @@ describe("the attachment viewer", () => {
 
   it("prefills X and LinkedIn and keeps the drafted caption out of Facebook's URL", async () => {
     call.mockResolvedValue(undefined);
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const text = "Yoke & friends #launch + demo\n東京 🎉";
@@ -237,6 +324,7 @@ describe("the attachment viewer", () => {
 
   it("opens an unfilled composer for an oversized caption and keeps the complete text available to copy", async () => {
     call.mockResolvedValue(undefined);
+    vi.spyOn(navigator.clipboard, "write").mockResolvedValue(undefined);
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
     const share = shareButton(viewer);
@@ -249,7 +337,7 @@ describe("the attachment viewer", () => {
     shareChoice(viewer, "Open X composer").click();
     await flush();
     expect(call).toHaveBeenCalledExactlyOnceWith("open_url", { url: "https://x.com/intent/tweet" });
-    expect(viewer.querySelector(".viewer-note")?.textContent).toContain("too long");
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Picture copied. The caption was too long for the link: paste the picture in your post first (⌘V), then use Copy caption.");
     expect(writeText).not.toHaveBeenCalled();
 
     share.click();
@@ -447,7 +535,7 @@ describe("the attachment viewer", () => {
     })!;
     const share = shareButton(viewer);
     share.click();
-    viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!.click();
     expect(share.getAttribute("aria-expanded")).toBe("false");
     expect(editor.mount).toHaveBeenCalledOnce();
 
@@ -466,7 +554,7 @@ describe("the attachment viewer", () => {
       copy: vi.fn(), download: vi.fn(), chat: ask, requiresAnnotationToChat: true,
     })!;
     const chat = viewer.querySelector<HTMLButtonElement>('[aria-label="Chat"]')!;
-    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!;
+    const annotate = viewer.querySelector<HTMLButtonElement>('[aria-label="Sketch"]')!;
     expect(chat.getAttribute("aria-disabled")).toBe("true");
     chat.click();
     expect(ask).not.toHaveBeenCalled();
