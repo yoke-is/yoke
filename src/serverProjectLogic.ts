@@ -2,6 +2,7 @@
 // uses for it where a project on someone's Mac would speak of that Mac.
 import { ago } from "./agoLogic";
 import type { RoomRole } from "./room";
+import { spelled } from "./spelledName";
 import { roleName } from "./roleNames";
 
 export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
@@ -37,8 +38,8 @@ export const invitationWords = (i: Invitation) => {
   const role = roleName(i.role);
   const as = `as ${/^[AEIOU]/.test(role) ? "an" : "a"} ${role}`;
   return i.domain
-    ? `${i.host || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
-    : `${i.host || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;
+    ? `${spelled(i.host ?? "") || "Someone"} opened ${i.name ?? "a project"} to everyone at ${i.domain}. Join ${as}.`
+    : `${spelled(i.host ?? "") || "Someone"} invited you to ${i.name ?? "a project"} ${as}.`;
 };
 
 /** Why joining through a domain was refused, naming the domain, as the server's code can't. */
@@ -61,7 +62,7 @@ export interface TaskLease extends Holder {
   allowers: string[];
 }
 
-const macOf = (h: Holder) => `${h.mine ? "your" : `${h.owner}'s`} ${h.otherMac ? "other " : ""}Mac`;
+const macOf = (h: Holder) => `${h.mine ? "your" : `${spelled(h.owner)}'s`} ${h.otherMac ? "other " : ""}Mac`;
 const onMac = (h: Holder) => `${h.agent} on ${macOf(h)}`;
 
 /** Who took the task over, from whom and when; null when nobody did. */
@@ -94,7 +95,7 @@ export function leaseLines(l: TaskLease, status: string, now: number): string[] 
       return [status === "open" ? `${known} Another agent may take it over.` : known];
     }
     case "leased": return [over ?? `${onMac(l)} has this task.`];
-    case "stopped": return [over, stop, l.allow ? "No agent can take it until you allow it again." : `No agent can take it until ${l.allowers.join(" or ")} allows it again.`].filter((x) => x !== null);
+    case "stopped": return [over, stop, l.allow ? "No agent can take it until you allow it again." : `No agent can take it until ${l.allowers.map(spelled).join(" or ")} allows it again.`].filter((x) => x !== null);
     default: return [over, stop].filter((x) => x !== null);
   }
 }
