@@ -186,7 +186,10 @@ pub fn for_window(
     st: KitchenStatus,
     me: Option<&Person>,
 ) -> Result<serde_json::Value> {
-    let mut v = serde_json::to_value(st).map_err(std::io::Error::other)?;
+    let mut v = serde_json::to_value(&st).map_err(std::io::Error::other)?;
+    if st.awaiting_release.is_some() {
+        v["awaiting_release"] = true.into();
+    }
     if let Some(me) = me {
         // The mark only groups agents under a name: never fail the status for it.
         if let Err(e) = mark_earlier_accounts(store, project, me, &mut v) {
@@ -332,6 +335,11 @@ impl MacAgents {
         o.who.user_id.is_none() && self.answer(o.since) == Some(true)
     }
 
+    /// They said it isn't theirs, or someone else said it is.
+    fn not_theirs(&self, o: &Owner) -> bool {
+        o.who.user_id.is_none() && self.answer(o.since) == Some(false)
+    }
+
     /// What to ask about `o` under, if it is among those to ask about next.
     fn asked_as(&self, o: &Owner) -> Option<String> {
         let waits = o.who.user_id.is_none() && self.answer(o.since).is_none();
@@ -368,6 +376,8 @@ fn mark_earlier_accounts(
             if let Some(o) = recorded.filter(|_| a["owner"].is_object()) {
                 if theirs.mac.theirs(o) {
                     a["owner"]["same_as"] = me.user_id.as_str().into();
+                } else if theirs.mac.not_theirs(o) {
+                    a["owner"]["not_mine"] = me.user_id.as_str().into();
                 } else if let Some(key) = theirs.mac.asked_as(o) {
                     a["owner"]["ask"] = me.user_id.as_str().into();
                     a["owner"]["ask_as"] = key.into();
@@ -613,6 +623,7 @@ pub(crate) mod tests {
 
     fn status(names: &[&str]) -> KitchenStatus {
         KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: names
                 .iter()
@@ -820,6 +831,7 @@ pub(crate) mod tests {
             photo: None,
             org: None,
             org_name: None,
+            username: None,
         }
     }
 
@@ -1152,14 +1164,79 @@ pub(crate) mod tests {
         assert_eq!(read(&s, &["sous", "late"]), ["user_moved,", ""]);
     }
 
-    /// The `same_as` each of `p`'s agents gets in the window, for `me`.
-    fn marked(s: &Store, cooks: &[&str], me: &Person) -> Vec<Option<String>> {
+    #[test]
+    fn the_window_is_told_which_agents_a_no_or_someone_elses_yes_makes_not_theirs() {
+        let (_d, s) = store();
+        for (cook, since) in [("one", 5), ("two", 7), ("three", 9)] {
+            recorded_at(&s, cook, since);
+        }
+        let not_mine = || {
+            let me = SIGNED_IN.with(|p| p.borrow().clone()).unwrap();
+            let marks = marks(&s, &["one", "two", "three"], &me, "not_mine").into_iter();
+            marks
+                .map(Option::unwrap_or_default)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        sign_in("user_now", "dro@example.com");
+        assert_eq!(not_mine(), ",,");
+        claim(&s, "user_now", "this-mac:5-9", Some(false)).unwrap();
+        assert_eq!(not_mine(), "user_now,user_now,user_now");
+        claim(&s, "user_now", "this-mac:5-9", None).unwrap();
+        assert_eq!(not_mine(), ",,");
+        // Someone else's yes to one; the two on either side of it are still to be asked about, the
+        // later one not yet.
+        edit(&s, |all| {
+            let yes = Claim { yours: true, at: 1 };
+            let said = BTreeMap::from([("this-mac:7-7".to_string(), yes)]);
+            all.claims.insert("user_ana".into(), said);
+        })
+        .unwrap();
+        assert_eq!(not_mine(), ",user_now,");
+        assert_eq!(read(&s, &["one", "two", "three"]), [",,", "one"]);
+        sign_in("user_ana", "ana@example.com");
+        assert_eq!(not_mine(), ",,");
+    }
+
+    #[test]
+    fn one_persons_no_leaves_another_to_be_asked_and_the_newest_of_their_own_answers_wins() {
+        let (_d, s) = store();
+        recorded_at(&s, "sous", 5);
+        sign_in("user_now", "dro@example.com");
+        assert_eq!(read(&s, &["sous"]), ["", "sous"]);
+        claim(&s, "user_now", "this-mac:5-5", Some(false)).unwrap();
+        sign_in("user_moved", "new@example.com");
+        assert_eq!(read(&s, &["sous"]), ["", "sous"]);
+        claim(&s, "user_moved", "this-mac:5-5", Some(true)).unwrap();
+        // Both accounts turn out to be one person's, who said no under one and yes under the other.
+        sign_in("user_moved", "dro@example.com");
+        let answered_at = |by: &str, at: u64| {
+            edit(&s, |all| {
+                let said = all.claims.get_mut(by).unwrap();
+                said.get_mut("this-mac:5-5").unwrap().at = at;
+            })
+            .unwrap();
+        };
+        answered_at("user_now", 1);
+        answered_at("user_moved", 2);
+        assert_eq!(read(&s, &["sous"]), ["user_moved", ""]);
+        answered_at("user_now", 3);
+        assert_eq!(read(&s, &["sous"]), ["", ""]);
+    }
+
+    /// The `key` each of `p`'s agents' owners gets in the window, for `me`.
+    fn marks(s: &Store, cooks: &[&str], me: &Person, key: &str) -> Vec<Option<String>> {
         let mut st = status(cooks);
         stamp(s, "p", &mut st, || panic!("every cook is recorded")).unwrap();
         let v = for_window(s, "p", st, Some(me)).unwrap();
         (v["agents"].as_array().unwrap().iter())
-            .map(|a| a["owner"]["same_as"].as_str().map(String::from))
+            .map(|a| a["owner"][key].as_str().map(String::from))
             .collect()
+    }
+
+    /// The `same_as` each of `p`'s agents gets in the window, for `me`.
+    fn marked(s: &Store, cooks: &[&str], me: &Person) -> Vec<Option<String>> {
+        marks(s, cooks, me, "same_as")
     }
 
     #[test]
@@ -1298,6 +1375,16 @@ pub(crate) mod tests {
         stamp(&s, "p", &mut st, || None).unwrap();
         let v = for_window(&s, "p", st, None).unwrap();
         assert!(v["agents"][0]["owner"].get("same_as").is_none());
+    }
+
+    #[test]
+    fn only_the_hosts_window_learns_that_work_waits() {
+        let mut st = status(&["sous"]);
+        st.awaiting_release = Some("a1".into());
+        let shared = serde_json::to_value(&st).unwrap();
+        assert!(shared.get("awaiting_release").is_none());
+        let v = for_window(&store().1, "p", st, None).unwrap();
+        assert_eq!(v["awaiting_release"], true);
     }
 
     #[test]
