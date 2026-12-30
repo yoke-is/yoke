@@ -5,6 +5,7 @@
 Part 0 of 4 is every fourth test from the first. Past SECONDS it stops, and names the test that was running and those that never started.
 """
 import os
+import signal
 import sys
 import threading
 import unittest
@@ -28,12 +29,18 @@ def main(folder, name, part, parts, seconds):
             running[:] = [test.id()]
             super().startTest(test)
 
+        def stopTest(self, test):
+            super().stopTest(test)
+            running.clear()
+
     def stop():
         # A test may have replaced sys.stderr.
         print(f"\nSTOPPED after {seconds} s. Running: {', '.join(running) or 'none'}. Not started ({len(left)}): {', '.join(left) or 'none'}",
               file=sys.__stderr__, flush=True)
-        os._exit(1)
+        # The whole group: a command a test left running would hold the caller's pipes open, and this report with them.
+        os.killpg(0, signal.SIGKILL)
 
+    os.setpgrp()
     limit = threading.Timer(float(seconds), stop)
     limit.daemon = True
     limit.start()
