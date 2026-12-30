@@ -19,12 +19,9 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mutation-check-"));
   repo = join(root, "source checkout");
   scratch = join(root, "temporary trees");
-  const hooks = join(root, "hooks");
   mkdirSync(repo);
   mkdirSync(scratch);
-  mkdirSync(hooks);
-  git("-c", `core.hooksPath=${hooks}`, "init", "-q");
-  git("config", "--local", "core.hooksPath", hooks);
+  git("init", "-q");
   writeFileSync(join(repo, "subject.txt"), "committed\n");
   git("add", "subject.txt");
   git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "base");
