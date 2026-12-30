@@ -63,7 +63,8 @@ function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
 
 const WHEN_TURN_ENDS = /Kitchen restarts it .*when the turn ends/is;
 
-const heldForTurn = (a: Pick<AgentState, "blocked">) => [undefined, "startup"].includes(blockKind(a)) && !!a.blocked && WHEN_TURN_ENDS.test(blockReason(a));
+/** Whether kitchen's hold on the agent is the one that lasts until its turn ends. */
+export const heldForTurn = (a: Pick<AgentState, "blocked">) => [undefined, "startup"].includes(blockKind(a)) && !!a.blocked && WHEN_TURN_ENDS.test(blockReason(a));
 
 /** Whether kitchen holds the agent only until its turn ends, then restarts it: nobody has to act.
  *  Kitchen keeps the hold on one that exited in that turn, but doesn't restart it, nor any while stopped. */

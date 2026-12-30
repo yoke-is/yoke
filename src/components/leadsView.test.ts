@@ -119,9 +119,15 @@ describe("leads view", () => {
     held("ops", { kind: "approval", reason: "Claude blocked, needs approval: Bash" });
     const urgent = async () => (await panel()).querySelector(".job .job-line.urgent")?.textContent;
     expect(await urgent()).toBe("Needs your OK: Bash");
+    // Stopping everything changes only the state.
+    held("rev", st.agents.find((a) => a.name === "rev")!.blocked).state = "stopped";
+    expect(await urgent()).toBe("Needs your OK: Bash");
+    held("rev", st.agents.find((a) => a.name === "rev")!.blocked);
     const { prompts } = await import("../agentPrompts");
     prompts.open.set("p", [{ id: "q", project: "p", agent: "rev", question: "Do you want to proceed?", options: ["Yes", "No"] }]);
-    expect(await urgent()).toBe("Can't take tickets yet: it restarts by itself when its turn ends");
+    expect(await urgent()).toBe("Waits on your answer");
+    held("rev", st.agents.find((a) => a.name === "rev")!.blocked).state = "exited";
+    expect(await urgent()).toContain("Needs a restart");
   });
 
   it("shows on the closed row a task that needs you, assigned under the name the person gave the agent", async () => {

@@ -2,7 +2,7 @@
 // open exceptions and its agents, then Other agents.
 import { call, render, showNotice } from "../app";
 import { agents } from "../agents";
-import { agentName, heldLine, notTakingTickets, restartsItself } from "../agentLogic";
+import { agentName, heldForTurn, heldLine, notTakingTickets } from "../agentLogic";
 import { atTip, leadAgents, waitingAgents } from "../agentPrompts";
 import { chat } from "../chat";
 import { beadLabel } from "../boardLogic";
@@ -56,8 +56,11 @@ const label = (project: string, id: string) => beadLabel(id, chat.beadMarks.get(
 
 // The Board assigns under the name the panel shows, so a task is the agent's under either name.
 const needsOf = (p: Project, shown: (a: AgentState) => string) => (a: AgentState): string => {
-  // An agent held only at an optional tip, or until it restarts by itself, waits, but not on the person; one not taking tickets needs them either way.
-  const waits = (atTip(p, a.name) && !notTakingTickets(a)) || (restartsItself(a) && !waitingAgents(p).includes(a.name));
+  // An agent held only at an optional tip, or until its turn ends, waits, but not on the person, stopped
+  // or not; one not taking tickets needs them either way.
+  const tillTurnEnds = a.state !== "exited" && heldForTurn(a);
+  if (tillTurnEnds && waitingAgents(p).includes(a.name)) return "Waits on your answer";
+  const waits = tillTurnEnds || (atTip(p, a.name) && !notTakingTickets(a));
   const held = waits ? "" : heldLine(a, false, leadAgents(p).includes(a.name));
   if (held) return held;
   const owners = chat.beadOwners.get(p.id);
