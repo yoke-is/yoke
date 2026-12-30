@@ -271,6 +271,25 @@ describe("sidebar", () => {
     expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
   });
 
+  it("offers Rename in words in the menu, for a project of this Mac's own", async () => {
+    const offer = async () => (await openSidebar()).querySelector<HTMLButtonElement>(".project-menu .rename-proj");
+    const rename = (await offer())!;
+    expect(rename.textContent).toBe("Rename Yoke…");
+    rename.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    // Its form has taken the row's place already.
+    app.state.mode = { kind: "rename", id: "p" };
+    expect(await offer()).toBeNull();
+    app.state.mode = { kind: "view" };
+    // A joined project's name is its host's.
+    app.state.joined = [{ room: "p" }] as never;
+    try {
+      expect(await offer()).toBeNull();
+    } finally {
+      app.state.joined = [];
+    }
+  });
+
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
     app.state.mode = { kind: "rename", id: "p" };
     const { sidebar } = await import("./sidebar");
@@ -293,7 +312,7 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("puts People, Library and Memory indented under the current project's name, following it", async () => {
+  it("puts Catch up, People, Library and Memory indented under the current project's name, following it", async () => {
     const { sidebar } = await import("./sidebar");
     const other = { ...p, id: "q", name: "Site" };
     const saved = app.selectedProject;
@@ -302,15 +321,15 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["Catch up", "People", "Library", "Memory"]);
       // Invite people is the add-person icon beside People.
       expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
-      expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
+      expect(group.getAttribute("aria-label")).toBe("Yoke: Catch up, People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
       app.state.selected = "q";
       app.selectedProject = () => other;
-      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: People, Library, Memory");
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: Catch up, People, Library, Memory");
       // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
       const { setSideCollapsed } = await import("./panes");
       setSideCollapsed(true);
@@ -366,6 +385,7 @@ describe("toolbar", () => {
     ["people", "chat", "People", "Yoke › "],
     ["add", "chat", "Add project", ""],
     ["view", "library", "Library", "Yoke › "],
+    ["view", "catchup", "Catch up", "Yoke › "],
     ["view", "memory", "Memory", "Yoke › "],
   ])("puts a Project › Page (or Yoke › Page) breadcrumb with Here/Away and no Stop on every top-level page (%s %s)", async (mode, view, name, project) => {
     const { stop } = await import("../stop");
@@ -406,6 +426,9 @@ describe("toolbar", () => {
       const buttons = [...crumb.querySelectorAll("button")];
       expect(buttons.map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["DROdio's Inbox", "page"]]);
       expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("DROdio's Inbox");
+      app.call.mockResolvedValueOnce({ user_id: "u1", name: "drodio", email: "d@example.com", org: null, org_name: null } as never);
+      await rereadPerson();
+      expect((await nav()).textContent).toBe("DROdio's Inbox");
       searchInbox("signing");
       const { inboxView } = await import("./inboxView");
       expect(inboxView().querySelector<HTMLInputElement>(".inbox-search")!.value).toBe("signing");
@@ -532,8 +555,8 @@ describe("toolbar", () => {
     const [chat, sketch] = seg.querySelectorAll("button");
     expect([chat, sketch].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Chat", "true"], ["Sketch", "false"]]);
     expect([chat, sketch].map((b) => b.querySelector("svg path")!.getAttribute("d")!.slice(0, 13))).toEqual(["M2.25 12.76c0", "M4 15c2 -4.97"]);
-    // ⌘⇧C and ⌘⇧B are marked on the tabs that carry them.
-    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["Meta+Shift+C", "Meta+Shift+B"]);
+    // C or ⌘⇧C, and B or ⌘⇧B, are marked on the tabs that carry them.
+    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["C Meta+Shift+C", "B Meta+Shift+B"]);
     app.state.view = "board";
     try {
       expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
@@ -1421,13 +1444,18 @@ describe("toolbar", () => {
       // The answer lands while the button is down: the list waits for the click.
       codex().click();
       const summary = others().querySelector("summary")!;
+      // A press holds redraws for PRESS_HOLD_MS of real time, which a slow Mac can outlast: that clock and its timer stand still.
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const tick = () => vi.advanceTimersByTimeAsync(0);
       down(summary);
       const stale = codex();
-      await flush();
-      await flush();
+      await tick();
+      await tick();
       expect([summary.isConnected, d.querySelectorAll(".aliases > li").length]).toEqual([true, 1]);
       up(summary);
       summary.click();
+      await tick();
+      vi.useRealTimers();
       await vi.waitFor(() => expect(d.querySelectorAll(".aliases > li").length).toBe(2));
       expect([summary.isConnected, others().open]).toEqual([false, true]);
 
@@ -1441,6 +1469,7 @@ describe("toolbar", () => {
       await flush();
       expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "codex-bot", chat: "cht_c" }]]);
     } finally {
+      vi.useRealTimers();
       document.removeEventListener("toggle", late, true);
       resetPressHold();
       d.remove();
