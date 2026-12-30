@@ -1122,14 +1122,18 @@ struct NewEngine<'a> {
 }
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
-        if let Some((k, since)) = &self.recovery {
-            crate::agents_start::cleanup_unclaimed(self.bridge, k, *since, || self.cleanup());
-        } else {
-            self.cleanup();
-        }
+        self.unless_claimed(|| self.cleanup());
     }
 }
 impl NewEngine<'_> {
+    /// Run `f` unless someone else has started this swarm too; until it returns, nobody can.
+    fn unless_claimed(&self, f: impl FnOnce()) {
+        if let Some((k, since)) = &self.recovery {
+            crate::agents_start::cleanup_unclaimed(self.bridge, k, *since, f);
+        } else {
+            f();
+        }
+    }
     fn cleanup(&self) {
         if self.armed {
             if let (None, Some(attempt)) = (&self.id, &self.attempt) {
@@ -2056,22 +2060,22 @@ pub fn act(
                 }
                 let stopped = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
                 // The last moment a Cancel counts; a later one is told that the worker runs.
-                let finish = || {
+                let finish = |heed: bool| {
                     let mut all = jobs().lock().unwrap();
-                    if stopped() {
+                    if heed && stopped() {
                         return Err(failed("Worker setup stopped."));
                     }
                     all.entry(key.clone()).or_default().1 = true;
                     Ok(())
                 };
                 // A swarm that ran before, or that someone else started too, isn't Cancel's to end.
-                let mut ours = new_engine.armed;
-                if let (true, Some((k, since))) = (ours, &new_engine.recovery) {
-                    ours = false;
-                    crate::agents_start::cleanup_unclaimed(&b, k, *since, || ours = true);
+                let mut ours = false;
+                if new_engine.armed {
+                    new_engine.unless_claimed(|| ours = true);
                 }
                 if !ours {
-                    finish()?;
+                    finish(true)?;
+                    new_engine.armed = false;
                 }
                 // Its Concierge hears the project's id now, before anyone tickets it.
                 if let Err(e) = crate::concierge_brief::brief(&b, &project, &stopped) {
@@ -2085,9 +2089,14 @@ pub fn act(
                     check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
                 }
                 if ours {
-                    finish()?;
+                    // Settled once: a cancelled swarm ends here, or someone else's start keeps it.
+                    let mut ended = None;
+                    new_engine.unless_claimed(|| {
+                        ended = Some(finish(true).inspect_err(|_| new_engine.cleanup()));
+                    });
+                    new_engine.armed = false;
+                    ended.unwrap_or_else(|| finish(false))?;
                 }
-                new_engine.armed = false;
                 check.project = Some(project.id);
                 Ok(check)
             })();
@@ -4623,6 +4632,7 @@ open) case "$*" in
   *) [ ! -e {saved} ] || exit 1; printf session-1 > {saved}; touch {engine} ;;
   esac ;;
 resume-only) if [ -e "$HOME/empty-swarm" ]; then echo '{{"code":"nothing_saved"}}'; exit 0; fi; [ -e {saved} ] || exit 1; if [ -e "$HOME/resume-block" ]; then touch "$HOME/resuming"; while [ -e "$HOME/resume-block" ]; do sleep 0.02; done; fi; touch {engine}; echo '{{"code":"resumed","attempt":"a1"}}' ;;
+ticket|schedule) while [ -e "$HOME/hold-$1" ]; do touch "$HOME/held"; sleep 0.02; done ;;
 start-delivery) echo '{{"code":"released"}}' ;;
 status) [ -f {engine} ] || exit 44; if [ -e "$HOME/blocked-supervisor" ]; then printf '%s\n' {blocked}; elif [ -f {hired} ]; then printf '%s\n' {both}; else printf '%s\n' {alone}; fi ;;
 hire) case "$*" in *--help*) ;; *) touch {hired} ;; esac ;;
@@ -4701,6 +4711,29 @@ esac
             assert!(dir.path().join("saved.conversation").exists());
             if nothing_saved {
                 continue;
+            }
+            // Cancelled in either of Start's last steps, once someone else pressed Start agents or not.
+            for step in ["hold-ticket", "hold-schedule"] {
+                let at = |name: &str| dir.path().join(name);
+                std::fs::write(at(step), "").unwrap();
+                std::thread::scope(|scope| {
+                    let start = scope.spawn(|| run(Action::Start));
+                    wait_until("Start is finishing up", 30, || at("held").exists());
+                    if independent {
+                        crate::agents_start::start(&b, &stop, &load(&b).unwrap()[0].project);
+                    }
+                    run(Action::Cancel).unwrap();
+                    std::fs::remove_file(at(step)).unwrap();
+                    let told = start.join().unwrap().is_ok();
+                    let now = (told, at("engine.started").exists());
+                    assert_eq!(now, (independent, independent), "{step}");
+                });
+                std::fs::remove_file(at("held")).unwrap();
+                let again = run(Action::Cancel).unwrap().detail;
+                assert_eq!(again.contains("Press Disconnect worker"), independent);
+                run(Action::Disconnect).unwrap();
+                // Disconnect clocks nobody out of a swarm that is already down.
+                let _ = std::fs::remove_file(at("cook.started"));
             }
             let saved = std::fs::read(dir.path().join("saved.conversation")).unwrap();
             std::fs::write(dir.path().join("resume-block"), "").unwrap();
@@ -4788,7 +4821,7 @@ esac
                     .lines()
                     .filter(|line| line.starts_with("hire ") && !line.contains("--help"))
                     .count(),
-                2,
+                4,
                 "{actions}"
             );
             assert_eq!(
