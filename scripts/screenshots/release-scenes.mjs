@@ -123,6 +123,148 @@ const selectPart = async (page) => {
 };
 
 export const SCENES = {
+  'share-social': {
+    alt: 'A picture ready to share, with a caption and buttons for X, LinkedIn and Facebook',
+    steps: [
+      { text: 'Write a caption to go with the picture.', at: '.viewer-share-options textarea' },
+      { text: 'Pick a site; Yoke copies the picture and opens a new post.', at: '.viewer-share-options button[aria-label="Open X composer"]' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => {
+        const { openViewer } = await import('/src/components/attachmentViewer.ts');
+        const canvas = document.createElement('canvas');
+        canvas.width = 640; canvas.height = 360;
+        const c = canvas.getContext('2d');
+        c.fillStyle = '#e1eee4'; c.fillRect(0, 0, 640, 360);
+        c.fillStyle = '#315f46'; c.font = '32px sans-serif'; c.fillText('The garden is open', 100, 150);
+        c.font = '22px sans-serif'; c.fillText('Saturday · Come and grow with us', 100, 210);
+        openViewer({ name: 'Garden opening.png', picture: canvas.toDataURL('image/png') });
+      });
+      await page.getByRole('button', { name: 'Share', exact: true }).click();
+      await page.locator('.viewer-share-options textarea').fill('Come to our garden open day this Saturday.');
+      return { selector: '.viewer', pad: 0 };
+    },
+  },
+  'search-filters': {
+    alt: 'Chat search with filters for the writer, mentions, links, threads and Activity',
+    steps: [
+      { text: 'Combine these filters to narrow the loaded chat history.', at: '.command-filters' },
+      { text: 'Search with words or use a modifier such as is:thread.', at: '.command-search input' },
+    ],
+    run: async ({ page }) => {
+      await page.keyboard.press('Meta+k');
+      await page.getByRole('combobox', { name: 'Search commands' }).fill('is:thread');
+      await page.locator('.command-filters button[aria-pressed="true"]').waitFor();
+      return { selector: '.command-palette', pad: 50 };
+    },
+  },
+  'project-without-agents': {
+    alt: 'A new project without agents, ready for messages and inviting someone with agents',
+    query: 'mode=fresh&relay=up&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Write to the people in the project without setting up agents.', at: '.vc-text' },
+      { text: 'Invite someone who can bring their own agents.', at: '.no-agents button:text-is("Invite someone with agents")' },
+    ],
+    run: async ({ page }) => {
+      await page.getByRole('button', { name: 'Start a project', exact: true }).click();
+      await page.getByRole('button', { name: 'Make a project without agents', exact: true }).click();
+      await page.locator('main input[name=name]').fill('Garden');
+      await page.locator('main').getByRole('button', { name: 'Add project', exact: true }).click();
+      await page.locator('.no-agents').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'support-inbox': {
+    alt: 'The Inbox lists support tickets, including an answer ready to open',
+    query: 'supporttickets&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'New support updates appear here.', at: 'section[aria-label="Support tickets"] h2' },
+      { text: 'Press a ticket to read it in your browser.', at: 'section[aria-label="Support tickets"] .ticket-inbox-item' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('section[aria-label="Support tickets"] .ticket-inbox-item').nth(2).waitFor();
+      return { selector: 'section[aria-label="Support tickets"]', pad: 30 };
+    },
+  },
+  'ask-worked': {
+    alt: 'An ask that has shipped, with Works and Not yet to answer whether it worked',
+    query: 'shipped&signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Yoke asks once the work from your message is out.', at: '.shipped-row .shipped-ask' },
+      { text: 'Answer Works, or explain what is still wrong with Not yet.', at: '.shipped-row button:text-is("Not yet")' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.locator('.shipped-row').waitFor();
+      return { selector: '.shipped-row', pad: 50 };
+    },
+  },
+  'urgent-tasks': {
+    alt: 'The Inbox offers to lower four quiet Urgent tasks to High, with a Keep choice for each',
+    query: 'urgent=12&signedin=1&silent=1&calm&update=none',
+    steps: [
+      { text: 'Each row says why this task was offered.', at: '.urgent-rows' },
+      { text: 'Nothing is lowered until you press this.', at: 'button:text-is("Lower 4 to High")' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      await page.getByRole('button', { name: 'Lower 4 to High', exact: true }).waitFor();
+      return { selector: 'section[aria-label$="Urgent tasks"]', pad: 30 };
+    },
+  },
+  'sketch-group': {
+    alt: 'A sketch with a group selected and the individual recipients checked below it',
+    query: 'demochannels&demogroup&calm&silent&signedin=1&update=none&relay=up&members=7',
+    steps: [
+      { text: 'Pick a group to select its people.', at: '.inline-sketch [role="group"][aria-label="Groups"]' },
+      { text: 'Check who will get a DM, and untick anyone you like.', at: '.inline-sketch .sketch-dm-people' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await view(page, 'chat');
+      await page.getByRole('button', { name: 'Draw on a canvas', exact: true }).click();
+      const sketch = page.locator('.inline-sketch');
+      await sketch.locator('.excalidraw').waitFor();
+      await sketch.getByLabel('Sketch note', { exact: true }).fill('A sign for the garden entrance');
+      await sketch.getByRole('button', { name: 'or Send as a DM', exact: true }).click();
+      await sketch.getByRole('group', { name: 'Groups' }).getByRole('checkbox', { name: 'Engineering, 3 of 4 people' }).check();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'viewer-channels': {
+    alt: 'A Viewer reading a public channel, with Leave available in the channel header',
+    query: 'mode=guest&access=viewer&demochannels',
+    steps: [
+      { text: 'Choose a public channel to read its messages.', at: '.channels [data-channel="c-design"]' },
+      { text: 'Viewers can join or leave a public channel.', at: '.channel-leave, .channel-join' },
+    ],
+    run: async ({ page }) => {
+      await page.getByRole('navigation', { name: 'Channels' }).locator('[data-channel="c-design"]').click();
+      await page.locator('.channel-leave, .channel-join').first().waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'build-disk-space': {
+    alt: 'Settings Disk space explains automatic cleanup and reports its last runs',
+    steps: [
+      { text: 'Cleanup runs only at the autonomy levels described here.', at: '.build-cleanup > p.help' },
+      { text: 'Check when build output was cleared and what was kept.', at: '.build-cleanup .cleanup-runs' },
+    ],
+    run: async ({ page }) => {
+      await page.evaluate(() => {
+        const ipc = window.__TAURI_INTERNALS__, mock = ipc.invoke.bind(ipc);
+        ipc.invoke = async (cmd, ...rest) => {
+          const answer = await mock(cmd, ...rest);
+          if (cmd === 'build_cleanup_state') answer.runs = answer.runs.map((r, i) => ({ ...r, host: i ? 'Garden Mac' : 'local' }));
+          return answer;
+        };
+      });
+      await settings(page, 'Disk space');
+      await page.locator('.build-cleanup .cleanup-runs li').nth(2).waitFor();
+      return { selector: '.build-cleanup', pad: 30 };
+    },
+  },
   'board-view': {
     alt: 'The Board, with tasks in columns',
     steps: [
