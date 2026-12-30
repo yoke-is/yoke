@@ -142,6 +142,9 @@ impl Adapter for Claude {
         if want.partial {
             args.push("--include-partial-messages".into());
         }
+        if want.unsaved {
+            args.push("--no-session-persistence".into());
+        }
         let mut env = vec![
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
@@ -166,7 +169,8 @@ impl Adapter for Claude {
             args,
             env,
             ..Launch::default()
-        })
+        }
+        .on(want.login))
     }
 
     fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
@@ -510,6 +514,8 @@ mod tests {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         let at = l
@@ -554,6 +560,8 @@ mod tests {
                 bare: false,
                 system: None,
                 partial: false,
+                unsaved: false,
+                login: None,
             };
             let l = Claude.launch(d.path(), &want).unwrap();
             assert!(
@@ -609,6 +617,8 @@ mod tests {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         Claude.launch(d.path(), &want).unwrap();
         serde_json::from_slice(&std::fs::read(d.path().join("settings.json")).unwrap()).unwrap()
@@ -648,6 +658,8 @@ mod tests {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
@@ -762,6 +774,8 @@ mod tests {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
         let mut child = Command::new(&l.program)
@@ -835,6 +849,8 @@ mod tests {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         // No one is there to approve each call, so the launch allows exactly these.
         let l = Claude.launch(d.path(), &want).unwrap();
@@ -980,6 +996,8 @@ mod tests {
             bare: false,
             system: None,
             partial: false,
+            unsaved: false,
+            login: None,
         };
         assert_eq!(
             parsed(&Claude.protocol(&want).open()),

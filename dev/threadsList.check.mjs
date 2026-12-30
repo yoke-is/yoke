@@ -38,7 +38,9 @@ async function run(engine, who) {
     // An old thread waits on the person: its question came in after anything they wrote.
     await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
     // Rows listed once stay, so the list is opened after that answer is in.
-    await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__chat = (await import('/src/chat.ts')).chat; });
+    await page.waitForFunction(([id, text]) => window.__chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
     const row = page.locator('.threads-row');
     const items = page.locator('.threads-list .threads-item');
@@ -54,6 +56,12 @@ async function run(engine, who) {
       await page.locator('.channel-row', { hasText: 'launch' }).click();
       await page.locator('.channels .channel-settings').click();
       await page.locator('.channel-settings-panel').waitFor();
+      if (who === 'narrow') {
+        // A side panel can cover the channels in a narrow window; its close button stays in reach.
+        if (out) await page.screenshot({ path: `${out}/settings-open-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
+        await page.getByRole('button', { name: 'Close launch settings', exact: true }).click();
+        await page.locator('.channel-settings-panel').waitFor({ state: 'detached' });
+      }
     }
     await row.click({ timeout: 10_000 });
     await page.locator('.threads-list').waitFor();

@@ -46,11 +46,20 @@ try {
   assert.equal(await page.locator('.owner-offer').count(), 0, 'none is in the project by itself');
   await dialog.getByRole('button', { name: 'Add Atlas' }).click();
   await running.filter({ hasText: 'Sent' }).waitFor();
+  const place = mine.locator('[name="own-project"]');
+  if (tag === 'after') {
+    assert.equal(await place.locator('option:checked').innerText(), 'A new folder for Launch', 'opens on a folder for Launch, not a project of their own');
+    assert.deepEqual(await place.locator('optgroup').evaluateAll((all) => all.map((g) => g.label)), ['For Launch', 'Your own projects']);
+    const [row, box] = [await mine.boundingBox(), await mine.getByRole('button', { name: 'Choose a folder on this Mac' }).boundingBox()];
+    assert.ok(box.width > 40 && box.x + box.width <= row.x + row.width + 1, 'Choose… fits beside the list');
+  }
   await mine.locator('[name="own-agent"]').fill('builder-sam');
   await mine.getByRole('button', { name: 'Start on this Mac' }).click();
   await mine.getByText('Started builder-sam on this Mac').waitFor();
   assert.equal(await dialog.locator('.held-agents li').count(), 0, 'nothing waits for the host');
   await dialog.screenshot({ path: join(output, `own-agent-started-${tag}.png`), animations: 'disabled' });
+
+  if (tag === 'after') assert.equal(await place.locator('option:checked').innerText(), 'Launch (/Users/sam/Projects)', 'the next one works there too');
 
   // The host's Mac is a choice apart, and still waits for the host.
   await dialog.locator('.agent-there summary').click();
@@ -67,10 +76,19 @@ try {
   assert.match((await row.innerText()).replace(/\s+/g, ' '), /In this project\./);
   await page.locator('.owner-agents-group').screenshot({ path: join(output, `own-agent-listed-${tag}.png`), animations: 'disabled' });
 
-  // A Mac with no project of its own says so.
+  // It shows with Stop where its person sees the project's agents.
+  if (tag === 'after') {
+    const node = page.locator('.node-agent', { hasText: 'builder-sam' });
+    await node.getByRole('button', { name: 'Stop' }).click();
+    await node.getByText('Stopped').waitFor();
+    assert.equal(await page.locator('.node-agent').count(), 1, "none of their other projects' agents");
+    await page.locator('aside.panel').screenshot({ path: join(output, `own-agent-panel-${tag}.png`), animations: 'disabled' });
+  }
+
+  // A Mac with no project of its own can add one too.
   await open({ mode: 'guest' });
   await page.locator('.panel-add-agent').click();
-  await dialog.getByRole('button', { name: 'Add a project on this Mac' }).waitFor();
+  if (tag === 'after') assert.equal(await place.locator('option').count(), 1);
   await dialog.screenshot({ path: join(output, `own-agent-no-project-${tag}.png`), animations: 'disabled' });
   assert.deepEqual(errors, []);
   console.log('ok');
