@@ -129,12 +129,16 @@ it("heads the front line's reply with the lead, who it speaks as, on a message t
   Object.assign(sent, { cook: "eng1", label: "eng1" });
   const by = (el: HTMLElement) => [...el.querySelectorAll(".msg.under-ask .who b")].map((b) => b.textContent);
   try {
+    Object.assign((state.status.get("p") as { agents: object[] }).agents[0], { backend: "claude" });
+    const face = (el: HTMLElement) => el.querySelector(".msg.under-ask .who [aria-label]")?.getAttribute("aria-label");
     tookFrontText({ thread: "p", id: "m1", text: "Passing" });
     expect(by(draw())).toEqual(["Dragon"]);
+    expect(face(draw())).toMatch(/Claude/);
     // As the Mac saves it, with who wrote it. It is no researcher's findings.
     stands({ stage: "sent", to: "eng1" });
     const el = draw(reply("front-m1", false, "Passing it on.", { from: "Dragon" }));
     expect(by(el)).toEqual(["Dragon"]);
+    expect(face(el)).toMatch(/Claude/);
     expect(lines(el)).toEqual(["eng1 isn't in this project's swarm any more"]);
     // It doesn't say that whoever the lead gave the message on to has found the answer.
     stands({ stage: "sent", to: "sous", given: { to: "researcher-1", since: at } });
@@ -174,6 +178,9 @@ it("says that an agent left, and offers Cancel where nothing can take the messag
     expect(lines(draw())).toEqual([left]);
     stands({ stage: "unconfirmed", to: "eng1", ask: true });
     expect(press(draw())).toEqual(["Ask again"]);
+    // Nor does it take back one the lead gave on itself.
+    stands({ stage: "picked_up", to: "sous", given: { to: "eng1", since: sent.at } });
+    expect(lines(draw(reply("m1.1.md", false, "<!-- yoke:front-desk-receipt -->@eng1 is on it."))).at(-1)).toBe(`${left}Cancel`);
     // A swarm not read yet says nothing of who is in it.
     const agents = roster.agents;
     roster.agents = [];

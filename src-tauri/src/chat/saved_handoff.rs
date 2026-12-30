@@ -616,6 +616,8 @@ struct Reach<'a> {
     id: &'a str,
     locked: &'a Locked,
     now: u64,
+    /// When this began to act, for what takes longer than a moment.
+    began: std::time::Instant,
     session: bool,
     /// A person is asking again for it, so what they or its agent did before holds nothing back.
     asked: bool,
@@ -645,6 +647,7 @@ impl<'a> Reach<'a> {
             id,
             locked,
             now,
+            began: std::time::Instant::now(),
             session: false,
             asked: false,
             last: None,
@@ -1033,12 +1036,9 @@ impl Hands for Reach<'_> {
         });
         let by_itself = ends && r.is_some_and(|r| r.reply.written);
         // It speaks as the lead, also on a message the person sent to another agent.
-        let from = r.filter(|r| r.settled && r.target.name != LEAD).map(|_| {
-            match self.project.chief.trim() {
-                "" => "Concierge".into(),
-                chief => chief.into(),
-            }
-        });
+        let from = r
+            .filter(|r| r.settled && r.target.name != LEAD)
+            .map(|_| desk_label(self.project));
         let channel = r.map(|r| r.scope.channel.clone()).unwrap_or_default();
         let dir = self.bridge.store().dir();
         let name = (by_itself.then(|| crate::channels::view(dir, &self.project.id).ok()))
@@ -1142,10 +1142,13 @@ impl Hands for Reach<'_> {
     }
 
     fn taken_ago(&mut self, to: &str, id: &str, n: u32) -> Option<u64> {
-        match self.local() {
+        let ago = match self.local() {
             Some(files) => files.taken_ago(to, id, n),
             None => self.taken_ago.get(),
-        }
+        };
+        // The looks before this one can take a while, and `now` is from before them.
+        let since = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        ago.map(|ago| ago.saturating_sub(since))
     }
 
     fn withdraw(&mut self, to: &str, id: &str, n: u32, after_turn: bool) -> Place {
@@ -2386,10 +2389,6 @@ mod tests {
     }
 
     /// A usage limit moved ticket `from` to `cook`, as `to`.
-    fn handoff_of(w: &World) -> Handoff {
-        w.record().unwrap().handoff.unwrap()
-    }
-
     fn moves(w: &World, from: &str, to: &str, cook: &str, at: u64) {
         let route = crate::limit_move::TicketRoute {
             ticket: to.into(),
@@ -2459,6 +2458,10 @@ mod tests {
         );
     }
 
+    fn handoff_of(w: &World) -> Handoff {
+        w.record().unwrap().handoff.unwrap()
+    }
+
     #[test]
     fn a_pickup_before_a_usage_limit_moved_the_ticket_is_not_the_new_agents() {
         for host in [LOCAL, "box"] {
@@ -2472,7 +2475,9 @@ mod tests {
             moves(&w, "t1", "t7", "eng2", moved);
             w.says(&["sous", "eng1", "eng2"], &[("t7", "eng2", "queued")]);
             w.word(|r, h| r.tick(h));
-            assert!(handoff_of(&w).taken_at.unwrap() <= taken, "{host}");
+            let a = handoff_of(&w);
+            assert!(a.taken_at.unwrap() <= taken, "{host}");
+            assert!(a.taken_at >= a.sent_at, "{host}: not before it was sent");
             let l = line(&w);
             assert_eq!(
                 serde_json::json!([l["stage"], l["to"], l["at"], l["since"]]),
@@ -2480,6 +2485,21 @@ mod tests {
                 "{host}"
             );
         }
+    }
+
+    #[test]
+    fn a_pickup_is_counted_back_from_when_yoke_began_to_look() {
+        let mut w = World::on(LOCAL);
+        w.hand_to("eng1");
+        w.agents_run();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let locked = w.threads.handoff_records().lock(&w.id).unwrap();
+        let (b, thread) = (&w.rig.bridge, &w.project.id);
+        let mut reach = Reach::new(&w.threads, b, &w.project, thread, &w.id, &locked, now_ms());
+        assert!(reach.taken_ago("eng1", &w.id, 1).unwrap() >= 20);
+        // The looks before this one took a minute.
+        reach.began -= std::time::Duration::from_secs(60);
+        assert_eq!(reach.taken_ago("eng1", &w.id, 1), Some(0));
     }
 
     #[test]

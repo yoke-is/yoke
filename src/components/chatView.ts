@@ -1971,7 +1971,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     // The Concierge's word that two people's asks need one reading: both asks show above its
     // proposal. Only for this project's own work, whose asks are in this thread.
     const reading = r.isFinal && !t.bot && !elsewhere && readingMarker(r.text) ? read(() => readingCard(r.text, t.id, r.at, chat.threads.get(p.id) ?? [], readingFacts(p.id), roleIn(p.id) === "host" ? answersIn(p.id) ?? [] : [])) : null;
-    const agent = r.front ? leadOf(target ?? p) : agentFor(target ?? p, t, r.from);
+    const agent = agentFor(target ?? p, t, r.from);
     const msg = h(
       "div",
       { class: `msg spoken${loud ? " needs-person" : ""}${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}${named}`, "data-msg": replyKey, "data-anchor": r.key, ...only },
@@ -2203,7 +2203,8 @@ function agentFor(p: Project, t: Turn, from: string | undefined): AgentState | u
   if (t.bot) return undefined;
   const roster = rosterOf(p);
   const name = from || t.cook;
-  return name ? roster.find((a) => a.name === name) : roster.find((a) => a.role === "sous");
+  const named = name ? roster.find((a) => a.name === name) : undefined;
+  return named ?? (!name || from === conciergeName(p) ? leadOf(p) : undefined);
 }
 
 /** Who gave an answer, beside their name: the project's Concierge or one of its agents. Nothing when
@@ -2383,8 +2384,8 @@ function handoffLine(p: Project, t: Turn, line: HandoffLine, target: Project, mi
   const err = chat.pollError.get(t.id);
   const own = mine && roleIn(p.id) === "host";
   // While the lead's own request to answer from the findings may still be in its queue, Yoke says when to ask.
-  // Words in a ticket can't be taken back from an agent that left, so only the person can go on.
-  const stuck = gone && line.unseen;
+  // Yoke can't take back words in a ticket, or what the lead gave on itself, so only the person can go on.
+  const stuck = gone && (line.unseen || !!line.given);
   const ask = stuck ? (own ? cancelLink(p, t, name, grouped) : null) : (line.ask || (long && !line.given && line.stage !== "findings_in")) && own ? askAgainButton(p, t, name, grouped) : null;
   const cancel = own ? iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel") : null;
   if (cancel) (cancel as HTMLButtonElement).disabled = isCancelling(t.id);
