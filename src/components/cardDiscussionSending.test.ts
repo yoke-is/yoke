@@ -12,7 +12,7 @@ it("lists a card's post as Sending… while it is handed over, once when it went
   const { boardView } = await import("./boardView");
   const { openBead, stopBoard } = await import("../board");
   const { chat } = await import("../chat");
-  const { beads } = await import("../boardTestFixtures");
+  const { beads, cardBox, cardSend, typeInCard } = await import("../boardTestFixtures");
   let handOver!: { resolve: (e: unknown) => void; reject: (e: unknown) => void };
   let sent!: Record<string, unknown>;
   app.call.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
@@ -28,28 +28,27 @@ it("lists a card's post as Sending… while it is handed over, once when it went
   app.render();
   const lines = () => [...el.querySelectorAll(".drawer .discussion-line")].map((l) => [l.querySelector(".text")!.textContent, !!l.querySelector('[role="status"]'), !!l.querySelector(".msg-pill")]);
   const post = (words: string) => {
-    const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
-    box.value = words;
-    box.dispatchEvent(new Event("input"));
-    el.querySelector(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    typeInCard(el, words);
+    cardSend(el).click();
   };
   try {
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
     await openBead("demo-1");
-    await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-box")).not.toBeNull());
+    await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
 
     post("Is it blue yet?");
     await vi.waitFor(() => expect(lines()).toEqual([["Is it blue yet?", true, false]]));
     await vi.waitFor(() => expect(sent).toBeDefined());
     handOver.resolve({ type: "sent", id: sent.message, at: Date.now(), text: sent.text, to: "p", label: "Concierge" });
     await vi.waitFor(() => expect(lines()).toEqual([["Is it blue yet?", false, true]]));
-    await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-box button")!.textContent).toBe("Send"));
+    await vi.waitFor(() => expect(cardBox(el)!.value).toBe(""));
 
     post("And green?");
     await vi.waitFor(() => expect(lines()).toEqual([["Is it blue yet?", false, true], ["And green?", true, false]]));
     await vi.waitFor(() => expect(sent.text).toContain("And green?"));
     handOver.reject({ kind: "failed", message: "the swarm is not open" });
-    await vi.waitFor(() => expect(el.querySelector(".drawer .discussion-error")?.textContent).toBe("the swarm is not open"));
+    await vi.waitFor(() => expect(el.querySelector(".drawer .vc-banner")?.textContent).toContain("the swarm is not open"));
+    expect(cardBox(el)!.value).toBe("And green?");
     expect(lines()).toEqual([["Is it blue yet?", false, true]]);
   } finally {
     stopBoard();

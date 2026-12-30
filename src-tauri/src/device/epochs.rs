@@ -12,7 +12,10 @@
 //! epoch whose key it hasn't opened yet.
 
 use super::numbers::{Halt, RoomNumbers};
-use super::{DeviceKey, DevicePublic, HostChains, MemberView, Signer, Vault, B64};
+use super::{
+    sign_countersign, Counted, Countersign, DeviceKey, DevicePublic, HostChains, Logged,
+    MemberChain, MemberView, Signer, Vault, B64,
+};
 use crate::seal::{RoomKey, SealError, Sender};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -196,17 +199,51 @@ impl KeyRow {
 }
 
 impl HostChains {
-    /// Every device the host trusts now, with its member: countersigned, not held, not revoked.
+    /// Every device the host trusts now, with its member: countersigned, not held, not revoked,
+    /// and not only by an addition that waits for the Keychain, on which nothing may rest yet.
     pub fn trusted_devices(&self) -> Vec<(String, DevicePublic)> {
         self.members
             .iter()
             .flat_map(|(member, mc)| {
                 mc.devices
-                    .values()
-                    .filter(|r| r.countersigned && !r.held && r.revoked.is_none())
-                    .map(move |r| (member.clone(), r.public.clone()))
+                    .iter()
+                    .filter(|(_, r)| r.countersigned && !r.held && r.revoked.is_none())
+                    .filter(|(id, _)| self.released_addition(mc, id).is_some())
+                    .map(move |(_, r)| (member.clone(), r.public.clone()))
             })
             .collect()
+    }
+
+    /// The newest addition of device `id` that waits for nothing, since its last revocation.
+    pub(super) fn released_addition<'a>(
+        &self,
+        mc: &'a MemberChain,
+        id: &str,
+    ) -> Option<&'a Logged> {
+        (mc.log.iter().rev())
+            .take_while(|l| !l.revokes(id))
+            .find(|l| {
+                matches!(&l.counted, Counted::Add { device, .. } if device.id() == id)
+                    && !self.waits(l.number)
+            })
+    }
+
+    /// The countersigned addition of each of `devices` (member, device id) the host trusts.
+    pub fn additions<V: Vault>(
+        &self,
+        host: &DeviceKey,
+        numbers: &RoomNumbers<V>,
+        devices: &[(String, String)],
+    ) -> Result<Vec<Countersign>, Halt> {
+        self.may_act(numbers)?;
+        let trusted = self.trusted_devices().into_iter().map(|(m, d)| (m, d.id()));
+        Ok(trusted
+            .filter(|d| devices.contains(d))
+            .filter_map(|d| {
+                let l = self.released_addition(&self.members[&d.0], &d.1)?;
+                Some(sign_countersign(host, self.body_of(host, &d.0, l)))
+            })
+            .collect())
     }
 
     /// The host's signed announcement of `key`'s epoch. `last_seq` is the last seq it accepted
@@ -265,7 +302,12 @@ impl HostChains {
         Ok(self.rows_to(host, current, to))
     }
 
-    fn rows_to(&self, host: &DeviceKey, key: &RoomKey, to: Vec<(String, DevicePublic)>) -> Rows {
+    pub(crate) fn rows_to(
+        &self,
+        host: &DeviceKey,
+        key: &RoomKey,
+        to: Vec<(String, DevicePublic)>,
+    ) -> Rows {
         let mut out = Rows::default();
         for (member, d) in to {
             match KeyRow::make(host, Signer::Host, key, &self.room, &member, &d) {
@@ -435,6 +477,20 @@ impl DeviceKeys {
     /// key yet: a device told of a newer epoch stops sealing under the older one (K6a).
     pub(super) fn announcements(&self) -> Vec<Announcement> {
         self.announced.values().cloned().collect()
+    }
+
+    /// Adds the announcements and keys `from` has and this doesn't, both of one room under one
+    /// host key. What is held here stays, and a key comes only for the epoch as announced here.
+    pub(super) fn add_missing(&mut self, from: &DeviceKeys) {
+        for (e, a) in &from.announced {
+            self.announced.entry(*e).or_insert_with(|| a.clone());
+        }
+        self.heard = self.heard.max(from.heard);
+        for (e, k) in &from.keys {
+            if self.announced.get(e) == from.announced.get(e) {
+                self.keys.entry(*e).or_insert_with(|| k.clone());
+            }
+        }
     }
 
     fn key(&self, epoch: u64) -> Option<RoomKey> {

@@ -9,8 +9,9 @@ export YOKE_CARGO_WARM_DIR="" YOKE_CARGO_MAX_GIB=0 # Only the hook's own cargo c
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 export YOKE_CARGO_SLOT_DIR="$tmp/slots" # The stub needs none of this Mac's build slots.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 # Or a person's global hooks run on the throwaway commits.
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
-printf '#!/bin/sh\necho "$PWD $*" >> "%s/calls"\n[ -e "%s/fail" ] && { echo "error[E0425]: boom"; exit 101; }\nexit 0\n' "$tmp" "$tmp" > "$tmp/bin/cargo"
+printf '#!/bin/sh\necho "$PWD $*" >> "%s/calls"\necho "$YOKE_SLOT_TIMEOUT" > "%s/wait"\n[ -e "%s/fail" ] && { echo "error[E0425]: boom"; exit 101; }\nexit 0\n' "$tmp" "$tmp" "$tmp" > "$tmp/bin/cargo"
 chmod +x "$tmp/bin/cargo"
 # A PATH with git but no jq, to show the hook doesn't need it.
 mkdir -p "$tmp/nojq"; for t in git grep cat bash tail; do ln -s "$(command -v $t)" "$tmp/nojq/$t"; done
@@ -34,6 +35,9 @@ run '{}'; expect "nothing changed: stops without checking" "0 skipped" "$? $(cal
 echo '// edit' >> "$r/src-tauri/src/main.rs"
 run '{}'; expect "uncommitted Rust change that checks clean stops" "0 checked" "$? $(called)"
 expect "check runs in src-tauri with the features CI's test job passes" "$r/src-tauri check --quiet --features dev-tools,update-e2e" "$(cat "$tmp/calls")"
+
+limit=$(grep -A1 'scripts/stop-cargo-check.sh' "$(dirname "$hook")/../.claude/settings.json" | sed -n 's/.*"timeout": \([0-9]*\).*/\1/p')
+expect "the wait for a slot leaves the check at least half the hook's time limit" yes "$([ "$(cat "$tmp/wait")" -le $(( limit / 2 )) ] && echo yes)"
 
 run '{}'; expect "same state after a pass is not checked again" "0 skipped" "$? $(called)"
 echo '// more' >> "$r/src-tauri/src/main.rs"

@@ -1,14 +1,18 @@
 // An attachment or a message's image, shown large over the window. A PDF opens on the picture
 // of its first page and fills in the rest, a few pages at a time, as the person scrolls.
-import { Copy, Download, MessageSquare, Video } from "lucide";
+import { Copy, Download, LifeBuoy, MessageCircleQuestionMark, MessageSquare } from "lucide";
 import { button, h } from "../dom";
 import { browserGuest } from "../platform";
+import { callOwner } from "../role";
+import { cameraToggle } from "./cameraBubble";
 import { writeClipboard } from "./copyButton";
 import { blogShare } from "./blogShare";
-import { CanvasIcon, iconButton, ShareBoxIcon } from "./icons";
+import { iconButton, ScreenRecordIcon, ShareBoxIcon, SketchPencilIcon } from "./icons";
 import { topLayer } from "./modal";
 import { copyDisplayedImage, isShareableImage } from "./imageClipboard";
+import { zoomable } from "./viewerZoom";
 import { createViewerAnnotation } from "./viewerAnnotation";
+import { cancelStep, endSteps, focusArrow, joinSteps, wanted, type Step } from "./viewerSteps";
 
 export interface Viewed {
   name: string;
@@ -16,6 +20,8 @@ export interface Viewed {
   picture: string;
   /** A PDF, and where it is on this Mac when it is. */
   pdf?: { path?: string };
+  /** For a sketch: opens its drawing in the sketch editor, once the viewer has closed. */
+  edit?: () => void;
 }
 
 export interface ViewerActions {
@@ -25,11 +31,17 @@ export interface ViewerActions {
   download: (picture: string) => Promise<boolean>;
   /** Opens Chat after the image viewer closes. */
   chat: (picture: string) => void;
+  /** Asks Help about the image, and files a support ticket about it. Each closes the viewer first, as Chat does. */
+  help?: (picture: string) => void;
+  bug?: (picture: string) => void;
+  /** Chat and Ask Help wait for an annotation: the image alone has nothing to say about itself. */
   requiresAnnotationToChat?: boolean;
   /** Records the area this image was taken from as a video, once the viewer has closed. */
   video?: () => void;
 }
 
+/** What Get support sends, said before the press that sends it. */
+export const SUPPORT_TITLE = "Get support: sends this picture and its text to Yoke's support team";
 /** Pages drawn per request; the next ones come as the person scrolls near the end. */
 const BATCH = 4;
 /** How far below the view the next pages start loading. */
@@ -54,13 +66,16 @@ export function useViewerBackend(b: typeof backend) {
 }
 
 /** Show `v` large; Escape, Close or a click outside it closes it and gives focus back to `opener`
- *  (or to what it returns then, for an opener a redraw may have replaced). */
-export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions): HTMLElement | null {
-  if (document.querySelector(".image-scrim")) return null;
+ *  (or to what it returns then, for an opener a redraw may have replaced). When the opener's message
+ *  has more pictures, arrows and the Left and Right keys go to them. `step`: opened by one of those,
+ *  so it takes the place of the picture on screen, unless the step is no longer wanted. */
+export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLElement | null), actions?: ViewerActions, step: Step | null = null): HTMLElement | null {
+  if (step ? !wanted(step) : document.querySelector(".image-scrim")) return null;
   const label = v.pdf ? "Close PDF" : "Close image";
   const close = h("button", { type: "button", class: "btn viewer-close", "aria-label": label }, "Close");
   const detail = h("span", { class: "viewer-detail" }, v.pdf ? "PDF" : "");
-  const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, close);
+  const edit = v.edit ? button("Edit sketch", () => { shut(); v.edit!(); }, "btn viewer-edit") : null;
+  const head = h("div", { class: "viewer-head" }, h("span", { class: "viewer-name", title: v.name }, v.name), detail, edit, close);
   const first = h("img", { src: v.picture, alt: v.pdf ? `${v.name}, page 1` : v.name }) as HTMLImageElement;
   const body = v.pdf
     ? h("div", { class: "viewer-pages", tabindex: "0", role: "region", "aria-label": `${v.name}, pages` }, first)
@@ -72,6 +87,9 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   note.hidden = !bar;
   const dialog = h("div", { class: v.pdf ? "image-dialog viewer pdf" : "image-dialog viewer", role: "dialog", "aria-modal": "true", "aria-label": v.name }, head, body, bar, share?.panel, note);
   const scrim = h("div", { class: "image-scrim" }, dialog);
+  const zoom = v.pdf ? null : zoomable(first, dialog, scrim, () => {
+    if (share && !share.panel.hidden) share.dismiss(share.panel.contains(document.activeElement));
+  });
   let watcher: IntersectionObserver | null = null;
   let annotation: ReturnType<typeof createViewerAnnotation> | null = null;
   const say = (message: string) => { note.textContent = message; };
@@ -79,6 +97,7 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   function startAnnotation() {
     if (!tools || annotation) return;
     share?.dismiss(false);
+    zoom?.reset();
     first.hidden = tools.bar.hidden = true;
     annotation = createViewerAnnotation(first, finishAnnotation, say);
     dialog.insertBefore(annotation.el, note);
@@ -97,7 +116,30 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     tools.annotate.focus();
   }
 
+  let closed = false;
+  let scrolled = 0;
+  const steps = joinSteps(typeof opener === "function" ? opener() : opener ?? null, {
+    park: () => {
+      scrolled = body.scrollTop;
+      document.removeEventListener("keydown", key, true);
+      scrim.remove();
+    },
+    resume: () => show(),
+  }, step);
+  if (steps) {
+    detail.before(steps.count);
+    head.after(...steps.arrows);
+  }
+  const show = () => {
+    document.addEventListener("keydown", key, true);
+    topLayer().append(scrim);
+    body.scrollTop = scrolled;
+    if (!focusArrow()) close.focus();
+  };
+
   const shut = () => {
+    closed = true;
+    endSteps();
     document.removeEventListener("keydown", key, true);
     watcher?.disconnect();
     annotation?.dispose();
@@ -110,7 +152,17 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     if (!scrim.isConnected) {
       annotation?.dispose();
       annotation = null;
+      closed = true;
+      endSteps();
       return document.removeEventListener("keydown", key, true);
+    }
+    if (steps && !annotation && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      // In the caption, or a blog's title, they move the caret.
+      if (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      steps.step(e.key === "ArrowLeft" ? -1 : 1);
+      return;
     }
     if (e.key === "Escape") {
       if (annotation && e.target instanceof Element && e.target.closest(".excalidraw, .excalidraw-modal-container")) return;
@@ -125,15 +177,22 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   scrim.addEventListener("click", (e) => {
     if (e.target === scrim) shut();
   });
+  // A caption being typed, or a control just pressed, isn't left for a picture that arrives meanwhile.
+  dialog.addEventListener("input", cancelStep);
+  dialog.addEventListener("click", (e) => {
+    const pressed = e.target instanceof Element ? e.target.closest("button") : null;
+    if (pressed && !pressed.matches(".viewer-step")) cancelStep();
+  }, true);
   // Focus stays in the viewer, including the active editor, Share options or PDF pages.
-  const buttons = tools?.buttons ?? (share ? [share.trigger] : []);
+  const buttons = [...(tools?.buttons ?? (share ? [share.trigger] : [])), ...(zoom?.buttons ?? [])];
   dialog.addEventListener("keydown", (e) => {
     if (e.key !== "Tab" || e.defaultPrevented) return;
     e.preventDefault();
+    const arrows = steps?.arrows.filter((arrow) => !arrow.hidden) ?? [];
     const stops = annotation ? [close, ...[...annotation.el.querySelectorAll<HTMLElement>(
       "button, input, select, textarea, [tabindex]",
     )].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length)] :
-      v.pdf ? [close, body] : [close, ...buttons.flatMap((tool) =>
+      v.pdf ? [close, ...arrows, body] : [...(edit ? [edit] : []), close, ...arrows, ...buttons.flatMap((tool) =>
         share && !share.panel.hidden && tool === share.trigger ? [tool, ...share.controls().filter((control) => !(control as HTMLButtonElement).disabled && !control.closest("[hidden]"))] : [tool],
       )];
     const at = stops.indexOf(document.activeElement as HTMLElement);
@@ -146,10 +205,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
       share.dismiss(share.panel.contains(document.activeElement));
     }
   });
-  document.addEventListener("keydown", key, true);
-  topLayer().append(scrim);
-  close.focus();
-  if (v.pdf) void showPages(v, body, detail, note, () => scrim.isConnected, (w) => (watcher = w));
+  show();
+  if (v.pdf) void showPages(v, body, detail, note, () => !closed, (w) => (watcher = w));
   return scrim;
 }
 
@@ -175,31 +232,46 @@ function imageActions(actions: ViewerActions, image: HTMLImageElement, note: HTM
     return true;
   }, "Image copied.", "Couldn't copy the image. Try again."), "viewer-action");
   const download = iconButton(Download, "Download", () => void run(() => actions.download(image.src), "Image saved.", "Couldn't save the image. Try again."), "viewer-action");
-  const annotate = iconButton(CanvasIcon, "Annotate", () => { if (!busy) startAnnotation(); }, "viewer-action");
+  const annotate = iconButton(SketchPencilIcon, "Sketch", () => { if (!busy) startAnnotation(); }, "viewer-action");
   const original = image.src;
   const canChat = () => !actions.requiresAnnotationToChat || image.src !== original;
-  const chat = iconButton(MessageSquare, "Chat", () => {
-    if (!canChat()) return;
+  let left = false;
+  /** A button that closes the viewer, then hands the image on, once. */
+  const leaving = (node: Parameters<typeof iconButton>[0], label: string, act: (picture: string) => void, ready = canChat) => iconButton(node, label, () => {
+    if (left || !ready()) return;
+    left = true;
     const picture = image.src;
     close();
-    actions.chat(picture);
+    act(picture);
   }, "viewer-action");
+  const chat = leaving(MessageSquare, "Chat", actions.chat);
+  const asks = [chat, ...(actions.help ? [leaving(MessageCircleQuestionMark, "Ask Help", actions.help)] : [])];
+  // Apart from the rest, since one press sends the picture to Yoke. It needs no words in the image: the picture is the report.
+  const support = actions.bug && leaving(LifeBuoy, "Get support", actions.bug, () => !busy);
+  if (support) support.title = SUPPORT_TITLE;
   const updateChat = () => {
     const available = canChat();
     const explanation = "No text or labeled items in this selection.";
-    chat.title = available ? "Chat" : explanation;
-    if (available) chat.removeAttribute("aria-disabled");
-    else chat.setAttribute("aria-disabled", "true");
+    for (const b of asks) {
+      b.title = available ? b.getAttribute("aria-label")! : explanation;
+      if (available) b.removeAttribute("aria-disabled");
+      else b.setAttribute("aria-disabled", "true");
+    }
     note.textContent = available ? "" : explanation;
   };
   updateChat();
-  const video = actions.video && iconButton(Video, "Video", () => {
+  const video = actions.video && iconButton(ScreenRecordIcon, "Video", () => {
     if (busy) return;
     close();
     actions.video?.();
   }, "viewer-action viewer-video");
-  const buttons = [copy, download, annotate, ...(video ? [video] : []), ...(share ? [share] : []), chat];
-  return { bar: h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons), buttons, annotate, updateChat };
+  const camera = video && cameraToggle();
+  const buttons: HTMLElement[] = [copy, download, annotate, ...(video && camera ? [video, camera.input] : []), ...(share ? [share] : []), ...asks];
+  const main = h("div", { class: "viewer-actions", role: "group", "aria-label": "Image actions" }, ...buttons.map((b) => (b === camera?.input ? camera.el : b)));
+  const bar = support
+    ? h("div", { class: "viewer-action-groups" }, main, h("div", { class: "viewer-support", role: "group", "aria-label": "Support" }, support))
+    : main;
+  return { bar, buttons: [...buttons, ...(support ? [support] : [])], annotate, updateChat };
 }
 
 function shareActions(image: HTMLImageElement, note: HTMLElement) {
@@ -246,7 +318,17 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     }
   };
 
-  const open = (label: string, destination: string, url: string, prefill: boolean) => button(label, () => void run(async () => {
+  /** `paste`: the site takes no picture from a link, so it goes on the clipboard first. */
+  const open = (label: string, destination: string, url: string, prefill: boolean, paste = false) => button(label, () => void run(async (picture) => {
+    if (paste) {
+      try {
+        await copyDisplayedImage(image, picture);
+      } catch {
+        return `Couldn't copy the picture, so ${destination} wasn't opened. Try again.`;
+      }
+      // Closing the viewer while the picture is copied calls the browser off.
+      if (!image.isConnected) return "";
+    }
     const text = caption.value;
     const hasCaption = !!text.trim();
     const link = new URL(url);
@@ -254,6 +336,9 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
     const fits = link.href.length <= MAX_OPEN_URL;
     const { call } = await backend();
     await call("open_url", { url: fits ? link.href : url });
+    if (paste) return hasCaption && !fits
+      ? "Picture copied. The caption was too long for the link: paste the picture in your post first (⌘V), then use Copy caption."
+      : `Picture copied. Paste it into your post in ${destination} (⌘V).`;
     if (hasCaption && !fits) return "The caption was too long for the composer link. Use Copy caption to paste it in your post.";
     if (hasCaption && !prefill) return `Use Copy caption and add the image to your post in ${destination}.`;
     if (hasCaption && destination === "LinkedIn") return "Add the image to your post. Use Copy caption if LinkedIn leaves the caption blank.";
@@ -272,8 +357,11 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   }, "Couldn't copy the caption. Try again.", true));
   copyCaption.disabled = true;
   caption.addEventListener("input", () => { copyCaption.disabled = !caption.value.trim(); });
+  const x = open("Open X composer", "X", "https://x.com/intent/tweet", true, true);
+  const xHelp = h("p", { class: "viewer-share-help", id: "viewer-share-x-help" }, "X can't take a picture from Yoke, so this copies it: paste it into your post (⌘V). If X asks you to sign in, do that, then come back and press this again.");
+  x.setAttribute("aria-describedby", xHelp.id);
   const destinations = [
-    open("Open X composer", "X", "https://x.com/intent/tweet", true),
+    x,
     open("Open LinkedIn composer", "LinkedIn", "https://www.linkedin.com/feed/?shareActive=true", true),
     open("Open Facebook", "Facebook", "https://www.facebook.com/", false),
   ];
@@ -285,6 +373,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement) {
   // Read on each use, since the blogs' controls arrive once their list is read.
   const controls = (): HTMLElement[] => [native, caption, ...blogs.controls, copyCaption, ...destinations, copyImage];
   panel.append(native, captionField, blogs.section, copyCaption, ...destinations, copyImage);
+  x.after(xHelp);
   return { trigger, panel, controls, dismiss };
 }
 
@@ -303,7 +392,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
   if (!path) return partial("The PDF isn't on this Mac.");
   const { call, host } = await backend();
   if (!open()) return;
-  if (!host) return partial("The PDF is on the project owner's Mac.");
+  if (!host) return partial(callOwner("The PDF is on the project owner's Mac."));
   let loading = false;
   const more = h("div", { class: "viewer-more", "aria-hidden": "true" });
   const add = (got: Pages) => {
@@ -316,7 +405,7 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
     }
   };
   const load = async () => {
-    if (loading || !more.isConnected) return;
+    if (loading || more.parentNode !== pages) return;
     loading = true;
     try {
       const got = await call<Pages>("pdf_pages", { path, from: shown, count: BATCH });
@@ -340,7 +429,8 @@ async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, not
     more.remove();
     return failed(e);
   }
-  if (!more.isConnected) return;
+  // Still wanted while the viewer is put aside for another picture.
+  if (!open() || more.parentNode !== pages) return;
   if (typeof IntersectionObserver === "undefined") return void load();
   const w = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) void load().then(() => {
