@@ -6,11 +6,10 @@
 // host refuses any other, so a guest can't make files on the host's Mac.
 import { loadAdapter } from "./adapter";
 import { attachedCanvases } from "./canvasLogic";
-import { CanvasRoom, mayOpenSoon, windowName, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+import { CanvasRoom, mayOpenSoon, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
 import { Presence, type Seen } from "./presence";
 import { plainWords, refusedWhilePreparing } from "../logic";
-import { browserGuest } from "../platform";
 import { canvasBrief, hasDrawing } from "./brief";
 
 /** A guest's Send to agents, for the host's window to snapshot. */
@@ -20,6 +19,8 @@ export interface CanvasAsk {
   id: string;
   bead: string;
   canvas: string;
+  /** What its sender had drawn (`SharedCanvas.drew`); none from an older Yoke. */
+  drew?: string;
 }
 
 /** How long the host trusts what a bead's comments said about its canvases. */
@@ -126,23 +127,6 @@ function guestPresence(id: string, call: Call): Presence {
   return presence;
 }
 
-const MAC_NAME = "yoke.canvasWindow";
-/** What this Mac's window goes by when it answers a host. Kept, since the owner may approve a Send
- *  hours later, after a restart here. In a browser two tabs would share it, and nobody can Send from
- *  one, so each takes a name of its own. */
-function macName(): string {
-  const fresh = windowName();
-  if (browserGuest) return fresh;
-  try {
-    const kept = localStorage.getItem(MAC_NAME);
-    if (kept && /^[a-zA-Z0-9]{8}$/.test(kept)) return kept;
-    localStorage.setItem(MAC_NAME, fresh);
-  } catch {
-    // No storage: the name lasts as long as the window.
-  }
-  return fresh;
-}
-
 function guestRoom(id: string, call: Call): CanvasRoom {
   let room = guests.get(id);
   if (!room) {
@@ -150,7 +134,6 @@ function guestRoom(id: string, call: Call): CanvasRoom {
     room = new CanvasRoom({ send: async (parts) => {
       if (generation === guestGeneration(id)) await call("guest_canvas_send", { id, parts });
     } }, "guest", undefined, undefined, problem, !hostsAway.has(id));
-    room.window = macName();
     guests.set(id, room);
   }
   return room;
@@ -227,9 +210,6 @@ function inTurn(canvas: string, f: () => Promise<void>): Promise<void> {
   return mine;
 }
 
-/** The Mac a guest pressed Send on, which its Yoke puts at the end of the Send's id. */
-const SENT_FROM = /^g[0-9a-f]+-([a-zA-Z0-9]+)$/;
-
 async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member: string; ask: string }, a: CanvasAsk) {
   const doc = `${a.bead}/${a.canvas}`;
   const canvas = await room.open(doc);
@@ -238,7 +218,7 @@ async function snapshot(room: CanvasRoom, call: Call, ask: { id: string; member:
   };
   mayLack();
   // What the sender drew last may not be here: a restart or a Stop drops edits this window hadn't taken in.
-  if (!(await room.caughtUp(doc, a.member, SENT_FROM.exec(a.id)?.[1]))) throw new Error("your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again");
+  if (!(await room.caughtUp(doc, a.member, a.drew))) throw new Error("your Yoke didn't confirm your latest drawing in time. Check the canvas, then send it again");
   // Guests who asked for it while it couldn't be opened may have drawn more: that comes first.
   while (room.unsynced.has(doc) && !room.lost.has(doc)) await new Promise((done) => setTimeout(done, 500));
   mayLack();
@@ -322,7 +302,7 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean,
       },
     },
     flush: () => room.flushNow(doc),
-    window: room.window,
+    drew: () => canvas?.drew(),
     problems(f) {
       listeners.add(f);
       return () => listeners.delete(f);

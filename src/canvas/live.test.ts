@@ -742,8 +742,8 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
       }
     };
     /** m1 presses Send in window `g`, the first to join when not said. */
-    const send = (g = guests[0]) => {
-      s.asks = [{ ...ask, id: `g0a1b2c-${g.room.window}` }];
+    const send = async (g = guests[0]) => {
+      s.asks = [{ ...ask, drew: (await g.room.open("yoke-1/c1")).drew() }];
       void take();
     };
     /** Waits, the room's clock still, for `done`: a hash or a picture is slow on a busy Mac. */
@@ -772,7 +772,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     await h.run(500, true);
     // Everything m1 sent went to the Yoke that quit.
     m1.out.length = 0;
-    h.send();
+    await h.send();
     await h.run(2_000);
     await h.answered(1);
     expect(h.refused).toEqual([]);
@@ -790,7 +790,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     h.s.parts = m1.out.splice(0).filter((p) => p.op === "update");
     void h.take();
     await h.run(200, true);
-    h.send();
+    await h.send();
     await h.run(200, true);
     open();
     await h.run(2_000);
@@ -805,7 +805,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     const h = await setup();
     const [m1, m2] = [h.join("m1"), h.join("m2")];
     m1.online = false;
-    h.send();
+    await h.send();
     await h.run(9_500);
     expect(m2.room).toBeTruthy();
     expect([h.scenes, h.refused]).toEqual([[], []]);
@@ -813,7 +813,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect([h.scenes, h.refused]).toEqual([[], [NO_ANSWER]]);
     // Back, and sent again: it goes.
     m1.online = true;
-    h.send();
+    await h.send();
     await h.run(2_000);
     await h.answered(2);
     expect([h.scenes.length, h.refused.length]).toEqual([1, 1]);
@@ -833,7 +833,9 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     await h.run(500, true);
     m1.out.length = 0;
     m1.online = false;
-    h.send();
+    // It doesn't say what was drawn, so only the request tells.
+    h.s.asks = [ask];
+    void h.take();
     await h.run(300, true);
     h.s.parts = early;
     void h.take();
@@ -849,7 +851,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     for (const id of ["f1", "f2", "f3"]) canvas.edit([box(id)], image(id));
     await h.run(500, true);
     m1.out.length = 0;
-    h.send();
+    await h.send();
     await h.run(300, true);
     const answer = await h.answer(m1);
     const messages = [...new Set(answer.map((p) => p.id))];
@@ -872,7 +874,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     for (const id of ["f1", "f2", "f3"]) canvas.edit([box(id)], image(id));
     await h.run(500, true);
     m1.out.length = 0;
-    h.send();
+    await h.send();
     await h.run(300, true);
     const answer = await h.answer(m1);
     const lost = [...new Set(answer.map((p) => p.id))][1];
@@ -889,14 +891,14 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     (await drew.room.open("yoke-1/c1")).edit([box("y")], {});
     await h.run(500, true);
     // Sent from the other one before.
-    h.send(idle);
+    await h.send(idle);
     await h.run(2_000);
     await h.answered(1);
     h.scenes.length = 0;
     (await drew.room.open("yoke-1/c1")).edit([box("z")], {});
     await h.run(500, true);
     idle.out.length = drew.out.length = 0;
-    h.send(drew);
+    await h.send(drew);
     await h.run(300, true);
     const late = await h.answer(drew);
     h.s.parts = await h.answer(idle);
@@ -911,33 +913,22 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     expect(h.scenes.map(shapes)).toEqual([["x", "y", "z"]]);
   });
 
-  it("when the owner approves it after its sender's Yoke restarted", async () => {
-    const kept = new Map<string, string>();
-    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
-    /** The name a guest's window goes by, in a Yoke just started. */
-    const name = async () => {
-      vi.resetModules();
-      return (await import("./live")).guestPanel("r1", (async () => null) as never, "yoke-1", "c1").window;
-    };
-    try {
-      const before = await name();
-      const after = await name();
-      kept.clear();
-      const otherMac = await name();
-      const h = await setup();
-      const m1 = h.join("m1");
-      m1.room.window = after;
-      (await m1.room.open("yoke-1/c1")).edit([box("y")], {});
-      h.s.asks = [{ ...ask, id: `g0a1b2c-${before}` }];
-      void h.take();
-      await h.run(2_000);
-      await h.answered(1);
-      expect(h.refused).toEqual([]);
-      expect(h.scenes.map(shapes)).toEqual([["x", "y"]]);
-      expect(otherMac).not.toBe(before);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it.each([[false, "and goes when the host has what they drew"], [true, "and is refused when that was lost"]])("when its sender's Yoke restarts before the owner approves it, lost: %s, %s", async (lost) => {
+    const h = await setup();
+    const m1 = h.join("m1");
+    const canvas = await m1.room.open("yoke-1/c1");
+    canvas.edit([box("y")], {});
+    await h.run(1_000, lost);
+    const drew = canvas.drew();
+    // Its drawings are gone with it: the new window has only what the host sends.
+    m1.out.length = 0;
+    m1.online = false;
+    h.join("m1");
+    h.s.asks = [{ ...ask, drew }];
+    void h.take();
+    await h.run(11_000);
+    await h.answered(1);
+    expect([h.scenes.map(shapes), h.refused]).toEqual(lost ? [[], [NO_ANSWER]] : [[["x", "y"]], []]);
   });
 
   it("and big answers two windows of the same person gave to one request, their parts mixed, are both taken in", async () => {
@@ -959,7 +950,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
     windows[0].online = false;
     void h.take();
     await h.run(500, true);
-    h.send(windows[1]);
+    await h.send(windows[1]);
     await h.run(1_000);
     await h.answered(1);
     expect(h.refused).toEqual([]);
@@ -990,7 +981,7 @@ describe("a guest's Send to agents carries what its sender last drew", () => {
       (await m1.room.open("yoke-1/c1")).edit([box("x", { version: 2, x: 70 })], {});
       await h.run(500, true);
       m1.out.length = 0;
-      h.send();
+      await h.send();
       await h.run(1_500);
       await h.answered(1);
       expect(h.scenes.map((t) => elements(t).map((e) => e.x))).toEqual([[70]]);

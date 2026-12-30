@@ -203,6 +203,17 @@ export class SharedCanvas {
     return JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", elements, appState: this.appState, files });
   }
 
+  /** How far this window's own edits go, for `has` to look for in a peer's copy. */
+  drew(): string {
+    return `${this.doc.clientID}:${Y.getState(this.doc.store, this.doc.clientID)}`;
+  }
+
+  /** Whether this copy holds every edit `drew` told of; one that can't be read tells of none. */
+  has(drew: string): boolean {
+    const [, client, clock] = /^(\d{1,16}):(\d{1,16})$/.exec(drew) ?? [];
+    return !client || Y.getState(this.doc.store, Number(client)) >= Number(clock);
+  }
+
   /** A peer's update. Of two edits to one element made apart, Yjs keeps either, so the one that `wins`
    *  is put back, as an editor showing the canvas would. */
   apply(update: Uint8Array, origin: string) {
@@ -271,9 +282,6 @@ function messageId(): string {
   const abc = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (x) => abc[x % abc.length]).join("");
 }
-
-/** A name for one window among those of the same person. */
-export const windowName = () => messageId().slice(0, 8);
 
 /** The id of piece `n` of `of` of the answer to the `sync1` with id `ask`, so whoever asked can tell
  *  which request it answers and when it is whole. `window` tells apart the windows of one person, who
@@ -493,19 +501,19 @@ export class CanvasRoom {
    *  until they send what the host lacks. */
   readonly unsynced = new Map<string, Set<string>>();
 
-  /** Names this window in its answers, and in the id of a Send to agents pressed in it. A guest's Mac
-   *  gives its own name, which outlives a restart (`macName` in live.ts). */
-  window = windowName();
+  /** Names this window in its answers. */
+  private readonly window = messageId().slice(0, 8);
 
-  /** Host: who is waited for to send what the host lacks of a canvas, and the requests made since. */
-  private readonly catching = new Set<{ doc: string; from: string; window?: string; asks: Set<string>; done: () => void }>();
+  /** Host: who is waited for to send what the host lacks of a canvas, the requests made since, and
+   *  whether they answered one. */
+  private readonly catching = new Set<{ doc: string; from: string; asks: Set<string>; heard: boolean; done: () => void }>();
   /** Host: how many pieces of each guest's answer have been taken in, while more are to come. */
   private readonly answering = new Map<string, number>();
 
-  /** Host: ask for what this canvas lacks, and wait until guest `from` has sent all that their window
-   *  `window` holds; false when they haven't within SYNCING_MS. Without `window`, their Yoke is from
-   *  before windows were named, and so are the answers that count. */
-  async caughtUp(doc: string, from: string, window?: string): Promise<boolean> {
+  /** Host: ask for what this canvas lacks, and wait until guest `from` has answered and the edits
+   *  their window said it `drew` are in; false when that takes over SYNCING_MS. Without `drew`,
+   *  from an older Yoke, the answer is all there is to go by. */
+  async caughtUp(doc: string, from: string, drew = ""): Promise<boolean> {
     const canvas = await this.open(doc);
     return new Promise((resolve) => {
       const settle = (whole: boolean) => {
@@ -513,7 +521,7 @@ export class CanvasRoom {
         this.catching.delete(wait);
         resolve(whole);
       };
-      const wait = { doc, from, window, asks: new Set<string>(), done: () => settle(true) };
+      const wait = { doc, from, asks: new Set<string>(), heard: false, done: () => void (canvas.has(drew) && settle(true)) };
       const timer = setTimeout(() => settle(false), SYNCING_MS);
       this.catching.add(wait);
       this.sync(doc, canvas);
@@ -538,9 +546,8 @@ export class CanvasRoom {
     }
     const waiting = this.unsynced.get(doc);
     if (waiting?.delete(from) && !waiting.size) this.unsynced.delete(doc);
-    // Another window of theirs may lack what they drew where they pressed Send, and an answer to an
-    // earlier request may be from before their last edit.
-    for (const w of [...this.catching]) if (w.doc === doc && w.from === from && w.window === window && (!ask || w.asks.has(ask))) w.done();
+    // One that answers an earlier request may be from before their last edit.
+    for (const w of this.catching) if (w.doc === doc && w.from === from && (!ask || w.asks.has(ask))) w.heard = true;
   }
 
   /** Parts from the relay, in the order they came. One that can't be read is
@@ -569,6 +576,8 @@ export class CanvasRoom {
         else if (this.role === "host") canvas.apply(m.data, REMOTE);
         else Y.applyUpdate(canvas.doc, m.data, REMOTE);
         if (m.op === "sync2" && "from" in p) this.answered(m.doc, p.from, m.id);
+        // Another window of theirs may have answered first, without what they drew where they pressed Send.
+        for (const w of [...this.catching]) if (w.doc === m.doc && w.heard) w.done();
       } catch (e) {
         const from = "from" in p ? p.from : "the owner";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
