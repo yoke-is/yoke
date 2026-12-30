@@ -70,7 +70,7 @@ try {
   await dialog.screenshot({ path: join(output, `own-agent-there-${tag}.png`), animations: 'disabled' });
   // A host whose name is one long word, such as an email address, leaves both choices the same width.
   const widths = await dialog.locator('.add-where').evaluate((group) => {
-    for (const words of group.querySelectorAll('.where-host :is(.label, .blurb)')) words.textContent = words.textContent.replace(/DROdio/g, 'someone.with.a.long.name@example-company');
+    for (const words of group.querySelectorAll('.where-host :is(.label, .blurb)')) words.textContent = words.textContent.replace(/Marlow/g, 'someone.with.a.long.name@example-company');
     return [...group.children].map((tile) => ({ box: tile.getBoundingClientRect().width, spill: tile.scrollWidth - tile.clientWidth }));
   });
   assert.equal(widths.length, 2);
