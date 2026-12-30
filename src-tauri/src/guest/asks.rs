@@ -575,10 +575,13 @@ pub(super) fn step(room: &Mutex<GuestRoom>, node: &dyn OwnNode, go_on: &dyn Fn()
     let ids: Vec<String> = {
         let r = lock();
         let caught_up = r.caught_up.is_some_and(|at| at <= Instant::now());
+        let waited = r.let_in().is_ok() && Instant::now() >= r.saved_until;
         let ready = |a: &&HeldAsk| match a.step {
             Step::New => caught_up,
-            Step::Running { .. } => true,
-            _ => Instant::now() >= r.saved_until || !r.maybe_private(&a.ask.id),
+            Step::Running { taken: true } => true,
+            // The node may have it and may not: ending it never waits, asking again does.
+            Step::Running { .. } if a.halt || !r.offered(&a.ask.agent) => true,
+            _ => waited || !r.maybe_private(&a.ask.id),
         };
         let open = || (r.j.asks.iter()).filter(|a| !a.step.ended()).filter(ready);
         let running = |a: &&HeldAsk| matches!(a.step, Step::Running { .. });

@@ -1951,6 +1951,8 @@ impl GuestRoom {
         if now_in {
             // The host may have forgotten it with the last time this person was in.
             self.j.reads_said = 0;
+            // What the relay kept meanwhile is still to come.
+            self.saved_until = Instant::now() + REPLAY_MOST;
         }
         let host = host.map(str::to_string).or_else(|| self.j.host.clone());
         if self.j.admitted != admitted || self.j.host != host {

@@ -588,17 +588,61 @@ fn after_a_restart_only_a_public_message_goes_on_before_what_the_relay_kept_is_i
 }
 
 #[test]
-fn a_message_saved_as_it_came_waits_for_admit_and_what_the_relay_kept() {
-    for ran in [0, 1] {
-        let (mut t, asked, over) = asked_while_closed(true, ran == 0);
+fn a_private_message_the_node_may_not_have_taken_is_asked_again_only_once_caught_up() {
+    for (end, starts) in [("over", 0), ("left", 0), ("on", 1)] {
+        let (mut t, asked, over) = asked_while_closed(true, end == "over");
         let node = FakeNode::new(true);
-        t.gets(&asked, false);
-        for (admitted, came, ran) in [(false, &[][..], 0), (true, &over, ran)] {
-            t.g.lock().unwrap().disconnected();
-            t.g.lock().unwrap().hello(admitted, None, None);
-            t.gets(came, true);
+        *node.taken.borrow_mut() = Taken::Later;
+        t.gets(&asked, true);
+        t.step(&node);
+        let first = node.messages.take().remove(0).0;
+        t.g = Mutex::new(load_first(&t.d.path().join("guest")).unwrap().unwrap());
+        *node.taken.borrow_mut() = Taken::Yes;
+        node.answers("done");
+        t.step(&node);
+        assert!(node.words().is_empty(), "{end}: not caught up");
+        t.gets(&over, false);
+        if end == "left" {
+            t.g.lock().unwrap().j.offers.clear();
+        }
+        // In case the node did take it, one that is over is stopped at once.
+        t.step(&node);
+        assert_eq!(node.stopped.borrow().len(), 1 - starts, "{end}");
+        t.gets(&[], true);
+        (0..3).for_each(|_| assert!(!t.step(&node).troubled));
+        // Under the same id, by which the node runs it once.
+        let again: Vec<_> = node.messages.take().into_iter().map(|m| m.0).collect();
+        assert_eq!(again, vec![first; starts], "{end}");
+        assert!(t.waiting().is_empty(), "{end}: none is left");
+    }
+}
+
+#[test]
+fn a_message_saved_waits_for_admit_the_room_key_and_what_the_relay_kept() {
+    for (ran, restart) in [(0, false), (1, false), (0, true), (1, true)] {
+        let (mut t, asked, over) = asked_while_closed(true, ran == 0);
+        let node = FakeNode::new(false);
+        t.gets(&asked, restart);
+        if restart {
             t.step(&node);
-            assert_eq!(node.words().len(), ran);
+            t.sams_yoke_restarts();
+        }
+        node.lets.set(true);
+        for (admitted, key, came, all, ran) in [
+            (false, true, &[][..], true, 0),
+            (true, false, &[], true, 0),
+            (true, true, &[], false, 0),
+            (true, true, &over, true, ran),
+        ] {
+            let mut g = t.g.lock().unwrap();
+            g.disconnected();
+            g.key_ask = (!key).then(crate::keywrap::GuestSecret::random);
+            g.hello(admitted, None, None);
+            assert_eq!(g.caught_up.is_some(), admitted);
+            drop(g);
+            t.gets(came, all);
+            t.step(&node);
+            assert_eq!(node.words().len(), ran, "{admitted} {key} {all} {restart}");
         }
     }
 }
@@ -1430,6 +1474,7 @@ fn what_waits_for_this_persons_agent_comes_along_when_two_copies_become_one() {
     .unwrap();
     g.with(NEW_ROOM, |r| {
         r.j.access = Owner;
+        r.j.admitted = true;
         r.persist();
     })
     .unwrap();
