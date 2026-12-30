@@ -504,12 +504,13 @@ pub(crate) enum Outcome {
     Stopped,
     /// Agents have posted too often in a row with no word from a person.
     Paused,
-    /// Nothing more of it is sent, but its sender hasn't been told of an agent that didn't get it.
+    /// Nothing more of it is sent, but if an agent didn't get it, its sender hasn't been told.
     Untold,
 }
 
-/// What the sender of an `Untold` post is told beside its file until Yoke can say who missed it.
-pub(super) const UNTOLD_HOLD: &str = "Yoke sends nothing more of this, but at least one agent it was for didn't get it. Yoke is keeping it until it can say which one, beside this file once it is in sent/, so don't post it again.";
+/// What the sender of an `Untold` post is told beside its file. It names no failure: a post sent in
+/// two reads is `Untold` too when every agent got it.
+pub(super) const UNTOLD_HOLD: &str = "Yoke sends nothing more of this. It keeps the file until it can say beside it which agents didn't get it, if any, so don't post it again.";
 
 /// What the sender of a `Paused` post is told beside its file: it may read neither the chat nor an
 /// inbox.
@@ -535,6 +536,7 @@ impl Threads {
     }
 
     /// [`Self::agent_outbox_with_transport`], less telling the sender of an agent that missed it.
+    /// False when the post waits; `paused` is set when that is for a person's word, not for Stop.
     fn send_outbox_request(
         &self,
         bridge: &KitchenBridge,
@@ -542,7 +544,8 @@ impl Threads {
         post: &Outgoing,
         deliver: &dyn Fn() -> bool,
         transport: &dyn crate::agent_transport::Transport,
-    ) -> Result<Outcome> {
+        paused: &mut bool,
+    ) -> Result<bool> {
         let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         // A replay of the same bytes must not ticket twice. A corrected request
         // may reuse a filename; ordinary posts do not reserve agent requests.
@@ -585,7 +588,7 @@ impl Threads {
                     "This agent request was recorded earlier. It was not sent again.",
                 )?;
             }
-            return Ok(Outcome::Settled);
+            return Ok(true);
         }
         let parsed = serde_json::from_str::<Request>(post.text[MARKER.len()..].trim())
             .map_err(|_| invalid("invalid agent request JSON; expected from and text"))
@@ -634,13 +637,13 @@ impl Threads {
                         deliver,
                     );
                 }
-                return Ok(Outcome::Settled);
+                return Ok(true);
             }
         };
         let (request, routes) = routed;
         if !request.thread {
             let route = routes.into_iter().next().expect("a request has one route");
-            let went = self.dispatch_agent(
+            return self.dispatch_agent(
                 bridge,
                 source,
                 post,
@@ -649,12 +652,7 @@ impl Threads {
                 None,
                 deliver,
                 transport,
-            )?;
-            return Ok(if went {
-                Outcome::Settled
-            } else {
-                Outcome::Stopped
-            });
+            );
         }
         // Every participant's copy carries the post's id, so the thread's history holds the post
         // once. It comes from the file and its words, so a post read again after only some
@@ -688,7 +686,7 @@ impl Threads {
                 &format!("agent-replay-{post_id}.md"),
                 "This thread post was recorded earlier. It was not sent again.",
             )?;
-            return Ok(Outcome::Settled);
+            return Ok(true);
         }
         // A post some copies of which already went out was let through before; it finishes.
         if !started && posts >= MAX_AGENT_POSTS_IN_A_ROW {
@@ -696,7 +694,8 @@ impl Threads {
             let since = format!("{:x}", Sha256::digest(since.as_bytes()));
             let file = format!("agent-thread-paused-{}.md", &since[..16]);
             self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in the message box at the bottom of Chat and Yoke sends their next post."))?;
-            return Ok(Outcome::Paused);
+            *paused = true;
+            return Ok(false);
         }
         if open_copies + routes.len() > MAX_OPEN_THREAD_COPIES {
             let why = format!("Agent thread post was not sent: this project already has {MAX_OPEN_THREAD_COPIES} unanswered thread posts, counting one for each participant. Wait for answers before posting again.");
@@ -709,7 +708,7 @@ impl Threads {
                 &why,
                 deliver,
             );
-            return Ok(Outcome::Settled);
+            return Ok(true);
         }
         for route in routes {
             let request = Request {
@@ -729,13 +728,13 @@ impl Threads {
                 deliver,
                 transport,
             )? {
-                return Ok(Outcome::Stopped);
+                return Ok(false);
             }
         }
         if started {
             self.mark_untold(source, post);
         }
-        Ok(Outcome::Settled)
+        Ok(true)
     }
 
     /// The host posts `text` into the project's agent thread as `name`. It goes, as an agent's
@@ -1261,9 +1260,12 @@ impl Threads {
         let key = untold_key(source, post);
         let untold = || self.untold.lock().unwrap_or_else(|e| e.into_inner());
         if !self.only_telling_left(source, post) {
-            let sent = self.send_outbox_request(bridge, source, post, deliver, transport)?;
-            if sent != Outcome::Settled {
-                return Ok(sent);
+            let mut paused = false;
+            if !self.send_outbox_request(bridge, source, post, deliver, transport, &mut paused)? {
+                return Ok(match paused {
+                    true => Outcome::Paused,
+                    false => Outcome::Stopped,
+                });
             }
         }
         if let Some(only_this_left) = untold().get_mut(&key) {
@@ -1298,8 +1300,7 @@ impl Threads {
             // Said once, not at every read.
             let key = format!("{}/{}/undelivered", source.id, post.file);
             let mut said = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
-            if !said.contains_key(&key) {
-                said.insert(key, (error.to_string(), false));
+            if said.insert(key) {
                 crate::report::record(&format!("an outbox refusal could not be left: {error}"));
             }
         }
@@ -2160,18 +2161,10 @@ mod tests {
         .unwrap();
         fs::set_permissions(&mktemp, fs::Permissions::from_mode(0o755)).unwrap();
         let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
-        let key = format!("{}/ask.md/undelivered", source.id);
         for _ in 0..2 {
             t.outbox(&rig.bridge, &source.id).unwrap();
             assert!(outbox.join("claimed/ask.md").exists());
             assert!(!outbox.join("sent/ask.md").exists());
-            // What kept the reason back is logged once: the next read still knows it was.
-            let mut noted = t.outbox_notes.lock().unwrap();
-            let first = noted.insert(key.clone(), ("logged".into(), false)).unwrap();
-            assert!(first.0 == "logged" || first.0.contains("leaving an outbox note"));
-            drop(noted);
-            t.outbox(&rig.bridge, &source.id).unwrap();
-            assert_eq!(t.outbox_notes.lock().unwrap()[&key].0, "logged");
         }
         fs::remove_file(&mktemp).unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
@@ -2285,13 +2278,39 @@ mod tests {
         let said = || fs::read_to_string(&note).unwrap();
         assert_eq!(said().trim_end(), UNTOLD_HOLD);
         fs::remove_file(&note).unwrap();
-        t.outbox_notes.lock().unwrap().clear();
+        t.holds.lock().unwrap().clear();
         read(&t, &|| false);
         assert_eq!(said().trim_end(), UNTOLD_HOLD);
         assert!(!(t.load(&source.id).unwrap().iter()).any(|e| matches!(e, Event::Posted { .. })));
         read(&t, &|| true);
         assert!(outbox.join("sent/ask.md.why").exists());
         assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_thread_post_sent_in_two_reads_that_every_agent_got_isnt_said_to_have_missed_one() {
+        let (rig, source) = five_engineers();
+        let t = Threads::new(rig.bridge.store().dir());
+        thread_post(&rig, &source, "talk.md", "AD", "@eng1 @eng2 plan it");
+        // Stop comes once `n` copies have gone, and stays.
+        let read = |n: usize| {
+            t.outbox_while(&rig.bridge, &source.id, &|| tickets(&rig).len() < n)
+                .unwrap();
+            tickets(&rig).len()
+        };
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        let note = || fs::read_to_string(outbox.join("claimed/talk.md.held")).unwrap();
+        assert_eq!(read(1), 1);
+        assert_eq!(note().trim_end(), crate::chat::HOLD);
+        assert_eq!(read(2), 2);
+        assert_eq!(
+            note().trim_end(),
+            "Yoke sends nothing more of this. It keeps the file until it can say beside it which agents didn't get it, if any, so don't post it again."
+        );
+        assert_eq!(read(3), 2);
+        assert!(outbox.join("sent/talk.md").exists());
+        assert!(!outbox.join("sent/talk.md.why").exists());
+        assert!(!outbox.join("claimed/talk.md.held").exists());
     }
 
     #[test]

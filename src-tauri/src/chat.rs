@@ -1097,12 +1097,14 @@ pub struct Threads {
     /// The agent requests whose sender hasn't been told that an agent didn't get one, by outbox
     /// file and words, and whether telling it is all that is left to do.
     untold: Mutex<HashMap<String, bool>>,
+    /// Why each held outbox post (project/file) waits, as last left beside it, and whether that
+    /// note was written.
+    holds: Mutex<HashMap<String, (String, bool)>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
-    /// Why each held outbox post (project/file) waits, as last left beside it, and whether that
-    /// note was written. Under `.../undelivered`, the error that kept Yoke from saying who missed it.
-    outbox_notes: Mutex<HashMap<String, (String, bool)>>,
+    /// Outbox files whose undelivered line couldn't be left, once that is logged (project/file).
+    outbox_notes: Mutex<HashSet<String>>,
     /// Names of attached sketches the Library takes only once they are sent, by their pictures.
     sketch_names: Mutex<HashMap<PathBuf, String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
@@ -1204,8 +1206,9 @@ impl Threads {
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
             untold: Mutex::new(HashMap::new()),
+            holds: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
-            outbox_notes: Mutex::new(HashMap::new()),
+            outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
             remote_activity: Mutex::new(HashMap::new()),
             leads: Mutex::new(HashMap::new()),
@@ -2649,13 +2652,11 @@ impl Threads {
         let (posts, unclaimed) = bridge.poll_outbox(project)?;
         let mut claimed = Claimed::new(&posts);
         // One whose file left some other way is dropped: a later file of its name gets its own.
-        self.outbox_notes
+        self.holds
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|key, _| {
-                // A key can say more after the file, whose name holds no `/` (`leave_undelivered`).
                 (key.strip_prefix(&format!("{}/", project.id)))
-                    .and_then(|rest| rest.split('/').next())
                     .is_none_or(|file| claimed.0.contains_key(file))
             });
         let done = self.send_outbox(bridge, thread, project, held, deliver, posts, &mut claimed);
@@ -2683,7 +2684,7 @@ impl Threads {
     /// that Mac didn't answer.
     fn note_held(&self, bridge: &KitchenBridge, project: &Project, file: &str, why: &str) -> bool {
         let key = format!("{}/{file}", project.id);
-        let mut noted = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut noted = self.holds.lock().unwrap_or_else(|e| e.into_inner());
         let said = noted.get(&key).filter(|(said, _)| said == why);
         let again = match said {
             Some((_, true)) => return true,
@@ -2694,7 +2695,7 @@ impl Threads {
         drop(noted);
         match bridge.note_outbox(project, file, OutboxNote::Held, why) {
             Ok(()) => {
-                let mut noted = self.outbox_notes.lock().unwrap_or_else(|e| e.into_inner());
+                let mut noted = self.holds.lock().unwrap_or_else(|e| e.into_inner());
                 noted.insert(key, (why.into(), true));
                 true
             }
@@ -2711,7 +2712,7 @@ impl Threads {
 
     /// `file` has gone, and its note with it: a later file of that name gets its own.
     fn forget_held(&self, project: &Project, file: &str) {
-        self.outbox_notes
+        self.holds
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&format!("{}/{file}", project.id));
