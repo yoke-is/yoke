@@ -119,6 +119,7 @@ mod tests {
 
     fn status(names: &[&str]) -> KitchenStatus {
         KitchenStatus {
+            awaiting_release: None,
             kitchen_id: "k".into(),
             agents: names
                 .iter()

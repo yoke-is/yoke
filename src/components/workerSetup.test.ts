@@ -722,6 +722,12 @@ it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, an
  expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
  expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
 });
+it("says when setup left Yoke's own swarm engine there as it is, at the sign-in step too",async()=>{
+ const kept="newer than this Yoke's, so left as it is";
+ const view=await form();app.call.mockResolvedValueOnce({phase:'signin',provider:'claude',free_gb:40,tools:[{id:'Swarm engine',ready:true,for_yoke:true,kept},{id:'Session host',ready:true}],detail:'Sign in'});click(view,'Check this Mac');await flush();
+ const rows=[...view.querySelectorAll('.worker-tools li')];
+ expect(rows.map(r=>r.textContent)).toEqual([`ReadySwarm engine · installed for Yoke · ${kept}`,'ReadySession host']);
+});
 it('keeps the line above the sign-in step still while it checks in the background',async()=>{
  const view=await form();
  app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',provider:'codex'});click(view,'Check this Mac');await flush();

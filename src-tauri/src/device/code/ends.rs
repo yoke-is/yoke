@@ -178,7 +178,9 @@ impl OldEnd {
         }
     }
 
-    fn take_shown(&mut self, code: &str) -> Option<Shown> {
+    /// Gives `code`'s exchange over to the hand-over transfer ([`crate::device::link::old`]),
+    /// which counts it from there. `None` when a newer commit has ended it.
+    pub fn take_shown(&mut self, code: &str) -> Option<Shown> {
         if self.code() != Some(code) {
             return None;
         }

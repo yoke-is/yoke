@@ -124,6 +124,56 @@ try {
       await narrow.close().catch(() => {});
     }
   }
+
+  // Words picked in the dialog can be asked about, with the button and the Ask window over it: in a
+  // project of this Mac's, and in one it joined.
+  for (const [kind, id, query] of [['own', '01SEEDLOCAL', ''], ['joined', 'a'.repeat(32), '&joined']]) {
+    const asking = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2, permissions: ['clipboard-write'] });
+    asking.on('pageerror', (e) => errors.push(e.message));
+    await asking.addInitScript(([to, notes]) => {
+      localStorage.setItem(`yoke-mock-thread-${to}`, JSON.stringify([
+        { type: 'sent', id: '01MSGPASTE', at: Date.now() - 600_000, to, label: 'Concierge', author: { name: 'You', role: 'host' }, text: `From the call\n\n\`\`\`pasted\n${notes}\n\`\`\`` },
+      ]));
+    }, [id, NOTES]);
+    await asking.goto(`${process.env.YOKE_MOCK_URL}?calm&update=none${query}`);
+    await asking.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await asking.evaluate(async (project) => (await import('/src/app.ts')).select(project), id);
+    await asking.locator('.msg[data-msg="01MSGPASTE"] .paste-open').click();
+    const askButton = asking.locator('.yk-copy-ask');
+    const pick = async () => {
+      const words = await asking.locator('.paste-body').evaluate((el) => {
+        const line = document.createRange();
+        line.setStart(el.firstChild, 0);
+        line.setEnd(el.firstChild, 'Call notes, product review'.length);
+        const b = line.getBoundingClientRect();
+        return { left: b.left, right: b.right, y: b.top + b.height / 2 };
+      });
+      await asking.mouse.move(words.left + 1, words.y);
+      await asking.mouse.down();
+      await asking.mouse.move(words.right - 1, words.y, { steps: 8 });
+      await asking.mouse.up();
+      await askButton.waitFor();
+    };
+    await pick();
+    await asking.screenshot({ path: `${out}/7-${kind}-selected-${process.env.SHOT_TAG ?? 'after'}.png` });
+    assert.equal(await askButton.isEnabled(), true, `${kind}: words in a paste can be asked about`);
+    await askButton.click({ timeout: 5000 });
+    const window = asking.locator('.yk-pop');
+    await window.locator('.vc-text').click({ timeout: 5000 });
+    await asking.screenshot({ path: `${out}/8-${kind}-ask-${process.env.SHOT_TAG ?? 'after'}.png` });
+    await asking.keyboard.press('Escape');
+    await window.waitFor({ state: 'detached', timeout: 5000 });
+    assert.equal(await asking.locator('.paste-dialog').count(), 1, `${kind}: Escape closes the Ask window and leaves the paste open`);
+    // As a notification does, with the paste still open.
+    await asking.evaluate(async (from) => {
+      const { select, state } = await import('/src/app.ts');
+      select(state.projects.find((p) => p.id !== from && p.id !== 'a'.repeat(32)).id);
+    }, id);
+    await pick();
+    assert.equal(await askButton.isEnabled(), false, `${kind}: its words can't go to another project`);
+    await asking.close();
+  }
+  assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
   await browser.close();

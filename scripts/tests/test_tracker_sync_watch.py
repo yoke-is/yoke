@@ -1,14 +1,20 @@
 """Runs scripts/tracker-sync-watch.py against stand-in dolt, bd and gh commands."""
 from datetime import datetime, timedelta, timezone
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tracker-sync-watch.py"
+spec = importlib.util.spec_from_file_location("tracker_sync_watch", SCRIPT)
+watch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(watch)
 LOCKED = "fetch failed: cannot update manifest: database is read only"
 # The script, with its waits between tries cut short.
 QUICK = "import runpy, sys, time; wait = time.sleep; time.sleep = lambda s: wait(min(s, 0.05)); del sys.argv[0]; runpy.run_path(sys.argv[0], run_name='__main__')"
@@ -93,6 +99,42 @@ class TrackerSyncWatch(unittest.TestCase):
 
     def failed_runs(self):
         return json.loads((self.dir / "state.json").read_text())["failed_runs"]
+
+    def test_a_timeout_python_reports_before_the_deadline_is_waited_out(self):
+        # Python 3.15.0 to 3.15.3 can raise TimeoutExpired as a child exits, once half the limit has passed.
+        spawn, early = subprocess.Popen, []
+        def raises_early_once(*args, **kwargs):
+            child = spawn(*args, **kwargs)
+            wait = child.wait
+            def first_early(timeout=None):
+                if not early:
+                    early.append(timeout)
+                    raise subprocess.TimeoutExpired(child.args, timeout)
+                return wait(timeout)
+            child.wait = first_early
+            return child
+        with patch.object(watch.subprocess, "Popen", side_effect=raises_early_once):
+            self.assertEqual(watch.run([sys.executable, "-c", "print('done')"], 20), "done\n")
+        self.assertEqual(len(early), 1)
+
+    def test_a_command_past_its_limit_is_stopped_and_reported(self):
+        spawn, children, killpg = subprocess.Popen, [], os.killpg
+        def started(*args, **kwargs):
+            children.append(spawn(*args, **kwargs))
+            return children[-1]
+        def refused(pid, sig):
+            # What macOS answers when the child has exited but hasn't been reaped.
+            killpg(pid, sig)
+            raise PermissionError(1, "Operation not permitted")
+        for kill in (killpg, refused):
+            with self.subTest(kill.__name__), patch.object(watch.subprocess, "Popen", side_effect=started), \
+                    patch.object(watch.os, "killpg", side_effect=kill) as killed:
+                begun = time.monotonic()
+                with self.assertRaisesRegex(watch.Failed, "no answer in 0.3 s"):
+                    watch.run(["sleep", "20"], 0.3)
+                self.assertGreaterEqual(time.monotonic() - begun, 0.3)
+                self.assertEqual(killed.call_count, 1)
+                self.assertIsNotNone(children[-1].returncode, "the child was reaped")
 
     def test_a_list_in_sync_or_just_changed_says_nothing_and_leaves_bd_alone(self):
         self.run_watch()  # the first run looks once for a report left open

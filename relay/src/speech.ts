@@ -1,6 +1,6 @@
 import { verifyToken, type Verified } from "./clerk";
 import { UNITS_PER_CREDIT } from "./credits";
-import { creditAccount } from "./creditAccount";
+import { creditAccount, noVerifiedEmail } from "./creditAccount";
 import { GOOGLE_VOICES, SpeechFailure, googleChunks, googleSpeechChunks, type GoogleTtsEnv, type SpeechEvent } from "./googleTts";
 import type { Env } from "./index";
 import { jsonWithin } from "./body";
@@ -48,8 +48,8 @@ export async function speech(request: Request, env: Env, path: string): Promise<
   let result;
   try {
     result = await (await creditAccount(env, person)).debit({ operation: `speech:${body.operation}`, amount_units: speechCredits(chars) * UNITS_PER_CREDIT, feature: "read_aloud" });
-  } catch {
-    return json({ error: "credits_unavailable" }, 502);
+  } catch (e) {
+    return noVerifiedEmail(e) ?? json({ error: "credits_unavailable" }, 502);
   }
   if (result.ok) return json({ ok: true, balance_units: result.entry.balance_units }, 200);
   if (result.error === "insufficient_credits") return json({ error: "insufficient_credits" }, 402);
@@ -116,9 +116,9 @@ async function synthesize(request: Request, env: Env, person: Verified) {
   const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1);
   const deadline = AbortSignal.timeout(Math.min(SPEECH_DEADLINE_MS, monthEnd - now.getTime()));
   const signal = AbortSignal.any([cancel.signal, request.signal, deadline]);
-  const opened = await creditAccount(env, person).catch(() => null);
-  if (!opened) return json({ error: "speech_unavailable" }, 502);
-  const account = opened;
+  let account: Awaited<ReturnType<typeof creditAccount>>;
+  try { account = await creditAccount(env, person); }
+  catch (e) { return noVerifiedEmail(e) ?? json({ error: "speech_unavailable" }, 502); }
   const budget = env.CREDITS.get(env.CREDITS.idFromName(GLOBAL_BUDGET));
   const reservation = crypto.randomUUID();
   let attempted = false;
