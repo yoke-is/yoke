@@ -221,10 +221,15 @@ pub struct Moment {
 
 impl Moment {
     /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
-    /// (`turns`), also once the line has scrolled out of the thread.
+    /// (`turns`), also once the line has scrolled out of the thread. An answer deleted on the
+    /// project server is named `message/file`, and matches the finds of that answer alone.
     pub fn is_from(&self, message: &str) -> bool {
+        let answer = (message.split_once('/')).map(|(m, file)| format!("reply-{m}-{file}"));
         self.message.as_deref() == Some(message)
             || (self.turn_ids.iter()).any(|t| {
+                if answer.as_ref() == Some(t) {
+                    return true;
+                }
                 t.split_once('-')
                     .and_then(|(_, rest)| rest.strip_prefix(message))
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
@@ -270,6 +275,25 @@ pub enum MemoryState {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         sessions_unkept: bool,
     },
+}
+
+impl MemoryState {
+    /// Without the finds that came even in part from a message in `gone`, dismissed ones included.
+    pub fn without(mut self, gone: &HashSet<String>) -> MemoryState {
+        if let MemoryState::Ready {
+            moments, feedback, ..
+        } = &mut self
+        {
+            moments.retain(|m| {
+                let keep = !gone.iter().any(|g| m.is_from(g));
+                if !keep {
+                    feedback.retain(|f| f.moment != m.id);
+                }
+                keep
+            });
+        }
+        self
+    }
 }
 
 /// One project's reading, kept in `memory/<project>.json`.
@@ -360,7 +384,7 @@ pub struct Origin {
 /// An agent's `text` without what Yoke or a reply's reviewer put around the words: Yoke's markers, a
 /// notice that the reply wasn't reviewed, and a reviewer's edit note with the original it replaced.
 /// Code stays as written.
-fn words_said(text: &str) -> String {
+pub(crate) fn words_said(text: &str) -> String {
     static MARKUP: OnceLock<Regex> = OnceLock::new();
     static NOTICE: OnceLock<Regex> = OnceLock::new();
     // Code comes first, so markup inside it is kept with it.
@@ -382,7 +406,7 @@ fn words_said(text: &str) -> String {
 }
 
 /// The turn a reviewer's later edit replaces: the reply or post `event` names, when it is one.
-fn superseded(event: &Event) -> Option<String> {
+pub(crate) fn superseded(event: &Event) -> Option<String> {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     let edit = EDIT.get_or_init(|| {
         Regex::new(r"(?s)\A(?:<!-- yoke:[^\n]*? -->\s*)*_Reviewer edit: .*\n\n(?:<!-- yoke:reviews (\S+) -->|Reply check for msg-(\S+)\.)\z").unwrap()
@@ -422,7 +446,35 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
             _ => None,
         })
         .collect();
+    let private = crate::chat::private_ids(events);
+    // Nor is an answer to one that came after. One to several agents is still said, with its
+    // answers, until every send of it is deleted.
+    let kept: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent {
+                id,
+                group_id: Some(g),
+                ..
+            } if !deleted.contains(id.as_str()) => Some(g.as_str()),
+            _ => None,
+        })
+        .collect();
+    let gone: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Sent { id, group_id, .. }
+                if deleted.contains(id.as_str())
+                    && !group_id.as_deref().is_some_and(|g| kept.contains(g)) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
     for e in events {
+        // The host's iMessages, and the answers to them, are the host's alone.
+        if crate::chat::host_only(e, &private) {
+            continue;
+        }
         match e {
             Event::Sent {
                 id,
@@ -473,7 +525,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 author,
                 entered: true,
                 ..
-            } => {
+            } if !deleted.contains(id.as_str()) => {
                 let who = if author.name.is_empty() {
                     host
                 } else {
@@ -497,6 +549,11 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 from,
                 ..
             } => {
+                if gone.contains(id.as_str())
+                    || crate::project_chat::reply_gone(id, file, text, &deleted)
+                {
+                    continue;
+                }
                 let who = from
                     .as_deref()
                     .or_else(|| cooks.get(id.as_str()).copied())
@@ -510,7 +567,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     asked.get(id.as_str()).cloned(),
                 ));
             }
-            Event::Posted { id, at, text, .. } => {
+            Event::Posted { id, at, text, .. }
+                if !crate::project_chat::post_gone(id, text, &deleted) =>
+            {
                 said.push((
                     format!("posted-{id}"),
                     "agent:Concierge".into(),
@@ -603,10 +662,6 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     }
     let replaced: HashSet<String> = events.iter().filter_map(superseded).collect();
     said.retain(|(id, _, t, ..)| !t.trim().is_empty() && !replaced.contains(id));
-    let session = |id: &str| {
-        id.strip_prefix("agent-")
-            .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
-    };
     let agent = |id: &str| id.starts_with("agent-") && !session(id);
     let mut older_agent_turns = said
         .iter()
@@ -649,7 +704,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 channel: "remote",
                 start,
                 end: start + SLOT / 2.0,
-                text: crate::secrets::redact(&crate::chat::text_only(&text))
+                text: crate::secrets::redact_for_memory(&crate::chat::text_only(&text))
                     .chars()
                     .take(MAX_TEXT)
                     .collect(),
@@ -752,6 +807,12 @@ pub struct Read {
     pub reading: bool,
 }
 
+/// Whether turn `id` is an agent's terminal session (`transcripts`).
+fn session(id: &str) -> bool {
+    id.strip_prefix("agent-")
+        .is_some_and(|rest| rest.starts_with(crate::transcripts::ID_PREFIX))
+}
+
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
@@ -772,7 +833,7 @@ pub struct LibraryInput {
 
 impl LibraryInput {
     pub fn new(item: &str, text: &str, at: u64, human: &str) -> Result<Self, String> {
-        let text = crate::secrets::redact(&crate::chat::text_only(text));
+        let text = crate::secrets::redact_for_memory(&crate::chat::text_only(text));
         let text = text.trim();
         if text.is_empty() {
             return Err("There is no readable text to find memories in.".into());
@@ -1071,12 +1132,15 @@ pub fn read(
         host,
         wait,
         still_on,
+        &|| true,
         &|change| change(),
     )
 }
 
 /// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
-/// deleted from) a person's folder once they are no longer the one reading.
+/// deleted from) a person's folder once they are no longer the one reading. The agents'
+/// terminal-session turns among `events` go only if `sessions` still says so just before the
+/// lines are sent; otherwise they are held back, unsent, and the rest go.
 #[allow(clippy::too_many_arguments)]
 pub fn read_held(
     api: &dyn Api,
@@ -1087,6 +1151,7 @@ pub fn read_held(
     host: &str,
     wait: Duration,
     still_on: StillOn,
+    sessions: StillOn,
     hold: Holder,
 ) -> Result<Read, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
@@ -1150,12 +1215,15 @@ pub fn read_held(
         return Err("This chat line needs more credits before Memory can read it.".into());
     }
     new.truncate(allowed);
-    // Only lines still in the chat's window are remembered: one that scrolled out never returns.
-    cache.turn_ids = turns
-        .iter()
-        .filter(|t| sent.contains(&t.id))
-        .map(|t| t.id.clone())
-        .collect();
+    // Only lines still in the chat's window are remembered, and session pieces still in their log:
+    // those of a swarm the project left return when it does.
+    let logged = crate::transcripts::ids(dir, project);
+    let in_log = |id: &str| {
+        let piece = id.strip_prefix("agent-").unwrap_or(id);
+        session(id) && logged.as_ref().is_none_or(|ids| ids.contains(piece))
+    };
+    let window: HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
+    (cache.turn_ids).retain(|id| window.contains(id.as_str()) || in_log(id));
     let now = crate::chat::now_ms();
     if let Some(mut old) = cache.open.clone().filter(|o| o.over(now)) {
         // Ended, a conversation still live sends the last of what it found, and soon.
@@ -1218,6 +1286,11 @@ pub fn read_held(
                 kinds: moment_types().into_iter().map(String::from).collect(),
             },
         };
+        // The sessions' permission can be withdrawn while the read waited (for its slot, the
+        // credits, the conversation): asked again as late as possible.
+        if !sessions() {
+            new.retain(|t| !session(&t.id));
+        }
         let lines: Vec<Turn> = new
             .iter()
             .enumerate()
@@ -1230,7 +1303,11 @@ pub fn read_held(
                 }
             })
             .collect();
-        let added = api.add(&open.id, &lines);
+        let added = if lines.is_empty() {
+            Ok(())
+        } else {
+            api.add(&open.id, &lines)
+        };
         if added.is_ok() {
             open.next_slot += lines.len() as u64;
             open.added_at = now;
@@ -1602,9 +1679,9 @@ fn screened(turns: &[Turn]) -> Vec<Turn> {
     turns
         .iter()
         .map(|t| Turn {
-            name: crate::secrets::redact(&t.name),
-            speaker: crate::secrets::redact(&t.speaker),
-            text: crate::secrets::redact(&crate::chat::text_only(&t.text)),
+            name: crate::secrets::redact_for_memory(&t.name),
+            speaker: crate::secrets::redact_for_memory(&t.speaker),
+            text: crate::secrets::redact_for_memory(&crate::chat::text_only(&t.text)),
             ..t.clone()
         })
         .collect()
@@ -1615,7 +1692,10 @@ impl Api for Http {
         true
     }
     fn open(&self, title: &str) -> Result<String, String> {
-        Ok(self.live.open(&crate::secrets::redact(title))?.id)
+        Ok(self
+            .live
+            .open(&crate::secrets::redact_for_memory(title))?
+            .id)
     }
 
     fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
@@ -2197,6 +2277,38 @@ mod tests {
     }
 
     #[test]
+    fn the_hosts_imessages_and_their_answers_never_go_to_memory() {
+        let from = crate::chat::FromImessage {
+            chat: "cht_1".into(),
+            message: "msg_1".into(),
+            sent: None,
+        };
+        let private = crate::chat::imessage_text(&from, "private words");
+        let answer: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"i",
+            "at":2000,"file":"i.md","seq":null,"is_final":true,"text":"private answer"}))
+        .unwrap();
+        let unsure = |id: &str, agent: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"type":"posted","id":format!("u-{id}"),
+                "at":2500,"file":format!("send-unconfirmed-{id}.md"),
+                "text":format!("Yoke couldn't confirm that {agent} got this message.")}))
+            .unwrap()
+        };
+        let events = vec![
+            sent("i", 1000, &private, Author::default(), None),
+            answer,
+            unsure("i", "Ada"),
+            sent("m2", 3000, "Public ask", Author::default(), None),
+            unsure("m2", "Bo"),
+        ];
+        let (out, _) = turns(&events, "You");
+        let all = serde_json::to_string(&out).unwrap();
+        assert!(!all.contains("private"), "{all}");
+        assert!(!all.contains("confirm that Ada"), "{all}");
+        assert!(all.contains("confirm that Bo"), "{all}");
+        assert!(all.contains("Public ask"), "{all}");
+    }
+
+    #[test]
     fn image_bytes_never_leave_for_memory() {
         let text = "Choose A\n\n![A](data:image/png;base64,aGVsbG8=)";
         let events = vec![sent("m1", 1000, text, Author::default(), None)];
@@ -2283,6 +2395,7 @@ mod tests {
             file: format!("{id}.md"),
             text: text.into(),
             by_concierge: true,
+            answers: None,
         };
         let events = [
             answer("A.md", "_Shown before review._\n\nTests pass; merged."),
@@ -2633,6 +2746,57 @@ mod tests {
     }
 
     #[test]
+    fn a_find_from_an_answer_deleted_on_the_server_is_from_that_answer_alone() {
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "s-m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let events = vec![
+            sent("s-m1", 1_000, "Ship it?", Author::default(), None),
+            answer("server:a1", "Monday"),
+            answer("server:a1-2", "Tuesday"),
+        ];
+        let (t, _) = turns(&events, "Marcus Webb");
+        let ids: Vec<&str> = t.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "sent-s-m1",
+                "reply-s-m1-server:a1",
+                "reply-s-m1-server:a1-2"
+            ]
+        );
+        let from = |turns: &[&str]| Moment {
+            id: "find".into(),
+            kind: "decision".into(),
+            title: None,
+            text: "Ship on Monday".into(),
+            speaker: ViewSpeaker {
+                key: "agent:Concierge".into(),
+                name: "Concierge".into(),
+            },
+            at: 2_000,
+            turn_ids: turns.iter().map(|t| t.to_string()).collect(),
+            human: None,
+            message: Some("s-m1".into()),
+            library_item: None,
+        };
+        // The delete's line, as the thread records it.
+        let deleted = "s-m1/server:a1";
+        assert!(from(&["reply-s-m1-server:a1"]).is_from(deleted));
+        assert!(from(&["sent-s-m1", "reply-s-m1-server:a1"]).is_from(deleted));
+        assert!(!from(&["sent-s-m1"]).is_from(deleted));
+        assert!(!from(&["reply-s-m1-server:a1-2"]).is_from(deleted));
+        // Deleting the message itself still takes every answer's finds.
+        assert!(from(&["reply-s-m1-server:a1"]).is_from("s-m1"));
+    }
+
+    #[test]
     fn a_message_its_sender_deleted_is_not_remembered_but_a_cancelled_one_is() {
         let cancel = |id: &str, deleted| Event::Cancelled {
             id: id.into(),
@@ -2644,10 +2808,49 @@ mod tests {
             sent("m2", 2_000, "Delete this", Author::default(), None),
             cancel("m1", false),
             cancel("m2", true),
+            reply("m2", 4_000, "About what you deleted", true),
         ];
         let (t, _) = turns(&events, "Marcus Webb");
         let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
         assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
+    fn a_reviewers_edit_is_not_remembered_once_what_it_corrects_is_deleted() {
+        let post = |id: &str, text: &str| Event::Posted {
+            id: id.into(),
+            at: 2_000,
+            file: format!("{id}.md"),
+            text: text.into(),
+            by_concierge: true,
+            answers: None,
+        };
+        let answer = |file: &str, text: &str| Event::Reply {
+            id: "m1".into(),
+            at: 2_000,
+            file: file.into(),
+            seq: None,
+            is_final: true,
+            from: None,
+            text: text.into(),
+        };
+        let gone = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted: true,
+        };
+        let said = [
+            sent("m1", 1_000, "ask", Author::default(), None),
+            post("p", "a secret"),
+            post("e", "the secret\n\nReply check for msg-p."),
+            answer("r1.md", "a key"),
+            answer("r2.md", "the key\n\n<!-- yoke:reviews r1.md -->"),
+        ];
+        assert_eq!(turns(&said, "Hana").0.len(), 5);
+        let events = [&said[..], &[gone("p"), gone("m1/r1.md")]].concat();
+        let (t, _) = turns(&events, "Hana");
+        let left: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(left, ["ask"]);
     }
 
     #[test]
@@ -2670,6 +2873,7 @@ mod tests {
                 file: "o1.md".into(),
                 text: "Research finished".into(),
                 by_concierge: false,
+                answers: None,
             },
             Event::Cancelled {
                 id: "m2".into(),
@@ -2799,6 +3003,7 @@ mod tests {
                 file: "o1.md".into(),
                 text: "Research finished".into(),
                 by_concierge: false,
+                answers: None,
             },
             sent("m2", 4_000, "Cap it", Author::default(), None),
         ];
@@ -3342,6 +3547,56 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_session_withdrawn_while_the_conversation_opened_is_held_back_and_the_chat_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![
+            sent("m1", 1, "Ship it", Author::default(), None),
+            agent_chat(
+                &format!("{}s1", crate::transcripts::ID_PREFIX),
+                2,
+                "eng1",
+                "",
+                "(terminal session)\ncargo test",
+                None,
+                true,
+                None,
+            ),
+        ];
+        // Still allowed when the read starts; withdrawn once the conversation is open.
+        let sessions = || *api.opened.borrow() == 0;
+        read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+            &sessions,
+            &|change| change(),
+        )
+        .unwrap();
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
+        // Allowed again later: the session, never marked sent, goes then.
+        read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+            ON,
+            &|change| change(),
+        )
+        .unwrap();
+        assert_eq!(api.sent_ids()[1], ["agent-session-s1"]);
+    }
+
+    #[test]
     fn each_line_goes_once_to_the_open_conversation_and_moments_land_at_their_chat_time() {
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
@@ -3724,6 +3979,7 @@ mod tests {
             "",
             WAIT,
             &|| true,
+            &|| true,
             changed,
         );
         assert_eq!(r.map(|_| ()), Err("changed".into()));
@@ -3743,6 +3999,7 @@ mod tests {
             "",
             WAIT,
             &|| false,
+            &|| true,
             changed,
         );
         assert!(r.is_err());
@@ -3765,6 +4022,7 @@ mod tests {
             &events,
             "",
             Duration::ZERO,
+            &|| true,
             &|| true,
             late,
         );

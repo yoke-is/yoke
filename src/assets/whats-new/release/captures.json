@@ -1,70 +1,55 @@
 {
-  "version": "0.1.35",
-  "source": "f61b0d6f6c5742d92e44e18bf917884a09cc580f",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "build-deploy-shipped",
-      "file": "build-deploy-shipped.png",
-      "alt": "The Discuss, Build, Ship and Use tabs in the top bar, with Chat and Sketch under Discuss",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Chat and Sketch sit under Discuss. Click either one to switch.",
-          "x": 26.6,
-          "y": 10.4
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Ship shows how this project ships.",
-          "x": 64.6,
-          "y": 3.8
-        },
-        {
-          "text": "Use lists what your projects have deployed.",
-          "x": 70.3,
-          "y": 3.8
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "help-ticket",
-      "file": "help-ticket.png",
-      "alt": "A support ticket open beside the chat, with its number and an answer from support",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Your ticket’s number. Click it to open the ticket’s page.",
-          "x": 76.4,
-          "y": 22.6
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Support’s answers show here, under what you wrote.",
-          "x": 80.1,
-          "y": 51.1
-        },
-        {
-          "text": "Write here to answer.",
-          "x": 82.5,
-          "y": 85.6
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "yoke-team-messages",
-      "file": "yoke-team-messages.png",
-      "alt": "A conversation with DROdio, the founder of Yoke, beside the chat",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "yoke.is keeps this conversation, and your agents don’t see it.",
-          "x": 82.3,
-          "y": 76.6
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Answers show here, and in your Inbox.",
-          "x": 80.1,
-          "y": 42.8
-        },
-        {
-          "text": "Write your message here.",
-          "x": 82.5,
-          "y": 86.9
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

@@ -73,6 +73,52 @@ it.each([
   }
 });
 
+it.each([
+  ["missing_tool", "tool not found: kitchen on imac", "Swarm unavailable"],
+  ["failed", "command failed: kitchen status on imac: supervisor unavailable: kitchen yoke is not open", "Swarm unavailable"],
+  ["failed", "command failed: no swarm named pool", "Swarm unavailable"],
+  ["failed", "command failed: connect to /tmp/k.socket: Resource temporarily unavailable (os error 35)", "Swarm unavailable"],
+  ["parse", "unexpected output: expected value at line 1 column 1", "Status unavailable"],
+])("shows the error behind a %s status (%s) and when status was last read", async (kind, message, label) => {
+  const { rememberRemote, remoteProblem } = await import("./remoteStatus");
+  const { remoteProblemNote } = await import("./components/remoteProblem");
+  const draw = () => remoteProblemNote(p, remoteProblem(p, { kind, message })!);
+  expect(draw().querySelector(".remote-problem-label")?.textContent).toBe(label);
+  expect(draw().querySelector(".remote-detail")?.textContent).toBe(message);
+  expect(draw().textContent).toContain("Status not read yet");
+  const at = new Date(new Date().getFullYear() - 1, 0, 2, 15, 4).getTime();
+  rememberRemote(p, at);
+  expect(draw().querySelector("time")?.getAttribute("datetime")).toBe(new Date(at).toISOString());
+  expect(draw().querySelector("time")?.textContent).toMatch(/^Status last read Jan 2, \d{4}, 3:04\sPM$/);
+  expect(draw().textContent).not.toMatch(/seen/i);
+});
+
+it.each([
+  ["a token", "command failed: kitchen status on imac: bad key gh\u0070_abcdefghij0123456789", "command failed: kitchen status on imac: bad key [REDACTED SECRET]"],
+  ["a home path", "tool not found: kitchen: /Users/someone/acme/bin/kitchen: No such file", "tool not found: kitchen: [private path]: No such file"],
+  ["a home path with spaces", "command failed: kitchen: open /Users/someone/My Secret Client/k.sock: refused", "command failed: kitchen: open [private path]: refused"],
+  ["a quoted path", "command failed: kitchen: can't open '/Volumes/Acme Disk/Old Client' (os error 2)", "command failed: kitchen: can't open [private path] (os error 2)"],
+  ["~ and a temp path", "command failed: kitchen: ~/acme/k.sock\n/private/var/folders/x1/T/k.log", "command failed: kitchen: [private path] [private path]"],
+  ["a system path, kept", "command failed: kitchen: /opt/homebrew/bin/kitchen: not found", "command failed: kitchen: /opt/homebrew/bin/kitchen: not found"],
+  ["a very long error", `command failed: kitchen: ${"retry ".repeat(5000)}`, `command failed: kitchen: ${"retry ".repeat(28)}retry…`],
+])("shows a tool's error without what shouldn't be on screen: %s", async (_what, message, shown) => {
+  const { remoteProblem } = await import("./remoteStatus");
+  const { remoteProblemNote } = await import("./components/remoteProblem");
+  const note = remoteProblemNote(p, remoteProblem(p, { kind: "failed", message })!);
+  expect(note.querySelector(".remote-detail")?.textContent).toBe(shown);
+  expect(shown.length).toBeLessThanOrEqual(200);
+});
+
+it("says when a Mac that can't be reached was last seen, with no error text of ssh's", async () => {
+  const { rememberRemote, remoteProblem } = await import("./remoteStatus");
+  const { remoteProblemNote } = await import("./components/remoteProblem");
+  const draw = () => remoteProblemNote(p, remoteProblem(p, { kind: "unreachable", message: "ssh: No route to host" })!);
+  expect(draw().textContent).toContain("Not seen yet");
+  rememberRemote(p, Date.now() - 60_000);
+  expect(draw().querySelector("time")?.textContent).toMatch(/^Last seen /);
+  expect(draw().querySelector(".remote-detail")).toBeNull();
+});
+
 it("does not infer an outage from empty, exited or loading agent records", async () => {
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [] })).toMatchObject({ label: "No agents in swarm", connected: true });
@@ -94,4 +140,5 @@ it("leaves a kitchen Yoke is starting again, or couldn't, to the agents panel's 
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kind: "restarting", message: "This project's agents are starting again." })).toBeNull();
   expect(remoteProblem(p, { kind: "restart_failed", message: "command failed: kitchen open on imac: Claude is not logged in" })).toBeNull();
+  expect(remoteProblem(p, { kind: "not_running", message: "kitchen chef is not open; run kitchen open --resume" })).toBeNull();
 });

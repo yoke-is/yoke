@@ -2,7 +2,7 @@ import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
-import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
+import { HOST_UPDATE, isLibrary, LibraryAsks, LIBRARY_OFFLINE, NO_ANSWER, NOT_AN_ASK, OTHER_REPLY, type LibraryAsk } from './library';
 import { channelRefusal, channelsView, noteJoined, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
 import { GENERAL } from '../channelsLogic';
 import { NO_NAME } from '../peopleMentionLogic';
@@ -10,9 +10,11 @@ import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
 import { isCanvasCursor, isCanvasCursorFromHost, isCanvasPart } from '../canvas/wire';
+import { LONGEST_TO, toPeople } from './channels';
 
 const HOST_ASK_TIMEOUT = 20_000;
 const HOST_NO_ANSWER = "The owner's Yoke didn't answer. It has to be open and online for this; try again.";
+const CHANNELS_TOO_OLD = "The owner's Yoke needs an update before you can join or leave a channel.";
 const MEMBER_OWNER_ONLY = "Only an Admin can see who's here.";
 type AskAck = { status?: unknown; reply?: unknown; error?: unknown };
 /** A connection that ends this soon after the host was told something may have lost it. */
@@ -26,8 +28,8 @@ const canvasSealId = (part: Part) => part.id + '-' + part.part;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value));
 
-function encodeSend({ text, context, cook, channel }: Pending) {
-  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, channel }));
+function encodeSend({ text, context, cook, agent, channel, to }: Pending) {
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, agent, channel, to: to || undefined }));
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
@@ -445,14 +447,25 @@ export class GuestRoom {
 
   /** Joins public channel `channel`, or leaves it, which undoes it (`set_joined` in guest.rs). */
   async setJoined(channel: string, join: boolean) {
-    // The relay carries no ask of a Viewer's.
-    if (this.record.access === 'viewer') throw new Error("A Viewer can read every public channel, but can't join or leave one.");
-    const joined = await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
+    const joined = this.record.access === 'viewer' ? await this.viewerJoined(channel, join) : await this.askHost({ do: join ? 'join_channel' : 'leave_channel', channel },
       answer => answer?.channel?.channel === channel && typeof answer.channel.joined === 'boolean' ? answer.channel.joined as boolean : undefined,
-      { tooOld: "The owner's Yoke needs an update before you can join or leave a channel.",
+      { tooOld: CHANNELS_TOO_OLD,
         failed: "The owner's Yoke couldn't change who is in that channel. Try again.",
         unreadable: "The owner's Yoke answered with something else; try again." });
     if (await this.save(record => noteJoined(record, channel, joined))) this.env.changed();
+  }
+
+  /** A Viewer's join or leave, which goes the way a Library ask does: the relay carries no `send` of
+   *  theirs. The Library's own words for a failure would talk of the Library. */
+  private async viewerJoined(channel: string, join: boolean): Promise<boolean> {
+    const reply = await this.askLibrary({ op: 'channel', channel, join }).catch((e: Error) => {
+      if (e.message === HOST_UPDATE || NOT_AN_ASK.test(e.message)) throw new Error(CHANNELS_TOO_OLD);
+      if (e.message === LIBRARY_OFFLINE || e.message === NO_ANSWER) throw new Error(HOST_NO_ANSWER);
+      throw e;
+    });
+    const { op, channel: done, joined } = reply.header;
+    if (op !== 'channel' || done !== channel || typeof joined !== 'boolean') throw new Error(OTHER_REPLY);
+    return joined;
   }
 
   /** Asks the host's app to do `ask` for this person and gives what `read` makes of its answer,
@@ -553,11 +566,12 @@ export class GuestRoom {
       this.readsLost = false;
     });
   }
-  async send(text: string, context?: unknown, cook?: string, channel?: string) {
+  /** `agent`: an Owner's own agent it goes to, in place of the project's. */
+  async send(text: string, context?: unknown, cook?: string, channel?: string, agent?: Pending['agent']) {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.removed) throw new Error('The owner removed you from this project.');
-    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
-    const bytes = encodeSend(pending).length;
+    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(agent ? { agent } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
+    const bytes = encodeSend(pending.channel ? { ...pending, to: LONGEST_TO } : pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     let refusal: string | undefined;
     if (!await this.save(record => {
@@ -565,7 +579,9 @@ export class GuestRoom {
       else if (record.access === 'viewer') refusal = 'Viewers can read this project but cannot send messages.';
       else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the owner to let you in before sending more.';
       else if ((refusal = channelRefusal(record, channel, cook))) return;
-      else (record.outbox ??= []).push(pending);
+      else {
+        (record.outbox ??= []).push(pending.channel ? { ...pending, to: toPeople(record, channel, true) ?? '' } : pending);
+      }
     })) throw new RoomChangedError();
     if (refusal) throw new Error(refusal);
     await this.flush(); this.env.changed(); return pending.id;
@@ -576,6 +592,9 @@ export class GuestRoom {
     })) this.env.changed();
   }
   async flush() {
+    // An app that didn't note it may have left some in the outbox, from any time their channel was private.
+    const unnoted = (record: RoomRecord) => (record.outbox ?? []).filter(p => !p.ack && p.to === undefined && toPeople(record, p.channel));
+    if (unnoted(this.record).length) await this.save(record => { for (const p of unnoted(record)) p.to = toPeople(record, p.channel); });
     if (!this.connected || !await this.save() || this.waiting() || this.record.access === 'viewer') return;
     for (const p of this.record.outbox ?? []) {
       if (p.ack || this.sent.has(p.id)) continue;

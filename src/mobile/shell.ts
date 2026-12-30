@@ -24,10 +24,14 @@ export interface ShellState {
   stop: Stop;
   /** What the Mac has said; null until the app core has been read. */
   control: Mirror | null;
+  /** Where a tapped message link is, while its message can't show. */
+  opening: string | null;
 }
 
 export interface ShellActions {
   go(tab: Tab): void;
+  /** Open a project's chat. */
+  open(project: string): void;
   scan(): void;
   cancelScan(): void;
   unpair(): void;
@@ -35,6 +39,8 @@ export interface ShellActions {
   signOut(): void;
   /** Stop: `ask` opens the question, `send` sends it, `cancel` closes it, `withdraw` takes a queued one back. */
   stop(does: StopAction): void;
+  /** Open the demo: sample projects, for a phone with no Mac yet. */
+  demo(): void;
 }
 
 export function shellView(s: ShellState, act: ShellActions): HTMLElement {
@@ -49,8 +55,9 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
       h("div", { class: "head-row" }, h("h1", {}, title), ...stopButtons(s, act, "ask")),
       h("p", { class: `link ${s.link.kind}` }, linkLine(s.link)),
       stopBar(s, act),
+      s.opening ? h("p", { class: "opening", role: "status" }, s.opening) : null,
     ),
-    h("main", { class: "phone-page" }, page(s, act)),
+    h("main", { class: "phone-page" }, page(s, act), demoOffer(s, act)),
     h(
       "nav",
       { class: "tabs", "aria-label": "Tabs" },
@@ -64,7 +71,7 @@ export function shellView(s: ShellState, act: ShellActions): HTMLElement {
 }
 
 /** The header's own Stop button (`ask`), or the question's buttons for the bar under it. */
-function stopButtons(s: ShellState, act: ShellActions, where: "ask" | "bar"): HTMLElement[] {
+export function stopButtons(s: Pick<ShellState, "stop" | "link">, act: Pick<ShellActions, "stop">, where: "ask" | "bar"): HTMLElement[] {
   const v = stopView(s.stop, s.link);
   if (!v) return [];
   return v.actions
@@ -72,7 +79,7 @@ function stopButtons(s: ShellState, act: ShellActions, where: "ask" | "bar"): HT
     .map((a) => button(a.label, () => act.stop(a.does), a.does === "send" || a.does === "ask" ? "stop-button" : "stop-cancel"));
 }
 
-function stopBar(s: ShellState, act: ShellActions): HTMLElement | null {
+export function stopBar(s: Pick<ShellState, "stop" | "link">, act: Pick<ShellActions, "stop">): HTMLElement | null {
   const v = stopView(s.stop, s.link);
   if (!v?.line) return null;
   return h(
@@ -81,6 +88,12 @@ function stopBar(s: ShellState, act: ShellActions): HTMLElement | null {
     h("p", {}, v.line),
     ...stopButtons(s, act, "bar"),
   );
+}
+
+/** Under "Pair with your Mac": a way to look around without one. */
+function demoOffer(s: ShellState, act: ShellActions): HTMLElement | null {
+  if (s.link.kind !== "unpaired" || s.tab === "settings") return null;
+  return h("div", { class: "demo-offer" }, button("Try a demo", act.demo, "demo-open"));
 }
 
 /** Over the camera: the page is see-through but for a hint and Cancel. */
@@ -106,7 +119,8 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       { class: "rows", "aria-label": "Projects" },
       ...(s.control?.projects ?? []).map((p) => {
         const l = projectLine(p);
-        return h("li", {}, h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail));
+        const row = [h("span", { class: "row-title" }, l.name), h("span", { class: "row-detail" }, l.detail)];
+        return h("li", {}, button(row, () => act.open(p.id), "row-open"));
       }),
     );
   }

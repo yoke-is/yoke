@@ -1,5 +1,5 @@
 // Headless check that People, Library and Memory follow the selected project and name it, with two
-// local projects in the mock: Yoke (Priya and Sam in its room, Ana's agent) and DROdio (nobody invited).
+// local projects in the mock: Yoke (Priya and Sam in its room, Ana's agent) and Orchard (nobody invited).
 //   python3 scripts/check-ui.py -- node dev/projectScope.check.mjs OUT_DIR
 // With SHOT_TAG=before (check-ui's --base run) it only records what each page shows.
 import { chromium } from 'playwright-core';
@@ -22,7 +22,7 @@ try {
   const crumb = () => page.locator('header.app-bar .page-breadcrumb').innerText().then((t) => t.replace(/\s+/g, ' ').trim());
   const seen = {};
 
-  // People, from Yoke, then with DROdio picked in the sidebar.
+  // People, from Yoke, then with Orchard picked in the sidebar.
   await project('Yoke');
   await side.getByRole('button', { name: 'People', exact: true }).click();
   await page.locator('main.directory section.dir-person', { hasText: 'Priya Nair' }).waitFor();
@@ -30,11 +30,11 @@ try {
   const roles = () => page.locator('main.directory .dir-roles li').allInnerTexts();
   seen.peopleYoke = { crumb: await crumb(), people: await people(), roles: await roles() };
   await page.screenshot({ path: `${out}/${tag}-1-people-yoke.png` });
-  await project('DROdio');
+  await project('Orchard');
   await page.waitForTimeout(300);
-  seen.peopleDrodio = { stillPeople: await page.locator('main.directory').count() > 0 };
-  if (seen.peopleDrodio.stillPeople) Object.assign(seen.peopleDrodio, { crumb: await crumb(), people: await people(), roles: await roles() });
-  await page.screenshot({ path: `${out}/${tag}-2-people-drodio.png` });
+  seen.peopleOrchard = { stillPeople: await page.locator('main.directory').count() > 0 };
+  if (seen.peopleOrchard.stillPeople) Object.assign(seen.peopleOrchard, { crumb: await crumb(), people: await people(), roles: await roles() });
+  await page.screenshot({ path: `${out}/${tag}-2-people-orchard.png` });
 
   // Library: what's added in Yoke stays in Yoke's.
   await project('Yoke');
@@ -47,16 +47,16 @@ try {
   await page.locator('.lib-item', { hasText: 'Yoke-only notes' }).waitFor();
   seen.libraryYoke = { crumb: await crumb(), items: await page.locator('main.library .lib-item').count() };
   await page.screenshot({ path: `${out}/${tag}-3-library-yoke.png` });
-  await project('DROdio');
+  await project('Orchard');
   await page.locator('main.library .lib-note', { hasText: 'Nothing here yet' }).waitFor();
-  seen.libraryDrodio = { crumb: await crumb(), items: await page.locator('main.library .lib-item').count() };
-  await page.screenshot({ path: `${out}/${tag}-4-library-drodio.png` });
+  seen.libraryOrchard = { crumb: await crumb(), items: await page.locator('main.library .lib-item').count() };
+  await page.screenshot({ path: `${out}/${tag}-4-library-orchard.png` });
 
   // Memory, in each project.
   await side.getByRole('button', { name: 'Memory', exact: true }).click();
   await page.locator('main.memory').waitFor();
-  seen.memoryDrodio = { crumb: await crumb() };
-  await page.screenshot({ path: `${out}/${tag}-5-memory-drodio.png` });
+  seen.memoryOrchard = { crumb: await crumb() };
+  await page.screenshot({ path: `${out}/${tag}-5-memory-orchard.png` });
   await project('Yoke');
   await page.locator('main.memory').waitFor();
   seen.memoryYoke = { crumb: await crumb() };
@@ -68,14 +68,14 @@ try {
     assert.equal(seen.peopleYoke.crumb, 'Yoke › People');
     assert.deepEqual(seen.peopleYoke.people, ['Me', 'Ana Lee', 'Priya Nair', 'Sam Ortiz']);
     assert.ok(seen.peopleYoke.roles.every((r) => r.includes(' in Yoke: ')), `only Yoke's roles: ${seen.peopleYoke.roles}`);
-    assert.ok(seen.peopleDrodio.stillPeople, 'picking another project keeps People open');
-    assert.equal(seen.peopleDrodio.crumb, 'DROdio › People');
-    assert.deepEqual(seen.peopleDrodio.people, ['Me']);
-    assert.deepEqual(seen.peopleDrodio.roles, ['Owner in DROdio: manages the project and approves what ships']);
+    assert.ok(seen.peopleOrchard.stillPeople, 'picking another project keeps People open');
+    assert.equal(seen.peopleOrchard.crumb, 'Orchard › People');
+    assert.deepEqual(seen.peopleOrchard.people, ['Me']);
+    assert.deepEqual(seen.peopleOrchard.roles, ['Owner in Orchard: manages the project and approves what ships']);
     assert.equal(seen.libraryYoke.crumb, 'Yoke › Library');
-    assert.equal(seen.libraryDrodio.crumb, 'DROdio › Library');
-    assert.equal(seen.libraryDrodio.items, 0);
-    assert.equal(seen.memoryDrodio.crumb, 'DROdio › Memory');
+    assert.equal(seen.libraryOrchard.crumb, 'Orchard › Library');
+    assert.equal(seen.libraryOrchard.items, 0);
+    assert.equal(seen.memoryOrchard.crumb, 'Orchard › Memory');
     assert.equal(seen.memoryYoke.crumb, 'Yoke › Memory');
   }
 } finally {
