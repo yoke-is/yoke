@@ -500,7 +500,7 @@ export function chatView(p: Project): HTMLElement {
     const id = jump.key.split("#")[0];
     const t = turns.find((x) => x.id === id);
     const root = threads.top(id);
-    if (t && (jump.key.includes("#") ? answerInThread(threads, groups, t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !groups.some((group) => group.includes(t)))) {
+    if (t && (jump.key.includes("#") ? answerInThread(threads, groups.find((group) => group.includes(t)) ?? [t], t, t.replies[Number(jump.key.split("#")[1])]) : false) || (t && !groups.some((group) => group.includes(t)))) {
       setThread(p.id, root, jump.key.includes("#") ? jump.key : topKey(turns, id));
       jump.key = topKey(turns, root);
     } else if (t && jump.thread && !isHelpTurn(t)) setThread(p.id, root);
@@ -553,7 +553,7 @@ export function chatView(p: Project): HTMLElement {
   // some of it holds fields kept across redraws, which making it takes off the page.
   const messages = windowed(p, groups, start, end, wanted, s.later, known, prompts, answerIds, threads);
   s.pill ??= newMessagesPill(p.id, s);
-  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flat().flatMap((t) => [t.id, ...t.replies.filter((r) => !answerInThread(threads, groups, t, r)).map((r) => r.key)])) };
+  const seen = { channel: currentChannel(p.id), ids: new Set(groups.flatMap((group) => group.flatMap((t) => [t.id, ...t.replies.filter((r) => !answerInThread(threads, group, t, r)).map((r) => r.key)]))) };
   const inChannelItself = (context: string | undefined) => threads.goesTo(context) === null;
   const show = (): string | null => {
     mount(col, sameAsBefore(col, [noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier!] : []), ...messages, startHere(p), ...pendingTurns(p, inChannelItself), ...sendingTurns(p, inChannelItself), ...promptCards(p), ...waitingCards(p), ...agentAskCards(p), activityProblem(p), sendProblem(p)]));
@@ -878,12 +878,10 @@ function windowed(p: Project, groups: TurnGroup[], start: number, end: number, w
   return nodes;
 }
 
-/** Whether reply `r` to `t` shows in a thread and not in the channel. Under a message that is itself in
- *  a thread, and only also in the channel, the front line's does too. */
-const answerInThread = (threads: Threads, groups: TurnGroup[], t: Turn, r: Turn["replies"][number] | undefined): boolean => {
-  const [first] = groups.find((group) => group.includes(t)) ?? [t];
-  return threads.top(first.id) === first.id ? replyInThread(t, r) : answersInThread(t);
-};
+/** Whether reply `r` to `t`, one of `group`, shows in a thread and not in the channel. Under a message
+ *  that is itself in a thread, and only also in the channel, the front line's does too. */
+const answerInThread = (threads: Threads, [first]: TurnGroup, t: Turn, r: Turn["replies"][number] | undefined): boolean =>
+  threads.top(first.id) === first.id ? replyInThread(t, r) : answersInThread(t);
 
 /** The messages of `groups` with the line for each one's thread, and timestamped agent lines between.
  *  What is in the threads is drawn too, since a new answer is read aloud from it. */

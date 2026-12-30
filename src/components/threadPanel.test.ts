@@ -750,15 +750,21 @@ describe("the thread panel", () => {
     const { chat, draw } = await start();
     const { tookHandoffs } = await import("../frontLine");
     const now = Date.now();
-    const mine = sent("b", now - 60_000, "Ship it", { context: encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true }) });
-    chat.threads.set("p", [sent("a", now - 90_000, "Which logo?"), answer("a", now - 80_000, "This one."), mine] as never);
-    const shows = (stage: "picked_up" | "unanswered", ask: boolean) => {
-      tookHandoffs("p", [{ id: "b", stage, to: "birch", since: now - 50_000, ask }]);
+    // Yoke has said that it isn't asking again by itself.
+    chat.stillAsking.set("p", new Set());
+    const minutes = 60_000;
+    const context = encodeReply({ id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true });
+    const shows = (stage: "picked_up" | "unanswered", ask: boolean, ago = 1) => {
+      const at = now - ago * minutes;
+      chat.threads.set("p", [sent("a", at - 2 * minutes, "Which logo?"), answer("a", at - minutes, "This one."), sent("b", at, "Ship it", { context })] as never);
+      tookHandoffs("p", [{ id: "b", stage, to: "birch", since: at, ask }]);
       draw();
       return ["handoff", "ask-again"].map((c) => !!document.querySelector(`.thread .${c}`));
     };
     expect(shows("picked_up", false), "the wait is in its thread").toEqual([false, false]);
     expect(shows("unanswered", true)).toEqual([true, true]);
+    expect(shows("picked_up", false, 11), "with it for over 10 minutes").toEqual([true, true]);
+    expect(document.querySelector(".thread .handoff")!.textContent).toContain("no answer after 10 minutes");
   });
 
   it("offers to also send to the channel only in a thread, for one reply at a time, each thread on its own", async () => {
