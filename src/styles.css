@@ -1647,6 +1647,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-share-facebook { background: #1877f2; }
 .viewer-share-blog { background: #5b5243; }
 .viewer-share-caption textarea { display: block; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--rule-strong); border-radius: var(--radius-control); color: inherit; background: var(--white); font: inherit; font-size: 13px; resize: vertical; }
+.viewer-share-caption textarea::placeholder { color: var(--muted); opacity: 1; }
 .viewer-share-foot { display: flex; align-items: center; justify-content: space-between; margin-top: -6px; font-size: 12.5px; }
 .viewer-share-foot span { color: var(--muted); }
 /* A blog's post needs a title and words. */
