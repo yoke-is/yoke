@@ -1,60 +1,55 @@
 {
-  "version": "0.1.49",
-  "source": "643a7d93755b223206f16de2410b9c297cffb989",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "send-key",
-      "file": "send-key.png",
-      "alt": "Settings, with ⌘Return picked as the key that sends a message",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Pick this, and Return only adds a line.",
-          "x": 48.9,
-          "y": 53.6
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Or keep Return as the key that sends.",
-          "x": 43.5,
-          "y": 50.8
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "ticket-list",
-      "file": "ticket-list.png",
-      "alt": "The list of your support tickets beside the chat, each with where it stands",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Each ticket says where it stands.",
-          "x": 71.7,
-          "y": 32.5
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Click a ticket to read it and answer.",
-          "x": 78.6,
-          "y": 20.4
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "inbox-recheck",
-      "file": "inbox-recheck.png",
-      "alt": "The Inbox’s Only you can do list, where Yoke marked an item handled and says why",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "What still needs you says what to do.",
-          "x": 42,
-          "y": 55.9
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Yoke took this one off your list, and says why.",
-          "x": 40.2,
-          "y": 85.7
-        },
-        {
-          "text": "Undo puts it back, and Yoke leaves it there.",
-          "x": 27.1,
-          "y": 95.9
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }
