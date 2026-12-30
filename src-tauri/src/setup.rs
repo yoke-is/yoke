@@ -430,12 +430,13 @@ fn open_in(
         Ok(kitchen) => kitchen,
         Err(e) => {
             eprintln!("yoke: preparing project swarm: {e}");
-            if let Some(dir) = made {
-                let _ = std::fs::remove_dir(dir);
-            }
             let detail = e.to_string();
+            // That swarm may be running in the folder.
             if detail.contains(crate::bridge::MAY_STILL_FINISH) {
                 return Err(e);
+            }
+            if let Some(dir) = made {
+                let _ = std::fs::remove_dir(dir);
             }
             let next = if detail.contains(LOG_IN_THERE) {
                 LOG_IN_THERE
@@ -1408,6 +1409,25 @@ mod tests {
             "{e}"
         );
         assert!(!dir.exists());
+
+        // A start that wasn't confirmed in time may still finish there, so it stays.
+        std::fs::create_dir(&dir).unwrap();
+        rig.kitchen_cases(
+            "  ls) echo '{\"kitchens\":[]}' ;;\n  open) echo 'it may still finish' >&2; exit 1 ;;",
+        );
+        let e = super::open_in(
+            &rig.bridge,
+            "box",
+            made.path().to_str().unwrap(),
+            "New",
+            Default::default(),
+            Some(&dir),
+            true,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("may still finish"), "{e}");
+        assert!(dir.exists());
+        std::fs::remove_dir(&dir).unwrap();
 
         // Its log can't be written: the add fails after its swarm started there, so it stays.
         std::fs::create_dir(&dir).unwrap();
