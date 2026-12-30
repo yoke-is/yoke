@@ -8,11 +8,13 @@ import { call, render, setView, state } from "../app";
 import { blobToBase64, fromBase64, toBase64 } from "../base64";
 import { button, focusKeyed, h } from "../dom";
 import { plainWords, type Project, type UiError } from "../logic";
+import { parseMarkdown, type Block } from "../markdown";
 import { browserGuest } from "../platform";
 import { callOwner, isGuestIn, joinedIn, roleIn } from "../role";
 import { clock, DENSITIES, focusAfterRemove, isDocument, isMemoryFile, isMemoryPdfFile, isMemorySource, isMemoryText, kindWord, libraryRights, mayChange, loadsContent, localThumbnailKind, matching, MAX_BYTES, openingWords, previewOf, readDensity, recordingTitle, setAside, sizeLabel, undoable, labelCounts, labelsOf, relabelled, sameLabel, toRelabel, typedLabels, withLabels, type LabelCount, webAddress, type Density, type LibraryItem, type Removal, canSaveEdit, readAnswers, type EditState, type EditVersion, type UndoEdit, applyChange, withLocalChanges, type LocalChange } from "../libraryLogic";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { chosenLabels, labelChips, labelFilter, labelsButton, labelsPanel, type LabelFilter } from "./libraryLabels";
+import { markdown } from "./markdownView";
 import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 import { inMessageBox } from "./attachments";
@@ -23,8 +25,6 @@ import { beadChip } from "./beadChip";
 import { beadLabel } from "../boardLogic";
 import { spelled } from "../spelledName";
 import { chat } from "../chat";
-import { parseMarkdown, type Block } from "../markdown";
-import { markdown } from "./markdownView";
 
 /** A card's name as its pill shows it: task-… or epic-… once the Board knows which. */
 const cardName = (project: string) => (id: string) => beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic);
