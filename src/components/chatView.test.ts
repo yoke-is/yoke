@@ -54,6 +54,17 @@ describe("what only the host sees", () => {
   });
 });
 
+it("shows an agent's answer without the STATUS: DONE line it ends with", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./threadTestHelpers");
+  app.state.projects = [p];
+  chat.threads.set("p", [
+    { type: "sent", id: "m1", at: 1, text: "Show the total", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "The total shows.\n\nSTATUS: DONE" },
+  ]);
+  expect(chatView(p as never).querySelector('[data-msg="m1#0"] > .reply-body')!.textContent).toBe("The total shows.");
+});
+
 describe("a message to an Owner's own agent", () => {
   it("shows under it how it stands, only the newest, until the answer opens its thread", async () => {
     const { chat } = await import("../chat");
@@ -1016,6 +1027,23 @@ it("shows the project's ID with a copy button and opens Local web from project f
   expect(app.call).toHaveBeenCalledWith("open_local_web", { id: "01PROJECTID", plow: false });
 });
 
+it("shows the project's saved environment in project facts to its host", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const environment = (id: string, storage?: object) => {
+    const project = { ...p, id, storage };
+    app.state.projects = [project]; app.state.beads.set(id, true);
+    chat.threads.set(id, []);
+    const terms = [...chatView(project as never).querySelectorAll(".facts dt")];
+    return terms.find((dt) => dt.textContent === "Environment")?.nextElementSibling?.textContent;
+  };
+  const providers = { tasks: "beads", memories: "beads", chat: "jsonl" };
+  app.state.role = "host";
+  expect(environment("01STAGING", { ...providers, environment: "staging" })).toBe("Staging");
+  expect(environment("01PROD", { ...providers, environment: "prod" })).toBe("Prod");
+  expect(environment("01UNLABELED")).toBe("Local (dev)");
+});
+
 it("keeps missing task-database setup visible in project facts", async () => {
   const { chatView } = await import("./threadTestHelpers");
   const { chat } = await import("../chat");
@@ -1060,12 +1088,83 @@ it("keeps project facts as the click left them when a redraw comes before the br
 });
 
 describe("a project with an empty chat", () => {
+  it("shows no examples to ask where there is no Concierge to ask", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { resetClosedBanners } = await import("./bannerClose");
+    resetClosedBanners();
+    const alone = { ...p, id: "alone", kitchen: { host: "local", name: "no-swarm:alone" } };
+    app.state.projects = [alone];
+    app.state.role = "host";
+    chat.threads.set(alone.id, []);
+    const start = () => chatView(alone as never).querySelector(".chat-start")!;
+    expect([start().querySelector("h2")!.textContent, start().querySelector(".chat-guide")]).toEqual(["Say something to the people here", null]);
+    // With agents of its own it has them.
+    alone.kitchen.name = "alone";
+    expect(start().querySelector(".chat-guide")).not.toBeNull();
+  });
+
+  it("starts with what the Concierge does and examples that fill the message box, until hidden for good", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./threadTestHelpers");
+    const { EXAMPLES } = await import("./firstChatGuide");
+    const { resetClosedBanners } = await import("./bannerClose");
+    const fresh = { ...p, id: "guided" };
+    const other = { ...p, id: "guided-2", chief: "Ada" };
+    app.state.projects = [fresh, other];
+    app.state.role = "host";
+    chat.threads.set(fresh.id, []);
+    chat.threads.set(other.id, []);
+    app.call.mockClear();
+    const draw = (project: object = fresh) => { document.body.replaceChildren(chatView(project as never)); return document.body.querySelector<HTMLElement>(".chat-guide"); };
+    const box = () => document.body.querySelector<HTMLElement & { value: string }>(".composer-wrap .vc-text")!;
+    const press = (n: number) => draw()!.querySelectorAll<HTMLButtonElement>("li button")[n].click();
+    expect(draw()!.querySelector("p")!.textContent).toBe("The Concierge takes what you ask for, gets other agents to help when the work needs it, and tells you when it's done.");
+    expect([...draw()!.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+      "What's in this project so far? Explain it in plain words.",
+      "Help me decide what to make first. Ask me a few questions, one at a time.",
+      "Make a simple web page about me and show me a picture of it.",
+      "What can you and the other agents do for me? Give me three examples.",
+    ]);
+    press(0);
+    // The one message box may still be moving here from another project, and takes the example along.
+    await vi.waitFor(() => expect(box().value).toBe(EXAMPLES[0]));
+    // Another takes the place of one left as it was, and never of the person's own words.
+    press(1);
+    expect(box().value).toBe(EXAMPLES[1]);
+    box().value = "Fix the login page";
+    press(2);
+    expect(box().value).toBe(`Fix the login page\n\n${EXAMPLES[2]}`);
+    press(3);
+    expect(box().value).toBe(`Fix the login page\n\n${EXAMPLES[3]}`);
+    // One the person changed is theirs.
+    box().value = `${EXAMPLES[3]} Keep it short.`;
+    press(0);
+    expect(box().value).toBe(`${EXAMPLES[3]} Keep it short.\n\n${EXAMPLES[0]}`);
+    expect((app.call.mock.calls as unknown[][]).filter(([cmd]) => /send/.test(String(cmd)))).toEqual([]);
+    box().value = "";
+    // The first message takes it away.
+    chat.threads.set(fresh.id, [{ type: "sent", id: "m1", at: 1, text: "hi", to: fresh.id, label: "Concierge" }]);
+    expect(draw()).toBeNull();
+    chat.threads.set(fresh.id, []);
+    draw()!.querySelector<HTMLButtonElement>('[aria-label="Hide these examples for good"]')!.click();
+    expect(draw()).toBeNull();
+    // Hidden in every project, also once the window has forgotten and only what was saved is left.
+    resetClosedBanners();
+    expect(draw(other)).toBeNull();
+    expect(document.body.querySelector(".chat-start h2")?.textContent).toBe("Ask Ada for something");
+    localStorage.removeItem("yoke.dismissed-banners");
+    expect(draw(other)!.querySelector("p")!.textContent).toMatch(/^Ada takes what you ask for/);
+    document.body.replaceChildren();
+  });
+
   it("offers the host only Invite people, and until the relay answers says when it will", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./threadTestHelpers");
     app.state.projects = [p];
     app.state.role = "host";
     chat.threads.set("p", []);
+    (await import("./bannerClose")).closeBanner("first-chat-guide", "first-chat-guide");
     const start = () => chatView(p as never).querySelector(".chat-start");
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");

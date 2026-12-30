@@ -156,7 +156,7 @@ Some of what yoke.is offers depends on accounts only Yoke holds. On your own ser
 |---|---|---|
 | Credits | Each person who signs in starts with the 100 credits every new account gets. Your server can't add more. | Their balance as usual. Read-aloud stops once their credits run out. |
 | Memory | Yoke's server can't hand out Memory keys. | Memory uses a Sparkle key that person saved in an earlier version. Without one, it says "Memory is paused. Check your credits and try again shortly." |
-| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite opens a new message in the host's own mail app, which the host sends. |
+| Email invites | Off, unless you set `RESEND_API_KEY` to your own [Resend](https://resend.com) key and `INVITE_FROM` to a sender on a domain verified there. | With no key, Email invite says it couldn't email the invite and offers Copy invite link, which the host sends. |
 | Sharing with an email domain | Off, unless you set `CLERK_DOMAIN_ISSUERS` to your `CLERK_ISSUER`, once that is a production Clerk instance. | The Share dialog says "Sharing with a domain isn't set up on this server. Invite people by email instead." |
 | Preview deploys | Off. They publish to Yoke's Cloudflare account. | Deploy preview says "Deploys are open to invited people only for now." |
 | Google natural voice | Off. It uses Yoke's Google account. | Read-aloud uses the Mac's own voice, as when the option is off. |
@@ -197,7 +197,19 @@ The call server sees each person's network address, when they joined and for how
 that is new for each call. It never sees a Yoke account's id or name, or the key a call is encrypted with. In a
 project kept on your Yoke server, that server makes the key, so whoever runs both servers could open a call.
 
-Before you change `LIVEKIT_URL`, end any calls that are on. Yoke can't delete a room on a server it no longer uses.
+Some things take a while to reach a call:
+
+- Removing someone in Yoke moves the call at once. Someone who is out of the team, or whose account is gone
+  from Clerk, is noticed after about 5 to 6 minutes, and not while Clerk is down.
+- A pass lets someone in for about 3 minutes: the 2 it is made for, and 60 seconds more that LiveKit allows.
+  Whoever holds it can use it again in that time, until the call moves to a new room.
+- Signing out, or a sign-in that runs out, doesn't end a call someone is already in.
+- If LiveKit can't delete a call's old room, that room stays open to old passes until it can. Yoke keeps
+  trying, and it is gone up to 5 minutes after LiveKit recovers.
+
+Before you change or blank `LIVEKIT_URL`, `LIVEKIT_API_KEY` or `LIVEKIT_API_SECRET`, end any calls that are on.
+While one is blank Yoke can't delete a room, so someone you remove can stay in the call. It deletes the room up to
+5 minutes after all three are set again. It can never delete a room on a server it no longer uses.
 
 ## Updating
 
