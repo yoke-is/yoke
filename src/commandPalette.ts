@@ -27,6 +27,7 @@ import { keepInlineSketch } from "./components/inlineSketch";
 import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
 import { openReport } from "./components/reportProblem";
 import { openShortClip } from "./components/shortClip";
+import { pointTo } from "./components/activeOption";
 import { openCopyLogs } from "./components/copyLogs";
 import { focusSettingsSection } from "./settings";
 import { featuresIn, roleIn } from "./role";
@@ -230,9 +231,7 @@ function messageResults(query: string): PaletteEntry[] {
 function highlight(current: Palette) {
   const rows = current.list.querySelectorAll<HTMLElement>(".command-option");
   rows.forEach((row, index) => row.setAttribute("aria-selected", String(index === current.selected)));
-  const active = rows[current.selected];
-  if (active) current.input.setAttribute("aria-activedescendant", active.id);
-  else current.input.removeAttribute("aria-activedescendant");
+  pointTo(current.input, rows[current.selected]);
 }
 function activate(entry: PaletteEntry) {
   const returnTo = palette?.returnTo ?? null;
@@ -267,7 +266,8 @@ export function installCommandPalette(beforeActivate?: () => void) {
   beforeAny = beforeActivate;
   // On the next frame, once the sidebar has taken its new width.
   window.addEventListener("resize", () => requestAnimationFrame(() => { if (palette) place(palette.el); }));
-  document.addEventListener("keydown", (e) => {
+  // On the window from the start: a sketch's search, once open, takes Escape there before the document hears it.
+  window.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
     const current = palette; if (!current) return;

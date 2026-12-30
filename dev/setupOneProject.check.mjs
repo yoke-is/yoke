@@ -15,13 +15,14 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?mode=fresh&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.getByRole('button', { name: 'Set up this Mac' }).click();
+  await page.getByRole('button', { name: 'Start a project', exact: true }).click();
   await page.getByRole('button', { name: /Install what's missing/ }).click();
   const setup = page.locator('.setup');
-  const finish = setup.locator('.actions .btn');
+  // The last row finishes setup; one above it makes a project without agents.
+  const finish = setup.locator('.actions').last().locator('.btn').first();
   await setup.getByRole('button', { name: 'Sign in…' }).click({ timeout: 30_000 });
   const pick = 'Choose a folder and open its lead agent…';
-  await page.waitForFunction((t) => document.querySelector('.setup .actions .btn')?.textContent === t, pick, { timeout: 30_000 });
+  await page.waitForFunction((t) => [...document.querySelectorAll('.setup .actions')].at(-1)?.querySelector('.btn')?.textContent === t, pick, { timeout: 30_000 });
   await page.screenshot({ path: `${out}/1-no-project-yet.png` });
 
   await page.keyboard.press('Meta+n');

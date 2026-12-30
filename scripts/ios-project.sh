@@ -9,7 +9,8 @@
 # crates/tauri-cli/src/mobile/ios/build.rs), so Xcode never expands $(YOKE_APS_ENTITLEMENT) in it;
 # the export keeps only the entitlements in that signature.
 # With YOKE_IOS_HTTPS_CALLBACK=1, which the Rust build reads too (src-tauri-ios/src/auth.rs), it also
-# merges signing-https-callback.yml, the entitlement for a sign-in that ends on yoke.is.
+# merges signing-https-callback.yml, the entitlement for a sign-in that ends on yoke.is and for
+# message links that open in the app.
 # It writes the sign-in settings it finds in the environment to gen/apple/sign-in.env, since the
 # Tauri CLI doesn't pass them on to the Rust build inside Xcode (src-tauri-ios/build.rs reads them).
 set -euo pipefail
@@ -46,12 +47,13 @@ command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcod
 grep -q 'YOKE_APNS_ENVIRONMENT = production;' "$apple/yoke-ios.xcodeproj/project.pbxproj" &&
   grep -q 'YOKE_APS_ENTITLEMENT' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" ||
   { echo "the generated project lacks the APNs settings from signing.yml" >&2; exit 1; }
-domains=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.associated-domains:0' \
-  "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>/dev/null || true)
+domain() { /usr/libexec/PlistBuddy -c "Print :com.apple.developer.associated-domains:$1" "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements" 2>/dev/null || true; }
+domains=$(domain 0; domain 1)
+domains=${domains//$'\n'/ }
 want=""
-[ "${YOKE_IOS_HTTPS_CALLBACK:-}" != 1 ] || want=webcredentials:yoke.is
+[ "${YOKE_IOS_HTTPS_CALLBACK:-}" != 1 ] || want="webcredentials:yoke.is applinks:yoke.is"
 [ "$domains" = "$want" ] ||
-  { echo "the generated project's associated domain is '$domains', expected '$want': run npx tauri ios init again" >&2; exit 1; }
+  { echo "the generated project's associated domains are '$domains', expected '$want': run npx tauri ios init again" >&2; exit 1; }
 if [ -n "$app_store" ]; then
   /usr/libexec/PlistBuddy -c 'Set :aps-environment production' "$apple/yoke-ios_iOS/yoke-ios_iOS.entitlements"
 fi
