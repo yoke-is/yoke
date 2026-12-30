@@ -355,6 +355,43 @@ impl Start {
     }
 }
 
+/// A folder as it was when a start asked for it.
+pub struct Place {
+    /// Its real path, with no link in it.
+    pub path: String,
+    /// Its device and inode, which another folder put at that path doesn't have.
+    id: (u64, u64),
+}
+
+/// The folder at `folder` by its real path: what the person is asked about is then where the agent
+/// works. An agent that may write near it could put a link or another folder there meanwhile.
+pub fn real_folder(folder: &str) -> Result<Place, String> {
+    use std::os::unix::fs::MetadataExt;
+    fs::canonicalize(folder)
+        .and_then(|f| Ok((fs::symlink_metadata(&f)?, f)))
+        .ok()
+        .filter(|(m, _)| m.is_dir())
+        .and_then(|(m, f)| {
+            Some(Place {
+                path: f.into_os_string().into_string().ok()?,
+                id: (m.dev(), m.ino()),
+            })
+        })
+        .ok_or_else(|| format!("{folder} isn't a folder on this Mac."))
+}
+
+/// Why a start fails whose folder was swapped for a link or another folder after it was asked for.
+pub const FOLDER_MOVED: &str =
+    "The agent's folder changed while it was starting, so it wasn't started. Start it again.";
+
+/// Whether the folder at `place`'s path is still that one.
+pub fn folder_stays(place: &Place) -> Result<(), String> {
+    match real_folder(&place.path) {
+        Ok(now) if now.path == place.path && now.id == place.id => Ok(()),
+        _ => Err(FOLDER_MOVED.into()),
+    }
+}
+
 /// Why global Stop fails when this Mac's processes couldn't be listed.
 pub const UNLISTED_ALL: &str =
     "Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.";
@@ -1307,6 +1344,11 @@ pub const UNLISTED: &str =
 pub const UNREAD: &str =
     "Stop ended nothing: the node couldn't tell whether the agent's own process is still running. Try Stop again.";
 
+/// Why a Stop fails when a running agent's own process has ended, and some process that runs can't
+/// be read for its tag.
+pub const UNREAD_LEFT: &str =
+    "Stop ended nothing: the node couldn't tell whether something the agent started is still running. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
 /// Errs, ending nothing, when this Mac's processes can't be listed.
@@ -1326,7 +1368,8 @@ pub(super) fn stop_listing(
 
 /// [`stop_listing`], with what the listing skipped read from `info`: the agent's own process, or
 /// any, for one that may not have started. Errs too, ending nothing, when nothing of the agent is
-/// found but its own process may still run ([`UNREAD`]).
+/// found but its own process may still run ([`UNREAD`]), or something a running one started may
+/// ([`UNREAD_LEFT`]).
 pub(super) fn stop_reading(
     a: Option<&Agent>,
     grace: Duration,
@@ -1370,6 +1413,17 @@ pub(super) fn stop_reading(
     } else {
         tagged_root(&procs, a.tag()).map(|p| p.pid)
     };
+    // The listing may have skipped what the agent left. With no start saved, a session with the old
+    // pid read only now may be another program's, so only the tag tells then.
+    let mut all_read = true;
+    let root = root.or_else(|| {
+        all_read = tree::fill_in(&mut procs, &info);
+        if a.started.is_some() && a.session_runs(&procs) {
+            Some(pid)
+        } else {
+            tagged_root(&procs, a.tag()).map(|p| p.pid)
+        }
+    });
     // Its own process may run, yet nothing shows that the pid is still this agent's, so it isn't
     // signalled, and the agent isn't said to have ended.
     let unsure =
@@ -1377,6 +1431,8 @@ pub(super) fn stop_reading(
     let Some(root) = root else {
         return if unsure {
             Err(UNREAD)
+        } else if a.life == Life::Running && !all_read {
+            Err(UNREAD_LEFT)
         } else {
             Ok((Outcome::AlreadyFinished, true))
         };

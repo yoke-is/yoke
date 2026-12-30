@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::instant::node::{FrontLine, Piece};
-use crate::instant::scope::{Epoch, Scope, Writer};
+use crate::instant::pool::{self, Pool};
+use crate::instant::scope::{Epoch, Epochs, Scope, Switches, Writer};
+use crate::instant::session::AccountId;
 use crate::yoked::front::{self, Reason, Say, Start};
 
 /// A stand-in Claude Code that stays up and answers each message by its words: `slow` starts and
@@ -81,6 +83,10 @@ fn runtime(yoke: &Path, notes: &Path) {
 
 /// A node with one signed-in account, `acc-2`, kept as a folder.
 fn stage() -> Stage {
+    staged(Timing::default())
+}
+
+fn staged(timing: Timing) -> Stage {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     let notes = y.join("notes");
@@ -98,7 +104,7 @@ fn stage() -> Stage {
         json!({"accounts": [account("acc-2", &folder), account("acc-3", &y.join("none"))]});
     fs::write(y.join("app/accounts.json"), accounts.to_string()).unwrap();
     Stage {
-        n: node(y, Arc::default(), Timing::default()),
+        n: node(y, Arc::default(), timing),
         notes,
         _d: d,
     }
@@ -510,6 +516,93 @@ fn a_session_that_couldn_t_be_saved_leaves_nothing_behind() {
     assert_eq!(app.list().unwrap(), Vec::<Value>::new());
     fs::remove_dir(&block).unwrap();
     app.start(&wanted("acc-2")).unwrap();
+}
+
+/// The app beside the staged node, with one account that has room.
+struct AppDesk {
+    node: PathBuf,
+    dir: PathBuf,
+    ai: Arc<AtomicBool>,
+}
+
+impl pool::Desk for AppDesk {
+    fn connect(&self) -> Result<Arc<dyn pool::Node>, String> {
+        Ok(Arc::new(FrontLine::connect(&self.node)?))
+    }
+
+    fn switches(&self) -> Switches {
+        Switches {
+            stopped: false,
+            ai: self.ai.load(Ordering::SeqCst),
+        }
+    }
+
+    fn epochs(&self, project: &str) -> std::io::Result<Epochs> {
+        Epochs::load(&self.dir, project)
+    }
+
+    fn accounts(&self) -> Result<Vec<AccountId>, String> {
+        Ok(vec![AccountId::try_from("acc-2".to_string()).unwrap()])
+    }
+
+    fn memory_low(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn the_pool_keeps_two_spares_on_the_node_and_each_conversation_apart() {
+    let s = stage();
+    let pool = Pool::with(Box::new(AppDesk {
+        node: s.n.dir.clone(),
+        dir: s._d.path().join("app"),
+        ai: Arc::new(AtomicBool::new(true)),
+    }));
+    let count = |state: &str, bound: bool| {
+        let all = s.n.shared.front().listed();
+        let is = |v: &&Value| v["state"] == state && v["bound"].is_object() == bound;
+        all.iter().filter(is).count()
+    };
+    wait_for("two spares", &|| count("ready", false) == 2);
+    let ask = |channel: &str, text: &str| {
+        let taken = pool.take(&say("", channel, "").scope, HANG).unwrap();
+        let id = taken.session().session.clone();
+        assert_eq!(taken.send(text, |_| {}).unwrap(), "I have it.");
+        id
+    };
+    let private = ask("private", "zqxv");
+    let general = ask("general", "Hello?");
+    assert_ne!(private, general);
+    assert_eq!(ask("private", "And now?"), private);
+    wait_for("the spares' replacements", &|| {
+        count("ready", false) >= 2 && count("ready", true) == 2
+    });
+    drop(pool);
+    wait_for("the end of all", &|| s.all_ended());
+}
+
+#[test]
+fn the_pool_ends_sessions_still_warming_up_once_ai_is_off() {
+    // No ping finds the connection closed within the test.
+    let s = staged(Timing {
+        ping: HANG * 10,
+        ..Timing::default()
+    });
+    let hold = s.notes.join("hold");
+    fs::write(&hold, "").unwrap();
+    let ai = Arc::new(AtomicBool::new(true));
+    let _pool = Pool::with(Box::new(AppDesk {
+        node: s.n.dir.clone(),
+        dir: s._d.path().join("app"),
+        ai: ai.clone(),
+    }));
+    wait_for("two processes and a child of each", &|| s.pids().len() == 4);
+    assert!(!s.all_ended());
+    ai.store(false, Ordering::SeqCst);
+    wait_for("the end of all", &|| s.all_ended());
+    wait_for("the node to forget them", &|| {
+        s.n.shared.front().listed().is_empty()
+    });
 }
 
 #[test]
