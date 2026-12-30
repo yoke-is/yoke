@@ -13,6 +13,10 @@
 # wins it. The holder writes its PID and start time there, and a waiter reclaims a slot whose
 # holder is gone (killed, crashed), so a dead holder can't wedge everyone.
 #
+# Waiters go in the order they came: each keeps a file in slots.waiting, renewed at every try, and
+# leaves a free slot to those ahead of it that could take it. One that is gone, or hasn't tried for
+# a minute, holds nobody back.
+#
 # While the machine's load is over YOKE_SLOT_MAX_LOAD, only slot 0 is given out: work already
 # running goes on, and new work starts one at a time until the load drops.
 #
@@ -28,6 +32,8 @@
 #   YOKE_SLOT_TIMEOUT seconds to wait before running anyway (default 3600)
 #   YOKE_SLOT_RETRY   seconds between tries for a slot (default 5: each try starts a few
 #                     processes per slot, which adds up when many wait)
+#   YOKE_SLOT_FIRST   when set, go ahead of everyone waiting (cargo-prune.py, which needs every slot
+#                     for a moment)
 #   CI                when set, and YOKE_SLOT_DIR isn't, slots are skipped: a CI runner has the
 #                     machine to itself.
 #   YOKE_SLOT_LOAD    the load to go by instead of the machine's, for tests
@@ -86,17 +92,61 @@ stale() {
   [ -n "$now" ] && [ -n "$start" ] && [ "$now" != "$start" ]
 }
 
+# Prints a path's age in seconds.
+age() {
+  local m
+  m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null) || return 1
+  echo $(( $(date +%s) - m ))
+}
+
+# Takes the slots in `free` that earlier waiters may use out of it, one each. A waiter's file is
+# named TIME.PID and says how many slots it may choose from, which its cap and the load decide.
+leave_to_earlier() {
+  local f pid may i kept gave old
+  for f in "$slots_dir.waiting"/*; do
+    [ -n "$free" ] && [ "$f" != "$place" ] || return 0
+    [ -f "$f" ] || continue # it left the queue just now
+    pid="${f##*.}"
+    alive "$pid" || { rm -f "$f"; continue; }
+    old=$(age "$f") && [ "$old" -le 60 ] || continue
+    read -r may < "$f" 2>/dev/null
+    [[ $may =~ ^[0-9]+$ ]] || may=1
+    kept=""; gave=""
+    for i in $free; do
+      if [ -z "$gave" ] && [ "$i" -lt "$may" ]; then gave=1; else kept="$kept $i"; fi
+    done
+    free="$kept"
+  done
+}
+
 held=""
+place=""
 acquire() {
-  local all n i d deadline began
+  local all n i d deadline began free open
   all=$(cap)
   mkdir -p "$slots_dir" 2>/dev/null && [ -w "$slots_dir" ] || return 1
   began=$(date +%s)
   deadline=$(( began + timeout ))
+  # Without a place in the queue (its folder can't be made), it just tries for any free slot.
+  mkdir -p "$slots_dir.waiting" 2>/dev/null && place="$slots_dir.waiting/${YOKE_SLOT_FIRST:+0}$began.$$"
   local said=""
   while :; do
     n=$all; if overloaded; then n=1; fi
+    [ -z "$place" ] || echo "$n" 2>/dev/null > "$place" || place=""
+    free=""
     for (( i = 0; i < n; i++ )); do
+      d="$slots_dir/$i"
+      # Reclaim by renaming first, so two waiters don't both remove the same slot. A waiter can
+      # still, rarely, move a slot that a third process took a moment after it was judged stale:
+      # that lets one extra job through, which a limiter that fails open already tolerates.
+      if [ -d "$d" ] && stale "$d" && mv "$d" "$d.stale.$$" 2>/dev/null; then
+        rm -rf "$d.stale.$$"
+      fi
+      [ -d "$d" ] || free="$free $i"
+    done
+    open="$free"
+    [ -z "$place" ] || leave_to_earlier
+    for i in $free; do
       d="$slots_dir/$i"
       if mkdir "$d" 2>/dev/null; then
         # Written aside and renamed in, so a reader never sees a half-written owner.
@@ -105,15 +155,10 @@ acquire() {
           rm -rf "$d"; return 1
         fi
         held="$d"
+        leave_queue
         # Said only after a wait, so a log can tell time spent queueing from the work's own time.
         [ -z "$said" ] || echo "slot.sh: got a slot after $(( $(date +%s) - began ))s; starting" >&2
         return 0
-      fi
-      # Reclaim by renaming first, so two waiters don't both remove the same slot. A waiter can
-      # still, rarely, move a slot that a third process took a moment after it was judged stale:
-      # that lets one extra job through, which a limiter that fails open already tolerates.
-      if stale "$d" && mv "$d" "$d.stale.$$" 2>/dev/null; then
-        rm -rf "$d.stale.$$"
       fi
     done
     if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -123,6 +168,8 @@ acquire() {
     if [ -z "$said" ]; then
       if [ "$n" -lt "$all" ]; then
         echo "slot.sh: machine load $load is over $max_load, so heavy work starts one at a time; waiting (scripts/slot.sh --status lists what runs)" >&2
+      elif [ -n "$open" ]; then
+        echo "slot.sh: earlier work is waiting for the free slot; waiting" >&2
       else
         echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
       fi
@@ -134,7 +181,10 @@ acquire() {
   done
 }
 
+leave_queue() { [ -z "$place" ] || rm -f "$place"; place=""; }
+
 release() {
+  leave_queue
   if [ -n "$held" ]; then rm -rf "$held"; held=""; fi
 }
 
@@ -175,7 +225,7 @@ trap 'finish; exit 130' INT
 trap 'finish; exit 143' TERM
 
 if [ "$mode" = hold ]; then
-  [ -n "$skip" ] || acquire || true
+  [ -n "$skip" ] || acquire || leave_queue
   echo held
   # Keep the slot until the caller closes our stdin or dies. cat runs in the background so a
   # signal to this process releases the slot at once rather than when stdin closes.
@@ -187,7 +237,7 @@ fi
 
 [ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] [--] COMMAND [ARGS...]" >&2; exit 2; }
 [ -n "$label" ] || label="$*"
-[ -n "$skip" ] || acquire || true
+[ -n "$skip" ] || acquire || leave_queue
 # Nested work defers to this run, whether it got a slot or waited out the timeout.
 if [ -z "$skip" ]; then YOKE_SLOT_HELD=$$ "$@"; else "$@"; fi
 status=$?

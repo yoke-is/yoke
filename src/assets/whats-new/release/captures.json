@@ -1,5 +1,57 @@
 {
-  "version": "0.1.51",
-  "source": "fb932133af8342384e8a75d390ff7d326f22f27e",
-  "images": []
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
+  "images": [
+    {
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
+      "steps": [
+        {
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
+        },
+        {
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
+        }
+      ]
+    },
+    {
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
+      "steps": [
+        {
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
+        },
+        {
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
+        }
+      ]
+    },
+    {
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
+      "steps": [
+        {
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
+        },
+        {
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
+        }
+      ]
+    }
+  ]
 }
