@@ -251,7 +251,10 @@ export function installDragToChat(): void {
   async function showSelection(p: Project, sel: Rect, outline: HTMLElement) {
     if (coversHostOnly(sel)) return captureFailed(outline, HOST_ONLY_REFUSED);
     const items = collect(sel);
-    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+    // A description can say more than shows. One that repeats what only the host sees is left out, not refused:
+    // the picture has none of it. A chat row is marked when it is theirs alone, as in `selectsHostOnly`.
+    const told = items.filter((c) => c.kind === "chat-message" || !hostOnlyWords(Object.values(c).join("\n")));
+    const picked = selectionFor(told, told.length ? "" : visibleText(sel));
     const location = where();
     const block = picked.length ? contextBlock(picked, location) : null;
     const { view, mode } = state;

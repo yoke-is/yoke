@@ -588,3 +588,37 @@ it("Reply quoting this says which of the thread's messages the words are from", 
   document.querySelector<HTMLButtonElement>(".yk-quote-reply")!.click();
   await vi.waitFor(() => expect(quote).toHaveBeenCalledExactlyOnceWith(project, "I decided to ship Friday", "m1#2"));
 });
+
+it("each button of a selection sends the descriptions that can go, or else the words that show", async () => {
+  const [{ chat }, { provideBugReport }] = await Promise.all([import("../chat"), import("../help")]);
+  await installed();
+  const line = "Bring red shoes";
+  chat.threads.set("p", [{ type: "sent", id: "i1", at: 1, to: "p", label: "AD", text: `<!-- yoke:imessage {"chat":"c","message":"m"} -->\n${line}` }]);
+  app.state.status.set("p", { agents: [{ role: "sous" }] });
+  const report = vi.fn();
+  provideBugReport(report);
+  const rect = { left: 200, top: 200, right: 300, bottom: 260 } as DOMRect;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
+  const card = (epic: string) => ({ kind: "bead", id: "b1", title: "Pack", epic });
+  const row = { kind: "chat-message", id: "m1", text: line };
+  for (const [under, sent] of [
+    [[card("Trip"), row], [card("Trip"), row]],
+    [[card(line), card("Trip")], [card("Trip")]],
+    [[card(line)], [{ kind: "region", text: "Pack" }]],
+  ]) {
+    view.mockClear();
+    document.body.innerHTML = under.map((c) => `<p data-yoke-context='${JSON.stringify(c)}'>Pack</p>`).join("");
+    for (const [type, at] of [["pointerdown", 205], ["pointermove", 250], ["pointerup", 250]] as const) document.querySelector("p")!.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: at, clientY: at }));
+    await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+    const press = view.mock.calls[0]![2] as Record<"chat" | "help" | "bug", (shown: string) => void>;
+    for (const name of ["chat", "help", "bug"] as const) {
+      press[name](picture);
+      const block: string = name === "bug" ? report.mock.lastCall![1].context : ask.mock.lastCall![2];
+      expect(block.split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l)), name).toEqual(sent);
+    }
+  }
+  provideBugReport(null);
+  app.state.status.clear();
+  chat.threads.delete("p");
+});
