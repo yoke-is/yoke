@@ -310,6 +310,8 @@ it("puts Copy and Download on every picture of a reply, your message, an attachm
     asked("t1", 1, two),
     answer("t1", 2, two),
     asked("t2", 3, `Compare\n\n![Mine](${pixel})\n\nAttached:\n- /a/shot.png\n- /a/deck.pdf\n\n![shot.png](${jpeg})\n\n![deck.pdf](${pixel})`),
+    // Answered, so the chat keeps it from one draw to the next.
+    answer("t2", 3, "The second."),
     asked("t3", 4, `One\n\n![Only](${pixel})`),
     { type: "agent_chat", id: "a1", at: 5, from: { project: "p", name: "atlas" }, to: { project: "p", name: "AD" }, text: `${two}\n\n<!-- yoke:needs-answer -->` });
   const labels = (el: Element, sel: string) => [...el.querySelectorAll(`${sel} button`)].map((b) => b.getAttribute("aria-label")).filter((l) => /picture/i.test(l ?? ""));
@@ -331,12 +333,20 @@ it("puts Copy and Download on every picture of a reply, your message, an attachm
   const copy = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .message-media [aria-label="Copy picture"]')!;
   copy.click();
   await vi.waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Copied"));
-  expect(() => c.draw()).not.toThrow();
+  const kept = c.msg("t2", el);
+  expect(c.msg("t2") === kept).toBe(true);
   expect(copy.getAttribute("aria-label")).toBe("Copied");
 
   // The attached one saves from its own file, which only the host's Mac holds.
-  answers.picture_download = () => ["shot.png"];
+  let done!: (names: string[]) => void;
+  answers.picture_download = () => new Promise((resolve) => { done = resolve; });
   document.body.replaceChildren(el);
   el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent [aria-label="Download picture"]')!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("picture_download", { id: "p", pictures: [{ name: "shot.png", data: jpeg, msg: "t2", path: "/a/shot.png" }] }));
+  // Nor does a redraw while it is being saved.
+  const save = el.querySelector<HTMLButtonElement>('[data-msg="t2"] .attach-sent [aria-label="Download picture"]')!;
+  expect(save.getAttribute("aria-disabled")).toBe("true");
+  expect(c.msg("t2") === kept).toBe(true);
+  done(["shot.png"]);
+  await vi.waitFor(() => expect(save.hasAttribute("aria-disabled")).toBe(false));
 });
