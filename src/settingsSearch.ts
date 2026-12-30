@@ -1,5 +1,6 @@
 import { Search, X } from "lucide";
 import { icon } from "./components/icons";
+import { countSearches } from "./called";
 import { button, h } from "./dom";
 import { findSettings, isSettingsStatus, type Result } from "./settingsSearchLogic";
 
@@ -9,6 +10,7 @@ export function settingsSearch(nav: HTMLElement, sections: () => HTMLElement[], 
   const input = h("input", {
     type: "search", placeholder: "Search settings", "aria-label": "Search settings", "aria-keyshortcuts": "Meta+F", spellcheck: "false",
   });
+  countSearches(input);
   const clear = button(icon(X, 13), () => {
     input.value = "";
     refresh();

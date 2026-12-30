@@ -162,6 +162,30 @@ describe("what's new", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  it("counts a check the person asked for that failed, and none that worked", async () => {
+    const { updateMenuItems } = await launch();
+    const { onFailed } = await import("../called");
+    const wrong: string[] = [];
+    onFailed((kind) => wrong.push(kind));
+    const check = async (said: string) => {
+      pick(updateMenuItems(vi.fn()), "Check for updates");
+      await vi.waitFor(() => expect(updateMenuItems(vi.fn())[0].textContent).toBe(`Yoke v0.2.0${said}`));
+    };
+    await check("Up to date");
+    expect(wrong).toEqual([]);
+    checkOutcome = { kind: "error", message: "offline" };
+    await check("Couldn't check");
+    expect(wrong).toEqual(["update_failed"]);
+    // A restart into the update that couldn't start.
+    checkOutcome = { kind: "ready", version: "0.3.0" };
+    pick(updateMenuItems(vi.fn()), "Check for updates");
+    await vi.waitFor(() => expect(updateMenuItems(vi.fn()).some((e) => e.textContent?.includes("Update now"))).toBe(true));
+    call.mockRejectedValueOnce({ message: "no room" });
+    pick(updateMenuItems(vi.fn()), "Update now");
+    await vi.waitFor(() => expect(wrong).toEqual(["update_failed", "update_failed"]));
+    onFailed(null);
+  });
+
   it("offers Update now in place of Check for updates once an update is ready", async () => {
     checkOutcome = { kind: "ready", version: "0.3.0" };
     const m = await launch();

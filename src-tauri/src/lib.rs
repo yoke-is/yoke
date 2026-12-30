@@ -722,6 +722,7 @@ const GUEST_SAFE: &[&str] = &[
     "usage_count",
     "usage_day",
     "usage_noted",
+    "usage_problem",
     "usage_sent_show",
     "usage_set",
     "usage_view",
@@ -5917,8 +5918,19 @@ async fn usage_count(
     Ok(())
 }
 
-/// The window is in use. It says which agents it lists and whether someone is signed in; the
-/// rest is read here.
+/// Something the person asked for failed. Only which kind of thing is said, never why.
+#[tauri::command]
+async fn usage_problem(
+    u: State<'_, Arc<usage::Usage>>,
+    s: State<'_, Arc<stop::Stop>>,
+    kind: usage::Problem,
+) -> R<()> {
+    u.problem(kind, &usage::Now::read(), s.is_stopped());
+    Ok(())
+}
+
+/// The window is in use. It says which agents it lists, whether someone is signed in and whether
+/// voice is on; the rest is read here.
 #[tauri::command]
 async fn usage_day(
     b: State<'_, Bridge>,
@@ -5928,6 +5940,7 @@ async fn usage_day(
     agents: usize,
     agent_kinds: std::collections::BTreeSet<usage::AgentKind>,
     signed_in: bool,
+    voice: bool,
 ) -> R<()> {
     let (rooms, usage, stop) = (
         Arc::clone(r.inner()),
@@ -5949,6 +5962,7 @@ async fn usage_day(
             agent_kinds: agent_kinds.into_iter().collect(),
             signed_in,
             ai: !b.config().no_ai_enabled,
+            voice: Some(voice),
         };
         usage.used(setup, &usage::Now::read(), stop.is_stopped());
         Ok(())
@@ -11853,6 +11867,7 @@ pub fn run() {
             usage_count,
             usage_day,
             usage_noted,
+            usage_problem,
             usage_sent_show,
             usage_set,
             usage_view,

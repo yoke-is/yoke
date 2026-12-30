@@ -1,7 +1,8 @@
 // Agents stopped at a numbered choice on their screen, per project, read with
 // each status light, and answering one from the thread.
 
-import { call, render, state } from "./app";
+import { call, inboxShown, render, state } from "./app";
+import { used } from "./called";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { answerFailed, forPerson, pressedTooLate, promptCandidates, withLead, type AgentPrompt, type PromptRead } from "./promptLogic";
@@ -186,12 +187,14 @@ export function waitingNames(p: Project): string[] {
 export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   if (prompts.sending.has(ask.id)) return;
   prompts.sending.add(ask.id);
+  const inInbox = inboxShown();
   bump(p.id);
   prompts.note.delete(p.id);
   render();
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
+    if (r === "pressed" && inInbox) used("inbox_item_answered");
     if (r === "pressed") prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
     if (r === "gone") prompts.note.set(p.id, pressedTooLate(shownName(p, ask.agent)));
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);

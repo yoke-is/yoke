@@ -2,6 +2,7 @@ import { catchUpShown, openCatchUp } from "./components/catchUpView";
 import "./commandPalette.css";
 import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
+import { countSearches } from "./called";
 import { oneKeyOn } from "./oneKey";
 import { shortcut } from "./shortcutsLogic";
 import { agentName, stateWord } from "./agentLogic";
@@ -120,6 +121,7 @@ export function openCommandPalette(beforeActivate = beforeAny) {
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"))));
   const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, explicitSelection: false, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map(), beforeActivate };
   palette = current;
+  countSearches(input);
   input.addEventListener("input", () => { current.selected = 0; current.explicitSelection = false; draw(current, false); });
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
   document.body.append(el); place(el); draw(current); input.focus();

@@ -4,6 +4,7 @@
 import { safeUpdateMoment, type UpdateSafety } from "../updateSafetyLogic";
 import { listen } from "@tauri-apps/api/event";
 import { call, render } from "../app";
+import { failed } from "../called";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
@@ -68,6 +69,7 @@ async function checkForUpdate() {
   } catch (e) {
     outcome = { kind: "error", message: message(e) };
   }
+  if (outcome.kind === "error") failed("update_failed");
   updates.state = afterCheck(updates.state, true, outcome);
   render();
 }
@@ -79,6 +81,7 @@ async function restartToUpdate() {
   try {
     await call("update_restart");
   } catch (e) {
+    failed("update_failed");
     updates.state = { phase: "done", manual: true, outcome: { kind: "error", message: message(e) } };
     render();
   }

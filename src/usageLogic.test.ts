@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { agentsSeen, featureOf, pageOf } from "./usageLogic";
+import { agentsSeen, featureOf, pageOf, problemOf, settingsFeature } from "./usageLogic";
+
+/** The words `Feature` in usage.rs is written as. */
+const featureNames = (rust: string) => rust.slice(rust.indexOf("pub enum Feature {") + 18).split("}")[0]
+  .replace(/#\[serde\(rename = "(\w+)"\)\]\s*\w+/g, "$1").split(",").map((n) => n.trim()).filter(Boolean)
+  .map((n) => n.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase());
 
 describe("what a command counts as", () => {
   it("names the feature a person used, and nothing for any other command", () => {
@@ -43,21 +48,44 @@ describe("what a command counts as", () => {
 
   it("uses only names the Mac takes, and commands it has", () => {
     const rust = readFileSync("src-tauri/src/usage.rs", "utf8");
-    const names = rust.slice(rust.indexOf("pub enum Feature {") + 18).split("}")[0].split(",").map((n) => n.trim()).filter(Boolean)
-      .map((n) => n.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase());
+    const all = featureNames(rust);
+    const names = all.filter((n) => !n.startsWith("settings_"));
     const map = readFileSync("src/usageLogic.ts", "utf8").match(/^ {2}([a-z_]+): "([a-z_]+)",$/gm)!.map((l) => l.trim().slice(0, -2).split(': "'));
     // Those counted where the person acts, by file.
-    const said = ["src/board.ts", "src/components/autonomyDialog.ts", "src/components/jobsDialog.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/deployView.ts", "src/components/imageFeedback.ts", "src/components/inboxCard.ts", "src/components/newChat.ts", "src/drag/popover.ts", "src/guestOwner.ts", "src/room.ts", "src/voice/controller.ts"]
+    const said = ["src/agentPrompts.ts", "src/board.ts", "src/called.ts", "src/components/agentAsks.ts", "src/components/autonomyDialog.ts", "src/components/jobsDialog.ts", "src/components/boardView.ts", "src/components/composer.ts", "src/components/deployView.ts", "src/components/imageFeedback.ts", "src/components/inboxCard.ts", "src/components/inboxView.ts", "src/components/newChat.ts", "src/components/sitePreview.ts", "src/drag/popover.ts", "src/guestOwner.ts", "src/room.ts", "src/voice/controller.ts"]
       .flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bused\("([a-z_]+)"\)/g)].map((m) => m[1]));
-    expect([...new Set(said)].sort()).toEqual(["autonomy_changed", "job_changed", "message_sent", "person_invited", "project_shared", "task_changed", "task_moved", "voice_used"]);
-    expect(map.length).toBe(22);
-    const mac = readFileSync("src-tauri/src/lib.rs", "utf8") + readFileSync("src-tauri/src/voice/mod.rs", "utf8");
+    expect([...new Set(said)].sort()).toEqual(["autonomy_changed", "inbox_item_answered", "job_changed", "message_sent", "page_made_public", "person_invited", "project_shared", "search", "task_changed", "task_moved", "voice_used"]);
+    expect(map.length).toBe(23);
+    const mac = readFileSync("src-tauri/src/lib.rs", "utf8") + readFileSync("src-tauri/src/voice/mod.rs", "utf8") + readFileSync("src-tauri/src/support_dm.rs", "utf8");
     for (const [cmd, feature] of map) {
       expect(names, cmd).toContain(feature);
       expect(mac.includes(`fn ${cmd}(`), cmd).toBe(true);
     }
     const pages = ["chat", "board", "library", "memory", "deploy", "shipped", "inbox", "people", "settings"];
     expect([...new Set([...pages, ...map.map(([, f]) => f), ...said])].sort()).toEqual([...names].sort());
+  });
+});
+
+describe("a section of Settings", () => {
+  it("counts by its heading, and each heading has a word the Mac takes", () => {
+    expect([settingsFeature("1Password"), settingsFeature("Tool paths on this Mac")]).toEqual(["settings_1password", "settings_tool_paths_on_this_mac"]);
+    // Every heading a file that draws Settings writes. A new one needs a word in usage.rs, and first on yoke.is's list.
+    const files = ["settings", "accounts", "aiSettings", "autoscale", "blogSettings", "buildCleanup", "knightwatchSettings", "onePassword", "orphanPreviews", "phone", "readAloudSettings", "roomList", "sendKey", "talkKeySettings", "usage", "voiceprint", "components/conciergeModel", "components/keepImproving"];
+    const headings = files.flatMap((f) => {
+      const found = [...readFileSync(`src/${f}.ts`, "utf8").matchAll(/h\("h2", \{\}, "([^"]+)"|title\.textContent = "([^"]+)"/g)].map((m) => m[1] ?? m[2]);
+      expect(found, f).not.toEqual([]);
+      return found;
+    });
+    const words = featureNames(readFileSync("src-tauri/src/usage.rs", "utf8")).filter((n) => n.startsWith("settings_"));
+    expect(headings.map(settingsFeature).sort()).toEqual(words.sort());
+  });
+});
+
+describe("what a command says went wrong", () => {
+  it("is a deploy that didn't go through, and nothing for any other answer", () => {
+    expect(problemOf("site_deploy", { ok: false, reason: "No index.html." })).toBe("deploy_failed");
+    expect(problemOf("site_deploy", { ok: true })).toBeNull();
+    expect(problemOf("site_take_down", { ok: false })).toBeNull();
   });
 });
 

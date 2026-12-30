@@ -4,6 +4,7 @@ vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import { keepingFocus } from "../dom";
 import { open } from "@tauri-apps/plugin-dialog";
+import { onUsed } from "../called";
 import { checksNotice, noteDeployed, onPreviewChange, previewSection, reloadPreview, sitePreview, unlistedSection, type HeadChecks, type Preview, readAccess, setAccess } from "./sitePreview";
 
 /** Pick `value` in the section's Access menu, as a person does. */
@@ -356,6 +357,19 @@ it("reads a project's previews only once every access change to any of them is a
   expect(ask).not.toHaveBeenCalled();
   answers[0].fail(new Error("offline"));
   expect([await first, await read, ask.mock.calls.length]).toEqual(["failed", "the setting", 1]);
+});
+
+it("counts a page made public once the change went through, and no other access", async () => {
+  const counted: string[] = [];
+  onUsed((f) => counted.push(f));
+  vi.mocked(call).mockRejectedValueOnce(new Error("offline"));
+  await setAccess("site-count", "public").catch(() => {});
+  vi.mocked(call).mockResolvedValue(null as never);
+  await setAccess("site-count", "permissioned");
+  expect(counted).toEqual([]);
+  await setAccess("site-count", "public");
+  expect(counted).toEqual(["page_made_public"]);
+  onUsed(null);
 });
 
 it("routes each Deploy section to its own preview and removes only the one taken down", async () => {

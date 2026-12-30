@@ -5,7 +5,7 @@
 import { state } from "./app";
 import { isGuestIn } from "./role";
 import { localPrefs } from "./voice/composer";
-import { AUTO_KEY, type Prefs } from "./voice/controller";
+import { AUTO_KEY, MODE_KEY, type Prefs } from "./voice/controller";
 
 export function voicePrefs(project: () => string | undefined): Prefs {
   const joined = (key: string) => {
@@ -20,3 +20,6 @@ export function voicePrefs(project: () => string | undefined): Prefs {
     set: (key, value) => localPrefs.set(joined(key) ?? key, value),
   };
 }
+
+/** Whether Speak or Push to talk is on. */
+export const voiceOn = () => ["speak", "ptt"].includes(localPrefs.get(MODE_KEY) ?? "");

@@ -1,6 +1,7 @@
 // Which of Yoke's features a person used, for the anonymous counts (src-tauri/src/usage.rs). Only
 // names from these lists are ever passed on: no argument, result or text of a command is.
 import type { Mode } from "./app";
+import type { Problem } from "./called";
 import type { View } from "./context";
 
 export type Page = View | "inbox" | "people" | "settings";
@@ -9,6 +10,7 @@ export type Page = View | "inbox" | "people" | "settings";
  *  time; every other command counts as nothing. What else is counted says so itself (`used`). */
 const FEATURES: Readonly<Record<string, string>> = {
   dm_send: "direct_message_sent",
+  support_dm_send: "direct_message_sent",
   screenshot_take: "screenshot_taken",
   selection_capture: "screenshot_taken",
   short_clip_record: "short_recorded",
@@ -53,6 +55,12 @@ export function featureOf(cmd: string, result: unknown): string | null {
   if (Object.hasOwn(HAPPENED, cmd) && !HAPPENED[cmd](result)) return null;
   return Object.hasOwn(FEATURES, cmd) ? FEATURES[cmd] : null;
 }
+
+/** What went wrong when a command answered that it did not work. One that threw says so in `call`. */
+export const problemOf = (cmd: string, result: unknown): Problem | null => (cmd === "site_deploy" && field(result, "ok") !== true ? "deploy_failed" : null);
+
+/** What picking the section of Settings with this heading counts as. The Mac takes only the ones it knows. */
+export const settingsFeature = (heading: string) => `settings_${heading.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
 
 /** The page on screen, or none while adding a project, or where a project's page would be and
  *  there is no project (`hasProject`). */

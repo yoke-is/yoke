@@ -276,6 +276,8 @@ export async function approve(source: CardSource): Promise<boolean> {
   let ok = false;
   /** The approval reached the agent: sent to it, or posted on the task with the Concierge told. */
   let reached = false;
+  /** It was approved before, and only the Concierge is told now. */
+  let again = false;
   let note = "";
   try {
     if (source.kind === "ask") {
@@ -295,6 +297,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       // The note unblockPlan reads, found the same way.
       const unblock = [...comments].reverse().find((c) => UNBLOCK.test(c.text.replace(/\r\n?/g, "\n")));
       const key = JSON.stringify([p.id, bead.id, unblock?.created_at ?? null, unblock?.text ?? null]);
+      again = untold.has(key);
       const actor = untold.get(key) ?? (await call<string>("bead_write", { id: p.id, bead: bead.id, write: { kind: "comment", text: APPROVED } }));
       ok = true;
       untold.set(key, actor);
@@ -309,6 +312,7 @@ export async function approve(source: CardSource): Promise<boolean> {
       : "The approval wasn't saved. Try again.";
   }
   posting = null;
+  if (ok && !again) used("inbox_item_answered");
   // Until the agent can know, the item stays listed: a failure on a card since closed shows there.
   if (reached) source.approved?.();
   // A card closed or replaced meanwhile keeps its own state.

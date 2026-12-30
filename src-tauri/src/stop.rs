@@ -1708,6 +1708,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "usage_count",
     "usage_day",
     "usage_noted",
+    "usage_problem",
     "usage_sent_show",
     "usage_set",
     "usage_view",

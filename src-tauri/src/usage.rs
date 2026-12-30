@@ -18,7 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -61,6 +61,7 @@ fn https(url: Option<&str>) -> Option<&str> {
 
 /// What a person can do in Yoke that is counted. The window names one; nothing else is accepted.
 /// `TaskChanged` is a task's title, who has it, its priority or who is Accountable, not a comment.
+/// Each `Settings…` is a section of Settings the person picked there or followed a link to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
@@ -92,7 +93,57 @@ pub enum Feature {
     PersonInvited,
     ItemLinkMade,
     PreviewDeployed,
+    PageMadePublic,
+    Search,
+    InboxItemAnswered,
     StopUsed,
+    SettingsAccounts,
+    SettingsAgents,
+    SettingsAnonymousUsage,
+    SettingsAppearance,
+    SettingsAutomaticStaffing,
+    SettingsAutonomy,
+    SettingsBlogs,
+    SettingsConcierge,
+    SettingsCredits,
+    SettingsDiskSpace,
+    SettingsGuidelines,
+    SettingsHelp,
+    SettingsIdleAgents,
+    SettingsIntegrations,
+    SettingsKeepImproving,
+    SettingsKeyboardShortcuts,
+    SettingsKnightwatchReviews,
+    SettingsMacs,
+    SettingsMemory,
+    #[serde(rename = "settings_1password")]
+    SettingsOnePassword,
+    SettingsPlow,
+    SettingsPreviewsFromRemovedProjects,
+    SettingsPushToTalk,
+    SettingsReadAloud,
+    SettingsRiskLevels,
+    SettingsSendingMessages,
+    SettingsSharedProjects,
+    SettingsShippedChart,
+    SettingsStopEverything,
+    SettingsTextReplacements,
+    SettingsToolPathsOnThisMac,
+    SettingsTryABot,
+    SettingsUpdates,
+    SettingsUsageLimits,
+    SettingsWhatLeavesTheMac,
+    SettingsYourPhone,
+    SettingsYourVoice,
+}
+
+/// What went wrong, and nothing of how: the error's own words stay on the Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    UpdateFailed,
+    SignInFailed,
+    DeployFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -142,6 +193,9 @@ pub struct Setup {
     pub agent_kinds: Vec<AgentKind>,
     pub signed_in: bool,
     pub ai: bool,
+    /// Speak or Push to talk is on. None on a day an older version kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<bool>,
 }
 
 /// `X.Y.Z`, so a version read back from a file can't be anything else.
@@ -196,7 +250,12 @@ pub enum What {
     Day {
         #[serde(flatten)]
         setup: Setup,
+        /// In how many clock hours of the day Yoke was in front. None when an older version kept it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hours: Option<u8>,
     },
+    #[serde(rename = "app_problem")]
+    Problem { kind: Problem },
     #[serde(rename = "app_feature_used")]
     FeatureUsed { feature: Feature, count: u32 },
 }
@@ -224,6 +283,12 @@ struct Day {
     /// None until the window has loaded what it lists, and then nothing is said of the setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     setup: Option<Setup>,
+    /// The hours, 0 to 23 UTC, in which Yoke was in front. Only how many there are is sent.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    hours: BTreeSet<u8>,
+    /// Each kind once, however often it happened that day.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    problems: BTreeSet<Problem>,
     #[serde(default)]
     features: BTreeMap<Feature, u32>,
 }
@@ -268,6 +333,13 @@ impl Saved {
         let day = |v: &Value| Day {
             version: part(&v["version"]),
             setup: part(&v["setup"]),
+            hours: (v["hours"].as_array().into_iter().flatten())
+                .filter_map(part)
+                .filter(|h| *h < 24)
+                .collect(),
+            problems: (v["problems"].as_array().into_iter().flatten())
+                .filter_map(part)
+                .collect(),
             features: (v["features"].as_object().into_iter().flatten())
                 .filter_map(|(f, n)| Some((part(&json!(f))?, part(n)?)))
                 .collect(),
@@ -545,7 +617,18 @@ impl Usage {
 
     /// Yoke's window is being used, on a Mac set up like this.
     pub fn used(&self, setup: Setup, now: &Now, stopped: bool) {
-        self.today(now, stopped, |day| day.setup = Some(setup));
+        let hour = (now.at.rem_euclid(86_400) / 3600) as u8;
+        self.today(now, stopped, |day| {
+            day.setup = Some(setup);
+            day.hours.insert(hour);
+        });
+    }
+
+    /// Something the person asked for failed.
+    pub fn problem(&self, kind: Problem, now: &Now, stopped: bool) {
+        self.today(now, stopped, |day| {
+            day.problems.insert(kind);
+        });
     }
 
     fn today(&self, now: &Now, stopped: bool, change: impl FnOnce(&mut Day)) {
@@ -572,7 +655,11 @@ impl Usage {
             let Some(noon) = noon(&day) else { continue };
             let version = counted.version.unwrap_or_else(|| self.version.clone());
             if let Some(setup) = counted.setup {
-                self.add_as(s, noon, version.clone(), What::Day { setup });
+                let hours = (!counted.hours.is_empty()).then_some(counted.hours.len() as u8);
+                self.add_as(s, noon, version.clone(), What::Day { setup, hours });
+            }
+            for kind in counted.problems {
+                self.add_as(s, noon, version.clone(), What::Problem { kind });
             }
             for (feature, count) in counted.features {
                 let count = count.clamp(1, MOST);

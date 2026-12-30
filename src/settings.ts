@@ -45,6 +45,8 @@ import { stopNote } from "./stopLogic";
 import { withHelpAsk } from "./components/helpAsk";
 import { oneKeyChoice } from "./oneKey";
 import { keepImprovingSection } from "./components/keepImproving";
+import { used } from "./called";
+import { settingsFeature } from "./usageLogic";
 import { conciergeModelSection } from "./components/conciergeModel";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -192,6 +194,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         section.scrollIntoView({ block: "start" });
         held = section;
         highlight(label);
+        used(settingsFeature(label));
       });
       button.setAttribute("aria-controls", section.id);
       return button;
@@ -215,6 +218,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   };
   const search = settingsSearch(nav, () => sections, (name, whole) => {
     highlight(name);
+    used(settingsFeature(name));
     if (whole) held = sectionNamed(name);
   });
   focusSearch = search.focus;
@@ -248,6 +252,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
       highlight(section);
+      used(settingsFeature(section));
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {

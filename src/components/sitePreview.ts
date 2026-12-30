@@ -1,5 +1,6 @@
 import { open as chooseFolder } from "@tauri-apps/plugin-dialog";
 import { call, render } from "../app";
+import { used } from "../called";
 import { button, focusKeyed, h } from "../dom";
 import type { Project } from "../logic";
 import { askPublic } from "./askPublic";
@@ -53,7 +54,9 @@ function noteChanged(id: string) {
 export function setAccess(id: string, access: PreviewAccess): Promise<void> {
   const project = projectOf(id);
   noteChanged(id);
-  const change = call<void>("site_access_set", { id, access });
+  const change = call<void>("site_access_set", { id, access }).then(() => {
+    if (access === "public") used("page_made_public");
+  });
   changes.set(project, Promise.allSettled([changes.get(project), change]).then(() => {}));
   return change;
 }

@@ -120,7 +120,11 @@ export interface ControllerOptions {
   thread?: () => string | undefined;
 }
 
-const MODE_KEY = "yoke.voice.mode";
+export const MODE_KEY = "yoke.voice.mode";
+/** The day voice was last counted as used, so that a mic Yoke opened by itself, as Speak left on
+ *  does, counts once a day when it is spoken to. */
+let countedOn = "";
+const today = () => new Date().toDateString();
 export const AUTO_KEY = "yoke.voice.autoSend";
 const MIC_PROBLEMS = new Set(["mic-denied", "mic-restricted", "mic-unanswered"]);
 
@@ -798,6 +802,10 @@ export class VoiceController {
           this.showHeld();
           break;
         }
+        if (countedOn !== today()) {
+          used("voice_used");
+          countedOn = today();
+        }
         this.placed();
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
@@ -945,7 +953,10 @@ export class VoiceController {
           try {
             this.newSession = true;
             await this.o.backend.start({ judge });
-            if (this.asked) used("voice_used");
+            if (this.asked) {
+              used("voice_used");
+              countedOn = today();
+            }
             this.asked = false;
             this.judging = judge;
             this.s.listening = true;
