@@ -5,6 +5,7 @@
 
 import type { Person } from "../signin";
 import type { UiError } from "../logic";
+import { usableName } from "../joinNameLogic";
 
 /** Must match SCOPES in src-tauri/src/auth.rs. */
 export const SCOPES = "openid profile email offline_access user:org:read";
@@ -163,18 +164,20 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       if ((e as UiError).message === SIGNED_OUT) return null;
       throw e;
     }
-    type Info = { name?: string; given_name?: string; family_name?: string; email?: string };
+    type Info = { name?: string; preferred_username?: string; given_name?: string; family_name?: string; email?: string };
     let i: Info = {};
     try {
       const r = await reach(`${cfg.issuer}/oauth/userinfo`, { headers: { authorization: `Bearer ${token}` } });
       if (r.ok) {
         const value = await r.json();
-        if (value && typeof value === "object") for (const field of ["name", "given_name", "family_name", "email"] as const) {
+        if (value && typeof value === "object") for (const field of ["name", "preferred_username", "given_name", "family_name", "email"] as const) {
           if (typeof value[field] === "string") i[field] = value[field];
         }
       }
     } catch { /* The token identifies the person even if the display name is unavailable. */ }
-    const name = i.name?.trim() || [i.given_name, i.family_name].filter(Boolean).join(" ").trim() || i.email || "another person";
+    const names = [i.name, [i.given_name, i.family_name].filter(Boolean).join(" "), i.preferred_username].map((n) => n?.trim() ?? "");
+    // The first that others are shown; with none, the first there is.
+    const name = names.find(usableName) || names.find(Boolean) || i.email || "another person";
     if (epoch !== started) return null;
     const sub = claims(token)?.sub;
     if (typeof sub !== "string") throw fail("auth", "unreadable sign-in");

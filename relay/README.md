@@ -190,6 +190,31 @@ midnight UTC. Three rules keep that from happening again:
 Workers Paid has no daily cap for staging to use up, so staging doesn't have an account of its own.
 Think again if production needs a spending limit, or if staging's use starts to cost real money.
 
+## Hourly totals
+
+With `POSTHOG_HOURLY_TOKEN` set as a secret, the relay adds up each hour's requests and sends PostHog the totals once
+the hour is over (`src/hourCounts.ts`, one Durable Object). Without it, nothing is counted, kept or sent; the
+self-hosted server doesn't take the setting at all. The hosting dispatcher does the same with its own copy and secret.
+
+| Event | What it holds |
+|---|---|
+| `relay_hour`, one for each group used | `route` (a word from the fixed list `ROUTES`), `requests`, `errors_4xx`, `errors_5xx` |
+| `rooms_hour` | `rooms`: projects' rooms where, that hour, a person sent or changed something, connected or left (an agent's own work doesn't count). `people_at_busiest`: the most people connected to those rooms at once, someone in two rooms counting twice |
+| `hosting_hour` | from the relay `deploys` and `takedowns` (the owner's own, not a block or an unpaid page); from the dispatcher `pages`, `refusals` and `errors` |
+
+Each also says `source` (`relay` or `hosted`), the hour it covers, and `whole_hour`: false for the hour counting began in.
+A count of zero is left out of `hosting_hour`, and an event with nothing to say isn't sent. No id, address, path, name,
+message or error text is in them. To count a room once, the object keeps a hash of its id mixed with the hour, and
+deletes it when the hour ends; the hash is never sent.
+
+The totals are close, not exact: a Worker gathers for 10 seconds before it passes counts on, so one that is stopped
+first loses them, and counts gathered as an hour ends fall in the next. Totals PostHog doesn't take are tried again every
+10 minutes for a day, under the same event ids.
+
+Set it with `npx wrangler secret put POSTHOG_HOURLY_TOKEN`, adding `--env production` for production; sending starts at
+once. If a website sends to the same PostHog project, its token is public and anyone can post made-up totals with it, so
+don't act on these numbers alone.
+
 ## Identity (Clerk)
 
 Room routes use a Clerk OAuth access token, except for the public pages and shared-item reads described below. OAuth calls send it as
@@ -557,7 +582,7 @@ shows only when that didn't happen, and asks the person to log in again.
 | `event`, `channel`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
-| `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
+| `presence` | anyone admitted | guest Library parts (`lib-` IDs), which also carry a Viewer's joins and leaves of channels, go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
 | `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
 | `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
@@ -880,7 +905,7 @@ Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder 
 
 `npm run package:selfhost` (`scripts/package-selfhost.mjs`) builds the download for someone hosting their own: the
 bundle, `selfhost/yoke-server.mjs` (a launcher that uses only Node's own modules and writes the workerd config at each
-start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the seven Durable Object
+start), `selfhost/front.mjs`, `selfhost/clientKey.mjs` and a `package.json` that pins workerd. The launcher binds the eight Durable Object
 classes with their data in `YOKE_DATA`, and only the settings it lists (the Clerk ones above, APNs, Resend, the project
 and node timings, `NODE_SERVER_ORIGIN`) from its environment, so nothing of Yoke's is in the download. It refuses to
 start without the four Clerk settings, listens on `127.0.0.1:8787` unless `YOKE_LISTEN` says otherwise, and refuses
