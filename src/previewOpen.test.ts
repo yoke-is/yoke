@@ -41,7 +41,7 @@ it("redirects a signed-out viewer once, offers sign-in during a loop, and expire
   options.location.replace.mockClear();
   await openPreview(clerk, config, options);
   expect(options.location.replace).not.toHaveBeenCalled();
-  expect(options.status.textContent).toContain("Sign in to continue");
+  expect(options.status.textContent).toContain("Sign up or log in to continue");
   expect(options.status.querySelector("a")?.href).toBe("https://relay.example.test/preview/ydp-preview");
   await openPreview(clerk, config, { ...options, now: () => 161_000 });
   expect(options.location.replace).toHaveBeenCalledOnce();

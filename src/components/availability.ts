@@ -19,7 +19,7 @@ export function availabilityControl(owner = false): HTMLElement | null {
     const b = button([h("span", { class: "mode-icon" }, icon(mode === "here" ? House : Smartphone, 12)), h("span", { class: "mode-word" }, word)], () => void setAvailability(mode));
     b.setAttribute("aria-label", word);
     b.setAttribute("aria-pressed", String(value?.mode === mode));
-    b.title = !local ? unavailable : mode === "here" ? "Here: agents post in Yoke only" : "Away: also copy agent feedback to iMessage through Plow";
+    b.title = !local ? unavailable : mode === "here" ? "Here: agents post in Yoke only" : "Away: also text you answers, and what needs you, through Plow";
     if (!local) b.setAttribute("aria-description", unavailable);
     b.disabled = disabled;
     modes.append(b);
@@ -45,9 +45,9 @@ export function availabilityControl(owner = false): HTMLElement | null {
   const popover = h("section", { class: "availability-popover", "aria-label": "Here/Away settings" },
     h("div", { class: "availability-heading" }, h("h3", {}, "Here / Away"), dismiss),
     h("p", {}, "Here keeps replies, updates and screenshots in Yoke."),
-    h("p", {}, "Away also sends unanswered feedback to your iMessage chat through Plow."),
+    h("p", {}, "Away also sends answers to your messages, and anything that needs you, to your iMessage chat through Plow. Routine updates stay in Yoke."),
     h("label", {}, "When an update goes unanswered", minutes),
-    h("p", { class: "note" }, "A Yoke reply resets the timer. Keep Yoke running while Away."),
+    h("p", { class: "note" }, "A message you send in Yoke brings you back Here and resets the timer. Keep Yoke running while Away."),
     !value?.recipient ? h("p", { class: "note" }, "Automatic Away starts after you choose your private iMessage chat.") : null,
     h("h4", {}, "Your iMessage chat"),
     value?.recipient ? h("p", {}, value.recipient.name) : h("p", {}, "Choose your private chat with this Mac’s Plow line."),

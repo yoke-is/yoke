@@ -2,7 +2,8 @@
 // anything: someone's new message, a progress note, a reply, a reaction above them or on what they
 // read, a picture above them that loads late, a redraw of the whole window, leaving the chat and
 // coming back, or a click that puts focus or a selection in the thread. After each, the message at
-// the top of the view must be the same one, within 2px of where it was. Runs in Chromium and
+// the top of the view must be the same one, within 2px of where it was. A reader at the very top
+// stays at the top when something above the first turn grows. Runs in Chromium and
 // WebKit. With an OUT_DIR it saves a shot of the thread after each arrival.
 //   python3 scripts/check-ui.py --timeout 400 [--base origin/main] -- node dev/chatHoldStill.check.mjs [OUT_DIR]
 import { chromium, webkit } from 'playwright-core';
@@ -20,12 +21,11 @@ const failures = [];
 async function seed(page) {
   const events = [
     ...Array.from({ length: 150 }, (_, i) => [
-      { type: 'sent', id: `q${i}`, at: 1_000 + i * 10, to: ID, label: 'Concierge', text: `Question ${i}` },
       {
-        type: 'reply', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`, seq: null, is_final: true,
+        type: 'posted', id: `q${i}`, at: 1_001 + i * 10, file: `q${i}.md`,
         text: i === PICTURED
-          ? `Answer ${i}, with a picture.\n\n![Late picture](data:image/webp;base64,${WEBP})\n\nAfter the picture.`
-          : `Answer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.`,
+          ? `Question ${i}\n\nAnswer ${i}, with a picture.\n\n![Late picture](data:image/webp;base64,${WEBP})\n\nAfter the picture.\n\nThe last paragraph.`
+          : `Question ${i}\n\nAnswer ${i}, first paragraph.\n\nAnswer ${i}, second paragraph.\n\nAnswer ${i}, third paragraph.`,
       },
     ]).flat(),
     { type: 'sent', id: 'w1', at: Date.now(), to: ID, label: 'Concierge', text: 'Still waiting 0' },
@@ -108,7 +108,7 @@ async function run(engine) {
       ['a progress note', 600, () => record(page, { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.1.md', seq: 1, is_final: false, text: 'Looking into it now.\n\nStill looking.' })],
       ['a reply', 600, () => record(page, { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.md', seq: null, is_final: true, text: 'The answer, at last.\n\nWith a second paragraph.' })],
       ['a reaction above the view', 600, async () => { const n = turnOf(await place(page)) - 2; await record(page, { type: 'reaction', id: 'r1', at: Date.now(), target: `reply|q${n}|q${n}.md`, emoji: '👍', on: true, author: { name: 'atlas', role: 'agent' } }); }],
-      ['a reaction on the message being read', 600, async () => { const n = turnOf(await place(page)); await record(page, { type: 'reaction', id: 'r2', at: Date.now(), target: `message|q${n}`, emoji: '✅', on: true, author: { name: 'atlas', role: 'agent' } }); }],
+      ['a reaction on the message being read', 600, async () => { const n = turnOf(await place(page)); await record(page, { type: 'reaction', id: 'r2', at: Date.now(), target: `reply|q${n}|q${n}.md`, emoji: '✅', on: true, author: { name: 'atlas', role: 'agent' } }); }],
       ['a redraw of the whole window', 600, () => page.evaluate(async () => { const { render } = await import('/src/app.ts'); render(); })],
       ['leaving the chat and coming back', 600, () => page.evaluate(async () => { const { setView } = await import('/src/app.ts'); setView('board'); await new Promise((r) => setTimeout(r, 300)); setView('chat'); })],
       ['a message above the view growing in place, as a pill\'s state arrives', 600, () => page.evaluate(() => {
@@ -220,6 +220,29 @@ async function run(engine) {
     if (!loaded) failures.push(`${name}: the late picture never loaded`);
     if (!before.msg || after.msg !== before.msg || Math.abs(after.offset - before.offset) > 2) failures.push(`${name}, a picture at the top of the view loading late: the view moved (${at(before)} became ${at(after)})`);
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/hold-still-${name}-picture-loaded${tag}.png` });
+
+    // A reader at the very top of the thread stays there, to see what is above the first turn,
+    // when something there grows after they stopped (the notice or project details drawn late).
+    await page.reload();
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await page.locator('.thread [data-msg="q149#0"]').waitFor({ state: 'attached' });
+    await page.waitForTimeout(1000);
+    await settle(page);
+    for (let i = 0; i < 60 && (await page.evaluate(() => document.querySelector('.thread').scrollTop)) > 0; i++) await wheel(page, -4000);
+    // Past the 150 ms a stopped reader's place is read after.
+    await page.waitForTimeout(600);
+    const top0 = await page.evaluate(() => document.querySelector('.thread').scrollTop);
+    await page.evaluate(() => {
+      const first = document.querySelector('.thread [data-msg]');
+      first.before(Object.assign(document.createElement('div'), { className: 'late-above', style: 'height: 160px', textContent: 'Drawn late above the first turn.' }));
+    });
+    await page.waitForTimeout(600);
+    await settle(page);
+    const top1 = await page.evaluate(() => document.querySelector('.thread').scrollTop);
+    console.log(`${name}, growth above the first turn with the reader at the very top: scrollTop ${top0} -> ${top1}`);
+    if (top0 !== 0) failures.push(`${name}, growth above the first turn: not set up (the reader didn't reach the top, scrollTop ${top0})`);
+    else if (top1 > 2) failures.push(`${name}, growth above the first turn with the reader at the very top: the view moved down ${top1}px`);
+    if (out) await page.locator('.thread-box').screenshot({ path: `${out}/hold-still-${name}-very-top${tag}.png` });
 
     assert.deepEqual(errors, []);
   } finally {

@@ -219,3 +219,21 @@ it("refuses a file that isn't an image, and pushes nothing", () => {
 it("refuses a file name that would break the link", () => {
   expect(() => run(tmpdir(), "/nonexistent", "12", "my shot (1).png")).toThrow(expect.objectContaining({ status: 2 }));
 });
+
+it("adds images under bead-<id>/ for a bead id, without asking gh about a PR", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "phone.png"), png("P"));
+  const out = runWith({ FAKE_GH_ERROR: "gh should not be asked about a bead" }, work, remote, "yoke-0vwjv.2", join(dir, "phone.png"));
+  expect(out).toContain("![phone](https://raw.githubusercontent.com/o/r/pr-screenshots/bead-yoke-0vwjv.2/phone.png)");
+  expect(git(remote, "ls-tree", "-r", "--name-only", "pr-screenshots")).toBe("bead-yoke-0vwjv.2/phone.png");
+  expect(git(remote, "log", "-1", "--format=%s", "pr-screenshots")).toBe("Screenshots for bead yoke-0vwjv.2");
+});
+
+it("refuses a bead id of the wrong shape, and pushes nothing", () => {
+  const { dir, remote, work } = emptyRemote();
+  writeFileSync(join(dir, "shot.png"), png("x"));
+  for (const id of ["yoke-", "Yoke-abc", "yoke-abc.", "yoke-abc/../x", "-abc"]) {
+    expect(() => run(work, remote, id, join(dir, "shot.png")), id).toThrow(expect.objectContaining({ status: 2 }));
+  }
+  expect(git(remote, "branch", "--list")).toBe("");
+});

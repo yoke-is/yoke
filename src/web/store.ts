@@ -1,3 +1,4 @@
+import { cleanTicketLink } from './helpTickets';
 /** Browser ownership and room writes share a transaction, so a purge fences stale tabs. */
 export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
@@ -27,17 +28,17 @@ export function takeFallback(room: RoomRecord) {
   delete room.key_token; delete room.key_ask; delete room.key_asked;
   if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; channel?: string; ack?: { status: string; error?: string; message?: string } }
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; agent?: { member: string; name: string }; channel?: string; ack?: { status: string; error?: string; message?: string } }
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
-  constructor() { super('This browser no longer has this project open. Open it again or ask the host for a new link.'); }
+  constructor() { super('This browser no longer has this project open. Open it again or ask the owner for a new link.'); }
 }
 const fingerprint = (record: BrowserRecord | undefined, rooms: RoomRecord[]) =>
   JSON.stringify({ record, rooms: rooms.map(r => [r.room, r.relay, r.join_id, r.secret, r.outbox]) });
 const unsent = (rooms: RoomRecord[]) =>
   rooms.reduce((n, r) => n + (r.outbox ?? []).filter(p => !p.ack || ['waiting', 'held'].includes(p.ack.status)).length, 0);
 function signedIn(record: BrowserRecord | undefined, sub: string) {
-  if (!sub || record?.sub !== sub || !record.signedIn) throw new Error('Sign in again.');
+  if (!sub || record?.sub !== sub || !record.signedIn) throw new Error('Log in again.');
 }
 function currentJoin(rooms: RoomRecord[], expected: RoomRecord) {
   const saved = rooms.find(room => sameJoin(room, expected));
@@ -62,7 +63,14 @@ export class BrowserStore {
   }
   async snapshot() { return this.transaction(async (record, rooms) => ({ record, rooms, fingerprint: fingerprint(record, rooms), unsent: unsent(rooms) })); }
   async valid(sub: string) { return this.transaction(async r => !!sub && r?.sub === sub && r.signedIn); }
-  async rooms(sub: string) { return this.transaction(async (r, rooms) => sub && r?.sub === sub && r.signedIn ? rooms : []); }
+  async rooms(sub: string) {
+    return this.transaction(async (r, rooms, tx) => {
+      if (!sub || r?.sub !== sub || !r.signedIn) return [];
+      // Lines saved before the host's app kept ticket links to itself.
+      for (const room of rooms) if (Object.values(room.events ?? {}).filter(cleanTicketLink).length) tx.objectStore('rooms').put(room);
+      return rooms;
+    });
+  }
   async signIn(person: BrowserRecord, expected?: string) {
     return this.transaction(async (old, rooms, tx) => {
       const current = fingerprint(old, rooms);
@@ -74,7 +82,7 @@ export class BrowserStore {
   }
   async write(sub: string, room: RoomRecord | string) {
     return this.transaction(async (r, _rooms, tx) => {
-      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Sign in again.');
+      if (!sub || r?.sub !== sub || !r.signedIn) throw new Error('Log in again.');
       if (typeof room === 'string') tx.objectStore('rooms').delete(room); else tx.objectStore('rooms').put(room);
     });
   }

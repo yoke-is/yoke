@@ -28,6 +28,10 @@ struct RosterEntry {
     execution: String,
     ready: bool,
     baseline: bool,
+    /// Whether its newest report says a job it started still runs, passing over those filed while
+    /// it waits at a permission prompt; None before its first.
+    #[serde(default)]
+    job_left: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +73,14 @@ struct Agent {
     name: String,
     execution: String,
     ready: bool,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    blocked: Option<serde_json::Value>,
+    #[serde(default)]
+    paused: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct Ticket {
@@ -76,6 +88,8 @@ struct Ticket {
     #[serde(default)]
     full_id: Option<String>,
     cook: String,
+    #[serde(default)]
+    status: String,
     #[serde(default)]
     from: Option<String>,
     #[serde(default)]
@@ -120,9 +134,16 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
 /// How often a project's agent activity is read outside the chat poll of a swarm on this Mac:
 /// on another Mac each read is an SSH call, and the polls run every few seconds.
 const REMOTE_EVERY: Duration = Duration::from_secs(30);
+/// How often the activity of a swarm on this Mac is read at most: each read is a `kitchen`
+/// process its supervisor answers, and the chat poll runs every few seconds.
+const LOCAL_EVERY: Duration = Duration::from_secs(15);
 /// How long the paced reads leave a project alone after one failed: its Mac is asleep, out of
 /// reach, or runs a kitchen too old for full status.
 const REMOTE_BACKOFF: Duration = Duration::from_secs(300);
+
+/// How long a project whose swarm isn't open is left alone before its activity is read again,
+/// on this Mac too: a closed swarm has no agents running, and each read is a process to start.
+const CLOSED_RECHECK: Duration = Duration::from_secs(300);
 
 /// Marks a project's activity as being read until dropped.
 struct Capturing<'a> {
@@ -225,6 +246,22 @@ impl Threads {
         (!why.is_empty()).then(|| (activity_key(thread), why))
     }
 
+    /// Whether the last read of the project's activity failed, so its newest reports may be missing.
+    pub(crate) fn activity_unread(&self, thread: &str) -> bool {
+        self.activity_stale
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(thread)
+    }
+
+    /// Whether `cook`'s newest report says a job it started still runs, one the thread leaves out
+    /// (on another swarm's work, or Yoke's own notice) included. None: none read yet.
+    pub(crate) fn job_left(&self, thread: &str, cook: &str) -> Option<bool> {
+        let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
+        let read: Option<Checkpoint> = read_json(&path).ok()?;
+        read?.roster.get(cook)?.job_left
+    }
+
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
     fn capture_activity(
         &self,
@@ -249,8 +286,31 @@ impl Threads {
         let Some(_capturing) = self.start_capture(thread) else {
             return;
         };
-        // The chat poll reads this Mac's swarm each time; any other read waits its turn.
+        if self
+            .closed_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .is_some_and(|at| Instant::now() < *at)
+        {
+            return;
+        }
+        // Looked at before either turn is taken, so a read that must wait uses up neither.
+        if !remote
+            && self
+                .local_activity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(thread)
+                .is_some_and(|at| Instant::now() < *at)
+        {
+            return;
+        }
+        // The chat poll reads this Mac's swarm whenever it is due; any other read waits its turn.
         if (remote || every_project) && !self.remote_due(thread, stopped()) {
+            return;
+        }
+        if !remote && !self.local_due(thread) {
             return;
         }
         let read = self.capture_from(bridge, &project, thread, stopped);
@@ -258,16 +318,38 @@ impl Threads {
             .activity_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let mut stale = self
+            .activity_stale
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Err(error) = read else {
             errors.remove(thread);
-            return;
-        };
-        // A read Stop cut short isn't a failure, and is due again after Resume.
-        if stopped() {
-            self.remote_activity
+            stale.remove(thread);
+            self.closed_swarms
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(thread);
+            return;
+        };
+        stale.insert(thread.into());
+        drop(stale);
+        // A read Stop cut short isn't a failure, and is due again after Resume.
+        if stopped() {
+            for next in [&self.remote_activity, &self.local_activity] {
+                next.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(thread);
+            }
+            return;
+        }
+        // A swarm that isn't open has no agents running: nothing to show or log, and nothing to
+        // read until it may have opened.
+        if crate::kitchen_revive::not_open(&error).is_some() {
+            errors.remove(thread);
+            self.closed_swarms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(thread.into(), Instant::now() + CLOSED_RECHECK);
             return;
         }
         // The runtime's own words can name another Mac's paths: the log keeps only the kind.
@@ -308,6 +390,26 @@ impl Threads {
             set: &self.audit,
             thread: thread.to_string(),
         })
+    }
+
+    /// Let the next poll read a swarm on this Mac again, as if [`LOCAL_EVERY`] had passed.
+    #[cfg(test)]
+    pub(crate) fn local_read_due(&self) {
+        self.local_activity.lock().unwrap().clear();
+    }
+
+    /// Whether a project on this Mac may have its activity read now, and if so, when next.
+    fn local_due(&self, thread: &str) -> bool {
+        let now = Instant::now();
+        let mut next = self
+            .local_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if next.get(thread).is_some_and(|at| now < *at) {
+            return false;
+        }
+        next.insert(thread.into(), now + LOCAL_EVERY);
+        true
     }
 
     /// Whether a project on another Mac may have its activity read now, and if so, when next.
@@ -352,12 +454,15 @@ impl Threads {
                 .map_err(|e| BridgeError::Parse(format!("agent activity status --full: {e}")))
         };
         let cursor = previous.as_ref().and_then(|c| c.cursor.as_deref());
+        let asked = now_ms();
         let mut snapshot = match fetch(cursor) {
             Ok(snapshot) => snapshot,
-            // An expired cursor is refused; a Mac out of reach would only fail again.
+            // An expired cursor is refused; a Mac out of reach, or a swarm that isn't open, would
+            // only fail again.
             Err(error @ (BridgeError::Unreachable(_) | BridgeError::Timeout(_))) => {
                 return Err(error)
             }
+            Err(error) if crate::kitchen_revive::not_open(&error).is_some() => return Err(error),
             Err(_) if cursor.is_some() => fetch(None)?,
             Err(error) => return Err(error),
         };
@@ -368,7 +473,33 @@ impl Threads {
         {
             snapshot = fetch(None)?;
         }
+        self.time_pickups(project, &snapshot, asked);
         self.ingest_activity(project, snapshot, previous, &path)
+    }
+
+    /// Notes which people's messages this read, asked for at `asked`, shows taken up.
+    fn time_pickups(&self, project: &Project, snapshot: &Snapshot, asked: u64) {
+        use crate::message_timing::{Seen, Who};
+        let changed: Vec<Seen> = (snapshot.tickets.iter())
+            .map(|t| {
+                let agent = (snapshot.agents.iter())
+                    .map(|v| &v.agent)
+                    .find(|a| a.name == t.cook);
+                Seen {
+                    ticket: &t.id,
+                    full_id: t.full_id.as_deref(),
+                    status: &t.status,
+                    held: agent.is_some_and(|a| a.blocked.is_some() || a.paused.is_some()),
+                    who: Who {
+                        agent: Some(t.cook.clone()),
+                        model: agent.and_then(|a| a.model.clone()),
+                        account: agent.and_then(|a| a.account.clone()),
+                    },
+                }
+            })
+            .collect();
+        self.timing
+            .look(self.app_dir(), &project.id, asked, now_ms(), &changed);
     }
 
     fn ingest_activity(
@@ -555,9 +686,15 @@ impl Threads {
                 let old = baseline
                     .and_then(|p| p.roster.get(&agent.name))
                     .filter(|old| old.execution == agent.execution);
+                let newest = (snapshot.reports.iter())
+                    .filter(|r| r.cook == agent.name && !crate::retire_finished::at_prompt(&r.text))
+                    .max_by_key(|r| r.received_at);
                 (
                     agent.name.clone(),
                     RosterEntry {
+                        job_left: newest
+                            .map(|r| crate::retire_finished::left_running(&r.text))
+                            .or_else(|| old.and_then(|old| old.job_left)),
                         execution: agent.execution.clone(),
                         ready: agent.ready || old.is_some_and(|old| old.ready),
                         baseline: baseline.is_none() || old.is_some_and(|old| old.baseline),
@@ -684,7 +821,11 @@ mod tests {
                 "chef".into(),
                 "--".into(),
                 "eng".into(),
-                crate::bridge::notice_body(line),
+                format!(
+                    "{}\n\n{}",
+                    crate::bridge::notice_body(line),
+                    crate::waiting::ahead(&p.id, "eng")
+                ),
             ]]
         );
         assert!(crate::bridge::notice_body(line).ends_with("exactly SILENT."));
@@ -1012,6 +1153,13 @@ mod polling_tests {
             "this Mac's swarm too, paced"
         );
         assert_eq!(rig.calls().len(), 1);
+        // Just read by the chat poll: this one waits, and keeps its own turn for when it needn't.
+        t.remote_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &local.id, &|| false);
+        assert_eq!(rig.calls().len(), 1);
+        t.local_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &local.id, &|| false);
+        assert_eq!(rig.calls().len(), 2);
         fs::remove_file(rig.dir.path().join("kitchen.log")).unwrap();
         let remote = rig.project("box", "remote", "/");
         t.poll_every_activity(&rig.bridge, &remote.id, &|| true);
@@ -1050,6 +1198,13 @@ mod polling_tests {
         assert!(rig.calls().is_empty());
         assert_eq!(t.activity_errors.lock().unwrap()[&p.id], "kept");
         assert!(!t.remote_activity.lock().unwrap().contains_key(&p.id));
+        // The same for a swarm on this Mac, which has its own turn.
+        let local = rig.project(LOCAL, "local", "/");
+        asked.set(0);
+        t.poll_every_activity(&rig.bridge, &local.id, &stopped);
+        // Once before the read, again inside it, and once more after it fails.
+        assert!(asked.get() > 2, "the read began");
+        assert!(!t.local_activity.lock().unwrap().contains_key(&local.id));
     }
 
     #[test]
@@ -1126,6 +1281,70 @@ mod polling_tests {
     }
 
     #[test]
+    fn a_mac_out_of_reach_leaves_the_activity_unread_until_a_read_works() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let mut p = rig.project("down", "remote", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(!t.activity_unread(&p.id));
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(t.activity_unread(&p.id));
+        assert!(t.activity_error(&p.id).is_none(), "its own state says so");
+        p.kitchen.host = "box".into();
+        rig.bridge
+            .store()
+            .save_projects(std::slice::from_ref(&p))
+            .unwrap();
+        t.remote_activity.lock().unwrap().clear();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert!(!t.activity_unread(&p.id));
+    }
+
+    #[test]
+    fn a_job_left_by_a_turn_the_thread_leaves_out_counts_until_the_next_report_or_agent() {
+        let jobs = "Waiting.\n\nBackground work remains: [{\"id\":\"b1\"}]. The turn has finished; these tasks are not awaited.";
+        let rig = Rig::new();
+        let p = rig.project("box", "remote", "/");
+        let dir = rig.bridge.store().dir();
+        // Each read starts from what is on disk, as after a restart.
+        let read = |execution: &str, reports: serde_json::Value| {
+            let snapshot = serde_json::from_value::<Snapshot>(serde_json::json!({"kitchen_id":"K", "cursor":"c.1",
+                "agents":[{"agent":{"name":"eng","execution":execution,"ready":true}}],
+                "tickets":[{"id":"t1","cook":"eng","text":"Look","origin":"/other/kitchen"}], "reports":reports}))
+            .unwrap();
+            let t = Threads::new(dir);
+            let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+            let old = read_json(&path).unwrap();
+            t.ingest_activity(&p, snapshot, old, &path).unwrap();
+            t.job_left(&p.id, "eng")
+        };
+        let one =
+            serde_json::json!({"id":"r1","cook":"eng","ticket":"t1","text":jobs,"received_at":1});
+        let two = serde_json::json!({"id":"r2","cook":"eng","ticket":"t2","text":"Done.","received_at":2});
+        assert_eq!(read("e1", serde_json::json!([])), None);
+        assert_eq!(read("e1", serde_json::json!([one])), Some(true));
+        assert!(!Threads::new(dir)
+            .load(&p.id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(
+                e,
+                Event::AgentChat {
+                    activity: Some(AgentActivity::Report),
+                    ..
+                }
+            )));
+        assert_eq!(read("e1", serde_json::json!([])), Some(true), "kept");
+        let prompt = serde_json::json!({"id":"r3","cook":"eng","ticket":null,"received_at":3,
+            "text":"Claude blocked, needs approval: PermissionRequest\nLook at its screen with kitchen peek eng."});
+        let at_prompt = Some(true);
+        assert_eq!(read("e1", serde_json::json!([one, prompt])), at_prompt);
+        assert_eq!(read("e1", serde_json::json!([prompt])), at_prompt, "alone");
+        assert_eq!(read("e2", serde_json::json!([])), None, "a new agent");
+        assert_eq!(read("e2", serde_json::json!([two, one])), Some(false));
+    }
+
+    #[test]
     fn a_read_that_succeeds_clears_a_kept_failure() {
         let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
         let rig = Rig::with_status(&value.to_string());
@@ -1165,6 +1384,85 @@ mod polling_tests {
             .unwrap();
         assert!(!rig.calls().is_empty());
         assert!(shown.errors.is_empty(), "a read that works clears it");
+    }
+
+    #[test]
+    fn polls_seconds_apart_read_a_local_swarm_once_and_the_every_project_poll_takes_no_turn_unread()
+    {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let reads = || rig.calls().iter().filter(|c| c[0] == "status").count();
+        let poll = || {
+            t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+                .unwrap()
+        };
+        poll();
+        poll();
+        assert_eq!(reads(), 1);
+        let next = t.local_activity.lock().unwrap()[&p.id];
+        assert!(next > Instant::now() + Duration::from_secs(10));
+        assert!(next <= Instant::now() + LOCAL_EVERY);
+        // The every-project poll isn't due: the chat poll still gets its turn.
+        t.local_activity.lock().unwrap().clear();
+        t.remote_activity
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), Instant::now() + REMOTE_EVERY);
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert_eq!(reads(), 1);
+        poll();
+        assert_eq!(reads(), 2);
+    }
+
+    #[test]
+    fn a_swarm_that_isnt_open_counts_as_no_agents_and_is_left_alone_until_it_may_have_opened() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"c.1", "agents":[], "tickets":[
+            {"id":"t1","cook":"eng","from":"lead","text":"Local ticket", "queued_at":100}
+        ], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        rig.kitchen_cases(
+            r#"  status)
+    if [ -e "$(dirname "$0")/closed-swarm" ]; then
+      echo "ERR_KITCHEN supervisor unavailable: kitchen local is not open; run kitchen open --resume in /work/local" >&2; exit 1
+    fi
+    exit 99 ;;"#,
+        );
+        let marker = rig.dir.path().join("closed-swarm");
+        std::fs::write(&marker, "").unwrap();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        assert_eq!(t.activity_error(&p.id), None);
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "status").count(),
+            1,
+            "asked once, not again without the cursor"
+        );
+        // Neither poll asks again for five minutes, though this Mac's swarm is due.
+        t.local_activity.lock().unwrap().clear();
+        t.poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        t.poll_every_activity(&rig.bridge, &p.id, &|| false);
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "status").count(), 1);
+        assert!(t.closed_swarms.lock().unwrap()[&p.id] > Instant::now() + Duration::from_secs(240));
+        // Opened since, and due: read as usual.
+        std::fs::remove_file(&marker).unwrap();
+        t.closed_swarms
+            .lock()
+            .unwrap()
+            .insert(p.id.clone(), Instant::now());
+        t.local_activity.lock().unwrap().clear();
+        let polled = t
+            .poll_with_activity(&rig.bridge, &p.id, None, &|| false)
+            .unwrap();
+        assert!(polled.errors.is_empty());
+        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        assert!(t.closed_swarms.lock().unwrap().is_empty());
     }
 
     #[test]

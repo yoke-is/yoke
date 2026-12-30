@@ -14,11 +14,16 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const apns = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
 export default defineConfig({
+  // In its default place, node_modules/.vite, every worktree that links one shared copy of
+  // node_modules would overwrite the same record of the last run's failures and timings.
+  cacheDir: ".vite",
   test: { testTimeout: timeout, hookTimeout: timeout },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {
+        // Not in wrangler.toml until its bucket exists.
+        r2Buckets: ["VIDEOS"],
         bindings: {
           SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
           SPARKLE_API_URL: "https://sparkle.test/public/v1",
@@ -30,7 +35,9 @@ export default defineConfig({
           CLERK_AUDIENCE: "yoke-desktop-test",
           CLERK_JWT_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
           CLERK_SECRET_KEY: "sk_test_not_a_real_key",
+          SIGNUP_MAILBOX_KEY: "test-signup-mailbox-key",
           CLERK_API_URL: "https://api.clerk.test",
+          CLERK_DOMAIN_ISSUERS: "https://clerk.yoke.test",
           TEST_JWT_PRIVATE: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
           RESEND_API_KEY: "re_test_fake",
           APNS_KEY: apns.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),

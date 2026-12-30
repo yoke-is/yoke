@@ -9,9 +9,10 @@ import { icon } from "./icons";
 import { openViewer, type Viewed } from "./attachmentViewer";
 import { whenNear } from "./messageImage";
 import { toast } from "./toast";
+import { stepFailed, stepTo, type Step } from "./viewerSteps";
 import type { UiError } from "../logic";
 
-type OpenImage = (image: Viewed, opener: () => HTMLElement | null) => void;
+type OpenImage = (image: Viewed, opener: () => HTMLElement | null, step: Step | null) => void;
 
 export interface Tile {
   name: string;
@@ -30,6 +31,8 @@ export interface Tile {
   actions?: HTMLElement | null;
   /** The viewer for a sent screenshot. */
   view?: OpenImage;
+  /** For a sketch: opens its drawing in the sketch editor. */
+  edit?: () => void;
 }
 
 export function attachmentTile(t: Tile): HTMLElement {
@@ -46,23 +49,28 @@ export function attachmentTile(t: Tile): HTMLElement {
     h("span", { class: "attach-actions-slot" }, t.actions ?? null),
     t.remove ?? null,
   );
-  if (!shown) {
-    whenNear(tile, () => {
-      imageData(t.picture, t.project ?? null).then(
-        (data) => { shown = data; img.src = data; tile.classList.remove("loading"); },
-        () => { tile.classList.remove("loading"); tile.classList.add("missing"); open.disabled = true; img.alt = `${t.name} (couldn't load)`; },
-      );
-    });
-  }
+  const load = () => imageData(t.picture, t.project ?? null).then(
+    (data) => { shown = data; img.src = data; tile.classList.remove("loading"); },
+    () => { tile.classList.remove("loading"); tile.classList.add("missing"); open.disabled = true; img.alt = `${t.name} (couldn't load)`; },
+  );
+  if (!shown) whenNear(tile, () => void load());
   open.addEventListener("click", () => {
+    const step = stepTo(open);
+    // Stepped to in the viewer before it came near the view.
+    if (!t.large && !shown && step) void load().then(() => (shown ? show(step) : stepFailed(step)));
+    else show(step);
+  });
+  const show = (step: Step | null) => {
     const picture = t.large ?? shown;
     if (!picture) return;
     // A redraw while the viewer is open replaces this tile: focus goes back to the one in its place.
     const msg = tile.closest("[data-msg]")?.getAttribute("data-msg");
     const scope = msg ? `[data-msg="${CSS.escape(msg)}"]` : ".vc-box";
     const opener = () => (open.isConnected || !t.path ? open : [...document.querySelectorAll<HTMLElement>(`${scope} .attach-tile`)].find((x) => x.dataset.path === t.path)?.querySelector<HTMLElement>(".attach-open") ?? null);
-    (t.view ?? openViewer)({ name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}) }, opener);
-  });
+    const viewed = { name: t.name, picture, ...(t.pdf ? { pdf: { path: t.path } } : {}), ...(t.edit ? { edit: t.edit } : {}) };
+    if (t.view) t.view(viewed, opener, step);
+    else openViewer(viewed, opener, undefined, step);
+  };
   return tile;
 }
 
@@ -99,8 +107,9 @@ function caption(f: SentFile, host: boolean, msg?: string, i = 0): HTMLElement {
  *  under it, and a named chip for any other file. `project`: whose thread the message is in. `host`: this window is the host's, whose Mac
  *  the files are on; `msg`: the message's id, so a redraw keeps focus on a file name. Never a
  *  file's path: only its name shows. `keep`: the button that keeps a file in the Library.
- *  `viewScreenshot` receives the kept image, independent of the source file. */
-export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage): HTMLElement {
+ *  `viewScreenshot` receives the kept image, independent of the source file. `edit`: what opens a
+ *  file's drawing in the sketch editor, when it is a sketch. */
+export function sentAttachmentStrip(files: SentFile[], project: string, host = false, msg?: string, keep?: (f: SentFile) => HTMLElement | null, viewScreenshot?: OpenImage, edit?: (f: SentFile) => (() => void) | undefined): HTMLElement {
   return h(
     "div",
     { class: "attach-strip sent" },
@@ -108,7 +117,7 @@ export function sentAttachmentStrip(files: SentFile[], project: string, host = f
       f.picture
         ? h("div", { class: "attach-sent" }, attachmentTile({
           project, name: f.name, picture: f.picture, pdf: f.pdf, path: f.path, actions: keep?.(f),
-          view: isCapturedScreenshot(f) ? viewScreenshot : undefined,
+          view: isCapturedScreenshot(f) ? viewScreenshot : undefined, edit: edit?.(f),
         }), caption(f, host, msg, i))
         : h("span", { class: "attach-chip", title: f.name }, icon(f.pdf ? FileText : File, 14), h("span", { class: "attach-name" }, f.name), keep?.(f) ?? null),
     ),

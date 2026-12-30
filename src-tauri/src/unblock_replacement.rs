@@ -231,7 +231,11 @@ mod tests {
         let asks = asks(&rig);
         assert_eq!(asks.len(), 1, "{asks:?}");
         assert_eq!(asks[0].0, CHIEF_OF_STAFF);
-        assert!(asks[0].1.contains("task-ab12") && asks[0].1.ends_with("Unblock: the fixed ask."));
+        let ahead = crate::waiting::ahead(&project.id, CHIEF_OF_STAFF);
+        assert!(asks[0].1.contains("task-ab12"));
+        assert!(asks[0]
+            .1
+            .ends_with(&format!("Unblock: the fixed ask.\n\n{ahead}")));
     }
 
     #[test]
@@ -278,14 +282,10 @@ mod tests {
         let threads = Threads::new(rig.bridge.store().dir());
         // atlas clocked out after the roster was read: kitchen refuses it before queueing.
         let refused = rig.dir.path().join("ticket-refused");
-        std::fs::write(
-            rig.dir.path().join("ticket-hook"),
-            format!(
-                "if [ \"$5\" = atlas ]; then echo 'ERR_KITCHEN unknown cook atlas' > '{0}'; else rm -f '{0}'; fi\n",
-                refused.display()
-            ),
-        )
-        .unwrap();
+        rig.kitchen_cases(&format!(
+            "  ticket) if [ \"$5\" = atlas ]; then echo 'ERR_KITCHEN unknown cook atlas' > '{0}'; else rm -f '{0}'; fi; exit 99 ;;",
+            refused.display()
+        ));
         let comments = [comment("Atlas", "Unblock: old.")];
         pass_on(
             &rig.bridge,

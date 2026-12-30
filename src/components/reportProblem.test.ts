@@ -8,7 +8,10 @@ const call = vi.fn(async (cmd: string, _a?: unknown) => {
   if (cmd === "report_send") return sendResult();
   return null;
 });
-vi.mock("../app", () => ({ call, render: vi.fn() }));
+const render = vi.hoisted(() => vi.fn());
+vi.mock("../app", () => ({ call, render }));
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), clear: () => store.clear() });
 
@@ -33,6 +36,30 @@ describe("report a problem", () => {
     call.mockClear();
     localStorage.clear();
     sendResult = async () => "https://yoke.is/support/t/#abc";
+  });
+
+  it("puts focus in the first empty field as it opens, and gives it back as it closes", async () => {
+    const mod = await import("./reportProblem");
+    // A redraw makes the control that opened it anew, as the sidebar's is.
+    const draw = () => {
+      const help = Object.assign(document.createElement("button"), { textContent: "Help" });
+      help.dataset.focusKey = "help";
+      document.body.replaceChildren(help, ...[mod.reportModal()].filter((x) => x !== null));
+    };
+    render.mockImplementation(draw);
+    try {
+      for (const [email, field] of [["", "email"], ["pat@example.com", "subject"]]) {
+        store.set("yoke.report.email", email);
+        draw();
+        document.querySelector("button")!.focus();
+        mod.openReport();
+        expect(document.activeElement!.getAttribute("name")).toBe(field);
+        mod.escapeReport();
+        expect(document.activeElement!.textContent).toBe("Help");
+      }
+    } finally {
+      render.mockReset();
+    }
   });
 
   it("sends exactly the previewed diagnostics, then links to the ticket", async () => {
@@ -116,5 +143,20 @@ describe("report a problem", () => {
     expect(mod.escapeReport()).toBe(true);
     expect(mod.reportModal()).toBeNull();
     expect(mod.escapeReport()).toBe(false);
+  });
+
+  it("in the web app, opens yoke.is/support in a new tab instead of a form it couldn't send", async () => {
+    const opened = vi.spyOn(window, "open").mockReturnValue(null);
+    platform.browserGuest = true;
+    try {
+      const mod = await import("./reportProblem");
+      mod.openReport();
+      expect(opened.mock.calls).toEqual([["https://yoke.is/support/", "_blank", "noopener,noreferrer"]]);
+      expect(mod.reportModal()).toBeNull();
+      expect(call).not.toHaveBeenCalled();
+    } finally {
+      platform.browserGuest = false;
+      opened.mockRestore();
+    }
   });
 });

@@ -169,7 +169,7 @@ export function profileOverlay(): HTMLElement | null {
   const alert = (text: string) => h("p", { class: "error", role: "alert" }, text);
   const p = signedInPerson();
   // Nothing here may read or change someone else's account.
-  if (p?.user_id !== d.owner) return frame(alert(p ? "A different account is signed in now. Close this and try again." : "You're signed out now. Close this, then sign in again."));
+  if (p?.user_id !== d.owner) return frame(alert(p ? "A different account is signed in now. Close this and try again." : "You're signed out now. Close this, then log in again."));
   const saved = ownPicture()!;
   const shown = d.photo === undefined ? saved.now() : d.photo;
   // There may be one that can't be shown, and it can still be removed.

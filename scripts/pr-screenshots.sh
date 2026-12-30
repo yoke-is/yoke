@@ -1,7 +1,9 @@
 #!/bin/bash
 # Publish screenshots for a PR body: scripts/pr-screenshots.sh PR_NUMBER IMAGE...
 # Adds each image as PR_NUMBER/<file name> on the single `pr-screenshots` branch and prints a
-# Markdown image line per file to paste into the PR. It never checks anything out or touches
+# Markdown image line per file to paste into the PR. Given a bead id (yoke-abc12.3) instead of a
+# number, it adds them under bead-<id>/, for evidence a bead keeps that no PR carries, such as an
+# audit's shots; a bead id is checked for its shape only. It never checks anything out or touches
 # your index: it builds the commit in a temporary index and pushes it as a fast-forward.
 # It refuses a number that isn't a PR in the repo, which it asks a signed-in `gh` about, and a
 # file that isn't a PNG, JPEG, GIF or WebP.
@@ -13,11 +15,15 @@ repo=${PR_SCREENSHOTS_REPO:-yoke-is/yoke}
 branch=pr-screenshots
 
 pr=${1:-}
-if ! [[ $pr =~ ^[1-9][0-9]*$ ]] || [ $# -lt 2 ]; then
-  echo "usage: $0 PR_NUMBER IMAGE..." >&2
+bead=
+if [[ $pr =~ ^[a-z][a-z0-9]*-[a-z0-9]+(\.[0-9]+)*$ ]]; then bead=$pr; fi
+if { [ -z "$bead" ] && ! [[ $pr =~ ^[1-9][0-9]*$ ]]; } || [ $# -lt 2 ]; then
+  echo "usage: $0 PR_NUMBER|BEAD_ID IMAGE..." >&2
   exit 2
 fi
 shift
+folder=${bead:+bead-$bead}
+folder=${folder:-$pr}
 for file in "$@"; do
   # The name goes into a URL and Markdown alt text unescaped.
   if ! [[ $(basename "$file") =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -34,7 +40,7 @@ for file in "$@"; do
 done
 # A typo or a probe would otherwise push a folder for a PR that doesn't exist.
 # Keeps gh's stderr only (stdout is dropped), all of it: the cause and gh's hints can come in any order.
-if ! err=$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null); then
+if [ -z "$bead" ] && ! err=$(gh pr view "$pr" --repo "$repo" --json number 2>&1 >/dev/null); then
   # gh's wording for a missing PR. If it changes, a missing PR is still refused, as a gh failure.
   if [[ $err =~ "Could not resolve to a PullRequest"|"no pull requests found" ]]; then
     echo "$repo has no PR #$pr" >&2
@@ -59,7 +65,7 @@ for i in "${!files[@]}"; do
     fi
     if [ "$name" = "${names[previous]}" ]; then
       printf 'Cannot upload %s and %s to the same path (%s). Rename one file.\n' \
-        "${files[previous]}" "${files[i]}" "$pr/$name" >&2
+        "${files[previous]}" "${files[i]}" "$folder/$name" >&2
       exit 2
     fi
   done
@@ -83,14 +89,14 @@ for attempt in 1 2 3; do
   rm -f "$index"
   if [ -n "$parent" ]; then GIT_INDEX_FILE=$index git read-tree "$parent"; fi
   for i in "${!files[@]}"; do
-    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,${blobs[i]},$pr/${names[i]}"
+    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,${blobs[i]},$folder/${names[i]}"
   done
   tree=$(GIT_INDEX_FILE=$index git write-tree)
-  commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots for PR $pr")
+  commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots for ${bead:+bead }${bead:-PR $pr}")
   if git push -q "$remote" "$commit:refs/heads/$branch"; then break; fi
   if [ "$attempt" = 3 ]; then exit 1; fi
 done
 
 for name in "${names[@]}"; do
-  echo "![${name%.*}](https://raw.githubusercontent.com/$repo/$branch/$pr/$name)"
+  echo "![${name%.*}](https://raw.githubusercontent.com/$repo/$branch/$folder/$name)"
 done

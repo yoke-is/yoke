@@ -1,5 +1,6 @@
-// A newly added project can be removed with Undo, a project Yoke gave its own swarm can be
-// moved back to the swarm it shared, and one moved back can be given its own swarm again.
+// A project Yoke gave its own swarm can be moved back to the swarm it shared, and one moved
+// back can be given its own swarm again. A newly added project shows no line: the add is still
+// logged, and Remove in the project's menu takes it out of Yoke, leaving its folder.
 import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -29,7 +30,7 @@ export async function noteLatest(id: string) {
       call<ProjectAction | null>("team_shared_choice", { id }),
     ]);
     if ((changed.get(id) ?? 0) !== at) return;
-    if (a) done.set(id, a);
+    if (a && a.kind !== "added") done.set(id, a);
     else done.delete(id);
     if (chose) shared.set(id, chose);
     else shared.delete(id);

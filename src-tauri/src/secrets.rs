@@ -202,18 +202,30 @@ pub fn redact(text: &str) -> String {
 }
 
 /// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
-/// the next line included. A word is hidden when it looks like a secret in its own line or in the
-/// lines' text glued end to end (each line trimmed of its spaces first, the way a wrap pads it),
-/// and a glued word is hidden on each line it crosses. Gluing can also join two unrelated words at
-/// a break and hide both: hiding too much is the safe side.
+/// the next line included, gluing each line trimmed of its spaces, the way a wrap pads it (see
+/// [`redact_lines_glued`]).
 pub fn redact_lines(lines: &[&str]) -> Vec<String> {
-    // Each line's trimmed text, as a range of the line, and where it starts in `glued`.
+    redact_lines_glued(lines, str::trim)
+}
+
+/// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
+/// the next line included. A word is hidden when it looks like a secret in its own line or in the
+/// lines' text glued end to end, where `part` picks the slice of each line that is glued (its text
+/// trimmed of spaces, the inside of a box, or the whole line), and a glued word is hidden on each
+/// line it crosses. Gluing can also join two unrelated words at a break and hide both: hiding too
+/// much is the safe side.
+pub fn redact_lines_glued(lines: &[&str], part: impl Fn(&str) -> &str) -> Vec<String> {
+    // Each line's glued part, as a range of the line, and where it starts in `glued`.
     let mut glued = String::new();
     let cores: Vec<(Range<usize>, usize)> = lines
         .iter()
         .map(|l| {
-            let start = l.len() - l.trim_start().len();
-            let core = l.trim();
+            let core = part(l);
+            let start = (core.as_ptr() as usize).wrapping_sub(l.as_ptr() as usize);
+            assert!(
+                core.len() <= l.len() && start <= l.len() - core.len(),
+                "part must return a slice of its line"
+            );
             let at = glued.len();
             glued.push_str(core);
             (start..start + core.len(), at)

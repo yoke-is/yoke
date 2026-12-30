@@ -60,7 +60,7 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   if (macFirst) mac.className = "button";
   if (app && macFirst) {
     open.className = "mac";
-    // The smaller link goes under the main button, as it does everywhere else on the page.
+    // The smaller link goes to the right of the main button.
     mac.after(open);
   }
   var status = d.getElementById("mac-status")!;
@@ -152,6 +152,9 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
   a.mac { display: block; font-size: .875rem; margin-top: .75rem; color: #56564f; }
+  .ways { display: flex; flex-wrap: wrap; align-items: center; column-gap: 1rem; }
+  .ways a.button { margin-right: 0; }
+  .ways a.mac { margin-top: 0; }
   a.button[hidden], a.mac[hidden] { display: none; }
   #mac-status { margin: .75rem 0 0; }
   #mac-status:empty { margin: 0; }
@@ -166,8 +169,10 @@ const render = (relay = "", app = "") => `<!DOCTYPE html>
   <section id="invite" hidden>
     <p class="lede" id="invitation">You're invited to join</p>
     <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
-    <a class="button" id="open" href="#">Open in browser</a>
-    <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
+    <div class="ways">
+      <a class="button" id="open" href="#">Open in browser</a>
+      <a class="mac" id="mac" href="#">Open in Yoke for Mac</a>
+    </div>
     <p id="mac-status" role="status"></p>
   </section>
   <section id="missing" hidden>
