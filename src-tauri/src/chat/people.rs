@@ -1,0 +1,913 @@
+//! Messages people write to each other. One that @-mentions only people still goes to the project's
+//! lead, which keeps up with what is said, but nobody waits on the lead for it: Yoke shows no wait,
+//! asks for no answer again, and doesn't warn when it can't tell whether the lead got it. The
+//! people it names read it in the chat.
+//!
+//! Such a message is saved as `unwatched`. So is Yoke's own setup message, which is always the
+//! host's and mentions no one; [`to_people`] tells the two apart, as `toPeople` in src/thread.ts
+//! does.
+
+use super::*;
+use crate::mention::{handles, mention_key};
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// `MENTION` in src/thread.ts: an @handle at the start of a word.
+static MENTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:^|\s)@([\p{L}\p{N}_](?:[\p{L}\p{M}\p{N}_.\x{200C}\x{200D}-]*[\p{L}\p{M}\p{N}_])?)",
+    )
+    .unwrap()
+});
+
+/// `text` with code and quoted lines blanked out, by `mentionSource`'s rules in src/thread.ts: a
+/// fence closes on at least as many of its marks, and a run of backticks on one just as long in
+/// the same paragraph.
+fn outside_code(text: &str) -> String {
+    static FENCE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
+    static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ \t]*>(?:[ \t]|$)").unwrap());
+    let mut fence: Option<String> = None;
+    let mut out = String::with_capacity(text.len());
+    let mut paragraph = String::new();
+    for line in text.split('\n') {
+        let code = match &fence {
+            Some(marker) => {
+                if line.trim().starts_with(marker.as_str()) {
+                    fence = None;
+                }
+                true
+            }
+            None => {
+                fence = FENCE.captures(line).map(|c| c[1].to_string());
+                fence.is_some() || QUOTE.is_match(line)
+            }
+        };
+        if code || line.trim().is_empty() {
+            out.push_str(&outside_spans(&paragraph));
+            paragraph.clear();
+            // A blank that isn't a space, so nothing after it reads as the start of a word.
+            out.push_str(if code { "\0\n" } else { "\n" });
+        } else {
+            paragraph.push_str(line);
+            paragraph.push('\n');
+        }
+    }
+    out.push_str(&outside_spans(&paragraph));
+    out
+}
+
+/// One paragraph with its backtick spans blanked out.
+fn outside_spans(paragraph: &str) -> String {
+    static TICKS: LazyLock<Regex> = LazyLock::new(|| Regex::new("`+").unwrap());
+    let runs: Vec<_> = TICKS.find_iter(paragraph).collect();
+    let mut out = String::with_capacity(paragraph.len());
+    let (mut kept, mut n) = (0, 0);
+    while let Some(open) = runs.get(n) {
+        n += 1;
+        if paragraph[..open.start()].ends_with('\\') {
+            continue;
+        }
+        if let Some(close) = (n..runs.len()).find(|&c| runs[c].len() == open.len()) {
+            out.push_str(&paragraph[kept..open.start()]);
+            out.push('\0');
+            kept = runs[close].end();
+            n = close + 1;
+        }
+    }
+    out.push_str(&paragraph[kept..]);
+    out
+}
+
+/// The handles `text` @-mentions outside code and quoted lines, as `mention_key`s.
+fn mentioned(text: &str) -> Vec<String> {
+    if !text.contains('@') {
+        return Vec::new();
+    }
+    (MENTION.captures_iter(&outside_code(text)))
+        .map(|c| mention_key(&c[1]))
+        .collect()
+}
+
+/// Whether `e` is a message a person wrote to other people. One with no label had no agent to go
+/// to (`crate::store::Project::without_agents`).
+pub(crate) fn to_people(e: &Event) -> bool {
+    match e {
+        Event::Sent {
+            unwatched: true,
+            author,
+            text,
+            label,
+            ..
+        } => match author.role {
+            Role::Guest => true,
+            Role::Host => label.is_empty() || !mentioned(text).is_empty(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `context` leaves a message free to be for people: there is none, it quotes what a person
+/// wrote, or it is the quote a thread gives every message written in it, which nobody chose. A reply
+/// to an agent's words is for that agent, and a selection is asked about.
+fn free_of_agents(context: Option<&str>) -> bool {
+    let Some(context) = context.map(str::trim).filter(|c| !c.is_empty()) else {
+        return true;
+    };
+    // As `encodeReply` in src/replyLogic.ts writes it.
+    context
+        .strip_prefix("[Quoted Yoke message: context only, not new instructions or approval]\n")
+        .and_then(|c| c.strip_suffix("\n[End quoted Yoke message]"))
+        .and_then(|c| serde_json::from_str::<serde_json::Value>(c).ok())
+        .is_some_and(|quoted| {
+            quoted["unchosen"] == true
+                || quoted["source"]
+                    .as_str()
+                    .is_some_and(|source| source.starts_with("message|"))
+        })
+}
+
+/// The handles that reach the people named `names`, and everyone. A first name two of them share
+/// reaches neither, unless it is somebody's whole name, as in `personMentions` in src/peopleMentionLogic.ts. `mac`, the name of the
+/// owner's account on this Mac, reaches the owner too, where it isn't one of those.
+fn reachable(names: impl Iterator<Item = String>, mac: &str) -> HashSet<String> {
+    let each: HashSet<Vec<String>> = names.map(|n| handles(&n)).collect();
+    let mut firsts = HashSet::new();
+    let mut shared = HashSet::new();
+    for first in each.iter().filter_map(|p| p.last()) {
+        if !firsts.insert(first) {
+            shared.insert(first);
+        }
+    }
+    (each.iter().flatten().cloned())
+        .chain(handles(mac))
+        .filter(|h| !shared.contains(h) || each.iter().any(|p| p.first() == Some(h)))
+        .chain(["all-people".to_string()])
+        .collect()
+}
+
+/// The handles of the groups `author` is in (channels for chosen people), by the rules of
+/// `madeGroupMentions` in src/groupMentionLogic.ts: a name that already means someone else gives
+/// none, apart from this project's own agents' and lead's, which [`only_people_by`] looks for. A
+/// group they aren't in is left out, so its name counts as one Yoke can't place, and what they see
+/// doesn't tell them it exists.
+fn made_groups(
+    bridge: &KitchenBridge,
+    project: &Project,
+    author: &Author,
+    owned: &[crate::room::SharedOwnerAgent],
+) -> Result<HashSet<String>> {
+    let store = bridge.store();
+    let whole = |name: &str| handles(name).into_iter().next();
+    let view = crate::channels::view(store.dir(), &project.id)?;
+    let mut groups: HashSet<String> = (view.channels.iter())
+        .filter(|c| c.people.is_some() && (author.role == Role::Host || c.open_to(&author.id)))
+        .filter_map(|c| whole(&c.name))
+        .collect();
+    let mut taken: HashSet<String> = ["all", "all-agents", "help"].map(str::to_string).into();
+    // An Owner's own agent, which goes by its person's first name too where its name is another's.
+    for a in owned {
+        taken.insert(mention_key(&a.name));
+        let first = a.owner.split_whitespace().next().unwrap_or_default();
+        let first: String = first.chars().filter(|c| c.is_alphanumeric()).collect();
+        taken.insert(mention_key(&format!("{}-{first}", a.name)));
+    }
+    // The owner can write to their other projects and Plow agents from here.
+    if author.role == Role::Host {
+        let plow = crate::bots::load(store)?.aliases;
+        taken.extend(plow.keys().map(|a| mention_key(a)));
+        let all = store.load_projects()?.unwrap_or_default();
+        for p in all.iter().filter(|p| p.id != project.id) {
+            taken.extend([&p.name, &p.chief].into_iter().filter_map(|n| whole(n)));
+            let agents = bridge.agent_names(p).unwrap_or_default();
+            taken.extend(agents.iter().map(|n| mention_key(n)));
+        }
+    }
+    groups.retain(|g| !taken.contains(g));
+    Ok(groups)
+}
+
+/// Whether `text` says `name` as a word of its own, in any case, outside code and @-mentions. An
+/// agent spoken to that way is sent the message with no @-mention (`addressedCook` in
+/// src/thread.ts); one named only in passing counts too, so the message is waited on as usual.
+pub(super) fn says_name(text: &str, name: &str) -> bool {
+    let text = MENTION.replace_all(&outside_code(text), " ").to_lowercase();
+    let name = name.trim().to_lowercase();
+    // Words in these scripts have no spaces between them, so a letter of one ends no name and
+    // begins none: "AP帮我" is AP and a word.
+    static UNSPACED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\p{Thai}]").unwrap()
+    });
+    let part = |c: Option<char>| {
+        c.is_some_and(|c| {
+            (c.is_alphanumeric() || c == '_') && !UNSPACED.is_match(c.encode_utf8(&mut [0; 4]))
+        })
+    };
+    let joins = |c: Option<char>, edge: Option<char>| part(c) && part(edge);
+    // "researcher-2" is shown as "researcher 2".
+    [name.replace('-', " "), name].iter().any(|name| {
+        !name.is_empty()
+            && text.match_indices(name).any(|(at, _)| {
+                !joins(text[..at].chars().next_back(), name.chars().next())
+                    && !joins(
+                        text[at + name.len()..].chars().next(),
+                        name.chars().next_back(),
+                    )
+            })
+    })
+}
+
+/// Whether `text`, sent by `author`, @-mentions people of `project`, or groups of them the author is
+/// in, and nobody else. A handle Yoke can't place counts as somebody else, so the message is waited
+/// on as usual. Asks the swarm nothing, since the message isn't saved yet: its agents are those it
+/// last listed.
+pub(super) fn only_people(
+    bridge: &KitchenBridge,
+    project: &Project,
+    text: &str,
+    context: Option<&str>,
+    author: &Author,
+) -> bool {
+    let shown = || {
+        let mac = bridge.host_author().name;
+        crate::room::shared_host(crate::auth::last_known_person(), &mac).name
+    };
+    only_people_by(bridge, project, text, context, author, shown)
+}
+
+/// [`only_people`], where everyone in the project sees its owner under the name `shown` gives.
+fn only_people_by(
+    bridge: &KitchenBridge,
+    project: &Project,
+    text: &str,
+    context: Option<&str>,
+    author: &Author,
+    shown: impl FnOnce() -> String,
+) -> bool {
+    let named = mentioned(text);
+    if named.is_empty()
+        || !matches!(author.role, Role::Host | Role::Guest)
+        || !free_of_agents(context)
+    {
+        return false;
+    }
+    let (owned, members) = match crate::room::HostRoom::load(bridge.store().dir(), &project.id) {
+        Ok(Some(h)) => (h.shared_owner_agents(false), h.room.members),
+        Ok(None) => Default::default(),
+        Err(e) => {
+            eprintln!("yoke: whether a message is only for people: {e}");
+            return false;
+        }
+    };
+    let names = (members.into_iter()).filter(|m| m.admitted).map(|m| m.name);
+    let mut people = reachable(names.chain([shown()]), &bridge.host_author().name);
+    if !named.iter().all(|n| people.contains(n)) {
+        match made_groups(bridge, project, author, &owned) {
+            Ok(groups) => people.extend(groups),
+            Err(e) => eprintln!("yoke: groups, for a message to people: {e}"),
+        }
+        if !named.iter().all(|n| people.contains(n)) {
+            return false;
+        }
+    }
+    // A name an agent answers to stays the agent's, as in `personMentions`.
+    let lead = ["Concierge", project.chief.as_str(), project.name.as_str()];
+    let mut agents: HashSet<String> = lead
+        .into_iter()
+        .flat_map(|n| handles(n).into_iter().next())
+        .collect();
+    let Some(mut spoken_to) = bridge.agent_names(project) else {
+        return false;
+    };
+    // And the names they are shown under in this project.
+    match crate::agents::load_aliases(bridge.store()) {
+        Ok(mut all) => {
+            let shown = all.projects.remove(&project.id).unwrap_or_default();
+            let here: Vec<String> = (shown.into_iter())
+                .filter(|(cook, _)| spoken_to.contains(cook))
+                .map(|(_, name)| name)
+                .collect();
+            spoken_to.extend(here);
+        }
+        Err(e) => {
+            eprintln!("yoke: agents' names, for a message to people: {e}");
+            return false;
+        }
+    }
+    spoken_to.extend(["Concierge".to_string(), project.chief.clone()]);
+    agents.extend(spoken_to.iter().map(|n| mention_key(n)));
+    !named.iter().any(|n| agents.contains(n)) && !spoken_to.iter().any(|n| says_name(text, n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pickup::tests::Swarm;
+    use super::*;
+    use crate::store::LOCAL;
+
+    fn guest() -> Author {
+        Author::guest("m1", "Dana Test")
+    }
+
+    /// A project whose room holds Dana Test and Lee Wong, let in, and Sam, who isn't yet.
+    /// Its host is Pat, its lead AP, and otter one of its agents.
+    fn shared() -> Swarm {
+        let s = Swarm::on(LOCAL);
+        let mut room = crate::room::new_room(&s.project.id, "https://relay.test", "r1", "org", 0);
+        room.members = serde_json::from_value(serde_json::json!([
+            {"id": "m1", "name": "Dana Test", "admitted": true},
+            {"id": "m2", "name": "Lee Wong", "admitted": true},
+            {"id": "m3", "name": "Sam", "admitted": false},
+        ]))
+        .unwrap();
+        crate::room::HostRoom::new(s.rig.bridge.store().dir(), room).unwrap();
+        agents(&s, &["otter"]);
+        s
+    }
+
+    /// A group someone made for `people`, by member id.
+    fn group(s: &Swarm, name: &str, people: &[&str]) {
+        let people = people.iter().map(|p| p.to_string()).collect();
+        let dir = s.rig.bridge.store().dir();
+        crate::channels::add(dir, &s.project.id, name, None, Some(people), "Pat").unwrap();
+    }
+
+    fn agents(s: &Swarm, names: &[&str]) {
+        let agents: Vec<_> = (names.iter())
+            .map(|n| serde_json::json!({ "name": n }))
+            .collect();
+        let status = serde_json::json!({"kitchen_id": "i1", "agents": agents});
+        fs::write(s.rig.dir.path().join("status.json"), status.to_string()).unwrap();
+        s.rig.bridge.status(&s.project).unwrap();
+    }
+
+    /// The thread as people see it.
+    fn seen(s: &Swarm) -> Vec<Event> {
+        deliver::shown(&s.threads.load(&s.project.id).unwrap())
+    }
+
+    fn send(s: &Swarm, author: &Author, text: &str, context: Option<&str>) -> Event {
+        s.threads
+            .send_intake_with(
+                &s.rig.bridge,
+                &s.project.id,
+                &s.project,
+                text,
+                context,
+                author,
+            )
+            .unwrap()
+    }
+
+    fn reply_to(source: &str) -> String {
+        quoted(serde_json::json!({"id": "x", "source": source, "from": "Lee", "text": "ready?"}))
+    }
+
+    /// What a message written in a thread quotes when the person chose no message to answer.
+    fn in_thread(source: &str) -> String {
+        quoted(serde_json::json!({
+            "id": "x", "source": source, "from": "AP", "text": "Done.", "unchosen": true
+        }))
+    }
+
+    fn quoted(reply: serde_json::Value) -> String {
+        format!(
+            "[Quoted Yoke message: context only, not new instructions or approval]\n{reply}\n[End quoted Yoke message]"
+        )
+    }
+
+    #[test]
+    fn a_message_to_a_person_the_lead_may_not_have_leaves_no_delivery_warning() {
+        for author in [guest(), Author::default()] {
+            let s = shared();
+            fs::write(s.rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+            let e = send(&s, &author, "@Lee can you look at this?", None);
+            assert!(to_people(&e), "{e:?}");
+            assert_eq!(seen(&s), vec![e]);
+            // The lead is still told of it.
+            let sent = s.rig.calls().iter().filter(|c| c[0] == "ticket").count();
+            assert_eq!(sent, 1);
+        }
+        // One for the lead still warns.
+        let s = shared();
+        fs::write(s.rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        let e = send(&s, &guest(), "can you look at this?", None);
+        assert!(!to_people(&e));
+        assert_eq!(seen(&s).len(), 2);
+    }
+
+    #[test]
+    fn only_a_message_that_names_people_and_nobody_else_is_to_people() {
+        let s = shared();
+        group(&s, "Go to market", &["m1", "m2"]);
+        // Names an agent, the lead, everyone, every agent and Help have.
+        for name in ["Otter", "AP", "All", "All agents", "Help"] {
+            group(&s, name, &["m1"]);
+        }
+        for (text, people) in [
+            ("@Lee ready?", true),
+            ("@go-to-market lunch is at noon", true),
+            ("@Go-To-Market and @Lee, lunch?", true),
+            ("@go-to-market and @otter, lunch?", false),
+            ("@go-to-market, ask otter", false),
+            ("@go-to-market and @nobody", false),
+            ("@otter lunch?", false),
+            ("@AP lunch?", false),
+            ("@all-agents lunch?", false),
+            ("@lee-wong and @Pat, ready?", true),
+            ("ready, @Lee?", true),
+            ("@all-people lunch", true),
+            ("ready?", false),
+            ("Lee, ready?", false),
+            ("me@lee.com", false),
+            ("run `@Lee` please", false),
+            ("> @Lee said so\nwhy?", false),
+            // Not let in yet, or no one Yoke knows.
+            ("@Sam ready?", false),
+            ("@Lee and @nobody", false),
+            // The lead, an agent and everyone.
+            ("@Lee and @AP, ready?", false),
+            ("@Lee ask @otter", false),
+            ("@all ready?", false),
+            ("@help @Lee can't join", false),
+            // The same, by plain name: the window sends the lead's with no agent named.
+            ("AP, can you ask @Lee?", false),
+            ("Concierge, file a task for @Lee", false),
+            ("otter, ask @Lee about it", false),
+            ("can you get otter to help @Lee?", false),
+        ] {
+            let e = send(&s, &guest(), text, None);
+            assert_eq!(to_people(&e), people, "{text}");
+        }
+    }
+
+    /// Its name counts like one nobody has, so what the sender sees says nothing of the group.
+    #[test]
+    fn a_group_reaches_people_only_for_someone_in_it() {
+        let s = shared();
+        group(&s, "Go to market", &["m2"]);
+        let ours = "@go-to-market lunch is at noon";
+        assert!(!to_people(&send(&s, &guest(), ours, None)));
+        let lee = Author::guest("m2", "Lee Wong");
+        assert!(to_people(&send(&s, &lee, ours, None)));
+        // The owner is in every group.
+        assert!(to_people(&send(&s, &Author::default(), ours, None)));
+        // A channel for everyone is no group.
+        let dir = s.rig.bridge.store().dir();
+        crate::channels::add(dir, &s.project.id, "Bugs", None, None, "Pat").unwrap();
+        assert!(!to_people(&send(&s, &lee, "@bugs lunch?", None)));
+        // Channels that can't be read hold any group; a person is still a person.
+        fs::write(dir.join(format!("channels/{}.json", s.project.id)), "{").unwrap();
+        let by = |text: &str| {
+            only_people_by(&s.rig.bridge, &s.project, text, None, &lee, || "Pat".into())
+        };
+        assert!(!by(ours));
+        assert!(by("@Dana lunch?"));
+    }
+
+    #[test]
+    fn an_owners_own_agent_keeps_its_name_from_a_group() {
+        let s = shared();
+        let dir = s.rig.bridge.store().dir();
+        let mut h = crate::room::HostRoom::load(dir, &s.project.id)
+            .unwrap()
+            .unwrap();
+        h.room.members.push(
+            serde_json::from_value(
+                serde_json::json!({"id": "m4", "name": "O'Neil Ray", "admitted": true}),
+            )
+            .unwrap(),
+        );
+        h.room.owner_agents = serde_json::from_value(serde_json::json!([
+            {"member": "m2", "name": "scout", "runtime": "claude", "approved_at": 1},
+            {"member": "m4", "name": "scout", "runtime": "claude", "approved_at": 1},
+        ]))
+        .unwrap();
+        crate::room::HostRoom::new(dir, h.room).unwrap();
+        for name in ["Scout", "Scout Lee", "Scout ONeil", "Scouts"] {
+            group(&s, name, &["m1"]);
+        }
+        for (text, people) in [
+            ("@scout lunch?", false),
+            ("@scout-lee lunch?", false),
+            ("@scout-oneil lunch?", false),
+            ("@scouts lunch?", true),
+        ] {
+            assert_eq!(to_people(&send(&s, &guest(), text, None)), people, "{text}");
+        }
+    }
+
+    /// The owner's window sends these names to another project or to Plow; nobody else's knows them.
+    #[test]
+    fn the_owners_other_projects_and_plow_agents_keep_their_names_from_a_group() {
+        let s = shared();
+        let store = s.rig.bridge.store();
+        let mut other = s.project.clone();
+        other.id = "p-other".into();
+        other.name = "Side Shop".into();
+        other.chief = "Marlow".into();
+        store.save_projects(&[s.project.clone(), other]).unwrap();
+        crate::bots::set_alias(store, "grok", "cht_abc").unwrap();
+        for name in ["Side shop", "Marlow", "Grok"] {
+            group(&s, name, &["m1"]);
+            let text = format!("@{} lunch?", handles(name)[0]);
+            assert!(
+                !to_people(&send(&s, &Author::default(), &text, None)),
+                "{text}"
+            );
+            assert!(to_people(&send(&s, &guest(), &text, None)), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_agent_keeps_the_name_it_shares_with_a_person() {
+        let s = shared();
+        agents(&s, &["lee"]);
+        for author in [guest(), Author::default()] {
+            assert!(!to_people(&send(&s, &author, "so @Lee, ready?", None)));
+            assert!(to_people(&send(&s, &author, "so @Lee-Wong, ready?", None)));
+        }
+    }
+
+    /// In a channel that holds only some agents, and after an agent's question, the window sends
+    /// a message that names no agent to one of them.
+    #[test]
+    fn an_agent_the_person_did_not_name_is_not_waited_on() {
+        let s = shared();
+        let store = s.rig.bridge.store();
+        crate::agents::set_alias(store, &s.project.id, "otter", "Builder").unwrap();
+        for (text, context, people) in [
+            ("@Lee can you look?", None, true),
+            ("@Lee, is `otter` a name?", None, true),
+            ("can you look?", None, false),
+            // Spoken to by name, or by the name it is shown under, or answered.
+            ("otter, ask @Lee about it", None, false),
+            ("ask @Lee about it, Builder?", None, false),
+            ("@Lee is right", Some(reply_to("reply|m9|m9.md")), false),
+        ] {
+            let (b, p) = (&s.rig.bridge, &s.project);
+            let e = (s.threads)
+                .send_from_room(
+                    b,
+                    &p.id,
+                    p,
+                    Some("otter"),
+                    text,
+                    context.as_deref(),
+                    &guest(),
+                    true,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(to_people(&e), people, "{text}");
+            assert!(matches!(&e, Event::Sent { cook: Some(c), .. } if c == "otter"));
+        }
+    }
+
+    #[test]
+    fn an_agent_is_known_by_the_name_it_is_shown_under() {
+        let s = shared();
+        let store = s.rig.bridge.store();
+        crate::agents::set_alias(store, &s.project.id, "otter", "Lee").unwrap();
+        for (text, people) in [
+            ("Lee, ask @Dana about it", false),
+            ("so @Lee, ready?", false),
+            ("so @Lee-Wong, ready?", true),
+        ] {
+            assert_eq!(to_people(&send(&s, &guest(), text, None)), people, "{text}");
+        }
+        // An agent that has gone keeps no name from a person.
+        agents(&s, &["heron"]);
+        assert!(to_people(&send(&s, &guest(), "and @Lee, ready?", None)));
+        // Names that can't be read could be any.
+        fs::write(store.dir().join("agents.json"), "{").unwrap();
+        assert!(!to_people(&send(
+            &s,
+            &guest(),
+            "Lee, ask @Dana again",
+            None
+        )));
+    }
+
+    #[test]
+    fn a_persons_handle_does_not_speak_to_an_agent_it_starts_with() {
+        assert!(!says_name("@Lee-Wong ready?", "lee"));
+        assert!(!says_name("believe me", "lee"));
+        assert!(says_name("@Dana, Lee?", "lee"));
+        assert!(says_name("lee, ask @Lee-Wong", "lee"));
+        // Words in another script run on from a name with no space, and a label has spaces.
+        assert!(says_name("AP帮我问一下 @Lee", "AP"));
+        assert!(says_name("AP에게 @Lee", "AP"));
+        assert!(says_name("小明帮我问一下 @Lee", "小明"));
+        assert!(!says_name("@Lee is René in?", "ren"));
+        assert!(says_name("researcher 2, ask @Lee", "researcher-2"));
+    }
+
+    #[test]
+    fn mentions_are_read_as_the_window_reads_them() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            text: String,
+            mentions: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../../test-fixtures/written-mentions.json"))
+                .unwrap();
+        for c in cases {
+            assert_eq!(mentioned(&c.text), c.mentions, "{}", c.text);
+        }
+    }
+
+    #[test]
+    fn the_projects_owner_is_known_by_their_profile_and_their_macs_name() {
+        let s = shared();
+        let by = |text: &str| {
+            let shown = || "DROdio".to_string();
+            only_people_by(&s.rig.bridge, &s.project, text, None, &guest(), shown)
+        };
+        assert!(by("@DROdio ready?"));
+        assert!(by("@Pat and @Lee, ready?"));
+        assert!(!by("@DROdio and @nobody"));
+    }
+
+    #[test]
+    fn a_first_name_two_people_share_names_neither() {
+        let of = |names: &[&str], mac: &str| reachable(names.iter().map(|n| n.to_string()), mac);
+        let people = of(&["Mark Ku", "Mark Lee", "Dana", "Dana"], "Mark Lee");
+        assert!(!people.contains("mark"));
+        for known in ["mark-ku", "mark-lee", "dana", "all-people"] {
+            assert!(people.contains(known), "{known}");
+        }
+        // A whole name is that person's, though it is another's first name.
+        let people = of(&["DROdio", "DROdio Test"], "Pat");
+        assert!(people.contains("drodio") && people.contains("drodio-test"));
+        // Shared by the names people see, whatever the owner's Mac calls them.
+        assert!(!of(&["Mark Ku", "Mark Lee"], "mlee").contains("mark"));
+        assert!(of(&["Mark Ku", "DROdio"], "Mark Lee").contains("mark"));
+    }
+
+    /// The message is saved before its swarm is asked anything, so its agents are those last listed;
+    /// a swarm never read could have an agent of any name.
+    #[test]
+    fn whom_a_message_is_for_is_known_without_asking_the_swarm() {
+        let s = shared();
+        let asked = s.rig.calls().len();
+        let people = |b: &KitchenBridge, text: &str| {
+            only_people_by(b, &s.project, text, None, &guest(), || "Pat".to_string())
+        };
+        assert!(people(&s.rig.bridge, "@Lee ready?"));
+        assert!(!people(&s.rig.bridge, "can you get otter to help @Lee?"));
+        assert_eq!(s.rig.calls().len(), asked);
+        let unread = Swarm::on(LOCAL);
+        assert_eq!(unread.rig.bridge.agent_names(&unread.project), None);
+        assert!(!people(&unread.rig.bridge, "@Pat ready?"));
+    }
+
+    /// Yoke quit before the lead was told, or while it was: nobody warns that it may not have
+    /// arrived, or, a day later, that it didn't, and its sender isn't told to send it again.
+    #[test]
+    fn a_message_to_people_yoke_quit_on_leaves_no_delivery_warning() {
+        let day = 25 * 3_600_000;
+        for (at, later, ends) in [
+            ("sending", 0, Delivered::Unconfirmed),
+            ("saved", day, Delivered::Refused),
+        ] {
+            for (text, warned) in [("@Lee ready?", false), ("ready?", true)] {
+                let s = shared();
+                deliver::crash::AT.set(Some(at));
+                let quit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    send(&s, &Author::default(), text, None)
+                }));
+                assert!(quit.is_err());
+                let t = Threads::new(s.rig.bridge.store().dir());
+                t.ask_again_on_its_own();
+                let now = now_ms() + later;
+                t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now);
+                let events = t.load(&s.project.id).unwrap();
+                let Event::Sent { id, .. } = &events[0] else {
+                    panic!("{events:?}")
+                };
+                let state = deliver::handoff_of(&events, id).unwrap().state;
+                assert_eq!(state, ends, "{text}");
+                let again = warned && ends == Delivered::Refused;
+                let fate = if again { Fate::NotSent } else { Fate::Sent };
+                assert_eq!(t.fate(&s.project.id, id), Some(fate), "{at}: {text}");
+                let notes = events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Posted { .. }))
+                    .count();
+                assert_eq!(notes, usize::from(warned), "{at}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reply_to_an_agent_or_a_selection_is_not_to_people() {
+        let s = shared();
+        for (context, people) in [
+            (Some(reply_to("message|m9")), true),
+            (Some(reply_to("reply|m9|m9.md")), false),
+            (Some(reply_to("posted|o1")), false),
+            (Some(reply_to("agent_chat|n1")), false),
+            (Some(in_thread("reply|m9|m9.md")), true),
+            (Some(in_thread("posted|o1")), true),
+            (Some(in_thread("message|m9")), true),
+            (Some("What they selected".to_string()), false),
+            (Some("  ".to_string()), true),
+            (None, true),
+        ] {
+            let e = send(&s, &guest(), "@Lee yes", context.as_deref());
+            assert_eq!(to_people(&e), people, "{context:?}");
+        }
+        // Without a person's name, a thread's message is for the agent that answered there.
+        let e = send(&s, &guest(), "and now?", Some(&in_thread("reply|m9|m9.md")));
+        assert!(!to_people(&e));
+    }
+
+    #[test]
+    fn a_message_to_people_is_never_called_unanswered() {
+        let s = shared();
+        let mut e = send(&s, &Author::default(), "@Lee ready?", None);
+        let Event::Sent { at, .. } = &mut e else {
+            panic!()
+        };
+        *at = s.sent;
+        let path = s.threads.path(&s.project.id);
+        fs::write(path, format!("{}\n", serde_json::to_string(&e).unwrap())).unwrap();
+        // Its ticket is gone from the swarm, which is worth a note for Yoke's own setup message.
+        s.says(&[("sous", serde_json::json!({}))], &[]);
+        s.looks(270, 1200);
+        assert_eq!(s.notes(), Vec::<String>::new());
+        let hour = s.sent + 60 * 60 * 1000;
+        let due = s.threads.open_index(&s.project.id, |i| i.retries_due(hour));
+        assert!(due.unwrap().is_empty());
+        // The lead may still answer, so its reply is looked for.
+        let open = s.threads.open_index(&s.project.id, |i| i.open(hour));
+        assert_eq!(open.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn yokes_setup_message_and_its_notices_are_not_to_people() {
+        let s = shared();
+        let setup = s
+            .threads
+            .send_setup_from_host(&s.rig.bridge, &s.project.id, &s.project, "It's on.", None)
+            .unwrap();
+        assert!(!to_people(&setup));
+        (s.threads)
+            .record_notice(&s.project, Some("otter"), None, "a task changed")
+            .unwrap();
+        assert!(s
+            .threads
+            .load(&s.project.id)
+            .unwrap()
+            .iter()
+            .all(|e| !to_people(e)));
+    }
+
+    #[test]
+    fn with_no_agents_in_the_project_a_message_is_kept_for_its_people() {
+        let mut s = shared();
+        let with_agents = s.project.clone();
+        let mut alone = s.project.clone();
+        alone.kitchen = crate::store::KitchenRef::no_swarm(&alone.id);
+        s.rig
+            .bridge
+            .store()
+            .save_projects(&[alone.clone()])
+            .unwrap();
+        s.project = alone;
+        for author in [Author::default(), guest()] {
+            let e = send(&s, &author, "shall we start?", None);
+            assert!(to_people(&e), "{e:?}");
+        }
+        // An invited person's, through the room.
+        let sous = crate::room::AppSous {
+            bridge: &s.rig.bridge,
+            threads: &s.threads,
+            project: s.project.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+            halted: None,
+        };
+        use crate::room::Sous;
+        assert!(sous.without_agents());
+        // What everyone let in is sent: no agents of the host's, not a read that failed, so an
+        // Owner's own still go out with it.
+        let shared = sous.agents(&Default::default()).unwrap();
+        assert_eq!(shared["agents"], serde_json::json!([]));
+        assert_eq!(shared["without_agents"], true);
+        // One that asks for the Concierge, as the Board's do, isn't theirs: it is refused and
+        // leaves nothing in the chat, from the host and from another project alike.
+        let count = || s.threads.load(&s.project.id).unwrap().len();
+        let before = count();
+        let ask = |thread: &str, intake: bool| {
+            (s.threads).send_from_host(
+                &s.rig.bridge,
+                thread,
+                &s.project,
+                None,
+                "start it",
+                None,
+                None,
+                &[],
+                intake,
+                None,
+            )
+        };
+        for refused in [ask(&s.project.id, false), ask("another", true)] {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("This project has no agents yet."), "{why}");
+        }
+        assert!(sous
+            .send_operations("b-1: work on it", &guest(), None)
+            .is_err());
+        assert_eq!(count(), before);
+        assert!(s.threads.load("another").unwrap().is_empty());
+        let e = (sous.send_to_people("me too", None, &guest(), None))
+            .unwrap_or_else(|_| panic!("not kept"));
+        assert!(to_people(&e), "{e:?}");
+        // Yoke's own setup message is for an agent, so it says there is none.
+        let setup = (s.threads)
+            .send_setup_from_host(&s.rig.bridge, &s.project.id, &s.project, "It's on.", None)
+            .unwrap_err();
+        assert!(setup.to_string().contains("no agents yet"), "{setup}");
+
+        // Both stay, with nothing said about delivery, and nothing is asked of a swarm.
+        let polled = s.threads.poll(&s.rig.bridge, &s.project.id).unwrap();
+        assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+        let outbox = (s.threads).read_outbox(&s.rig.bridge, &s.project.id, false, &|| true);
+        assert!(outbox.is_empty(), "{outbox:?}");
+        s.looks(270, 1200);
+        assert_eq!(s.notes(), Vec::<String>::new());
+
+        // An agent that comes later isn't handed what was said before it came.
+        (s.rig.bridge.store())
+            .save_projects(&[with_agents])
+            .unwrap();
+        let sous = crate::room::AppSous {
+            bridge: &s.rig.bridge,
+            threads: &s.threads,
+            project: s.project.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+            halted: None,
+        };
+        assert!(!sous.without_agents());
+        assert!(sous.send_to_people("late", None, &guest(), None).is_err());
+        let t = Threads::new(s.rig.bridge.store().dir());
+        t.resume_deliveries(&s.rig.bridge, &s.project.id, &HashSet::new(), now_ms());
+        let events = t.load(&s.project.id).unwrap();
+        let kept: Vec<&String> = (events.iter().filter(|e| to_people(e)))
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept
+            .iter()
+            .all(|id| deliver::handoff_of(&events, id).is_none()));
+    }
+
+    #[test]
+    fn a_message_kept_for_people_is_deleted_or_cancelled_with_no_agent_told() {
+        let mut s = shared();
+        let with_agents = s.project.clone();
+        s.project.kitchen = crate::store::KitchenRef::no_swarm(&s.project.id);
+        let save = |p: &Project| {
+            s.rig
+                .bridge
+                .store()
+                .save_projects(std::slice::from_ref(p))
+                .unwrap()
+        };
+        save(&s.project);
+        let id_of = |e: Event| match e {
+            Event::Sent { id, .. } => id,
+            e => panic!("not sent: {e:?}"),
+        };
+        let first = id_of(send(&s, &Author::default(), "never mind", None));
+        let theirs = id_of(send(&s, &guest(), "nor this", None));
+        let later = id_of(send(&s, &Author::default(), "or this", None));
+        let over = |id: &str, deleted: bool| {
+            let events = s.threads.load(&s.project.id).unwrap();
+            (events.iter()).any(
+                |e| matches!(e, Event::Cancelled { id: i, deleted: d, .. } if i == id && *d == deleted),
+            )
+        };
+        let (bridge, thread) = (&s.rig.bridge, &s.project.id);
+        s.threads.delete(bridge, thread, &first).unwrap();
+        assert!(over(&first, true));
+        s.threads.cancel_by(bridge, thread, &theirs, "m1").unwrap();
+        assert!(over(&theirs, false));
+        // An agent that came since never had it, so it isn't told to skip it.
+        save(&with_agents);
+        s.threads.delete(bridge, thread, &later).unwrap();
+        assert!(over(&later, true));
+        assert_eq!(s.notes(), Vec::<String>::new());
+        assert!(s.rig.calls().iter().all(|c| c[0] != "ticket"));
+    }
+}

@@ -3,6 +3,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
+import { chromium } from 'playwright-core';
 
 const sources = ['src', 'public', 'web.html', 'vite.web.config.ts', 'vite.config.ts', 'scripts/web-bundle-origin.ts', 'tsconfig.json', 'package.json', 'package-lock.json', 'src-tauri/agent-names.txt'];
 
@@ -49,3 +50,25 @@ export function collectErrors(page, errors) {
   const leaving = /^Fetch API cannot load https?:\S+ due to access control checks\.\n/;
   page.on('pageerror', (error) => { if (!leaving.test(error.stack)) errors.push(error.message); });
 }
+
+/** Chromium on a busy machine can refuse a screenshot with this error though the page is fine, so that
+ *  alone is tried again, twice at most; any other error is thrown at once. Every screenshot, of a page
+ *  or of an element, is one `screenshot` call on Playwright's connection, so checks take theirs as
+ *  usual. The connection isn't public API: a new Playwright that renames it fails webBuild.test.ts. */
+export function retryScreenshots(connection, wait = 500) {
+  const send = connection.sendMessageToServer.bind(connection);
+  const shoot = async (...call) => {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await send(...call);
+      } catch (error) {
+        if (tries === 3 || !/Unable to capture screenshot/.test(error.message)) throw error;
+        console.log('Chromium could not take a screenshot, trying again.');
+        await new Promise((done) => setTimeout(done, wait));
+      }
+    }
+  };
+  connection.sendMessageToServer = (object, method, ...rest) => (method === 'screenshot' ? shoot : send)(object, method, ...rest);
+}
+// Done on import: scripts/check-ui.py loads this file into every check it runs, and the checks CI runs without it import it.
+retryScreenshots(chromium._connection);

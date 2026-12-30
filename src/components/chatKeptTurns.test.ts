@@ -39,7 +39,8 @@ it("keeps an answered turn's elements across redraws that change nothing it show
 });
 
 it.each(["sent", "posted"])("draws a legacy %s image and keeps a failed image short on redraw", async (form) => {
-  const image = `data:image/png;base64,${(form === "sent" ? "A" : "B").repeat(2 * 1024 * 1024)}`;
+  // Over the 32 KB from which a parse is kept with its message; megabytes take seconds on a slow machine.
+  const image = `data:image/png;base64,${(form === "sent" ? "A" : "B").repeat(64 * 1024)}`;
   const event = form === "sent" ? asked("legacy", 1, image) : { type: "posted", id: "legacy", at: 1, file: "legacy.md", text: image };
   const { chat, msg } = await setup([event, ...(form === "sent" ? [answer("legacy", 2, "Got it")] : [])]);
   const body = () => msg(form === "sent" ? "legacy" : "legacy#0")!.querySelector(form === "sent" ? ".bubble" : ".reply-body")!;
@@ -59,6 +60,9 @@ it.each(["sent", "posted"])("draws a legacy %s image and keeps a failed image sh
   });
   try {
     chat.threads.set("p", [...chat.threads.get("p")!, { type: "posted", id: "next", at: 3, file: "next.md", text: "New event" }]);
+    expect(body()).toBe(bubble);
+    // A reaction to the message has it made again.
+    chat.threads.set("p", [...chat.threads.get("p")!, { type: "reaction", id: "r", at: 4, target: form === "sent" ? "message|legacy" : "posted|legacy", emoji: "👍", on: true }]);
     const rebuilt = body();
     expect(rebuilt).not.toBe(bubble);
     expect(rebuilt.querySelector(".media-missing")?.textContent).toBe("This image can't be shown.");
@@ -152,6 +156,33 @@ it("puts the host's photo on their messages to a guest, also on ones drawn befor
   }
 });
 
+it("says the role of someone who joined beside their message, also on one drawn before it was known or changed", async () => {
+  const { stopOwnerAgent } = await import("../room");
+  const { msg } = await setup([
+    { ...asked("a", 1, "Ship it"), author: { id: "m2", name: "Kim", role: "guest" } }, answer("a", 2, "Shipped"),
+    { ...asked("b", 3, "Me too"), author: { id: "gone", name: "Lee", role: "guest" } }, answer("b", 4, "Yes"),
+  ]);
+  const at = (key: string) => msg(key)!.querySelector(".who-at")!.textContent!;
+  const room = async (view: object | null) => {
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "room_act" ? view : null)) as never);
+    // Any action in Share answers with the room as it is now.
+    await stopOwnerAgent(project as never, { member: "m2", name: "x" } as never);
+  };
+  const kim = (role: string) => room({ online: true, held: [], members: [{ id: "m2", name: "Kim", admitted: true, role }] });
+  const time = at("a");
+  expect(time).toMatch(/^\d/);
+  try {
+    await kim("owner");
+    expect(at("a")).toBe(`admin, ${time}`);
+    expect(at("b")).toBe(time);
+    await kim("viewer");
+    expect(at("a")).toBe(`viewer, ${time}`);
+  } finally {
+    await room(null);
+    app.call.mockImplementation(async () => null);
+  }
+});
+
 it("repaints a kept turn's agent pill when the agent's state changes", async () => {
   const { msg } = await setup([{ type: "posted", id: "a", at: 1, file: "a.md", text: "cx-g is on it" }]);
   const pill = msg("a#0")!.querySelector<HTMLElement>(".agent-pill")!;
@@ -191,16 +222,30 @@ it("rebuilds every turn when something it is drawn from changes: task ids, the r
   expect(chatView(project).querySelector('[data-msg="a#0"]')).toBe(before);
 });
 
-it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
-  const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
-  const first = msg("w")!;
-  const wait = (m: HTMLElement) => m.parentElement?.textContent ?? "";
-  const was = wait(first);
-  vi.setSystemTime(Date.now() + 10 * 60_000);
+it("moves only the clock of a waiting message when a redraw lands on a new second", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_700_000_000_000 });
   try {
-    const now = msg("w")!;
-    expect(wait(now)).not.toBe(was);
-    expect(now).not.toBe(first);
+    const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
+    const first = msg("w")!;
+    const wait = () => first.parentElement!.querySelector<HTMLElement>(".working")!;
+    const line = wait();
+    const clock = line.querySelector("[data-since]")!;
+    expect(clock.textContent).toBe("1 s");
+    vi.setSystemTime(1_700_000_002_000);
+    expect(msg("w")).toBe(first);
+    expect(wait()).toBe(line);
+    expect(line.querySelector("[data-since]")).toBe(clock);
+    expect(clock.textContent).toBe("3 s");
+    // Words beside the clock that change still draw the message again.
+    const { chat } = await import("../chat");
+    chat.pollError.set("w", "offline");
+    try {
+      const again = msg("w")!;
+      expect(again).not.toBe(first);
+      expect(again.parentElement!.textContent).toContain("can't check for a reply right now (offline)");
+    } finally {
+      chat.pollError.delete("w");
+    }
   } finally {
     vi.useRealTimers();
   }
