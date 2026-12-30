@@ -41,9 +41,14 @@ pub struct Scope {
     pub asked: Vec<String>,
     /// For a person's message: where messages that join it wait ([`crate::waiting::brief`]).
     pub waiting: Option<String>,
+    /// The message is a person's, so its answer goes in a thread, which the answer names.
+    pub names_thread: bool,
     /// The message is the host's, to a project lead with researchers it can hand slow
     /// questions to.
     pub hand_off: bool,
+    /// The person's message was posted in a card's Discussion ([`in_card_discussion`] of what
+    /// they wrote, before Yoke wraps it in a hand-off or a quoted context).
+    pub card_discussion: bool,
     /// The message's author was invited as an Owner and let in
     /// ([`crate::room::is_admitted_owner`]): what a merge for them takes depends on it.
     pub owner: bool,
@@ -189,7 +194,10 @@ const LIBRARY: &str =
 const CARD_DISCUSSION: &str =
     "- This message was posted in a card's Discussion: the \"re: epic-…\" or
   \"re: task-…\" at its start names the card. Your reply shows there under it, and
-  the person's answer comes back as another message from that Discussion.
+  the person's answer comes back as another message from that Discussion. An
+  answer that names no agent may go to another agent, so when a reply asks the
+  person something, ask them to start their answer with @ and your name, before
+  your questions, and still end the reply with a question.
   When it asks you to grill an idea or a plan, or to brainstorm it, use your own
   grilling or brainstorming skill if you have one; otherwise:
   Grill: walk the decisions the card leaves open, one round at a time. Ask a few
@@ -204,9 +212,17 @@ const CARD_DISCUSSION: &str =
   outcome, and keep each reply short enough to read on the card.
 ";
 
+/// How the answer to a person's message names the thread it goes in.
+const NAME_THREAD: &str = "- End with a hidden title (2-6 plain words):
+  <!-- yoke:thread-name Checkout page crash -->
+";
+
+/// The same, for an ask to the lead for an answer it still owes.
+pub(crate) const NAME_THREAD_ASK: &str = " End the answer with a line that never shows, naming in 2 to 6 plain words what the conversation is about: <!-- yoke:thread-name Checkout page crash -->";
+
 /// Whether `text` was posted in a card's Discussion: it begins "re: epic-…" or
 /// "re: task-…", after any leading @mention.
-fn in_card_discussion(text: &str) -> bool {
+pub(crate) fn in_card_discussion(text: &str) -> bool {
     let t = text.trim_start();
     let t = match t.strip_prefix('@') {
         Some(rest) => rest
@@ -300,12 +316,12 @@ const SERVER_MEMORY: &str =
   request=$(mktemp \"$outbox/memory.tmp.XXXXXXXX\")
   cat > \"$request\" <<'YOKE_MEMORY_JSON'
 <!-- yoke:memory -->
-{\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"text\":\"THE MEMORY{{said}}\"}
+{\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"text\":\"THE MEMORY MEMORY_ENDING\"}
 YOKE_MEMORY_JSON
   mv -f \"$request\" \"$request.md\"
 )
 ```
-  Keep that ending as written: it names who asked and links back to this message. To forget
+  Put this message's MEMORY_ENDING there as written: it names who asked and links back to this message. To forget
   a memory, send {\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"forget\":true} the same way.
   Yoke saves it and says in the chat whether it did, so in your reply say you asked Yoke to
   save mem-short-key rather than that it is saved.
@@ -316,7 +332,7 @@ const SECRET_LINK: &str =
     "- If this message asks for a secret link to a message, answer, task or epic, make it yourself:
   an outbox file (single-use name, tmp-then-rename) whose first line is
   <!-- yoke:secret-link --> and whose next line is
-  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-{{id}}\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
+  {\"from\":\"YOUR_ROSTER_NAME\",\"asked\":\"msg-MESSAGE_ID\",\"message\":\"msg-<id>\"}, or \"task\" or \"epic\"
   with its id in place of \"message\". msg-<id> is the message itself, never an answer to
   it: for an answer, such as a report of yours, give \"answer\" and its reply file's name,
   like \"<message id>.md\", in place of \"message\", once the chat shows it. The link opens
@@ -807,7 +823,9 @@ fn scope(id: &str) -> Scope {
         storage: Default::default(),
         asked: Vec::new(),
         waiting: None,
+        names_thread: false,
         hand_off: false,
+        card_discussion: false,
         owner: false,
         next_task_script: true,
     }
@@ -950,7 +968,7 @@ pub fn render_with_risks(
         String::new()
     };
     if author.role == Role::Host && !agents.is_empty() {
-        agents.push_str(&fill(SECRET_LINK, &[("id", id), ("project", &project.id)]));
+        agents.push_str(&fill(SECRET_LINK, &[("project", &project.id)]));
     }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
@@ -1010,10 +1028,10 @@ pub fn render_with_risks(
         .as_ref()
         .map(|rules| {
             format!(
-                "Work there. {}
+                "- Work in this message's project folder. {}
 - Use your own authorized provider access. Never request credentials in chat.
   If unavailable, report it and leave the tracker unchanged. Search first,
-  file work once, and link msg-{id} in the description or a comment.
+  file work once, and link msg-MESSAGE_ID in the description or a comment.
   Use task- and epic- display ids in replies. For a human blocker, add
   needs-you and an Unblock comment. Remove needs-you when resolved.
   Never auto-claim work for someone else.
@@ -1035,21 +1053,20 @@ pub fn render_with_risks(
         ),
         Some(rules) => format!(
             "- When asked to remember something, use your own authorized access.
-  {} Use a lowercase key. End the text with this attribution exactly: {said}
+  {} Use a lowercase key. End the text with MEMORY_ENDING as this message gives it.
   Mention mem-KEY only after saving. If you lack access, say so and leave the memory unsaved.
 ",
             inline(rules)
         ),
         None if project.storage.server_memory => {
-            fill(SERVER_MEMORY, &[("project", &project.id), ("said", &said)])
+            fill(SERVER_MEMORY, &[("project", &project.id)])
         }
-        None => format!(
-            "- If they ask you to remember something for the project, save it with
-  bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
-  Keep that ending as written: it names who asked and links back to this message.
+        None => "- If they ask you to remember something for the project, save it with
+  bd remember --key SHORT-KEY -- \"THE MEMORY MEMORY_ENDING\"
+  Put this message's MEMORY_ENDING there as written: it names who asked and links back to this message.
   Then mention it in your reply as mem-SHORT-KEY (lowercase letters, digits, - . _).
 "
-        ),
+            .into(),
     };
     let (head, tail) = template
         .split_once("{{text}}")
@@ -1063,51 +1080,69 @@ pub fn render_with_risks(
         .lines()
         .collect::<Vec<_>>()
         .join(", ");
-    let head = fill(
-        head,
-        &[
-            ("guest", &guest),
-            ("memory_storage", &memory_storage),
-            ("task_storage", &task_storage),
-            ("registry", &project.storage.registry),
-            ("help", help),
-            ("id", id),
-            ("reply_id", reply_id),
-            ("reply_instructions", &reply_instructions),
-            ("progress", &progress),
-            ("project", &project.id),
-            ("user", &user),
-            ("peers", &peers),
-            ("agents", &agents),
-            ("name", &inline(&project.name)),
-            ("folder", &inline(&project.folder)),
-            ("guidelines", &guidelines),
-            ("improving", &improving),
-            ("risks", &risks),
-            ("act", &act),
-            ("work_order", WORK_ORDER),
-            ("pull_next", &next_task),
-            ("progress_picture", crate::progress_pictures::STEP),
-            ("room_ok", ROOM_OK),
-            (
-                "keep_busy",
-                &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
-            ),
-            ("library", &library),
-            ("jobs", project.jobs.as_deref().unwrap_or_default()),
-            ("waiting", project.waiting.as_deref().unwrap_or_default()),
-            ("asked", &asked_brief(&project.asked)),
-            (
-                "card_discussion",
-                if in_card_discussion(text) {
-                    CARD_DISCUSSION
-                } else {
-                    ""
-                },
-            ),
-            ("agent_names", &agent_names),
-            ("presence_read", &crate::presence::agent_read()),
-        ],
+    let (own, rest) = head
+        .split_once("{{standing}}")
+        .expect("template has {{standing}}");
+    let (standing, more) = rest
+        .split_once("{{/standing}}")
+        .expect("closed standing block");
+    let values: &[(&str, &str)] = &[
+        ("guest", &guest),
+        ("memory_storage", &memory_storage),
+        ("task_storage", &task_storage),
+        ("registry", &project.storage.registry),
+        ("help", help),
+        ("id", id),
+        ("reply_id", reply_id),
+        ("reply_instructions", &reply_instructions),
+        ("progress", &progress),
+        ("project", &project.id),
+        ("user", &user),
+        ("peers", &peers),
+        ("agents", &agents),
+        ("name", &inline(&project.name)),
+        ("folder", &inline(&project.folder)),
+        ("guidelines", &guidelines),
+        ("improving", &improving),
+        ("risks", &risks),
+        ("act", &act),
+        ("work_order", WORK_ORDER),
+        ("pull_next", &next_task),
+        ("progress_picture", crate::progress_pictures::STEP),
+        ("room_ok", ROOM_OK),
+        (
+            "keep_busy",
+            &crate::keep_busy::keep_line(&project.folder, crate::bridge::CHIEF_OF_STAFF, None),
+        ),
+        ("library", &library),
+        ("jobs", project.jobs.as_deref().unwrap_or_default()),
+        ("waiting", project.waiting.as_deref().unwrap_or_default()),
+        ("asked", &asked_brief(&project.asked)),
+        (
+            "name_thread",
+            if project.names_thread {
+                NAME_THREAD
+            } else {
+                ""
+            },
+        ),
+        (
+            "card_discussion",
+            if project.card_discussion {
+                CARD_DISCUSSION
+            } else {
+                ""
+            },
+        ),
+        ("agent_names", &agent_names),
+        ("presence_read", &crate::presence::agent_read()),
+        ("said", said.trim_start()),
+    ];
+    let head = format!(
+        "{}{}{}",
+        fill(own, values),
+        crate::standing::wrap(&fill(standing, values)),
+        fill(more, values)
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
     let agent_text = crate::chat::text_only(text);
@@ -1364,13 +1399,16 @@ mod tests {
         );
         assert!(t.contains("begins \"re: epic-…\""), "{t}");
         assert!(t.contains("--parent with the epic's canonical id"), "{t}");
-        assert!(t.contains("with msg-01JTEST in its description"), "{t}");
+        assert!(t.contains("with msg-MESSAGE_ID in its description"), "{t}");
     }
 
     #[test]
     fn a_cards_discussion_can_ask_for_a_grilling_or_a_brainstorm() {
+        // As the bridge does: whether it was posted there is read from what the person wrote.
         let brief = |text: &str| {
-            let t = render("01JTEST", "01JPROJ", &host("Pat"), text);
+            let mut project = scope("01JPROJ");
+            project.card_discussion = in_card_discussion(text);
+            let t = render_with("01JTEST", &project, &host("Pat"), "", text, 0);
             let head = t.split_once("[End of Yoke preamble").unwrap().0;
             head.split_whitespace().collect::<Vec<_>>().join(" ")
         };
@@ -1397,6 +1435,11 @@ mod tests {
                 t.contains("file or change no task from it until the person confirms"),
                 "{text}"
             );
+            // An answer that names no agent goes to the card's holder, not necessarily this agent.
+            assert!(
+                t.contains("ask them to start their answer with @ and your name, before your questions, and still end the reply with a question"),
+                "{text}"
+            );
         }
         for text in [
             "grill this plan",
@@ -1412,6 +1455,7 @@ mod tests {
     fn a_card_discussion_post_keeps_its_waiting_note() {
         let mut project = scope("P");
         project.waiting = Some("- WAITING NOTE\n".into());
+        project.card_discussion = in_card_discussion("re: epic-x1 grill it");
         let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
         let waiting = t.find("- WAITING NOTE").expect("waiting note");
         let card = t.find("posted in a card's Discussion").expect("card brief");
@@ -1422,6 +1466,7 @@ mod tests {
     fn a_card_discussion_brief_does_not_need_beads() {
         let mut project = scope("P");
         project.storage.tasks = Some("Use Linear.".into());
+        project.card_discussion = in_card_discussion("re: epic-x1 grill it");
         let t = render_with("01J", &project, &host("Pat"), "", "re: epic-x1 grill it", 0);
         assert!(!t.contains("bd create"), "{t}");
         assert!(t.contains("posted in a card's Discussion"), "{t}");
@@ -1442,7 +1487,8 @@ mod tests {
     fn only_the_hosts_own_message_offers_a_secret_link() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "x");
         assert!(t.contains("<!-- yoke:secret-link -->"));
-        assert!(t.contains(r#""asked":"msg-01JTEST""#), "{t}");
+        assert!(t.contains(r#""asked":"msg-MESSAGE_ID""#), "{t}");
+        assert!(t.contains("msg-MESSAGE_ID is\n  msg-01JTEST,"), "{t}");
         assert!(t.contains("~/.yoke/outbox/01JPROJ/sent/<name>.md.link"));
         assert!(t.contains(r#"give "answer" and its reply file's name"#));
         let agent = Author {
@@ -2219,7 +2265,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         ));
         // Their own message, as rendered, and a comment people see, not one filed in the audit log.
         assert!(one_line.contains(
-            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-01J, not a "Log: " line."#
+            r#"Record their ask on that work (the task itself, not only its epic) as a plain comment with msg-MESSAGE_ID, not a "Log: " line."#
         ));
         assert!(one_line.contains(
             "comments to what you ask the user, your answers, a \"Reading: \", and a feature ask that open work already covers"
@@ -3623,10 +3669,60 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         }
     }
 
+    /// What reads the same in the next message is in the standing part, and what doesn't is not:
+    /// one word of a message's own there would send all of it again every time.
+    #[test]
+    fn the_standing_part_is_the_same_for_every_message_of_its_kind() {
+        let mut s = scope("P");
+        s.hand_off = true;
+        let first = render_with("01JONE", &s, &host("Pat"), "Be brief.", "hi", 1_000_000);
+        s.asked = vec!["Ana asked for task-1.".into()];
+        s.storage.registry = "- Yoke project ID P, revision 7.\n".into();
+        s.names_thread = true;
+        s.card_discussion = true;
+        let text = "@help re: epic-x1 what is this?";
+        let second = render_with("01JTWO", &s, &host("Ana"), "Be brief.", text, 900_000_000);
+        let standing = |t: &str| crate::standing::parts(t).unwrap().text.to_string();
+        assert_eq!(standing(&first), standing(&second));
+        let guest = render_with("01JTWO", &s, &Author::guest("g1", "Sam"), "", "hi", 0);
+        let guests = standing(&guest);
+        for own in [
+            "01JTWO",
+            "Ana",
+            "Sam",
+            "revision 7",
+            "yoke:thread-name",
+            "Brainstorm: say",
+            "msg-01J",
+            "invited to this project",
+        ] {
+            assert!(
+                !standing(&second).contains(own) && !guests.contains(own),
+                "{own}"
+            );
+        }
+        // A changed setting is a new standing part.
+        let changed = render_with("01JTWO", &s, &host("Ana"), "Be thorough.", text, 0);
+        assert_ne!(standing(&second), standing(&changed));
+    }
+
+    #[test]
+    fn a_persons_message_asks_for_its_threads_name_and_others_dont() {
+        let ask = "  <!-- yoke:thread-name Checkout page crash -->\n";
+        let mut s = scope("P");
+        assert!(!render_with("01J", &s, &host("Pat"), "", "hi", 0).contains("yoke:thread-name"));
+        s.names_thread = true;
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(ask), "{head}");
+    }
+
     #[test]
     fn the_preamble_stays_within_its_size_budget() {
         const PLAIN: usize = 32 * 1024;
         const LOADED: usize = 39 * 1024;
+        // What a message carries when the agent's conversation has the standing part already.
+        const OWN: usize = 4 * 1024;
         // Measured with the next-task script in place. Until Yoke has written it to a Mac,
         // tickets there are about 7 KB longer.
         let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
@@ -3653,8 +3749,17 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(s.jobs.is_some(), "the lead's jobs section is on");
         s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
         s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        s.names_thread = true;
         let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
-        println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}");
+        let own = head(crate::standing::tests::already_there(&render_with(
+            "01J",
+            &s,
+            &host("Pat"),
+            "Be brief.",
+            "hi",
+            0,
+        )));
+        println!("host preamble: {plain} of {PLAIN} bytes; every section on: {loaded} of {LOADED}; without its standing part: {own} of {OWN}");
         let fix = "Put long text in a file Yoke writes and name the file instead.";
         assert!(
             plain <= PLAIN,
@@ -3663,6 +3768,10 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(
             loaded <= LOADED,
             "with every section on the preamble is {loaded} bytes, over {LOADED}. {fix}"
+        );
+        assert!(
+            own <= OWN,
+            "without its standing part the preamble is {own} bytes, over {OWN}. Text that reads the same in every message goes in the standing part."
         );
     }
 
@@ -4007,7 +4116,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         let at = 1_797_124_859_000;
         let t = render_with("01JX9", &scope("P"), &host("Pat"), "", "remember this", at);
         assert!(
-            t.contains(r#"bd remember --key SHORT-KEY -- "THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)""#),
+            t.contains(r#"bd remember --key SHORT-KEY -- "THE MEMORY MEMORY_ENDING""#),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "MEMORY_ENDING is\n  (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)\n"
+            ),
             "{t}"
         );
         let g = render_with("01JX9", &scope("P"), &Author::guest("g1", ""), "", "hi", at);
@@ -4026,12 +4141,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
         assert!(t.contains("refuses bd remember"), "{t}");
         assert!(t.contains(r#"outbox="$HOME/.yoke/outbox/P1""#), "{t}");
         assert!(t.contains("<!-- yoke:memory -->"), "{t}");
-        assert!(
-            t.contains(
-                r#""text":"THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)"}"#
-            ),
-            "{t}"
-        );
+        assert!(t.contains(r#""text":"THE MEMORY MEMORY_ENDING"}"#), "{t}");
         assert!(t.contains(r#""forget":true"#), "{t}");
         // The unmoved project keeps bd remember.
         let t = render_with("01JX9", &scope("P1"), &host("Pat"), "", "remember this", at);
@@ -4055,10 +4165,9 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '
             .find(|l| l.starts_with(r#"{"from":"YOUR_ROSTER_NAME","key""#))
             .unwrap();
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
-        assert!(
-            v["text"].as_str().unwrap().contains("said by Pat PJ Lee"),
-            "{line}"
-        );
+        assert_eq!(v["text"], "THE MEMORY MEMORY_ENDING");
+        // The ending goes inside that JSON string, so the name in it can't close the string.
+        assert!(t.contains("\n  (said by Pat PJ Lee, "), "{t}");
     }
 
     #[test]

@@ -57,9 +57,10 @@ const settled = (page, selector, quietMs = 500) => page.waitForFunction(({ selec
 const SAM = { id: 'm1', name: 'Sam Ortiz', role: 'guest' }, PRIYA = { id: 'm2', name: 'Priya Nair', role: 'guest' };
 const said = (id, minutes, text, author) => ({ type: 'sent', id, at: Date.now() - minutes * 60_000, label: 'AD', text, author });
 
-/** Shows the selected project's chat holding only `events`, once the message `last` is drawn. The page
- *  keeps the work it started: Chromium can drop a promise only `evaluate` waits on, which fails it
- *  with "Execution context was destroyed" though nothing navigated. */
+/** Shows the selected project's chat holding only `events`, once the message `last` is drawn; without
+ *  `last`, once the chat shows as empty. The page keeps the work it started: Chromium can drop a
+ *  promise only `evaluate` waits on, which fails it with "Execution context was destroyed" though
+ *  nothing navigated. */
 const chatOf = async (page, events, last) => {
   await view(page, 'chat');
   await page.evaluate((events) => {
@@ -71,7 +72,7 @@ const chatOf = async (page, events, last) => {
       render();
     })();
   }, events);
-  await page.locator(`.thread [data-msg="${last}"]`).waitFor();
+  await page.locator(last ? `.thread [data-msg="${last}"]` : '.chat-start').waitFor();
 };
 
 /** Rewinds every project's read marks, for its chat and its agents' talk, so the mock's lines count as new. */
@@ -2048,15 +2049,17 @@ export const SCENES = {
     },
   },
   'paired-macs': {
-    alt: 'Paired Macs in Settings, with this Mac first and two others',
+    alt: 'The Macs paired with your account, in Settings, with this Mac first and two others',
     query: 'signedin=1&nodemacs=paired&silent=1&update=none',
     steps: [
       { text: 'Each Mac shows whether it’s online, or when it was last seen.', at: '.your-macs-section .your-macs li:nth-child(3) .your-macs-status' },
       { text: 'Unpair the Mac you’re using here.', at: '.your-macs-section .your-macs-unpair' },
     ],
     run: async ({ page }) => {
-      await settings(page, 'Paired Macs');
-      await page.locator('.your-macs-section .your-macs li').nth(2).waitFor();
+      await settings(page, 'Macs');
+      const paired = page.locator('.your-macs-section');
+      await paired.locator('.your-macs li').nth(2).waitFor();
+      await paired.evaluate((el) => el.scrollIntoView({ block: 'center' }));
       return { selector: '.your-macs-section', pad: 24 };
     },
   },
@@ -2734,6 +2737,122 @@ export const SCENES = {
       const panel = await openReplies(page, 'open day go');
       await panel.locator('a[data-href*="/s/"]').waitFor();
       await settled(page, '.thread-panel a[data-href*="/s/"]');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'catch-up': {
+    alt: 'Catch up, with a question that waits for you, a message nobody has answered yet, and what was decided',
+    query: 'calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'What waits on you comes first.', at: 'main.catch-up section[aria-label="Your turn"] h2' },
+      { text: 'Click a row to open that exact message.', at: 'main.catch-up section[aria-label="Your turn"] .catch-up-item' },
+      { text: 'Below: what you wait for, and what was decided.', at: 'main.catch-up section[aria-label="Waiting on others"] h2' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now();
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('report', 95, 'How did the open day go?'),
+        answer('report', 90, '84 people came, about twice as many as last year.'),
+        said('beds', 60, 'Which beds do we plant first?'),
+        answer('beds', 55, 'Unblocked task-7k2.6: I decided to plant the south beds first.'),
+        said('letter', 40, 'Draft the thank-you letter to the volunteers'),
+        said('seeds', 30, 'Are we short of any seeds?'),
+        answer('seeds', 25, '<!-- yoke:needs-answer -->\nYes, beans and squash. Shall I order more today?'),
+      ], 'seeds');
+      await page.locator('nav.side').getByRole('button', { name: 'Catch up', exact: true }).click();
+      await page.locator('main.catch-up section[aria-label="Your turn"] .catch-up-item:has-text("Shall I order")').waitFor();
+      await page.locator('main.catch-up .catch-up-item:has-text("south beds")').waitFor();
+      await settled(page, 'main.catch-up section');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'mention-viewers': {
+    alt: 'An invited person types @V in a shared project, and the list offers Vera Cruz, a Viewer',
+    query: 'mode=guest&calm&silent&signedin=1&update=none',
+    steps: [
+      { text: 'In a project someone shared with you, type @ and part of a name.', at: '.vc-box .vc-text' },
+      { text: 'Viewers are in the @ list too.', at: '.mentions li.mention-row:has-text("Vera Cruz")' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const text = page.locator('.vc-box .vc-text');
+      await text.waitFor();
+      await text.click();
+      await text.pressSequentially('@V');
+      await page.locator('.mentions li.mention-row:has-text("Vera Cruz")').waitFor();
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'other-mac-login': {
+    alt: 'Settings, Accounts, signing in to another Claude login on another Mac: its link, and a box for the code',
+    query: 'accounts&othermacs&signedin=1&update=none',
+    steps: [
+      { text: 'Your other Macs, and how many Claude logins each has.', at: '.mac-logins .account-head' },
+      { text: 'Sign in in your browser, then paste the code here.', at: '.mac-logins input[name="signin-code"]' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await settings(page, 'Accounts on your other Macs');
+      const box = page.locator('.mac-logins');
+      await box.locator('.mac-sign-in').click();
+      await box.locator('input[name="signin-code"]').waitFor();
+      await settled(page, '.mac-logins input[name="signin-code"]');
+      await box.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'thread-names': {
+    alt: 'A reply thread headed with its own name, Open day plans, and a pencil to change it',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'What this thread is about, named by the agent that answered.', at: '.thread-panel .thread-name h3' },
+      { text: 'In your own project, press the pencil to change it.', at: '.thread-panel .thread-rename' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      const now = Date.now();
+      const answer = (id, minutes, text) => ({ type: 'reply', id, at: now - minutes * 60_000, file: `${id}.md`, seq: null, is_final: true, text });
+      await chatOf(page, [
+        said('beds', 40, 'Which beds do we plant first?'),
+        answer('beds', 37, 'The south beds. They get the most sun in March.\n\n<!-- yoke:thread-name Spring planting order -->'),
+        said('plans', 9, 'What do we still need for the open day on Saturday?'),
+        answer('plans', 7, 'Three things:\n\n- Someone to run the seed table.\n- Signs for the car park.\n- Tea for about 80 people.\n\n<!-- yoke:thread-name Open day plans -->'),
+      ], 'plans');
+      const panel = await openReplies(page, 'open day on Saturday');
+      await panel.locator('.thread-name h3', { hasText: 'Open day plans' }).waitFor();
+      await settled(page, '.thread-panel .thread-name h3');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'one-key-shortcuts': {
+    alt: 'The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Press F to find, from anywhere you aren’t typing.', at: '[role="dialog"][aria-label="Keyboard shortcuts"] dt:has-text("Find")' },
+      { text: 'Turn the single keys off here.', at: '[role="dialog"][aria-label="Keyboard shortcuts"] label:has(input[name="one-key"])' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await page.keyboard.press('Meta+/');
+      await page.locator('[role="dialog"][aria-label="Keyboard shortcuts"] input[name="one-key"]').waitFor();
+      await settled(page, '[role="dialog"][aria-label="Keyboard shortcuts"]');
+      return { selector: '.window', pad: 0 };
+    },
+  },
+  'first-examples': {
+    alt: 'A new project’s chat, which says what the Concierge does and lists four examples to press',
+    query: 'signedin=1&silent=1&update=none',
+    steps: [
+      { text: 'Press an example to put it in the message box.', at: '.chat-guide li button' },
+      { text: 'Change it if you like, then send it.', at: '.composer-wrap .vc-text' },
+    ],
+    run: async ({ page }) => {
+      await page.setViewportSize({ width: 1200, height: 675 });
+      await chatOf(page, []);
+      await page.locator('.chat-guide li button').nth(1).click();
+      await settled(page, '.chat-guide li button');
       return { selector: '.window', pad: 0 };
     },
   },
