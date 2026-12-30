@@ -1504,12 +1504,10 @@ fn the_next_agent_rebasing_the_earlier_work_is_saved_on_top() {
     git(&b.folder, &["checkout", "-q", "--detach", &one]);
     git(&b.folder, &["rebase", "-q", "main"]);
     let two = commit(&b.folder, "two");
-    looks(&mut s);
-    let on = git(&r.at("remote.git"), &["log", "--format=%H", "yoke/t-1"]);
-    assert!(
-        on.contains(&two),
-        "everything the second agent does stays unsaved"
-    );
+    let remote = r.at("remote.git");
+    s.serve_until("the second agent's commit on the branch", &|| {
+        git(&remote, &["log", "--format=%H", "yoke/t-1"]).contains(&two)
+    });
 }
 
 #[test]
