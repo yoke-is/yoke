@@ -27,6 +27,30 @@ export const rowAutonomy = (project: string, cook: string): { level: Level; inhe
   const own = mockAutonomy[`${project}:${cook}`]?.at(-1)?.after.level as Level | undefined;
   return { level: own ?? followed(), inherited: !own };
 };
+let pictureReads = 0;
+const MINUTE = 60_000;
+const openedAt = Date.now();
+const mockPictures = (read: number) => [
+  { project: "01SEEDLOCAL", agent: "app", at: read === 1 ? openedAt - 4 * MINUTE : Date.now(), words: read === 1 ? "Settings, first layout" : `Settings, layout ${read}`, hue: 210 + read },
+  { project: "01SEEDLOCAL", agent: "mock", at: openedAt - 26 * MINUTE, words: "Empty Board with its first-task hint", hue: 30 },
+];
+
+/** A made-up product screen in `hue`, titled `words`. */
+function pictureOf(words: string, hue: number): string {
+  const c = document.createElement("canvas");
+  c.width = 960; c.height = 600;
+  const g = c.getContext("2d")!;
+  const box = (fill: string, x: number, y: number, w: number, high: number) => { g.fillStyle = fill; g.fillRect(x, y, w, high); };
+  box(`hsl(${hue} 30% 96%)`, 0, 0, 960, 600);
+  box(`hsl(${hue} 35% 30%)`, 0, 0, 200, 600);
+  for (let i = 0; i < 5; i++) box(`hsl(${hue} 30% ${i === 1 ? 60 : 42}%)`, 24, 90 + i * 44, 150, 22);
+  for (let i = 0; i < 4; i++) box("#fff", 240 + (i % 2) * 350, 120 + Math.floor(i / 2) * 220, 320, 190);
+  g.fillStyle = `hsl(${hue} 40% 20%)`;
+  g.font = "600 34px -apple-system, sans-serif";
+  g.fillText(words, 240, 74);
+  return c.toDataURL("image/jpeg", 0.7);
+}
+
 export function registerMockAgent(project: string, name: string, backend: string) {
   mockBackends.set(JSON.stringify([project, name]), backend);
 }
@@ -153,7 +177,8 @@ function fakeScreen(cook: string, full: boolean) {
 
 /** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. `?prompt=cut`:
  *  the prompt's first lines are off its screen, so it has no options. `?prompt=multi`: a
- *  multi-select question, which has no options either. `?prompt=offer`: Claude Code's optional
+ *  multi-select question, which has no options either. `?prompt=lead`: a blocked agent's prompt the
+ *  lead has, never shown; `?prompt=escalated`: the same one, which the lead passed to the person. `?prompt=offer`: Claude Code's optional
  *  "Teach auto mode" tip, as `agent_prompts` reads it off the screen (asks.rs TEACH_AUTO_MODE).
  *  `window.__promptLeaves()` takes the prompt off the screen with nothing pressed from Yoke, as
  *  an answer in the terminal does. */
@@ -242,6 +267,16 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
       return (await realScreen()) ?? fakeScreen(a.cook, String(a.full) === "true");
+    case "progress_pictures": case "room_pictures": {
+      if (!params.has("pictures")) return [];
+      if (a.id === "01SEEDLOCAL") pictureReads++;
+      const have = (a as unknown as { have: Record<string, string> }).have;
+      // The first agent saves another picture before each later read, as one at work does.
+      return mockPictures(pictureReads).filter((x) => x.project === a.id).map(({ agent, at, words, hue }) => {
+        const stamp = `${Math.floor(at / 1000)}-${hue}`;
+        return { agent, stamp, at, new: have[agent] === stamp ? null : { words, image: pictureOf(words, hue) } };
+      });
+    }
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
@@ -252,7 +287,13 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_prompts": {
       const cooks = a.cooks as unknown as string[];
-      return { prompts: conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : [], unread: [] };
+      const routed = params.get("prompt");
+      if (routed === "lead" || routed === "escalated") {
+        const route = routed === "lead" ? { at: "lead" } : { at: "escalated", doing: "Buy the domain garden.example for the new site.", why: "It costs $12 a year.", recommendation: "Say yes: you asked for this name on Monday." };
+        return { prompts: promptAnswered || !cooks.length ? [] : [{ ...PROMPT, agent: cooks.find((c) => c !== "sous") ?? cooks[0], id: "pmock1", project: a.id, route }], unread: [] };
+      }
+      const second = params.get("prompt") === "two" && cooks.includes("ops") ? [{ ...PROMPT, agent: "ops", id: "pmock2", project: a.id, subject: "Bash command\nnpm test\nRun the tests\nDo you want to proceed?" }] : [];
+      return { prompts: [...(conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}), ...(params.get("prompt") === "multi" ? MULTI : {}), ...(params.get("prompt") === "offer" ? OFFER : {}) }] : []), ...second], unread: [] };
     }
     case "agent_answer":
       if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";

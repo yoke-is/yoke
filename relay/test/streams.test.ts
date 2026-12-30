@@ -22,6 +22,11 @@ async function streamEvents(p: Awaited<ReturnType<typeof project>>, who: Someone
   return (read.body as { events: { kind: string; ref: string; by: string; data: Record<string, unknown> }[] }).events.filter((e) => e.kind === "stream");
 }
 
+/** A change as the Mac sends it: a pause or a narrowing alone, and a resume or a widening with the
+ *  number of the one it undoes, as the answer to that one gave it. */
+const change = (who: Someone | null, path: string, body: Record<string, unknown>, undone?: { body: unknown }) =>
+  call(who, "PATCH", path, { ...body, ...(undone && { undoes: (undone.body as { number: number }).number }) });
+
 it("lets only the project's creator list, make, change, pause or end a stream", async () => {
   const p = await project();
   const owner = await p.member("olga", "owner");
@@ -36,8 +41,8 @@ it("lets only the project's creator list, make, change, pause or end a stream", 
   const s = await made(p);
   expect(s.sent.status).toBe(201);
   for (const who of [owner, viewer] as Someone[]) {
-    expect((await call(who, "PATCH", s.at, { visibility: "members" })).status).toBe(403);
-    expect((await call(who, "PATCH", s.at, { state: "paused" })).status).toBe(403);
+    expect((await change(who, s.at, { visibility: "members" })).status).toBe(403);
+    expect((await change(who, s.at, { state: "paused" })).status).toBe(403);
     expect((await call(who, "DELETE", s.at)).status).toBe(403);
   }
   expect((await call(p.host, "DELETE", s.at)).status).toBe(204);
@@ -62,11 +67,12 @@ it("works out the level itself, whatever a client sends, and ends a stream 7 day
   const sent = await call(p.host, "PUT", `/api/rooms/${p.room}/streams/${hex(16)}`, { visibility: "anyone", hide: true, level: "none", token_hash: await tokenHash(hex(32)) });
   expect(sent.body).toEqual({ error: "bad_stream" });
   // Narrowed to members it shows the project as it is; widened back, it hides again.
-  expect((await call(p.host, "PATCH", s.at, { visibility: "members" })).body).toMatchObject({ visibility: "members", level: "none" });
-  expect((await call(p.host, "PATCH", s.at, { visibility: "anyone" })).body).toMatchObject({ visibility: "anyone", level: "full" });
+  const narrowed = await change(p.host, s.at, { visibility: "members" });
+  expect(narrowed.body).toMatchObject({ visibility: "members", level: "none" });
+  expect((await change(p.host, s.at, { visibility: "anyone" }, narrowed)).body).toMatchObject({ visibility: "anyone", level: "full" });
   // Its 7 days are up.
   await runInDurableObject(p.stub, (_, state) => { state.storage.sql.exec("UPDATE streams SET ends_at = ? WHERE id = ?", Date.now(), s.id); });
-  expect((await call(p.host, "PATCH", s.at, { state: "paused" })).status).toBe(404);
+  expect((await change(p.host, s.at, { state: "paused" })).status).toBe(404);
   const listed = await call(p.host, "GET", `/api/rooms/${p.room}/streams`);
   expect((listed.body as { streams: { id: string }[] }).streams.map((x) => x.id)).toEqual([m.id]);
   const hash = await runInDurableObject(p.stub, (_, state) => state.storage.sql.exec<{ token_hash: string | null }>("SELECT token_hash FROM streams WHERE id = ?", s.id).one().token_hash);
@@ -87,29 +93,88 @@ it("never widens a members stream to anyone, which would show the project unhidd
   const p = await project();
   const s = await made(p, "members");
   expect(s.sent.status).toBe(201);
-  expect((await call(p.host, "PATCH", s.at, { visibility: "anyone" })).body).toEqual({ error: "needs_hide" });
-  expect((await call(p.host, "PATCH", s.at, { visibility: "domain" })).body).toEqual({ error: "visibility_unavailable" });
-  expect((await call(p.host, "PATCH", s.at, { visibility: "members", state: "paused" })).body).toEqual({ error: "bad_stream" });
+  const narrowed = await change(p.host, s.at, { visibility: "members" });
+  expect((await change(p.host, s.at, { visibility: "anyone" }, narrowed)).body).toEqual({ error: "needs_hide" });
+  expect((await change(p.host, s.at, { visibility: "domain" })).body).toEqual({ error: "visibility_unavailable" });
+  expect((await change(p.host, s.at, { visibility: "members", state: "paused" })).body).toEqual({ error: "bad_stream" });
 });
 
 it("pauses and resumes a stream", async () => {
   const p = await project();
   const s = await made(p);
-  expect((await call(p.host, "PATCH", s.at, { state: "paused" })).body).toMatchObject({ state: "paused" });
-  expect((await call(p.host, "PATCH", s.at, { state: "stopped" })).body).toEqual({ error: "bad_stream" });
+  const paused = await change(p.host, s.at, { state: "paused" });
+  expect(paused.body).toMatchObject({ state: "paused" });
+  expect((await change(p.host, s.at, { state: "stopped" })).body).toEqual({ error: "bad_stream" });
   const listed = await call(p.host, "GET", `/api/rooms/${p.room}/streams`);
   expect(listed.body).toEqual({ streams: [{ id: s.id, visibility: "anyone", hide: true, level: "full", state: "paused", ends_at: expect.any(Number), viewers: 0 }] });
-  expect((await call(p.host, "PATCH", s.at, { state: "live" })).body).toMatchObject({ state: "live" });
+  expect((await change(p.host, s.at, { state: "live" }, paused)).body).toMatchObject({ state: "live" });
+});
+
+// Each pair ends exposure, then opens it again.
+for (const [ends, opens] of [[{ state: "paused" }, { state: "live" }], [{ visibility: "members" }, { visibility: "anyone" }]]) {
+  const [close, open] = [Object.values(ends)[0], Object.values(opens)[0]];
+
+  it(`takes "${open}" only when it undoes the newest "${close}", so one held up on the way never beats another`, async () => {
+    const p = await project();
+    const s = await made(p);
+    const first = await change(p.host, s.at, ends);
+    // A second one, from this Mac or another, that finds nothing to change still counts.
+    const second = await change(p.host, s.at, ends);
+    expect(await change(p.host, s.at, opens, first)).toEqual({ status: 409, body: { error: "late_change" } });
+    const listed = (await call(p.host, "GET", `/api/rooms/${p.room}/streams`)).body as { streams: unknown[] };
+    expect(listed.streams[0]).toMatchObject(ends);
+    expect((await change(p.host, s.at, opens, second)).body).toMatchObject(opens);
+    // Open already, there is nothing to undo, whichever it names.
+    expect((await change(p.host, s.at, opens, first)).body).toMatchObject(opens);
+    // Sent again after its answer was lost, it changes nothing. After a newer one, it is refused.
+    expect((await change(p.host, s.at, opens, second)).body).toMatchObject(opens);
+    await change(p.host, s.at, ends);
+    expect((await change(p.host, s.at, opens, second)).body).toEqual({ error: "late_change" });
+    for (const n of [undefined, null, "4", 1.5, -1, 2 ** 60]) {
+      expect((await call(p.host, "PATCH", s.at, { ...opens, undoes: n })).body).toEqual({ error: "bad_stream" });
+    }
+    // Nor is one that says more than it should, though it names the newest.
+    const newest = await change(p.host, s.at, ends);
+    expect((await change(p.host, s.at, { ...opens, change: 7 }, newest)).body).toEqual({ error: "bad_stream" });
+    expect((await call(p.host, "PATCH", s.at, { ...opens, undoes: 1e15 })).body).toEqual({ error: "late_change" });
+  });
+
+  it(`always takes "${close}", whatever comes with it`, async () => {
+    const p = await project();
+    const s = await made(p);
+    expect(await call(p.host, "PATCH", s.at, { ...ends, change: 7 })).toMatchObject({ status: 200, body: ends });
+    for (const undoes of [undefined, 0, -1, 1.5, "7", null, 2 ** 60]) {
+      const ended = await call(p.host, "PATCH", s.at, { ...ends, undoes });
+      expect(ended).toMatchObject({ status: 200, body: ends });
+      expect((await change(p.host, s.at, opens, ended)).body).toMatchObject(opens);
+    }
+  });
+}
+
+it("numbers pauses and narrowings apart, so neither holds up what undoes the other", async () => {
+  const p = await project();
+  const s = await made(p);
+  const paused = await change(p.host, s.at, { state: "paused" });
+  const narrowed = await change(p.host, s.at, { visibility: "members" });
+  await change(p.host, s.at, { visibility: "members" });
+  expect((await change(p.host, s.at, { state: "live" }, paused)).body).toMatchObject({ state: "live", visibility: "members" });
+  expect((await change(p.host, s.at, { visibility: "anyone" }, narrowed)).body).toEqual({ error: "late_change" });
+});
+
+it("keeps a stream made before pauses had numbers", async () => {
+  const p = await project();
+  const s = await made(p);
+  await runInDurableObject(p.stub, (_, state) => { for (const c of ["state_change", "visibility_change"]) state.storage.sql.exec(`ALTER TABLE streams DROP COLUMN ${c}`); });
+  expect((await change(p.host, s.at, { state: "paused" })).body).toMatchObject({ state: "paused", number: 1 });
 });
 
 it("tells every member of each start, change, pause and stop, never with the token", async () => {
   const p = await project();
   const viewer = await p.member("vic", "viewer");
   const s = await made(p);
-  await call(p.host, "PATCH", s.at, { visibility: "members" });
-  await call(p.host, "PATCH", s.at, { state: "paused" });
-  await call(p.host, "PATCH", s.at, { state: "paused" });
-  await call(p.host, "PATCH", s.at, { state: "live" });
+  await change(p.host, s.at, { visibility: "members" });
+  await change(p.host, s.at, { state: "paused" });
+  await change(p.host, s.at, { state: "live" }, await change(p.host, s.at, { state: "paused" }));
   await call(p.host, "DELETE", s.at);
   await call(p.host, "DELETE", s.at);
   const events = await streamEvents(p, viewer);
@@ -132,7 +197,7 @@ it("ends a stream for good: its token's hash goes, its id is never reused, and e
   const hash = await runInDurableObject(p.stub, (_, state) => state.storage.sql.exec<{ token_hash: string | null }>("SELECT token_hash FROM streams WHERE id = ?", s.id).one().token_hash);
   expect(hash).toBeNull();
   expect((await call(p.host, "DELETE", s.at)).status).toBe(204);
-  expect((await call(p.host, "PATCH", s.at, { visibility: "members" })).status).toBe(404);
+  expect((await change(p.host, s.at, { visibility: "members" })).status).toBe(404);
   const again = await call(p.host, "PUT", s.at, { visibility: "anyone", hide: true, token_hash: await tokenHash(s.token) });
   expect(again.body).toEqual({ error: "stream_id_used" });
 });
@@ -163,7 +228,7 @@ it("ends the streams the earlier routes made, and keeps their ids ended", async 
     sql.exec("INSERT INTO streams (id, visibility, hide, level, publish_hash, created_at) VALUES (?, 'anyone', 1, 'full', ?, 1)", old, "ab".repeat(32));
   });
   expect((await call(p.host, "GET", `/api/rooms/${p.room}/streams`)).body).toEqual({ streams: [] });
-  expect((await call(p.host, "PATCH", `/api/rooms/${p.room}/streams/${old}`, { visibility: "members" })).status).toBe(404);
+  expect((await change(p.host, `/api/rooms/${p.room}/streams/${old}`, { visibility: "members" })).status).toBe(404);
   const again = await call(p.host, "PUT", `/api/rooms/${p.room}/streams/${old}`, { visibility: "anyone", hide: true, token_hash: await tokenHash(hex(32)) });
   expect(again.body).toEqual({ error: "stream_id_used" });
   for (let i = 0; i < STREAMS_MAX; i++) expect((await made(p)).sent.status).toBe(201);
@@ -202,7 +267,7 @@ it("forgets a deleted room's streams with it: an end is still answered, and none
   const end = await call(p.host, "DELETE", s.at);
   expect(end.status).toBe(404);
   expect(["not_found", "no_room"]).toContain((end.body as { error: string }).error);
-  expect((await call(p.host, "PATCH", s.at, { visibility: "members" })).status).toBe(404);
+  expect((await change(p.host, s.at, { visibility: "members" })).status).toBe(404);
   const again = await call(p.host, "PUT", s.at, { visibility: "anyone", hide: true, token_hash: await tokenHash(s.token) });
   expect(again.status).toBe(404);
 });

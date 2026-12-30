@@ -30,7 +30,9 @@ try {
     ]));
   }, turn);
   await openAfterModeCheck(page, mock);
-  await page.waitForFunction(async () => (await import('/src/app.ts')).state.loaded);
+  // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+  await page.evaluate(async () => { window.__app = (await import('/src/app.ts')).state; });
+  await page.waitForFunction(() => window.__app.loaded);
   await page.evaluate(async () => {
     const { state, setView } = await import('/src/app.ts');
     setView('chat');
@@ -104,12 +106,13 @@ try {
   await open(1);
   assert.equal(await dialog.getByRole('textbox', { name: 'Email address' }).count(), 0);
   const first = await created();
-  await visibility.selectOption('members');
+  assert.equal(await visibility.inputValue(), 'members', 'a new link is for project members');
+  await visibility.selectOption('anyone');
   await status.getByText('Visibility updated.').waitFor();
   await button('Close').click();
   await open(1);
   assert.equal(await link.inputValue(), first);
-  assert.equal(await visibility.inputValue(), 'members');
+  assert.equal(await visibility.inputValue(), 'anyone');
   await button('Close').click();
 
   await open(2);

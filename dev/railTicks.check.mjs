@@ -38,7 +38,7 @@ try {
     assert.ok(ticks.every((t) => Number(t.shown) > 0.9), 'ticks show while the pointer is on the rail');
     // A tick for one writer is a plain colour; one several share is a gradient, with no plain colour.
     const plain = ticks.filter((t) => !t.tick.startsWith('linear-gradient'));
-    const people = plain.filter((t) => t.tick.startsWith('#'));
+    const people = plain.filter((t) => t.tick.startsWith('var(--ring-'));
     assert.ok(people.length, 'a person has a tick of their own');
     assert.ok(people.every((t) => t.colour !== green && rings.includes(t.colour)), `a person's tick is the colour of their ring: ${JSON.stringify({ people, rings })}`);
     const hot = ticks.find((t) => t.hot);

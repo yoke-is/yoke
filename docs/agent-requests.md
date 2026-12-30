@@ -29,11 +29,23 @@ A thread post adds `"thread":true`:
 {"from":"AD","text":"@AP @app what should go first?","thread":true}
 ```
 
+The name after `@` can be an agent's own name or the one you gave it in Yoke, spaces included, such as `@Fern Helper`. If two agents have the same given name, the message goes to neither, and the chat says why.
+
 An agent answers a thread post in its reply file. The answer shows in the thread, and the next post carries it. To bring someone else in, an agent posts again and names them.
 
 You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
 
-If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. The Concierge's row in the Agents panel says so too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
+If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread. Typing in an agent's live view doesn't: that goes to its terminal, and the live view says so while the thread is paused. The Concierge's row in the Agents panel says the thread is paused too, and keeps the Concierge's own colour. If more than six posts are waiting, up to six go out each time you write, and the chat says the agents are paused again.
+
+### Asking for a secret link
+
+When you ask an agent for a secret link to a message, answer, task or epic, it asks Yoke for one with an outbox file that starts with the line `<!-- yoke:secret-link -->`:
+
+```json
+{"from":"AD","asked":"msg-<your message that asks for it>","message":"msg-<id>"}
+```
+
+`"task":"task-xxxx"` or `"epic":"epic-xxxx"` takes the place of `"message"`. A message's id stands for the message itself, never an answer to it. For an answer, such as an agent's report, `"answer":"<message id>.md"` takes the place of `"message"`: the name of its reply file, or `<message id>.<n>.md` for a progress note. Yoke makes the same link the answer's own Secret link button shows. It makes none to an answer that was deleted, that only you see or that is in a private channel, nor to one under a message with an answer a reviewer edited. It also makes none when the answer's place in the chat has a link from when another answer stood there. The link opens for project members only, and they see the item as it is: Hide sensitive data covers only a link anyone can open, where it is on by default. `"visibility":"anyone"` works only when your message has a plain request for one as its own sentence, such as "Send me a public link to it", no code, quotation marks, brackets or page preview in the message, and no "no", "not" or "only" anywhere, and `"hide":false` only with that and when your message also says "Turn off Hide sensitive data". Yoke leaves the link in `~/.yoke/outbox/PROJECT_ID/sent/<file>.link` for the agent to give you privately, or the reason there is none in `<file>.why`. The chat doesn't show the link. The Audit log lists it, and you can change or revoke it from the item's Secret link button, like one you made. Agents can't make invite links or share room keys.
 
 ### Finding the project ID
 
@@ -41,15 +53,15 @@ A message sent to an agent from the project's chat carries the ID: the instructi
 
 An agent without the ID should ask for it, never guess. Yoke reads only the outbox folders of the projects it lists, each on the Mac where that project's swarm runs. A file under any other ID stays where it is, with no error. Under another project's ID on the same Mac, it is taken as that project's.
 
-To give an agent the ID, send it a message from Yoke. Or open the project, choose **Project registry** in the sidebar and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project registry**. With that ID, a plain Markdown file (`.md`, no marker line) shows in that Mac's chat; a request or thread post shows in its **Agent-to-agent chat log**.
+To give an agent the ID, send it a message from Yoke. Or open the project's chat, open **Project details** and copy the **Project ID**. A [worker Mac](worker-setup.md) has an ID of its own, and another Mac's project ID doesn't work there: in the Agents panel, open that Mac's **⋯** menu, choose **Open its chat**, then **Project details**. With that ID, a plain Markdown file (`.md`, no marker line) shows in that Mac's chat; a request or thread post shows in its **Agent-to-agent chat log**.
 
 ## When a message isn't picked up
 
-Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
+Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on a person's message for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
 
 When the agent's Mac can't be read for 5 minutes, or its swarm doesn't say whether it took the message, the note says **Can't tell whether** it was picked up.
 
-A message gets one such note. It closes when the message is answered, cancelled or picked up, or when you write to that agent or the Concierge. An agent's request keeps the note in the chat log of the project that sent it, where its answer would appear. Yoke never sends the message again by itself.
+A message gets one such note. It closes when the message is answered, cancelled or picked up, or when you write to that agent or the Concierge. An agent's request gets its note only in the **Agent-to-agent chat log** of the project that sent it, where its answer would appear: it isn't marked **Needs you**, and Yoke never notifies or texts you about it. Yoke never sends the message again by itself.
 
 ## Connected sessions
 
@@ -78,7 +90,7 @@ When Yoke can't send a session's own request, the session gets a file with the t
 
 While everything is stopped, requests and answers to a session wait, and go out after Resume.
 
-When a request has been in the inbox for 5 minutes, the chat shows the **Not picked up** note. An answer to the session's own request gets no note.
+When a request has been in the inbox for 5 minutes, the **Agent-to-agent chat log** shows the **Not picked up** note, or the chat does if you sent the request. An answer to the session's own request gets no note.
 
 Disconnecting a session leaves its inbox as it is. Nothing new goes there unless you connect a session with that name again.
 

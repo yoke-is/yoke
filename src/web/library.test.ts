@@ -26,7 +26,7 @@ async function guest(access = 'viewer', admitted = true) {
     asked.push({ ...part, ask: JSON.parse(atob(part.data).trim()) });
   });
   const socket = { send, close: vi.fn(), readyState: 1 } as unknown as WebSocket;
-  const bridge = createGuestBridge(store, { fetch, token: async () => 'test', socket: () => socket,
+  const bridge = createGuestBridge(store, { fetch: async () => Response.json({ projects: [], invites: [] }), token: async () => 'test', socket: () => socket,
     persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 1000 }, () => person, relay, [relay]);
   await bridge.invoke('guest_open', { room });
   const frame = (data: object) => socket.onmessage!({ data: JSON.stringify(data) } as MessageEvent);
@@ -40,7 +40,9 @@ async function guest(access = 'viewer', admitted = true) {
     return Array.from({ length: cut }, (_, part) => () => presence(`lib-${req}-${part}`, { req, recipient, part, parts: cut, data: data.slice(part * size, (part + 1) * size) }));
   };
   const nextAsk = async (n = 1) => { await vi.waitFor(() => expect(asked).toHaveLength(n)); return asked[n - 1]; };
-  return { bridge, store, socket, presence, answer, asked, nextAsk, done: () => { bridge.dispose(); store.db.close(); } };
+  const shareChannels = (channels: object[]) => frame({ type: 'dm', from: host, seq: 1, body: seal(key, 'host', 'dm', room, 'dk-1',
+    bytes({ kind: 'channels', from: host, to: 'me', keys: {}, shared: { channels, names: {}, placed: {} } })) });
+  return { bridge, store, socket, presence, shareChannels, answer, asked, nextAsk, done: () => { bridge.dispose(); store.db.close(); } };
 }
 let g: Awaited<ReturnType<typeof guest>>;
 const online = () => g.presence('host', { host: 'online', libraryUnicast: true });
@@ -72,6 +74,41 @@ it('puts content back together from parts in any order, and passes over parts no
   await expect(read).resolves.toEqual({ mime: 'text/plain', data: btoa('hello \u00ff\n\nbytes') });
 });
 
+it('joins and leaves a channel for a Viewer, whose messages the relay refuses', async () => {
+  g = await guest(); online();
+  g.shareChannels([{ id: 'c-eng', name: 'engineering', at: 1, joined: [] }]);
+  const joined = async () => (await g.bridge.invoke<any>('guest_view')).channels?.channels[1]?.joined;
+  await vi.waitFor(async () => expect(await joined()).toEqual([]));
+  const change = (join: boolean) => g.bridge.invoke('guest_channel_join', { id: room, channel: 'c-eng', join });
+  for (const [n, join, mine] of [[1, true, ['me']], [2, false, []]] as const) {
+    const done = change(join);
+    const { ask, req } = await g.nextAsk(n);
+    expect(ask).toEqual({ op: 'channel', channel: 'c-eng', join });
+    g.answer(req, { op: 'channel', channel: 'c-eng', joined: join })[0]();
+    await done;
+    expect(await joined()).toEqual(mine);
+  }
+  // Another channel's answer changes nothing, and an older host's own words are never shown.
+  for (const [n, header, said] of [
+    [3, { op: 'channel', channel: 'c-other', joined: true }, 'answered with something else'],
+    [4, { op: 'items', items: [] }, 'answered with something else'],
+    [5, { op: 'refused', error: 'not a Library ask: unknown variant `channel`' }, "The owner's Yoke needs an update before you can join or leave a channel."],
+    [6, { op: 'refused', error: 'That channel is gone' }, 'That channel is gone.'],
+  ] as const) {
+    const done = expect(change(true)).rejects.toThrow(said);
+    g.answer((await g.nextAsk(n)).req, header)[0]();
+    await done;
+  }
+  g.presence('host', { host: 'online' });
+  await expect(change(true)).rejects.toThrow('needs an update before you can join or leave a channel');
+  online();
+  const dropped = expect(change(true)).rejects.toThrow("The owner's Yoke didn't answer. It has to be open and online for this; try again.");
+  await g.nextAsk(7);
+  g.socket.onclose!({ code: 1006, reason: '' } as CloseEvent);
+  await dropped;
+  expect(await joined()).toEqual([]);
+});
+
 it('gives the host\'s refusal as a sentence', async () => {
   g = await guest(); online();
   const list = g.bridge.invoke('library_list', { id: room });
@@ -82,10 +119,10 @@ it('gives the host\'s refusal as a sentence', async () => {
 it('asks nothing of a host whose Yoke can\'t answer privately, or before the host lets them in', async () => {
   g = await guest();
   g.presence('host', { host: 'online' });
-  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Ask the host to update Yoke');
+  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Ask the owner to update Yoke');
   g.done();
   g = await guest('viewer', false);
-  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Wait for the host to let you in first.');
+  await expect(g.bridge.invoke('library_list', { id: room })).rejects.toThrow('Wait for the owner to let you in first.');
   expect(g.asked).toEqual([]);
 });
 
@@ -104,4 +141,23 @@ it('ends the wait when the host stays quiet, is offline, or the connection drops
   await g.nextAsk(2);
   g.socket.onclose!({ code: 1006, reason: '' } as CloseEvent);
   await dropped;
+});
+
+it('gives an Owner the agents\' pictures the host sent, and only JPEGs', async () => {
+  g = await guest('owner'); online();
+  const read = g.bridge.invoke('room_pictures', { id: room, have: { birch: '1-1' } });
+  const ask = await g.nextAsk();
+  expect(ask.ask).toEqual({ op: 'pictures', have: { birch: '1-1' } });
+  const picture = (agent: string, image: string) => ({ agent, stamp: '2-2', at: 2000, new: { words: 'The new Board', image } });
+  const atlas = picture('atlas', 'data:image/jpeg;base64,/9j/4AAQ'), birch = { agent: 'birch', stamp: '1-1', at: 1000, new: null };
+  const sent = [atlas, birch, picture('cedar', 'https://example.com/seen.jpg'), picture('dove', 'data:image/svg+xml;base64,PHN2Zz4=')];
+  for (const part of g.answer(ask.req, { op: 'pictures' }, JSON.stringify(sent), 2)) part();
+  await expect(read).resolves.toEqual([atlas, birch]);
+});
+
+it('says the owner\'s Yoke needs an update when it can\'t read an ask for pictures', async () => {
+  g = await guest('owner'); online();
+  const read = expect(g.bridge.invoke('room_pictures', { id: room, have: {} })).rejects.toThrow("The owner's Yoke needs an update before it can share the agents' pictures.");
+  g.answer((await g.nextAsk()).req, { op: 'refused', error: 'not a Library ask: unknown variant `pictures`' })[0]();
+  await read;
 });

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(), state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(), state: { role: "host", joined: [], projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
@@ -137,11 +137,11 @@ it("takes the column from a person's panel, and gives it to one opened later for
   const { closePersonPanel, personPanelShown, togglePersonPanel } = await import("./personPanel");
   // What main.ts's draw does: settle the agent panel, then a person's panel wins over it.
   const drawn = () => { keepAgentPanelFor("p"); return personPanelShown("p") ? "person" : agentPanel(project as never) ? "agent" : null; };
-  const mark = { id: "m1", name: "Mark", role: "guest" } as const;
-  togglePersonPanel(project as never, mark);
+  const noor = { id: "m1", name: "Noor", role: "guest" } as const;
+  togglePersonPanel(project as never, noor);
   openAgentPanel(project as never, "Atlas");
   expect(drawn()).toBe("agent");
-  togglePersonPanel(project as never, mark);
+  togglePersonPanel(project as never, noor);
   expect(drawn()).toBe("person");
   closePersonPanel();
   expect(drawn()).toBeNull();
@@ -171,4 +171,18 @@ it("gives the column to the task its Working on pill opens in Chat, until that t
   } finally {
     clearChatTask(); delete st.mode; delete st.view;
   }
+});
+
+it("marks a recent line only the host sees", async () => {
+  await setUp();
+  const { chat } = await import("../chat");
+  const line = (id: string, about: string) => ({ type: "agent_chat", id, at: 3, from: { name: "Atlas", project: "p" }, to: { name: "you", project: "p" }, text: `About ${about}`, reply_to: about });
+  chat.threads.set("p", [
+    { type: "sent", id: "i1", at: 1, text: '<!-- yoke:imessage {"chat":"c","message":"m"} Private. -->\nBook it', to: "p", label: "AD" }, line("a1", "i1"), line("a2", "m"),
+  ] as never);
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  openAgentPanel(project as never, "Atlas");
+  const rows = [...agentPanel(project as never)!.querySelectorAll<HTMLElement>(".agent-panel-line")];
+  expect(rows.filter((r) => "hostOnly" in r.dataset).map((r) => r.lastChild!.textContent)).toEqual(["About i1"]);
+  expect(rows).toHaveLength(2);
 });

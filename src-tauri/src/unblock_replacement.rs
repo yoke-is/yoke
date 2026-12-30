@@ -1,7 +1,7 @@
 //! When the review of a task that needs the person rejects its Unblock and offers a corrected
 //! one, Yoke tickets whoever wrote that Unblock (else the project's chief of staff) one line
-//! asking them to post the correction as a new Unblock. Yoke never writes to the tracker itself:
-//! a tracker comment can't be taken back.
+//! asking them to verify the proposal and post a new Unblock only if supported. Yoke never writes
+//! tracker comments: they can't be taken back.
 //!
 //! Each review is passed on once. Its hash is written to `unblock-replacements.json` before the
 //! ticket goes, so a crash mid-send never sends it twice; a send the swarm refused outright is
@@ -35,7 +35,7 @@ fn author<'a>(comments: &[Comment], agents: &'a [String]) -> Option<&'a str> {
     let latest = comments
         .iter()
         .rev()
-        .find(|c| c.text.trim_start().starts_with("Unblock:"))?;
+        .find(|c| crate::reply_review::unblock_body(&c.text).is_some())?;
     let name = latest.author.trim();
     (agents.iter())
         .find(|a| a.eq_ignore_ascii_case(name))
@@ -48,8 +48,12 @@ fn author<'a>(comments: &[Comment], agents: &'a [String]) -> Option<&'a str> {
 fn text(task: &str, replacement: &str) -> String {
     let id = task.rsplit('-').next().unwrap_or(task);
     format!(
-        "The review of task-{id} rejected its latest Unblock. Post this as a new comment on it, \
-         saying it supersedes the earlier Unblock (a comment can't be edited):\n\n{replacement}"
+        "The review of task-{id} rejected its latest Unblock and proposes this correction. \
+         Verify changed facts against the task's current comments or a fresh check; an open \
+         related task alone does not prove its main work is unfinished. A fresh check needing \
+         another review belongs in a new Unblock; a Log alone does not request one. If unsupported, keep \
+         the earlier Unblock and record the objection as a Log. Otherwise post this as a new \
+         comment saying it supersedes the earlier Unblock (a comment can't be edited):\n\n{replacement}"
     )
 }
 
@@ -174,6 +178,7 @@ mod tests {
             chat.contains("task-ab12") && !chat.contains("yoke-"),
             "{chat}"
         );
+        assert!(chat.contains("Verify changed facts") && chat.contains("keep the earlier Unblock"));
         let ticket = ticket_text("yoke-ab12", "Unblock: new.");
         assert!(
             ticket.starts_with("(bd id yoke-ab12) ") && ticket.ends_with(&chat),
@@ -186,12 +191,15 @@ mod tests {
         let agents = ["atlas".to_string(), "birch".to_string()];
         let comments = [
             comment("atlas", "Unblock: approve the old thing."),
-            comment("birch", "Unblock:\nThe blocker: a key."),
+            comment(
+                "birch",
+                "The old blocker is resolved.\n  uNbLoCk :\nThe blocker: a key.",
+            ),
             comment("atlas", "Log: still waiting."),
         ];
         assert_eq!(author(&comments, &agents), Some("birch"));
         // A person, or an agent no longer in the project, is no one to ticket.
-        let comments = [comment("DROdio", "Unblock: do it.")];
+        let comments = [comment("Marlow", "Unblock: do it.")];
         assert_eq!(author(&comments, &agents), None);
         assert_eq!(author(&[comment("atlas", "Log: x")], &agents), None);
     }
@@ -211,7 +219,7 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let project = rig.project("box", "chef", "/");
         let threads = Threads::new(rig.bridge.store().dir());
-        let comments = [comment("DROdio", "Unblock: do it.")];
+        let comments = [comment("Marlow", "Unblock: do it.")];
         let pass = |stopped: bool| {
             pass_on(
                 &rig.bridge,
@@ -231,7 +239,11 @@ mod tests {
         let asks = asks(&rig);
         assert_eq!(asks.len(), 1, "{asks:?}");
         assert_eq!(asks[0].0, CHIEF_OF_STAFF);
-        assert!(asks[0].1.contains("task-ab12") && asks[0].1.ends_with("Unblock: the fixed ask."));
+        let ahead = crate::waiting::ahead(&project.id, CHIEF_OF_STAFF);
+        assert!(asks[0].1.contains("task-ab12"));
+        assert!(asks[0]
+            .1
+            .ends_with(&format!("Unblock: the fixed ask.\n\n{ahead}")));
     }
 
     #[test]

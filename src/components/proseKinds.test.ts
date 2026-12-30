@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "kinds", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: [] as unknown[], projects: [] as unknown[], selected: "kinds", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
@@ -13,7 +13,7 @@ afterEach(async () => {
 });
 it("renders kind aliases as clickable task pills in bold and lists without duplicating Filed as", async () => {
   const { chat, noteBeads } = await import("../chat");
-  const { chatView } = await import("./chatView");
+  const { chatView } = await import("./threadTestHelpers");
   const { chatTask } = await import("./chatTaskPanel");
   app.state.projects = [p];
   const kinds = ["bug", "feature", "chore"];
@@ -24,7 +24,9 @@ it("renders kind aliases as clickable task pills in bold and lists without dupli
   const pills = [...view.querySelectorAll<HTMLButtonElement>('[data-msg="kinds#0"] li .bead-pill')];
   expect(pills.map(pill => pill.textContent?.match(/task-[\w.]+/)?.[0])).toEqual(["task-xzzf.10", "task-xzzf.11", "task-xzzf.12"]);
   expect(view.querySelector("strong .bead-pill")).not.toBeNull();
-  expect(view.querySelector("code .bead-pill")).toBeNull();
+  // The one alone in backticks is a pill too.
+  expect(view.querySelector("code:not(.project-id)")).toBeNull();
+  expect(view.querySelectorAll('[data-msg="kinds#0"] p .bead-pill')).toHaveLength(1);
   expect(view.textContent).toContain("Unknown bug-missing");
   expect(pills.map(pill => { pill.click(); return chatTask(p.id); })).toEqual(["yoke-xzzf.10", "yoke-xzzf.11", "yoke-xzzf.12"]);
   expect(openBead).not.toHaveBeenCalled();

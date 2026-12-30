@@ -7,6 +7,9 @@
 
 import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Author, type Mentionable } from "./thread";
 
+/** What a person without a name is called; it names no one, so it is never offered. */
+export const NO_NAME = "Someone with no name";
+
 export interface Person {
   /** Their room member id, when they have one. */
   id?: string;
@@ -38,7 +41,7 @@ export function mentionAuthor(person: Person, guest: boolean): Author | null {
  *  Accents go from Latin letters ("Émile" is @Emile); other scripts keep their marks, which can be
  *  vowels ("प्रिया"). A space inside a Chinese or Korean name goes ("李 雷" is @李雷), and a
  *  change of script inside a word becomes "-", where a mention would end. */
-function fullHandle(name: string): string {
+export function fullHandle(name: string): string {
   const cjk = String.raw`[\p{scx=Han}\p{scx=Hangul}]`;
   return withoutShared(name)
     .trim()

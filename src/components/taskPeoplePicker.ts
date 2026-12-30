@@ -1,5 +1,6 @@
 import { focusKeyed, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
+import { spelled } from "../spelledName";
 import { memberAvatar, photoAt } from "../photos";
 
 /** Who a pill shows: their plain name (for their initials), the words drawn beside their face, and
@@ -35,12 +36,12 @@ interface PersonPill {
  *  The x that removes them shows while the pointer is over the pill or it has focus, and always
  *  where there is no pointer to hover with. */
 export function personPill({ label, face, field, remove, busy, muted, title, focusAfter }: PersonPill): HTMLElement {
-  const shown = face?.name.trim() ? face.shown?.trim() || face.name : label;
-  const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? label, "data-label": label },
+  const shown = face?.name.trim() ? face.shown?.trim() || spelled(face.name) : spelled(label);
+  const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? spelled(label), "data-label": label },
     face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null, face.ring) : null,
     h("span", { class: "arci-person" }, shown));
   if (remove) {
-    const said = `Remove ${label} from ${field}`;
+    const said = `Remove ${spelled(label)} from ${field}`;
     const x = h("button", { type: "button", class: "arci-remove", "aria-label": said, title: said }, "×");
     if (focusAfter) focusKeyed(x, `${focusAfter}:remove:${label}`, focusAfter);
     x.disabled = !!busy;
@@ -113,7 +114,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
   input.readOnly = !!busy;
   for (const [index, name] of names.entries()) {
     root.append(personPill({
-      label: name, face: faces?.[index], field: label, busy, muted: muted ?? !remove, title: chipTitle ?? name, focusAfter: key,
+      label: name, face: faces?.[index], field: label, busy, muted: muted ?? !remove, title: chipTitle ?? spelled(name), focusAfter: key,
       remove: remove && !readOnly ? () => remove(name, index) : undefined,
     }));
   }
@@ -179,7 +180,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
       }
       const option = h("div", {
         id: `${list.id}-${index}-${encodeURIComponent(choice.name)}`, class: "task-people-option", role: "option", "aria-selected": "false",
-      }, choice.face?.name.trim() ? memberAvatar(initials(choice.face.name), choice.face.name, choice.face.src ?? photoAt(choice.face.photo), null, choice.face.ring) : null, h("span", { class: "task-people-name" }, choice.name));
+      }, choice.face?.name.trim() ? memberAvatar(initials(choice.face.name), choice.face.name, choice.face.src ?? photoAt(choice.face.photo), null, choice.face.ring) : null, h("span", { class: "task-people-name" }, spelled(choice.name)));
       option.addEventListener("click", () => {
         input.value = "";
         hide();

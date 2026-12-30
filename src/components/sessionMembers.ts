@@ -4,7 +4,7 @@
 
 import { call, render, showNotice } from "../app";
 import { controlContext, withContext } from "../context";
-import { button, focusKeyed, h } from "../dom";
+import { button, h } from "../dom";
 import { isRemoteAgent, macName, plainSentence, plainWords, type Project, type UiError } from "../logic";
 import { isGuestIn } from "../role";
 import { SquareTerminal } from "lucide";
@@ -138,6 +138,12 @@ export function sessionSetup(p: Project, name: string, there = false): HTMLEleme
   return setup;
 }
 
+/** Where a session connected from outside `p` is found again: a Mac's own chat opens from its row's
+ *  menu, and a project kept on that Mac opens from the sidebar. Both list it under Sessions. */
+const whereListed = (p: Project): string => isRemoteAgent(p)
+  ? `To find it again, choose Open its chat in the ⋯ menu beside ${p.name} in the Agents panel. That chat’s Agents panel lists it under Sessions.`
+  : `To find it again, open ${p.name} from the sidebar. Its Agents panel lists it under Sessions.`;
+
 /** Add agent's form for a session the person already runs; `there`: on the project's own Mac. */
 export function connectSessionForm(p: Project, there = false): HTMLFormElement {
   const name = h("input", { name: "session", "aria-label": "Name", autocomplete: "off", spellcheck: "false", maxlength: "40" });
@@ -172,7 +178,7 @@ export function connectSessionForm(p: Project, there = false): HTMLFormElement {
       if (!failed) setup.replaceChildren();
       say(failed ? plainSentence(call, failed, { from: "the project's Mac", failed: `Yoke couldn't disconnect ${n}.` }) : `Disconnected ${n}.`);
     }, "link");
-    say(`Connected ${n}. ${!there ? "Agents in this project" : isRemoteAgent(p) ? `Agents on ${p.name}` : `Agents in ${p.name}`} can address it as @${n}. `, undo);
+    say(`Connected ${n}. ${!there ? "Agents in this project" : isRemoteAgent(p) ? `Agents on ${p.name}` : `Agents in ${p.name}`} can address it as @${n}. ${there ? `${whereListed(p)} ` : ""}`, undo);
     setup.replaceChildren(instructions);
   });
   return form;
@@ -201,8 +207,8 @@ function row(p: Project, s: Session, openSetup: (name: string) => void): HTMLEle
   const who = h("span", { class: "who", title: `${s.name}, a connected session. Yoke can't see its status.` }, h("span", { class: "kind" }, icon(SquareTerminal)), h("span", { class: "name" }, s.name));
   const key = `session:${p.id}:${s.name}`;
   const more = rowMenu(key, s.name, [
-    focusKeyed(menuItem("Setup command", () => openSetup(s.name)), `${key}:setup`, key),
+    menuItem("Setup command", () => openSetup(s.name)),
     withContext(menuItem("Disconnect", () => void disconnect(p, s.name)), controlContext(`Disconnect ${s.name} from ${p.name}`, p)),
   ], p);
-  return h("li", { class: "agent" }, who, h("span", { class: "acts" }, focusKeyed(more.button, key)), more.menu);
+  return h("li", { class: "agent" }, who, h("span", { class: "acts" }, more.button), more.menu);
 }

@@ -83,21 +83,37 @@ def fetch(store):
         time.sleep(3)
 
 
+def age(date, now):
+    return now - datetime.fromisoformat(date.split(".")[0]).replace(tzinfo=timezone.utc).timestamp()
+
+
 def waiting(store, commits, now):
     """How many commits are in the range, and the age in seconds of the oldest."""
     row = sql(store, f"select count(*) n, min(date) oldest from dolt_log('{commits}')")[0]
-    if not row["n"]:
-        return 0, 0
-    oldest = datetime.fromisoformat(row["oldest"].split(".")[0]).replace(tzinfo=timezone.utc)
-    return row["n"], now - oldest.timestamp()
+    return (row["n"], age(row["oldest"], now)) if row["n"] else (0, 0)
 
 
-def behind(store, now):
-    """What is overdue on this Mac's copy, or None. Raises Failed when it can't be read."""
-    fetch(store)
+def heard_lately(store, now):
+    """Whether the shared list as last read here has a change recent enough to show it is being read."""
+    rows = sql(store, "select latest_commit_date newest from dolt_remote_branches where name = 'remotes/origin/main'")
+    return bool(rows) and age(rows[0]["newest"], now) <= LIMIT
+
+
+def behind(store, now, synced=False):
+    """What is overdue on this Mac's copy, or None. Raises Failed when it can't be read.
+    `synced`: a pull and a push just worked, so the store holds the shared list as it is now."""
+    held = None
+    try:
+        fetch(store)
+    except Failed as e:
+        if not LOCKED.search(str(e)):
+            raise
+        held = e  # comparing needs no lock, and each sync leaves the shared list's state in the store
     unsent, unsent_age = waiting(store, "origin/main..main", now)
     unread, unread_age = waiting(store, "main..origin/main", now)
     if unsent_age <= LIMIT and unread_age <= LIMIT and unsent < PILE:
+        if held and not synced and not heard_lately(store, now):
+            raise held
         return None
     return f"{unsent} changes here not sent, {unread} from other Macs not received"
 
@@ -117,7 +133,7 @@ def check(beads, now):
         except Failed as e:
             return overdue, f"{step}: {e}"
     try:
-        overdue = behind(store, now)
+        overdue = behind(store, now, synced=True)
     except Failed as e:
         return "couldn't compare it with the shared list", str(e)
     return (overdue, "bd's pull and push both said they worked") if overdue else None

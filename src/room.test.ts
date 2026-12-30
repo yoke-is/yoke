@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { relayUp: false } }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), onProjectReadable: vi.fn(), projectReadable: vi.fn(() => true), state: { relayUp: false } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false }));
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()), awaitsSignIn: () => false, signedInPerson: () => null }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, heldRequests, memberAvatars, waitingCards, liveServerMove, liveServerMoveKey, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -175,6 +175,34 @@ it("a later successful read clears an earlier read error", async () => {
   expect(roomFacts(p).textContent).not.toContain("Could not read");
 });
 
+it("takes in what guests sent for a project's canvases once it can be read, and once it listens for more", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { watchRooms } = await import("./room");
+  let listening!: () => void;
+  vi.mocked(listen).mockReset();
+  vi.mocked(listen).mockImplementation((name) => new Promise((done) => { if (name === "room-canvas") listening = () => done(() => {}); }));
+  app.onProjectReadable.mockReset();
+  app.call.mockReset(); app.call.mockResolvedValue({ parts: [], cursors: [] });
+  const takes = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_canvas_take").map(([, a]) => a);
+  watchRooms();
+  const arrived = vi.mocked(listen).mock.calls.find(([name]) => name === "room-canvas")![1] as (e: { payload: string }) => void;
+  await new Promise((done) => setTimeout(done));
+  expect(app.onProjectReadable).not.toHaveBeenCalled();
+  listening();
+  await vi.waitFor(() => expect(app.onProjectReadable).toHaveBeenCalledTimes(1));
+  // Too early: left for when it can be read.
+  app.projectReadable.mockReturnValue(false);
+  arrived({ payload: "shared" });
+  await new Promise((done) => setTimeout(done, 50));
+  expect(takes()).toEqual([]);
+  app.onProjectReadable.mock.calls[0][0]("shared");
+  await vi.waitFor(() => expect(takes()).toEqual([{ id: "shared" }]));
+  app.projectReadable.mockReturnValue(true);
+  arrived({ payload: "shared" });
+  await vi.waitFor(() => expect(takes()).toHaveLength(2));
+  vi.mocked(listen).mockReset();
+});
+
 describe("member avatars in the project header", () => {
   const p = { id: "avatars", name: "Site" } as Parameters<typeof memberAvatars>[0];
   it("draws nothing without a room, then one circle per admitted member, names on hover", async () => {
@@ -190,6 +218,24 @@ describe("member avatars in the project header", () => {
     const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
     const circles = [...row.querySelectorAll(".member-avatar")];
     expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
+  });
+
+  it("spells a member recorded as drodio as DROdio, on a circle, among those past the last one, and on what they asked", async () => {
+    const member = (id: string, name: string) => ({ id, name, admitted: true });
+    const crowd = [..."abcdefgh"].map((id) => member(id, `Guest ${id}`));
+    app.state.relayUp = true;
+    const pick = { open: () => {}, pressed: () => false };
+    const drawn = async (id: string, members: object[]) => {
+      app.call.mockReset();
+      app.call.mockResolvedValue({ online: true, members, held: [{ id: "m1", member: "z", text: "hi", at: 1 }] });
+      const q = { id, name: "Site" } as Parameters<typeof memberAvatars>[0];
+      return vi.waitFor(() => { const el = memberAvatars(q, pick); if (!el) throw new Error("no avatars yet"); return [el.outerHTML, heldRequests([q as never])[0].who]; });
+    };
+    for (const [html, who] of [await drawn("first", [member("z", "drodio"), ...crowd]), await drawn("last", [...crowd, member("z", "drodio")])]) {
+      expect(html).toContain("DROdio");
+      expect(html).not.toContain("drodio");
+      expect(who).toBe("DROdio");
+    }
   });
 
   it("opens a member's panel from their circle, and marks the open one as pressed", async () => {
@@ -231,6 +277,22 @@ describe("member avatars in the project header", () => {
       ["Sam Ortiz", "data:https://img.clerk.com/sam"], ["Wren Ito", "data:https://img.clerk.com/wren"], ["Priya Nair", "PN"], ["Bo Chen", "BC"],
     ]));
   });
+});
+
+it("tells the project's creator how someone with no name came in, beside that person alone", async () => {
+  app.call.mockReset();
+  const at = new Date(new Date().getFullYear(), 11, 3, 15).getTime();
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return { online: true, held: [], came: { b: { by: "address", at } }, members: [
+      { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Someone with no name", admitted: true },
+    ] };
+    return [];
+  });
+  app.state.relayUp = true;
+  const q = { id: "came", name: "Site" } as Parameters<typeof roomFacts>[0];
+  memberAvatars(q);
+  const rows = () => [...roomFacts(q).querySelectorAll(".share-person")].map((r) => [r.querySelector(".share-person-name")!.textContent, r.querySelector(".share-person-came")?.textContent ?? null]);
+  await vi.waitFor(() => expect(rows()).toEqual([["Sam Ortiz", null], ["Someone with no name", "Joined by email invite on Dec 3"]]));
 });
 
 it("a header read refused while the swarm is being prepared is tried again at the next redraw", async () => {
@@ -349,6 +411,6 @@ it("someone asking to join has the colour they keep once they're in", async () =
   app.state.relayUp = true;
   const cards = await vi.waitFor(() => { const c = waitingCards(p); if (c.length < 2) throw new Error("not read yet"); return c; });
   const [asks, waits] = cards.map((c) => c.querySelector<HTMLElement>("h3 .member-avatar")!.style.getPropertyValue("--ring"));
-  expect(asks).toMatch(/^#/);
+  expect(asks).toMatch(/^var\(--ring-/);
   expect(asks).toBe(waits);
 });

@@ -1,0 +1,7 @@
+/* A document a message links to, open over the window, and the label a guest sees in its place. */
+.doc-dialog > .doc-head { padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.doc-dialog > .doc-head h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 20px 20px; color: var(--ink); font: 14px/1.6 var(--text); overflow-wrap: anywhere; }
+.doc-body:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+.doc-body pre { white-space: pre-wrap; }
+.doc-note { color: var(--muted); }

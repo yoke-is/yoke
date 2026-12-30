@@ -3,6 +3,7 @@ import { call, loadProjects, render } from "./app";
 import { button, h } from "./dom";
 import type { KitchenRef } from "./logic";
 import { plainSentence, plainWords } from "./logic";
+import { resumed } from "./stopSignal";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped, observeStop } from "./stopSignal";
 import { dismissEmergencyStop } from "./components/emergencyStop";
@@ -44,7 +45,10 @@ function take(next: StopState) {
   observeStop(next.stopped);
   if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
-  if (was && !next.stopped) void loadProjects();
+  if (was && !next.stopped) {
+    resumed();
+    void loadProjects();
+  }
   if (next.stopped && next.by === "unreadable") void loadSuspended();
   if (!next.stopped) {
     stop.suspended = null;

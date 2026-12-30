@@ -3,7 +3,7 @@ import { h } from "../dom";
 import type { Project, UiError } from "../logic";
 
 /** Takes a project whose Board already uses Linear back to Beads. Nothing connects a new one. */
-export function linearForm(p: Project, changed: (tracker: "beads" | "linear") => void) {
+export function linearForm(p: Project, changed: () => void) {
   const status = h("p", { class: "hire-status", role: "status" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Switch back to Beads");
   const form = h("form", { class: "linear-form" },
@@ -15,7 +15,8 @@ export function linearForm(p: Project, changed: (tracker: "beads" | "linear") =>
     submit.disabled = true;
     status.textContent = "Switching trackers…";
     try {
-      changed(await call<"beads" | "linear">("change_task_tracker", { id: p.id, selection: null }));
+      await call("change_task_tracker", { id: p.id });
+      changed();
     } catch (e) {
       status.textContent = (e as UiError)?.message || "Couldn’t switch back to Beads. Try again.";
     } finally {

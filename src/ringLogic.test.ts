@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ringChoice } from "./ringChoice";
-import { RING_COLOURS, ringFor } from "./ringLogic";
+import { RINGS, RING_COLOURS, ringFor } from "./ringLogic";
 
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 const light = (hex: string) => {
@@ -34,13 +35,19 @@ describe("a person's colour", () => {
     expect(Math.max(...used.values())).toBeLessThan(200);
   });
 
-  it("is never green, and stands out on white and on the sidebar", () => {
-    for (const c of RING_COLOURS) {
-      expect(ringChoice(c), "can be chosen too").toBe(c);
+  it.each([
+    ["light", /^:root \{([\s\S]*?)^\}/m, ["#ffffff", "#f1f0ec"]],
+    ["dark", /^:root\[data-theme="dark"\] \{([\s\S]*?)^\}/m, ["#181715", "#211f1c"]],
+  ] as const)("is never green, and stands out on the page and the sidebar in the %s theme", (_theme, block, surfaces) => {
+    const css = readFileSync("src/theme.css", "utf8").match(block)![1];
+    const values = RING_COLOURS.map((c) => css.match(new RegExp(`${c.slice(4, -1)}: (#[0-9a-f]{6});`))![1]);
+    expect(new Set(values).size).toBe(7);
+    if (_theme === "light") expect(values, "what a choice of each is kept as").toEqual(RINGS.map((r) => r.hex));
+    for (const { hex, token } of RINGS) expect([ringChoice(hex), ringFor({ name: "Ana", ring: hex })]).toEqual([hex, token]);
+    for (const c of values) {
       const [r, g, b] = rgb(c);
       expect(g < Math.max(r, b), c).toBe(true);
-      expect(contrast(c, "#ffffff"), c).toBeGreaterThanOrEqual(3);
-      expect(contrast(c, "#f1f0ec"), c).toBeGreaterThanOrEqual(3);
+      for (const s of surfaces) expect(contrast(c, s), `${c} on ${s}`).toBeGreaterThanOrEqual(3);
     }
   });
 });

@@ -1,6 +1,6 @@
 // Headless check that an agent tool's optional tip is a quiet note with its own Not now, never a
 // waiting-on-you card or a blocked agent, and that a real prompt stays up through later reads
-// and leaves a note when it closes on its own.
+// and stays in place without its buttons when it closes on its own.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/optionalPrompt.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -65,10 +65,17 @@ try {
   await page.evaluate(() => window.__promptLeaves());
   // Two reads in a row must miss it: one may have caught a redraw.
   await waiting.first().waitFor({ state: 'detached', timeout: 2 * READ_MS + 10_000 });
-  const note = page.locator('.prompt-note');
   if (tag === 'after') {
-    await note.waitFor();
-    assert.equal(await note.textContent(), "AD's question closed without an answer from here: it was answered in its terminal, or is no longer needed.");
+    const closed = page.locator('.agent-prompt', { hasText: 'Do you want to proceed?' });
+    assert.equal(await closed.locator('[role="status"]').textContent({ timeout: 5000 }), 'AD stopped asking.');
+    assert.equal(await closed.locator('button').count(), 0, 'a closed question has no buttons');
+    assert.equal(await page.getByText('closed without an answer').count(), 0, 'no line guesses how it closed');
+    // Drawn again, it stays closed.
+    await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+    await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+    assert.equal(await closed.count(), 1);
+    assert.equal(await closed.locator('button').count(), 0, 'drawing the chat again brings no button back');
+    await closed.scrollIntoViewIfNeeded();
   }
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${out}/real-prompt-closed-${tag}.png` });

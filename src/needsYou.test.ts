@@ -44,7 +44,7 @@ it("moving a human-blocked task into In progress clears the request and its pane
   await vi.waitFor(()=>expect(writes).toContainEqual({kind:'status',status:'in_progress'}));
   await vi.waitFor(()=>expect(el.querySelector('[data-column="in_progress"] [data-bead]')).not.toBeNull());
   await openBead(b.id);
-  await vi.waitFor(()=>expect(el.querySelector('.drawer dl')).not.toBeNull());
+  await vi.waitFor(()=>expect(el.querySelector('.drawer .arci-rows')).not.toBeNull());
   expect(el.querySelector('.unblock')).toBeNull();
-  expect(el.querySelector('.drawer .labels')).toBeNull();
+  expect(el.querySelector('.drawer .label-chip')).toBeNull();
 });

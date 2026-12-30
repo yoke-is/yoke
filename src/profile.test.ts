@@ -8,6 +8,7 @@ const { escapeProfile, openProfile, ownPhoto, profileOverlay, resetProfile } = a
 const { loadPerson, resetSignIn, shownName, signedInPerson, signOut } = await import("./signin");
 const { h, keepingFocus } = await import("./dom");
 const { stop } = await import("./stop");
+const { drawn } = await import("./ringLogic");
 
 const ANA = { user_id: "user_1", name: "Ana Lee", email: "ana@example.com", org: null, org_name: null };
 type Person = typeof ANA & { ring?: string };
@@ -85,10 +86,10 @@ describe("the color", () => {
   it("starts on the one people see, shows a new one at once, and saves only that", async () => {
     await open();
     const start = swatches().find((s) => s.checked)!.value;
-    expect(ring()).toBe(start);
+    expect(ring()).toBe(drawn(start));
     const next = swatches().find((s) => !s.checked)!.value;
     pick(next);
-    expect([ring(), swatches().filter((s) => s.checked).map((s) => s.value)]).toEqual([next, [next]]);
+    expect([ring(), swatches().filter((s) => s.checked).map((s) => s.value)]).toEqual([drawn(next), [next]]);
     expect(edits()).toEqual([]);
     await save();
     expect(edits()).toEqual([["auth_set_ring", { expectedUser: "user_1", ring: next }]]);
