@@ -209,6 +209,22 @@ describe("the composer's @ menu", () => {
     expect(hidden()).toBe(true);
   });
 
+  it("points the box at the chosen row, and lets go when the draft is sent with no input event", async () => {
+    const { box, type } = await load();
+    const row = () => document.getElementById(box.getAttribute("aria-activedescendant") ?? "");
+    await type("@ma");
+    const before = row()?.id;
+    await type("@road");
+    // Another row in the same place is another one to a screen reader.
+    expect(row()?.textContent).toContain("Roadmap notes");
+    expect(row()?.id).not.toBe(before);
+    // Voice sends by itself, the box still focused.
+    box.value = "";
+    box.dispatchEvent(new Event("yoke:draft-replaced"));
+    expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
+    expect(["role", "aria-multiline", "aria-expanded", "aria-controls", "aria-activedescendant"].map((a) => box.getAttribute(a))).toEqual(["textbox", "true", null, null, null]);
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");
