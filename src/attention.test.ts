@@ -232,7 +232,7 @@ describe("a mention in a channel that isn't on screen", () => {
     of: (_: string, id: string) => placed[id],
     shown: vi.fn((): string | null => "general"),
     listed: vi.fn((): ((id: string) => boolean) | null => null),
-    folded: vi.fn((_project: string): ((id: string, answer: boolean) => boolean) => () => false),
+    folded: vi.fn((_project: string): ((id: string, answer: string | null) => boolean) => () => false),
     name: (_: string, c: string) => ({ general: "General", design: "Design review" })[c] ?? c,
     refresh: vi.fn(async () => {}),
   };
@@ -313,7 +313,7 @@ describe("a mention in a channel that isn't on screen", () => {
     const { note, see } = await open("host");
     Object.assign(placed, { a: "general", b: "general", c: "general" });
     const closed = new Set(["a"]);
-    channels.folded.mockReturnValue((id, answer) => answer && closed.has(id));
+    channels.folded.mockReturnValue((id, answer) => answer !== null && closed.has(id));
     const answered = (id: string, text: string): ChatEvent[] => [sent(id, sam), { type: "reply", id, at: 2, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text } as ChatEvent];
     // One in a closed thread, one in the open thread, and one in a message of the channel itself.
     const all = [...answered("a", "@Mark folded"), ...answered("b", "@Mark in the open thread"), said("c", "@Mark in the channel")];
@@ -332,7 +332,7 @@ describe("a mention in a channel that isn't on screen", () => {
   it("counts an answer's edit as in the answer's thread, and sorts the channel into threads once a look", async () => {
     const { note } = await open("host");
     Object.assign(placed, { a: "general", b: "general" });
-    channels.folded.mockReturnValue((_id, answer) => answer);
+    channels.folded.mockReturnValue((_id, answer) => answer !== null);
     const reply = (id: string, file: string, text: string) => ({ type: "reply", id, at: 2, file, seq: null, is_final: true, from: "Dragon", text }) as ChatEvent;
     const first = [sent("a", sam), reply("a", "a.md", "_Shown before review._\n\nReady."), sent("b", sam)];
     note(first);

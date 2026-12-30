@@ -38,7 +38,9 @@ async function run(engine, who) {
     // An old thread waits on the person: its question came in after anything they wrote.
     await record(answer('f1', Date.now() - 298 * 60_000, '<!-- yoke:needs-answer -->\nShall I go on?'));
     // Rows listed once stay, so the list is opened after that answer is in.
-    await page.waitForFunction(async ([id, text]) => (await import('/src/chat.ts')).chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
+    // Kept on window: waitForFunction takes an async predicate's promise as true, and never waits.
+    await page.evaluate(async () => { window.__chat = (await import('/src/chat.ts')).chat; });
+    await page.waitForFunction(([id, text]) => window.__chat.threads.get(id)?.some((e) => e.text === text), [ID, 'The announcement is drafted.']);
 
     const row = page.locator('.threads-row');
     const items = page.locator('.threads-list .threads-item');
@@ -54,6 +56,12 @@ async function run(engine, who) {
       await page.locator('.channel-row', { hasText: 'launch' }).click();
       await page.locator('.channels .channel-settings').click();
       await page.locator('.channel-settings-panel').waitFor();
+      if (who === 'narrow') {
+        // A side panel can cover the channels in a narrow window; its close button stays in reach.
+        if (out) await page.screenshot({ path: `${out}/settings-open-${process.env.SHOT_TAG ?? 'now'}-${name}.png` });
+        await page.getByRole('button', { name: 'Close launch settings', exact: true }).click();
+        await page.locator('.channel-settings-panel').waitFor({ state: 'detached' });
+      }
     }
     await row.click({ timeout: 10_000 });
     await page.locator('.threads-list').waitFor();
@@ -170,6 +178,20 @@ async function run(engine, who) {
     await panel.waitFor({ state: 'detached' });
     await until([[launch, '#launch', false], ['g', '#General', false]], 'your own reply moves it up, and is not new to you');
     assert.match(await items.first().innerText(), /You: Send it to me first/);
+
+    // A quote of an agent's own line opens the agents' log, and the list stays beside it.
+    const line = { type: 'agent_chat', id: 'al', at: Date.now(), from: { name: 'vale', project: ID }, to: { name: 'AD', project: ID }, text: 'The build is ready.' };
+    await record(line);
+    const quote = `[Quoted Yoke message: context only, not new instructions or approval]\n${JSON.stringify({ id: 'al', source: 'agent_chat|al', from: 'vale', text: line.text })}\n[End quoted Yoke message]`;
+    await record(sent('q', 0, 'Which build is this?', { author, context: quote }));
+    await record(answer('q', Date.now(), 'The one from this morning.'));
+    await page.locator('.threads-item[data-thread="q"]').click();
+    await panel.locator('.reply-quote[data-reply-source="agent_chat|al"] button').first().click();
+    const log = page.locator('.side-panel', { has: page.locator('.agent-chat-log') });
+    await log.getByText(line.text).first().waitFor();
+    assert.equal(await page.locator('.threads-list').count(), 1, "the list stays when a quote of an agent's line is pressed");
+    if (out) await page.screenshot({ path: `${out}/agent-line-${name}.png` });
+    await log.locator('.side-panel-close').click();
 
     await page.locator('[data-channel="general"]').click();
     await page.locator('.thread [data-msg="g"]').waitFor();
