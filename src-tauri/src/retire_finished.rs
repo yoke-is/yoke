@@ -728,9 +728,11 @@ mod tests {
             }
             assert_eq!(s.calls("ticket").len(), 1, "sent again once");
         };
+        /// How it went again before that, if it did.
+        type Again = Option<fn(&Swarm)>;
         /// A ticket, the one it was handed over as, and to whom.
         type Moves = &'static [(&'static str, &'static str, &'static str)];
-        let cases: [(&str, Option<fn(&Swarm)>, Moves, Look); 6] = [
+        let cases: [(&str, Again, Moves, Look); 6] = [
             ("moved", None, &[("t0", "t1", "ph-74")], Look::Waiting),
             (
                 "moved twice",
