@@ -22,6 +22,7 @@ import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, guestShutOut, joinedIn } from "../role";
 import { roleName } from "../roleNames";
 import { shownPerson } from "./directoryView";
+import { memoryViewSwitch } from "./memoryView";
 import { searchInbox } from "./inboxView";
 import { spelled } from "../spelledName";
 import { ownName } from "../people";
@@ -37,7 +38,7 @@ export function toolbar(): HTMLElement {
   const owner = !!admittedOwner(p?.id);
   const availability = () => availabilityControl(owner);
   const crumbs = pageCrumbs();
-  if (crumbs) return crumbBar(crumbs, availability());
+  if (crumbs) return crumbBar(crumbs, availability(), state.mode.kind === "view" && state.view === "memory" ? memoryViewSwitch() : null);
   if (!p || p.on_mac) return h("header", { class: "app-bar" }, h("h1", {}, p?.name ?? "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -176,9 +177,9 @@ function crumbNav(crumbs: Crumb[]): HTMLElement {
   return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
 }
 
-/** The bar of a top-level page: its breadcrumb, then Here/Away on the right. */
-function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
-  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), peopleInvite(), availability);
+/** The bar of a top-level page: its breadcrumb and `beside` it the page's own switch, then Here/Away on the right. */
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null, beside: HTMLElement | null = null): HTMLElement {
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), beside, h("span", { class: "spacer" }), peopleInvite(), availability);
 }
 
 /** On the People page, Invite people at the top right, beside Here/Away. */

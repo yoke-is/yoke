@@ -86,11 +86,11 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 
 /** Labels that keep a task out of the work order agents claim from: a lesson, the person's own
  *  step (asked of them now, or human-only), an access the agents lack, work whose merge waits on the host, two people's asks that
- *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, or a hold
+ *  wait for one agreed reading, a design question waiting for a person's decision, an idea people are thinking over, a support ticket, or a hold
  *  that puts the task in Blocked (`BLOCK_LABELS`, which `bd ready` doesn't weigh). The claim
  *  command's own list is `PULL_SKIPS` in
  *  src-tauri/src/preamble.rs; a test keeps the two the same. */
-export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", ...BLOCK_LABELS];
+export const NOT_CLAIMABLE = ["retro", "needs-you", "human-only", "needs-access", "risk:very-high", "one-reading", "discussion", "yoke:idea", "ticket", ...BLOCK_LABELS];
 
 /** Whether an agent's claim command may take `b` now: an open task nobody holds, waiting on no
  *  open task, carrying none of the labels above, under nothing held for one reading, without an

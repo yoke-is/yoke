@@ -25,10 +25,12 @@ Yoke can't do it in-app.
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   permission prompts, which ticket a project's lead what another agent's prompt asks, so the lead answers it or passes it to the person (`src-tauri/src/prompt_route.rs`),
+  Restart in the ⋯ menu of an agent the swarm holds for a turn it never saw end, which the host presses and which restarts that agent alone (`src-tauri/src/agent_restart.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   retirement notices, which tell a project's Concierge in one line which finished agent auto-retire just retired and what it left open (`src-tauri/src/retire_finished.rs`),
   the opt-in lead audit, which once an hour tickets one of each hosted project's agents to score the Concierge's answers to the host (`src-tauri/src/lead_audit.rs`),
   Concierge briefs, which ticket each project's Concierge its project id and how to answer in Yoke, once per swarm engine (`src-tauri/src/concierge_brief.rs`),
+  safe recovery of saved swarms on Resume and after a confirmed Mac restart, only through the swarm engine's advertised `resume-only` and `start-delivery`, respecting Stop and verifying a live, ready lead before reporting success (`src-tauri/src/agents_start.rs`, `src-tauri/src/kitchen_revive.rs`; DROdio's 2026-12-24 Plow DM, Owner fast-lane ticket 73f95a62),
   the Concierge's model, which the host picks in Settings: that restarts the project's running Concierge on it, or starts it again on its old model when the new one didn't start (`src-tauri/src/concierge_model.rs`),
   a message waiting for the lead, whose command Yoke types into the lead's running session once it has waited 60 seconds, never the person's words (`src-tauri/src/chat/saved_handoff.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
@@ -57,6 +59,8 @@ When one chunk produces a file, frame or response that another consumes, the spe
 Otherwise a consumer built beside its producer waits on fields still being invented.
 A spec or amendment with an order line ("A's first PR, then B, then C") lands with a `bd dep add` for each edge.
 The review checks that `bd dep list` on each chunk's task matches that line: `bd ready` follows dependencies, not prose.
+A design that changes how a "sent once" record is keyed, or adds a rule to one, says what happens to the records already there, and a Done-when line tests it with something sent before the change.
+Keying sent posts by a new id could have sent again a post already recorded by its address.
 
 ## What the bar is
 
@@ -239,6 +243,9 @@ and the frame that would undo it, handled later on the same socket loop, can't r
    ask again"), and each of three review rounds found one more: "Yes, and use auto mode", "Yes
    (for this session)", "No, and block this host in the future". Naming the few answers that
    settle one prompt (`one_off`) ended it. Its test also tries wordings the list doesn't name.
+21. **Yoke doesn't ask what it can work out.** Fail a new question in the app (a banner, a
+   dialog, a card, a setup step) unless the PR says why Yoke can't know the answer, and a test
+   shows no question when only one answer is possible.
 
 ## Checks
 

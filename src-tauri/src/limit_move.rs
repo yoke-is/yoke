@@ -386,8 +386,8 @@ pub fn pick_at(
     })
 }
 
-/// The Claude logins that can take an agent, most room first: an unread one counts as empty, and
-/// among equals the one with fewest agents goes first. A saved duplicate of a signed-in login is
+/// The Claude logins that can take an agent, most room first by [`fullness`]: an unread one counts
+/// as empty, and among equals the one with fewest agents goes first. A saved duplicate of a signed-in login is
 /// left out ([`counted_before`]). `full` is [`paused_accounts`], and `room` the share each must
 /// be under.
 fn targets<'a>(
@@ -402,7 +402,7 @@ fn targets<'a>(
         .filter(|a| a.view.account.provider == "claude" && no_room(a, full, room, now).is_none())
         .filter(|a| !counted_before(accts, &a.view))
         // Only an agent's first reply reads a login, so one never used would otherwise never be.
-        .map(|a| (&a.view, used(&a.view, now).unwrap_or(0.0)))
+        .map(|a| (&a.view, fullness(a, now).unwrap_or(0.0)))
         .collect();
     let agents_on = |id: &str| {
         let other = twin(accts, id);
@@ -6835,6 +6835,30 @@ mod tests {
         assert_eq!(login_for_new_agent(&l, NOW), None);
         // After that limit resets, u is first again.
         assert_eq!(login_for_new_agent(&l, week + 1).as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn a_login_near_its_spend_cap_comes_after_one_with_real_room() {
+        // Both are under the limit each must be under: 100% for a new agent, 80% for a move.
+        let near_cap = |spent: f64| {
+            let mut f = fake(false, false);
+            let mut capped = acct("capped", "Capped", Some(0.0));
+            capped.spend = Some(crate::spend::Spend {
+                used_percent: Some(spent),
+                as_of: NOW,
+            });
+            f.accts.truncate(1);
+            f.accts.extend([capped, acct("roomy", "Roomy", Some(10.0))]);
+            f
+        };
+        let new_agent = login_for_new_agent(&near_cap(99.0), NOW);
+        let f = near_cap(79.0);
+        move_next(&f, NOW, "watcher").unwrap();
+        let moved = f.applied.borrow().first().map(|m| m.to.clone());
+        assert_eq!(
+            (new_agent.as_deref(), moved.as_deref()),
+            (Some("roomy"), Some("roomy"))
+        );
     }
 
     #[test]
