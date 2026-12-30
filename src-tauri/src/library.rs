@@ -680,8 +680,6 @@ impl Library {
             Err(e) => return Err(e),
         }
         let mut index = library.read()?;
-        // A picture is a PNG, checked below, whatever its title ends in ("Match v1.2").
-        let mut ext = "png";
         let (mut item, bytes) = match artifact {
             Artifact::Preview { url, title } => {
                 let safe = is_web_address(url)
@@ -761,23 +759,24 @@ impl Library {
                     card: card.into(),
                 };
                 index.kept_made.insert(key.into(), kept);
-                let bytes = match made {
+                let (bytes, ext) = match made {
                     Made::Document(text) => {
                         item.mime = "text/markdown".into();
                         item.excerpt = clip(text.trim(), EXCERPT);
-                        ext = "md";
-                        text.into_bytes()
+                        (text.into_bytes(), "md")
                     }
                     Made::Sketch(png) => {
                         item.mime = "image/png".into();
                         item.sketch = true;
-                        png
+                        (png, "png")
                     }
                 };
-                (item, bytes)
+                library.write_item_file(&mut item, &bytes, ext)?;
+                return library.write_added(index, item, true).map(Some);
             }
         };
-        library.write_item_file(&mut item, &bytes, ext)?;
+        // A picture is a PNG, checked above, whatever its title ends in ("Match v1.2").
+        library.write_item_file(&mut item, &bytes, "png")?;
         library.write_added(index, item, true).map(Some)
     }
 

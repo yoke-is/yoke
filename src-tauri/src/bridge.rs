@@ -231,13 +231,13 @@ pub struct Reply {
 }
 
 /// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, that it was
-/// not sent, the secret link it asked for, for its sender alone, or the reference of the
-/// artifact it handed over.
+/// not sent, or the secret link it asked for, for its sender alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutboxNote {
     Held,
     Refused,
     Link,
+    /// The reference of the artifact the post handed over.
     Kept,
 }
 
@@ -4011,7 +4011,7 @@ fn presence_script(json: &str) -> String {
 
 /// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
 /// there, replaced whole so its sender never reads half of it, and readable by its account alone, as
-/// `mktemp` makes it. The ack removes a `held` note and moves a `why`, `link` or `kept` note into `sent/`
+/// `mktemp` makes it. The ack removes a `held` note and moves a `why` or `link` note into `sent/`
 /// with its file.
 const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
 [ -e "$c/$2" ] || exit 0
