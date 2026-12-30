@@ -124,9 +124,9 @@ mod mac {
     pub(crate) struct Browser {
         /// The browser Yoke asked to describe its pages, to be told to stop when this is dropped.
         described: Option<Object>,
-        /// The post box last seen, and the one of a post opened before, not to be pasted in again.
+        /// The post box last seen, and those of the posts opened before, not to be pasted in again.
         seen: Option<Object>,
-        old: Option<Object>,
+        old: Vec<Object>,
     }
 
     impl Browser {
@@ -162,7 +162,7 @@ mod mac {
                 &url.query().map(|q| q.to_string()).unwrap_or_default(),
                 &role,
                 &within,
-            ) && !self.old.as_ref().is_some_and(|old| same(old, &focused));
+            ) && !self.old.iter().any(|old| same(old, &focused));
             if new {
                 self.seen = Some(focused);
             }
@@ -172,7 +172,7 @@ mod mac {
         /// The post is about to be opened again: the box in the one before is no longer the one.
         pub(crate) fn pass_over(&mut self, site: Site) {
             self.at_post(site);
-            self.old = self.seen.take().or(self.old.take());
+            self.old.extend(self.seen.take());
         }
 
         /// Has the browser stop describing its pages, until the next look.

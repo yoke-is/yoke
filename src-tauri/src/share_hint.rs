@@ -218,7 +218,7 @@ mod mac {
                 self.show_step(
                     Stage::Allowing,
                     "Drag Yoke into the list",
-                    "If macOS asks, choose your browser. Yoke only pastes in the post you open.",
+                    "If macOS asks, choose your browser. Yoke’s Terminal and some agents get this access too.",
                 );
                 // one-shot: `open` can take a moment, and this is the main thread.
                 std::thread::spawn(|| {
@@ -320,6 +320,10 @@ mod mac {
 
         /// The person does the rest, by the site's own steps.
         fn hand_over(&self) {
+            // Its steps start with the picture, and the caption may have been copied last.
+            if self.clipboard_ours() {
+                self.put_picture();
+            }
             let (title, line) = self.ivars().steps;
             self.show_step(Stage::ByHand, title, line);
         }
@@ -480,7 +484,7 @@ mod mac {
                 return;
             };
             if now == Turn::Reopen {
-                if allowed && !stopped {
+                if allowed && !stopped && site != Site::LinkedIn {
                     browser.pass_over(site);
                 }
                 let Some(url) = with_panel(app, id, |hint| {
@@ -531,11 +535,14 @@ mod mac {
                     true
                 }
             });
-            crate::applog::write(if pasted {
-                "Share: pasted in the new post"
-            } else {
-                "Share: couldn't confirm the paste in the new post"
-            });
+            crate::applog::write(&format!(
+                "Share: {} in the new post",
+                if pasted {
+                    "pasted"
+                } else {
+                    "couldn't confirm the paste"
+                }
+            ));
             with_panel(app, id, move |hint| {
                 // The person pressed one of the panel's buttons meanwhile, which has its own words.
                 if hint.ivars().stage.get() != Stage::Pasting {
