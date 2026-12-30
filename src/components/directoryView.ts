@@ -18,7 +18,7 @@ import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
-import { callOwner, featuresIn, isGuestIn } from "../role";
+import { callOwner, featuresIn, isGuestIn, joinedIn } from "../role";
 import type { Project, UiError } from "../logic";
 
 /** Each project's room members, read when the directory opens on it; a project without a room has none. */
@@ -38,7 +38,7 @@ async function readPeople() {
   try {
     if (shown && isGuestIn(shown.id)) {
       // An Owner's Yoke asks the host's app for the room's people, as Share does.
-      hostName = state.joined?.host?.name.trim() ?? "";
+      hostName = joinedIn(shown.id)?.host?.name.trim() ?? "";
       try {
         const list = await askMembers(shown.id, "list");
         members.set(shown.id, Array.isArray(list) ? list : []);
@@ -70,7 +70,7 @@ function shownProject(): Project | null {
 /** Who the directory lists now for the selected project, from its status and the room last read. */
 export function currentDirectory(): Person[] {
   const shown = shownProject();
-  const v = shown && isGuestIn(shown.id) ? state.joined : null;
+  const v = (shown && isGuestIn(shown.id) && joinedIn(shown.id)) || null;
   return directory(
     hostName ?? "",
     signedInPerson(),
@@ -115,7 +115,7 @@ function personHeading(p: Person, project: string | null): HTMLElement {
     name = button(p.name, () => openPerson(project, p.key), "dir-person-name");
     name.setAttribute("title", `About ${p.name}`);
   }
-  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${p.mac})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
+  return h("h2", {}, memberAvatar(initials(p.name), p.name, p.you ? ownPhoto() : photoAt(p.photo), null), name, p.you ? h("span", { class: "muted" }, " (you)") : p.mac ? h("span", { class: "muted" }, ` (account on ${callOwner(p.mac)})`) : null, here ? h("span", { class: `dir-here ${here.toLowerCase()}` }, here) : null);
 }
 
 /** What People says of a person: their roles, then their agents and what each is on. */
@@ -123,7 +123,7 @@ function personFacts(p: Person): HTMLElement[] {
   return [
     p.roles.length
       ? h("ul", { class: "dir-roles" }, ...p.roles.map((r) => h("li", {}, h("strong", {}, roleName(r.role)), ` in ${r.projectName}: `, r.can)))
-      : h("p", { class: "muted" }, p.mac ? `Agents added on ${p.mac} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
+      : h("p", { class: "muted" }, p.mac ? `Agents added on ${callOwner(p.mac)} before anyone signed in to Yoke on it.` : "Not a member of this project; their agents are in it."),
     p.agents.length
       ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents` }, ...p.agents.map(agentLine))
       : h("p", { class: "muted" }, "No agents."),
@@ -164,7 +164,7 @@ function personCard(p: Person, project: string): HTMLElement {
 function inboxPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   if (p.key === "you" && inboxShown()) return inboxView();
   const guest = isGuestIn(project.id);
-  const who = authorOf(p, p === people[0], guest && state.joined ? { member: state.joined.member } : null);
+  const who = authorOf(p, p === people[0], (guest && joinedIn(project.id)) || null);
   return h(
     "main",
     { class: "form-view directory person-inbox", "aria-label": `${p.you ? "Your" : `${p.name}'s`} inbox in ${project.name}` },
@@ -179,7 +179,7 @@ function inboxPage(project: Project, p: Person, people: readonly Person[]): HTML
  *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
 function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
-  const who = authorOf(p, p === people[0], isGuestIn(project.id) && state.joined ? { member: state.joined.member } : null);
+  const who = authorOf(p, p === people[0], (isGuestIn(project.id) && joinedIn(project.id)) || null);
   // A Mac's account isn't a person anyone makes Accountable.
   const graph = p.mac ? null : shared
     ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)

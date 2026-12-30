@@ -1,123 +1,55 @@
 {
-  "version": "0.1.36",
-  "source": "12e53bb3c3d10449253a053226467a9807fdbb8b",
+  "version": "0.1.55",
+  "source": "f6eaf9412a4c71e08a3ebc2bc890bb35fb3e817b",
   "images": [
     {
-      "id": "threads-list",
-      "file": "threads-list.png",
-      "alt": "The Threads list, with threads from General and #launch, the newest reply first",
+      "id": "thread-names",
+      "file": "thread-names.png",
+      "alt": "A reply thread headed with its own name, Open day plans, and a pencil to change it",
       "steps": [
         {
-          "text": "Threads sits above your channels.",
-          "x": 26.3,
-          "y": 18.3
+          "text": "What this thread is about, named by the agent that answered.",
+          "x": 58.7,
+          "y": 14
         },
         {
-          "text": "Each row shows its channel, the first message and the newest reply. Click one to open it.",
-          "x": 55.7,
-          "y": 29.8
+          "text": "In your own project, press the pencil to change it.",
+          "x": 65,
+          "y": 14.1
         }
       ]
     },
     {
-      "id": "emoji-picker",
-      "file": "emoji-picker.png",
-      "alt": "The emoji picker open over the message box",
+      "id": "one-key-shortcuts",
+      "file": "one-key-shortcuts.png",
+      "alt": "The list of keyboard shortcuts, with F for Find, C for Chat and B for Board, and a checkbox for one-key shortcuts",
       "steps": [
         {
-          "text": "Press the smiley to pick an emoji.",
-          "x": 70.1,
-          "y": 87.7
+          "text": "Press F to find, from anywhere you aren’t typing.",
+          "x": 32.9,
+          "y": 49.4
         },
         {
-          "text": "Search by name. In the message box, a colon and a name does the same.",
-          "x": 57.8,
-          "y": 29.2
+          "text": "Turn the single keys off here.",
+          "x": 43.9,
+          "y": 16.8
         }
       ]
     },
     {
-      "id": "camera-bubble",
-      "file": "camera-bubble.png",
-      "alt": "A screen video recording part of the chat, with a round camera bubble in its corner",
+      "id": "first-examples",
+      "file": "first-examples.png",
+      "alt": "A new project’s chat, which says what the Concierge does and lists four examples to press",
       "steps": [
         {
-          "text": "Your camera shows in a round bubble in the video.",
-          "x": 43,
-          "y": 68.7
+          "text": "Press an example to put it in the message box.",
+          "x": 50.6,
+          "y": 38.3
         },
         {
-          "text": "Turn Camera off or on while you record.",
-          "x": 31.6,
-          "y": 10.2
-        }
-      ]
-    },
-    {
-      "id": "help-sidebar",
-      "file": "help-sidebar.png",
-      "alt": "Help at the foot of the sidebar, with its greeting in the chat",
-      "steps": [
-        {
-          "text": "Help is now at the foot of the sidebar.",
-          "x": 4,
-          "y": 88.2
-        },
-        {
-          "text": "Click it and ask your question in the chat.",
-          "x": 53,
-          "y": 59.3
-        }
-      ]
-    },
-    {
-      "id": "own-agent-message",
-      "file": "own-agent-message.png",
-      "alt": "A message to finch, an agent Sam added from their own Mac, waiting for Sam to approve it",
-      "steps": [
-        {
-          "text": "Type @ and the agent’s name. The box says whose agent it goes to.",
-          "x": 44.5,
-          "y": 74.4
-        },
-        {
-          "text": "Under a message you sent, see whether it waits for approval.",
-          "x": 51.5,
-          "y": 39
-        }
-      ]
-    },
-    {
-      "id": "dark-theme",
-      "file": "dark-theme.png",
-      "alt": "Settings in the dark theme, at Appearance, with System, Light and Dark",
-      "steps": [
-        {
-          "text": "Pick Dark or Light here.",
-          "x": 52.3,
-          "y": 53.6
-        },
-        {
-          "text": "System follows your Mac, and changes when it does.",
-          "x": 41.9,
-          "y": 53.6
-        }
-      ]
-    },
-    {
-      "id": "copy-logs",
-      "file": "copy-logs.png",
-      "alt": "The Copy logs dialog, showing the cleaned log",
-      "steps": [
-        {
-          "text": "Read exactly what gets copied. Private details read [hidden].",
-          "x": 50.1,
-          "y": 64.7
-        },
-        {
-          "text": "Copy it, then paste it to your coding agent.",
-          "x": 64.9,
-          "y": 91.4
+          "text": "Change it if you like, then send it.",
+          "x": 53.8,
+          "y": 77.5
         }
       ]
     }

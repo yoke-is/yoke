@@ -224,9 +224,9 @@ impl Push {
     }
 }
 
-/// The JWT's subject, read without checking its signature: only to match a queued
-/// removal to the account whose token the relay will accept for it.
-fn subject(jwt: &str) -> Option<String> {
+/// The JWT's subject, read without checking its signature: only to match what this phone
+/// queued or asked to the account whose token the relay will accept for it.
+pub fn subject(jwt: &str) -> Option<String> {
     let payload = B64.decode(jwt.split('.').nth(1)?).ok()?;
     let claims = serde_json::from_slice::<serde_json::Value>(&payload).ok()?;
     let sub = claims.get("sub")?.as_str()?;
@@ -339,7 +339,7 @@ pub fn remove(r: &Receipt, jwt: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::store::fake::Memory;
     use std::{
@@ -348,8 +348,8 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
-    type Request = (String, String, serde_json::Value);
-    fn fake(
+    pub type Request = (String, String, serde_json::Value);
+    pub fn fake(
         count: usize,
         reply: impl Fn(usize, &Request) -> (u16, String) + Send + 'static,
     ) -> (String, thread::JoinHandle<Vec<Request>>) {
@@ -430,7 +430,7 @@ mod tests {
     }
     const ID: &str = "0123456789abcdef";
     const USER: &str = "user_1";
-    fn jwt(sub: &str) -> String {
+    pub fn jwt(sub: &str) -> String {
         format!(
             "e30.{}.sig",
             B64.encode(serde_json::json!({ "sub": sub }).to_string())

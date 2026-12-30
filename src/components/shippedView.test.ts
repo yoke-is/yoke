@@ -56,6 +56,13 @@ it("shows a tile as loading until the relay's answer comes, then the project's p
   expect(tile.querySelector<HTMLImageElement>("img.shipped-thumb")!.src).toBe("data:image/png;base64,AAAA");
 });
 
+it("spells who built a product as they do, on its picture too", async () => {
+  const { main } = await shown(project(), [product({ built_by: "drodio" })]);
+  const by = main.querySelector<HTMLElement>(".shipped-by")!;
+  const face = by.querySelector<HTMLElement>(".member-avatar")!;
+  expect([by.lastChild!.textContent, face.title, face.getAttribute("aria-label")]).toEqual(["DROdio", "DROdio", "DROdio"]);
+});
+
 /** The switch in `place` as drawn: each side's name, whether it's pressed, and whether it's off. */
 const sides = (place: string) => [...document.querySelectorAll<HTMLButtonElement>(`${place} .shipped-visibility button`)]
   .map((b) => `${b.textContent}${b.getAttribute("aria-pressed") === "true" ? " pressed" : ""}${b.disabled ? " off" : ""}`);
@@ -66,6 +73,7 @@ const accessSet = () => app.call.mock.calls.filter(([cmd]) => cmd === "site_acce
 it("shows who can open a product as the relay answers, and what can't be switched now", async () => {
   const cases: [Partial<Product>, string[], string, string][] = [
     [{ visibility: "private" }, ["Private pressed", "Public"], "Signed-in project members", ""],
+    [{ visibility: "private", admins_only: true }, ["Private pressed", "Public"], "The project's owner and signed-in Admins", ""],
     [{ visibility: "public" }, ["Private", "Public pressed"], "Anyone with the link", ""],
     // Deployed before previews had a sign-in gate: it is public until it's deployed again.
     [{ visibility: "public", can_switch: false }, ["Private off", "Public pressed off"], "Anyone with the link", "Deploy again to change this"],

@@ -1,9 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard, type ChatLinks } from "./board";
+import { boardTask, boardView, filterBoardLabel, landOn, leaveBoard, openBead, stopBoard, type ChatLinks } from "./board";
 import { room, beads, cardBox, cardSend, typeInCard } from "./boardTestFixtures";
+import * as composers from "./cardComposer";
+import { cardDraft, forgetCardDrafts } from "./cardDrafts";
 import type { DiscussionLine } from "./epicDiscussionLogic";
-afterEach(() => stopBoard());
+const savedDrafts = () => localStorage.getItem(`yoke.card-drafts.${room.id}`);
+afterEach(() => {
+  vi.restoreAllMocks();
+  stopBoard();
+  forgetCardDrafts(room.id);
+});
 
 const MSG = "01MA2R7PVQZH4EQDN36ZJBBQ8H";
 const epic = { ...beads[0], id: "demo-ep", title: "Epic panel", issue_type: "epic" };
@@ -106,7 +113,7 @@ it("never takes the box or the chat's scroller off the page while the card is re
   await ready;
   document.body.append(el);
   const box = cardBox(el)!;
-  const list = el.querySelector(".drawer .task-chat")!;
+  const list = el.querySelector(".drawer .task-scroll")!;
   typeInCard(el, "half a thought");
   box.focus();
   // Leaving the page, even to come straight back, ends a word being composed and a scroll under way.
@@ -122,6 +129,140 @@ it("never takes the box or the chat's scroller off the page while the card is re
   expect(cardBox(el)).toBe(box);
   expect(document.activeElement).toBe(box);
   expect(box.value).toBe("half a thought");
+  el.remove();
+});
+
+/** A panel 300 px high in a page that lays nothing out: its details are 400 px, each message 100. */
+async function measured(links: Partial<ChatLinks>, id?: string) {
+  const { el, ready } = open({ discuss: async () => null, ...links }, id);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".task-scroll") ? 300 : 0; });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches(".task-scroll") ? 400 + 100 * this.querySelectorAll(".discussion-line").length : 0; });
+  await ready;
+  document.body.append(el);
+  const redraw = () => boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
+  redraw();
+  const scroller = el.querySelector<HTMLElement>(".drawer .task-scroll")!;
+  const press = (name: string) => [...el.querySelectorAll<HTMLButtonElement>(".drawer .task-places button")].find((b) => b.textContent === name)!.click();
+  return { el, scroller, press, redraw };
+}
+
+it("opens a card at its newest message, and Details and Chat go between its two parts", async () => {
+  const shown = [...lines];
+  const { el, scroller, press, redraw } = await measured({ discussion: () => [...shown] });
+  expect(scroller.scrollTop).toBe(600);
+  expect(el.querySelector<HTMLElement>(".drawer .task-places")!.hidden).toBe(false);
+  press("Details");
+  expect(scroller.scrollTop).toBe(0);
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(0);
+  press("Chat");
+  expect(scroller.scrollTop).toBe(700);
+  shown.push({ ...lines[1], key: "later still" });
+  redraw();
+  expect(scroller.scrollTop).toBe(800);
+  el.remove();
+});
+
+it("stays at what a press in the details opened, and otherwise keeps to the newest message", async () => {
+  const shown = [...lines];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] });
+  const meta = scroller.querySelector<HTMLElement>(".task-meta")!;
+  let tall = 400;
+  vi.spyOn(meta, "offsetHeight", "get").mockImplementation(() => tall);
+  const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+  // Focus, and a press that opens nothing, leave the card following.
+  meta.dispatchEvent(new Event("focusin"));
+  meta.click();
+  shown.push({ ...lines[1], key: "later" });
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  await frames();
+  // So do details that grow by themselves.
+  tall = 450;
+  shown.push({ ...lines[1], key: "later still" });
+  redraw();
+  expect(scroller.scrollTop).toBe(800);
+  meta.click();
+  tall = 600;
+  shown.push({ ...lines[1], key: "last" });
+  redraw();
+  expect(scroller.scrollTop).toBe(800);
+  el.remove();
+});
+
+it("stays with a details control focused from out of view, though the page hasn't told of the scroll", async () => {
+  const shown = [...lines];
+  const { el, scroller, press, redraw } = await measured({ discussion: () => [...shown] });
+  const toggle = () => scroller.querySelector<HTMLElement>(".task-meta .arci-toggle")!;
+  let above = false;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) { return new DOMRect(0, this.matches(".arci-toggle") && above ? -200 : 0, 10, 10); });
+  const arrives = () => { shown.push({ ...lines[1], key: `new ${shown.length}` }); redraw(); return scroller.scrollTop; };
+  toggle().focus();
+  expect(arrives()).toBe(700);
+  // The person goes back down with it still focused: the redraw that gives focus back isn't theirs.
+  above = true;
+  expect(arrives()).toBe(800);
+  expect(document.activeElement).toBe(toggle());
+  toggle().blur();
+  toggle().focus();
+  expect(arrives()).toBe(800);
+  press("Chat");
+  expect(scroller.scrollTop).toBe(900);
+  el.remove();
+});
+
+it("opens a card pressed in another's details at its newest message, however tall its details are", async () => {
+  const { el, scroller } = await measured({ discussion: () => lines });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => el.querySelector<HTMLElement>(".drawer")?.dataset.card === "demo-2" ? 900 : 400);
+  const pill = [...scroller.querySelectorAll<HTMLElement>(".task-meta .pill-open")].find((b) => b.closest(".task-id-pill, [data-bead]")?.textContent?.includes("task-2"))!;
+  pill.click();
+  await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer")!.dataset.card).toBe("demo-2"));
+  expect(el.querySelector(".drawer .task-scroll")!.scrollTop).toBe(600);
+  el.remove();
+});
+
+it("shows what was just sent, wherever the card was scrolled", async () => {
+  const shown = [...lines];
+  const discuss = vi.fn(async () => { shown.push({ ...lines[0], key: "sent", mine: true }); return null; });
+  const { el, scroller, press, redraw } = await measured({ discussion: () => [...shown], discuss });
+  press("Details");
+  expect(scroller.scrollTop).toBe(0);
+  typeInCard(el, "and this?");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  redraw();
+  expect(scroller.scrollTop).toBe(700);
+  el.remove();
+});
+
+it("opens a card that needs the person at what it asks, also when it was left scrolled down", async () => {
+  const asks = { ...other, id: "demo-3", status: "open" as const, labels: [] as string[] };
+  list.push(asks as never);
+  try {
+    const { el, scroller } = await measured({ discussion: () => lines }, "demo-3");
+    expect(scroller.scrollTop).toBe(600);
+    el.querySelector<HTMLElement>(".drawer button.close")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".drawer .task-scroll")).toBeNull());
+    asks.labels = ["needs-you"];
+    await openBead("demo-3");
+    expect(el.querySelector(".drawer .task-meta > .unblock")).not.toBeNull();
+    // Long enough for a remembered place to have been put back.
+    await new Promise((done) => setTimeout(done, 100));
+    expect(el.querySelector(".drawer .task-scroll")!.scrollTop).toBe(0);
+    el.remove();
+  } finally {
+    list.pop();
+  }
+});
+
+it("opens a card with no messages at its details, then goes to the first one", async () => {
+  const shown: DiscussionLine[] = [];
+  const { el, scroller, redraw } = await measured({ discussion: () => [...shown] });
+  expect(scroller.scrollTop).toBe(0);
+  shown.push(lines[0]);
+  redraw();
+  expect(scroller.scrollTop).toBe(500);
   el.remove();
 });
 
@@ -163,17 +304,29 @@ it("draws an agent's line about the epic with a pill that opens the agent-to-age
 });
 
 it("draws a line's Markdown, not its markers, with the board's ids as pills", async () => {
-  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text: "**Filed:** demo-2, run `npm test`; demo-404 isn't one.", reply: false };
+  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text: "## Testing\n**Filed:** demo-2, run `npm test`; demo-404 isn't one.", reply: false };
   const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, "demo-2");
   await ready;
   const text = el.querySelector(".drawer .discussion-line .text")!;
+  expect(text.querySelector("h4")?.textContent).toBe("Testing");
   expect(text.querySelector("strong")?.textContent).toBe("Filed:");
   expect(text.querySelector("code")?.textContent).toBe("npm test");
   expect([...text.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2"]);
   expect(text.textContent).not.toContain("**");
 });
 
-it("drops a card's unsent post when the card closes, and keeps it while the card stays open", async () => {
+it("draws a task alone in backticks as its pill in the Discussion and in comments, and keeps commands as code", async () => {
+  const text = "## After `demo-2`\nDid `demo-2` and `task-2`. Run `bd show demo-2`, not `demo-404`.";
+  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text, reply: false };
+  const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, "demo-2");
+  await ready;
+  const said = el.querySelector(".drawer .discussion-line .text")!;
+  expect(said.querySelector("h4.md-heading .pill-id")?.textContent).toBe("task-2");
+  expect([...said.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2", "task-2", "task-2"]);
+  expect([...said.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["bd show demo-2", "demo-404"]);
+});
+
+it("keeps a card's unsent post while it stays open, when it closes and on this Mac, until it is sent", async () => {
   const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
   await ready;
   typeInCard(el, "unsent");
@@ -183,6 +336,10 @@ it("drops a card's unsent post when the card closes, and keeps it while the card
   await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
   await openBead("demo-2");
   await vi.waitFor(() => expect(cardBox(el)).not.toBeNull());
+  expect(cardBox(el)!.value).toBe("unsent");
+  expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBe('{"demo-2":"unsent"}');
+  cardSend(el).click();
+  await vi.waitFor(() => expect(localStorage.getItem(`yoke.card-drafts.${room.id}`)).toBeNull());
   expect(cardBox(el)!.value).toBe("");
 });
 
@@ -234,12 +391,12 @@ it.each([["epic", "demo-ep"], ["task", "demo-2"]])("shows the %s's description u
   const { el, ready } = open({ discussion: () => lines, discuss: async () => null }, id);
   await ready;
   const panel = el.querySelector(".drawer .task-panel-content")!;
-  expect([...panel.children].map((n) => n.className)).toEqual(["task-top", "task-meta", "task-chat", "task-compose"]);
+  expect([...panel.children].map((n) => n.className)).toEqual(["task-top", "task-scroll", "task-compose"]);
+  expect([...panel.querySelector(".task-scroll")!.children].map((n) => n.className)).toEqual(["task-meta", "task-chat"]);
   const meta = panel.querySelector(".task-meta")!;
   expect(meta.firstElementChild?.getAttribute("data-task-section")).toBe("description");
   expect(panel.querySelector(".arci-rows > h3")?.textContent).toBe("ARCI");
   expect(panel.querySelector('[data-task-section="details"], dl')).toBeNull();
-  // Only the chat's messages are in the part that scrolls.
   expect(panel.querySelector(".task-chat")!.children).toHaveLength(1);
   expect(panel.querySelectorAll(".task-chat .discussion-line")).toHaveLength(2);
   expect([...panel.querySelectorAll(".task-compose .vc-row button")].map((b) => b.textContent!.trim())).toEqual(expect.arrayContaining(["Send", "Speak"]));
@@ -258,6 +415,173 @@ it("marks a message on its way as Sending…, then gives it its pill once it has
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
   expect(line().textContent).not.toContain("Sending…");
   expect(line().querySelector(".msg-pill")).not.toBeNull();
+});
+
+it("comes back with the card and unsent post it had when the person left, without taking the focus", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "unsent");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss: async () => null });
+  document.body.append(back);
+  await vi.waitFor(() => expect(cardBox(back)?.value).toBe("unsent"));
+  expect(document.activeElement).toBe(document.body);
+  back.remove();
+});
+
+it("opens the card it was sent to, not the one left open", async () => {
+  const { ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  leaveBoard();
+  landOn("demo-ep.1", false);
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: filed, comments: [] } : []));
+  boardView({ ...room, folder: "/work" }, call as never);
+  await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-ep.1"));
+  expect(call.mock.calls).not.toContainEqual(["bead_show", { id: room.id, bead: "demo-2" }]);
+});
+
+it("still comes back to its card and label after a task was opened over the chat", async () => {
+  const { el, ready } = open({ discussion: () => [] }, "demo-2");
+  await ready;
+  filterBoardLabel("bug");
+  await openBead("demo-2");
+  expect(el.querySelector(".board-filter")?.textContent).toContain("bug");
+  leaveBoard();
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: filed, comments: [] } : []);
+  const project = { ...room, folder: "/work" };
+  boardView(project, call as never, false, undefined, undefined, undefined, undefined, undefined, { close: () => {}, showLabel: () => {} });
+  await openBead("demo-ep.1");
+  leaveBoard();
+  const back = boardView(project, call as never);
+  await vi.waitFor(() => expect(boardTask(room.id)).toBe("demo-2"));
+  expect(back.querySelector(".board-filter")?.textContent).toContain("bug");
+});
+
+it.each([[null, "", undefined], ["The chat is stopped.", "Going now", "The chat is stopped."]])("a post on its way when the person left can't be sent twice, and ends on the Board they came back to (%s)", async (answer, left, why) => {
+  let finish!: (failure: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  leaveBoard();
+  // Saved until it has gone, in case Yoke quits first.
+  expect(savedDrafts()).toBe('{"demo-2":"Going now"}');
+  const call = async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: other, comments: [] } : []);
+  const back = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss });
+  await vi.waitFor(() => expect(cardBox(back)).not.toBeNull());
+  expect(cardBox(back)!.value).toBe("");
+  cardSend(back).click();
+  expect(discuss).toHaveBeenCalledTimes(1);
+  finish(answer);
+  await new Promise((r) => setTimeout(r, 0));
+  await vi.waitFor(() => expect(cardBox(back)!.value).toBe(left));
+  expect(cardDraft(room.id, "demo-2")).toBe(left);
+  expect(savedDrafts()).toBe(left ? '{"demo-2":"Going now"}' : null);
+  expect(back.querySelector(".discussion-error")?.textContent).toBe(why);
+  typeInCard(back, "Another way");
+  expect(back.querySelector(".discussion-error")).toBeNull();
+});
+
+it("keeps a post's words until it has gone, and gives them back when it fails", async () => {
+  let finish!: (failure: string | null) => void;
+  const discuss = vi.fn(() => new Promise<string | null>((done) => (finish = done)));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  expect(cardBox(el)!.value).toBe("");
+  expect(savedDrafts()).toBe('{"demo-2":"Going now"}');
+  finish("The chat is stopped.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Going now"));
+  expect(cardDraft(room.id, "demo-2")).toBe("Going now");
+});
+
+it("adds words still being heard when the card closed after its earlier ones, in the box opened meanwhile", async () => {
+  let heard!: (words: string) => void;
+  const real = composers.cardComposer;
+  const made = vi.spyOn(composers, "cardComposer").mockImplementationOnce((opts) => {
+    const card = real(opts);
+    return { ...card, release: () => new Promise((done) => (heard = done)) };
+  });
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  await openBead("demo-ep");
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Ship the memo."));
+  heard("Then tell Ana.");
+  await vi.waitFor(() => expect(cardBox(el)!.value).toBe("Ship the memo. Then tell Ana."));
+  expect(cardDraft(room.id, "demo-2")).toBe("Ship the memo. Then tell Ana.");
+  made.mockRestore();
+});
+
+it("keeps nothing of a removed project when a post about its card then fails, even once it is added again", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  leaveBoard();
+  forgetCardDrafts(room.id);
+  const again = open(links, "demo-2");
+  await again.ready;
+  finish("Not sent.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(savedDrafts()).toBeNull();
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(again.el.querySelector(".discussion-error")).toBeNull();
+});
+
+it.each([["before", true], ["after", false]])("keeps nothing of a project removed %s its card closed when words still being heard come in", async (_when, first) => {
+  let heard!: (words: string) => void;
+  const real = composers.cardComposer;
+  const made = vi.spyOn(composers, "cardComposer").mockImplementationOnce((opts) => ({ ...real(opts), release: () => new Promise((done) => (heard = done)) }));
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  typeInCard(el, "Ship the memo.");
+  if (first) forgetCardDrafts(room.id);
+  leaveBoard();
+  if (!first) forgetCardDrafts(room.id);
+  heard("Then tell Ana.");
+  await new Promise((r) => setTimeout(r, 0));
+  expect(savedDrafts()).toBeNull();
+  made.mockRestore();
+});
+
+it("saves nothing typed or sent on a card still open when its project is removed", async () => {
+  const discuss = vi.fn(() => new Promise<string | null>(() => {}));
+  const { el, ready } = open({ discussion: () => [], discuss }, "demo-2");
+  await ready;
+  forgetCardDrafts(room.id);
+  typeInCard(el, "Going now");
+  expect(savedDrafts()).toBeNull();
+  cardSend(el).click();
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalled());
+  expect(savedDrafts()).toBeNull();
+});
+
+it("drops why a post failed with the drafts of a removed project", async () => {
+  let finish!: (failure: string | null) => void;
+  const links = { discussion: () => [], discuss: () => new Promise<string | null>((done) => (finish = done)) };
+  const { el, ready } = open(links, "demo-2");
+  await ready;
+  typeInCard(el, "Going now");
+  cardSend(el).click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  leaveBoard();
+  finish("Not sent.");
+  await vi.waitFor(() => expect(cardDraft(room.id, "demo-2")).toBe("Going now"));
+  forgetCardDrafts(room.id);
+  const again = open(links, "demo-2");
+  await again.ready;
+  expect(cardBox(again.el)!.value).toBe("");
+  expect(again.el.querySelector(".discussion-error")).toBeNull();
 });
 
 it("marks the lines of a discussion only the host sees", async () => {

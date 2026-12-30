@@ -104,6 +104,23 @@ it("draws background reads that land soon after a draw once, when the batch wind
   }
 });
 
+it("waits on one timer when a redraw asks for a background one itself, and a later ask joins it", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const draws = vi.fn().mockImplementationOnce(() => render(SOON));
+    onRender(draws);
+    render();
+    expect(vi.getTimerCount()).toBe(1);
+    render(SOON);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(SOON_BATCH.ms);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("draws a pending background read at once when anything else draws first", () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {

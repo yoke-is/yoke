@@ -1,9 +1,12 @@
 // Group mentions: @all reaches everyone in a project, @all-people its people and @all-agents its
 // agents. The people are told by the same banner as a mention of their own name; the agents each
 // get the message, as when it names them one by one. A name an agent or a person already answers
-// to stays theirs, so a group's handle never takes one.
+// to stays theirs, so a group's handle never takes one. A group someone made (a channel for chosen
+// people) has a handle too: it tells the people in it, whose apps alone know the group.
 
-import type { Mentionable } from "./thread";
+import type { Channel } from "./channelsLogic";
+import { fullHandle } from "./peopleMentionLogic";
+import { mentionKey, type Mentionable } from "./thread";
 
 export type Group = "all" | "people" | "agents";
 
@@ -30,6 +33,19 @@ export const ALL_AGENTS: readonly string[] = GROUPS.filter((g) => reachesAgents(
 export function groupMentions(project: string, taken: Iterable<string>): GroupMention[] {
   const used = new Set(Array.from(taken, (t) => t.toLowerCase()));
   return GROUPS.filter((g) => !used.has(g.handle)).map((g) => ({ ...g, project }));
+}
+
+/** The groups made in `project`, each by its name as a handle ("Go to market" is @go-to-market).
+ *  A window lists only the groups its person is in, so each of these mentions them. A name in
+ *  `taken`, or one an earlier group has, gives none. */
+export function madeGroupMentions(project: string, channels: readonly Channel[], taken: Iterable<string>): GroupMention[] {
+  const used = new Set(Array.from(taken, mentionKey));
+  return channels.flatMap((c) => {
+    const handle = fullHandle(c.name).toLowerCase();
+    if (!c.people || !handle || used.has(mentionKey(handle))) return [];
+    used.add(mentionKey(handle));
+    return [{ handle, group: "people" as const, label: `Everyone in ${c.name}`, project }];
+  });
 }
 
 /** The groups the @ list offers: one reaching people only while there are other people to reach,
