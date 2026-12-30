@@ -523,6 +523,7 @@ fn a_kept_message_waits_for_the_rooms_own_answer_not_a_pong() {
         (came(&t.g.lock().unwrap()), node.words().len())
     };
     let mut seen = Vec::new();
+    // one-shot: the stand-in relay, joined when the test ends.
     std::thread::scope(|s| {
         s.spawn(|| {
             stand_in(&l, |ws| {
