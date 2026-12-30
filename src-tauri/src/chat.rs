@@ -2705,7 +2705,7 @@ impl Threads {
             // The channel each post that names one goes in, and the message each that names one
             // answers, by file, and the project's channels once one does either.
             let mut named: HashMap<String, String> = HashMap::new();
-            let mut answers: HashMap<String, (String, bool)> = HashMap::new();
+            let mut answers: HashMap<String, channel_post::Answer> = HashMap::new();
             let mut channels = None;
             // Once a memory request waits, the rest of this read's memory requests wait with it, so
             // none goes past one written before it: a read takes the outbox oldest first, by when
@@ -2852,7 +2852,7 @@ impl Threads {
                         channel_post::Goes::To(name) => {
                             channel_post::find(view, name, from.as_deref()).map(Some)
                         }
-                        channel_post::Goes::Answers { id, .. } => match self.load(thread) {
+                        channel_post::Goes::Answers(id) => match self.load(thread) {
                             Ok(events) => {
                                 channel_post::answered(view, &events, id, from.as_deref())
                             }
@@ -2869,8 +2869,8 @@ impl Threads {
                             if let Some(channel) = channel {
                                 named.insert(post.file.clone(), channel.to_string());
                             }
-                            if let channel_post::Goes::Answers { id, also_channel } = goes {
-                                answers.insert(post.file.clone(), (id, also_channel));
+                            if let channel_post::Goes::Answers(id) = goes {
+                                answers.insert(post.file.clone(), id);
                             }
                         }
                         Err(why) => {
@@ -2916,8 +2916,8 @@ impl Threads {
                         ..
                     } = event
                     {
-                        if let Some((id, also_channel)) = answers.remove(file) {
-                            (*to, *also) = (Some(id), also_channel);
+                        if let Some(answer) = answers.remove(file) {
+                            (*to, *also) = (Some(answer.id), answer.also_channel);
                         }
                     }
                 }

@@ -11,17 +11,21 @@ const ANSWERS: &str = "<!-- yoke:answers ";
 const ALSO: &str = "<!-- yoke:also-channel -->";
 const CLOSE: &str = "-->";
 
+/// The message a post answers.
+#[derive(Debug, PartialEq)]
+pub(super) struct Answer {
+    pub(super) id: String,
+    /// Shown in the channel as well as in the message's thread.
+    pub(super) also_channel: bool,
+}
+
 /// Where a post goes, as it says itself.
 #[derive(Debug, PartialEq)]
 pub(super) enum Goes {
     General,
     To(String),
-    /// In the thread of the message with this id, in its channel, and shown there outside the
-    /// thread too with `also_channel`.
-    Answers {
-        id: String,
-        also_channel: bool,
-    },
+    /// In the thread and channel of the message it answers.
+    Answers(Answer),
     /// Something at its start is meant to name a channel or message, but isn't one marker.
     Unreadable,
 }
@@ -93,9 +97,11 @@ pub(super) fn split(text: &str) -> (Goes, String) {
         };
         let place = named(CHANNEL).map(Goes::To);
         let answers = || {
-            named(ANSWERS).map(|m| Goes::Answers {
-                id: message_id(&m).into(),
-                also_channel: false,
+            named(ANSWERS).map(|m| {
+                Goes::Answers(Answer {
+                    id: message_id(&m).into(),
+                    also_channel: false,
+                })
             })
         };
         match place.or_else(answers) {
@@ -113,8 +119,8 @@ pub(super) fn split(text: &str) -> (Goes, String) {
         head = after;
     }
     rest.push_str(body);
-    if let Goes::Answers { also_channel, .. } = &mut goes {
-        *also_channel = also;
+    if let Goes::Answers(answer) = &mut goes {
+        answer.also_channel = also;
     } else if also {
         return (Goes::Unreadable, text.to_string());
     }
@@ -122,7 +128,7 @@ pub(super) fn split(text: &str) -> (Goes, String) {
         return (Goes::Unreadable, text.to_string());
     }
     match goes {
-        Goes::To(_) | Goes::Answers { .. } => (goes, rest.trim_start().to_string()),
+        Goes::To(_) | Goes::Answers(_) => (goes, rest.trim_start().to_string()),
         _ => (goes, text.to_string()),
     }
 }
@@ -150,16 +156,17 @@ fn who(cook: Option<&str>) -> String {
     cook.map_or("the project's lead".into(), |cook| format!("@{cook}"))
 }
 
-/// The id of the channel that message `id` of the chat `events` is in (none for General), for a
+/// The id of the channel that the message `answer` names, of the chat `events`, is in (none for General), for a
 /// post by `cook` that answers it, or why it isn't posted. The rule is `find`'s: an agent posts
 /// only in a channel that holds it, and never in answer to a message only the host sees
 /// (`private_to_host`). The reason names only the message, as the sender did.
 pub(super) fn answered<'a>(
     view: &'a View,
     events: &[Event],
-    id: &str,
+    answer: &Answer,
     cook: Option<&str>,
 ) -> std::result::Result<Option<&'a str>, String> {
+    let id = answer.id.as_str();
     let deleted =
         |e: &Event| matches!(e, Event::Cancelled { id: gone, deleted: true, .. } if gone == id);
     // Help's talk is the host's own and has no threads.

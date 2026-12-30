@@ -985,21 +985,6 @@ function threadBar(p: Project, top: TurnGroup, replies: TurnGroup[], answerIds: 
   return el;
 }
 
-/** Over a reply also sent to the channel: which thread it is in, and the way there. */
-function repliedTo(p: Project, reply: Turn, root: string): HTMLElement {
-  const first = threadTurns(p.id).find((t) => t.id === root);
-  // A post by an agent opens with its name on a line of its own.
-  const words = first ? firstLine(quoteText(first.posted ? first.replies[0].text : sentWithFiles(first.text)).replace(/^([^\n]+:)\n+/, "$1 "), 80) : "";
-  // An empty message, or a line across, names nothing.
-  const named = /[^-\s]/.test(words);
-  const el = focusKeyed(button(named ? [h("span", {}, "Replied to a thread:"), " ", h("b", {}, words)] : [h("span", {}, "Replied to a thread")], () => {
-    setThread(p.id, root, reply.posted ? `${reply.id}#0` : reply.id);
-    render();
-  }, "replied-to-thread"), `replied:${p.id}|${reply.id}`);
-  el.dataset.over = reply.id;
-  return el;
-}
-
 /** The replies in the thread under `root` as its preview shows them: who, when and the plain words. The
  *  latest progress on an answer is among them until the answer comes. */
 function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; count: number } {
@@ -1022,6 +1007,21 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   }
   rows.sort((a, b) => a.at - b.at);
   return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
+}
+
+/** Over a reply also sent to the channel: which thread it is in, and the way there. */
+function repliedTo(p: Project, reply: Turn, root: string): HTMLElement {
+  const first = threadTurns(p.id).find((t) => t.id === root);
+  // A post by an agent opens with its name on a line of its own.
+  const words = first ? firstLine(quoteText(first.posted ? first.replies[0].text : sentWithFiles(first.text)).replace(/^([^\n]+:)\n+/, "$1 "), 80) : "";
+  // An empty message, or a line across, names nothing.
+  const named = /[^-\s]/.test(words);
+  const el = focusKeyed(button(named ? [h("span", {}, "Replied to a thread:"), " ", h("b", {}, words)] : [h("span", {}, "Replied to a thread")], () => {
+    setThread(p.id, root, reply.posted ? `${reply.id}#0` : reply.id);
+    render();
+  }, "replied-to-thread"), `replied:${p.id}|${reply.id}`);
+  el.dataset.over = reply.id;
+  return el;
 }
 
 export function lastReplyAt(at: number): string {

@@ -1373,12 +1373,12 @@ mod tests {
         assert!(t.contains("It shows in this project's General channel"));
         assert!(t.contains("in a chat channel you're in, add \"channel\":\"NAME\", or"));
         assert!(t.contains("\"answers\":\"msg-<id>\" for that message's thread, no @recipient"));
-        assert!(t.contains("With \"answers\", \"also_channel\":true is yoke:also-channel's mark"));
         // A post for people never goes to an agent, so the note's line covers both.
         assert!(t.contains("when it sends none of one, or one misses an agent, sent/FILE.why does"));
         assert!(t.contains("from Pat"));
         assert!(t.contains("link it by its path from there: [Plan](docs/plan.md)"));
         assert!(t.contains("Never link another local path or a file:// address"));
+        assert!(t.contains("With \"answers\", \"also_channel\":true is yoke:also-channel's mark"));
         assert!(t.ends_with("hello\n"));
     }
 

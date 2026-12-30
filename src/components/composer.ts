@@ -244,8 +244,6 @@ interface Built {
   /** Holds why attaching failed, or the Screen Recording card, above the box. */
   attachNote: HTMLElement;
   sketch: HTMLElement;
-  /** Under the box in a thread: whether the reply also goes to the channel. */
-  also: HTMLElement;
 }
 
 let built: Built | null = null;
@@ -622,14 +620,19 @@ function choosesAlso(p: Project, on: boolean) {
   if (built && current?.id === p.id) showAlso(built, p);
 }
 
+/** Under the box in a thread: whether the reply also goes to the channel. */
+const alsoTick = h("input", { type: "checkbox" });
+const alsoLabel = h("label", { class: "also-channel" }, alsoTick, "Also send to channel");
+alsoTick.addEventListener("change", () => { if (current) choosesAlso(current, alsoTick.checked); });
+
 function showAlso(b: Built, p: Project) {
+  if (!b.wrap.contains(alsoLabel)) b.vc.el.after(alsoLabel);
   // The server a project is on, joined or moved there, has no threads: everyone else reads every
   // reply in the channel.
-  b.also.hidden = !placeOf(p.id) || !!onServer(p.id) || !!channelsOf(p.id).moved;
-  const tick = b.also.querySelector("input")!;
-  tick.checked = alsoChannel.has(p.id);
+  alsoLabel.hidden = !placeOf(p.id) || !!onServer(p.id) || !!channelsOf(p.id).moved;
+  alsoTick.checked = alsoChannel.has(p.id);
   // Until the box has moved, a tick would be for the place it is leaving.
-  tick.disabled = switching;
+  alsoTick.disabled = switching;
 }
 
 /** What `answering` gives, from whoever gets the reply: a helper's answer has the helper's name on it,
@@ -1121,7 +1124,8 @@ function build(): Built {
       const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const chosen = replyFor(p.id);
       const place = placeOf(p.id);
-      const reply = answering(p);
+      const answered = answering(p);
+      const reply: ReplyReference | null = answered && ticked ? { ...answered, channel: true } : answered;
       mine = { pasted, mentions: mentions ?? [], about, reply: chosen, sent: outgoing.sent, returning: false, over: new Promise((done) => (over = done)) };
       going.set(p.id, mine);
       // What is written while it goes is the next message's, unless it was already there: an earlier
@@ -1147,7 +1151,7 @@ function build(): Built {
       const messageId = retry?.same === same && !takenBack && Date.now() - retry.at < RETRY_MS ? retry.id : newMessageId();
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(ticked ? { ...reply, channel: true } : reply) : undefined, true, text, sketches, true, messageId, !!place);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true, messageId, !!place);
       } catch (error) {
         failed = { error };
       }
@@ -1461,9 +1465,6 @@ function build(): Built {
   const where = h("div", { class: "words-for-slot" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const tick = h("input", { type: "checkbox" });
-  tick.addEventListener("change", () => { if (current) choosesAlso(current, tick.checked); });
-  const also = h("label", { class: "also-channel", hidden: "" }, tick, "Also send to channel");
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el, also)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch, also };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, where, to, vc.el)), note, to, where, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }

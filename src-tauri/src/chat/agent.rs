@@ -62,10 +62,10 @@ pub(super) fn channel_post(
     // Naming both leaves it unclear which is meant.
     let to = match (channel, answers) {
         (Some(name), None) if !request.also_channel => Goes::To(name.trim().to_string()),
-        (None, Some(id)) => Goes::Answers {
+        (None, Some(id)) => Goes::Answers(channel_post::Answer {
             id: channel_post::message_id(id.trim()).to_string(),
             also_channel: request.also_channel,
-        },
+        }),
         _ => Goes::Unreadable,
     };
     let text = channel_post::signed(from.as_deref(), &request.text);

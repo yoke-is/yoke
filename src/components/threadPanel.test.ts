@@ -579,6 +579,95 @@ describe("the thread panel", () => {
     expect(document.querySelector(".thread-panel [data-msg='a#0']")).toBe(picture);
   });
 
+  it("holds its own words, apart from the channel's and another thread's", async () => {
+    const { to } = await start();
+    write("for the channel");
+    await to("a");
+    expect(document.querySelectorAll(".vc-text")).toHaveLength(1);
+    expect(box().closest(".thread-panel")).not.toBeNull();
+    expect(box().value).toBe("");
+    write("for the logo");
+    await to("z");
+    expect(box().value).toBe("");
+    await to(null);
+    expect(box().value).toBe("for the channel");
+    expect(box().closest(".thread-panel")).toBeNull();
+    await to("a");
+    expect(box().value).toBe("for the logo");
+  });
+
+  it("sends to whoever answered last, and leaves the channel's words alone", async () => {
+    const { to } = await start();
+    write("for the channel");
+    await to("a");
+    write("Make it blue");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(sends().map((s) => s.text)).toEqual(["Make it blue"]);
+    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md" });
+    expect(box().value).toBe("");
+    await to(null);
+    expect(box().value).toBe("for the channel");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(sends()[1].text).toBe("for the channel");
+    expect(sends()[1].context ?? null).toBeNull();
+    // The thread picked what the first one answers: nobody chose to answer AD.
+    expect(decodeReply(sends()[0].context)).toHaveProperty("unchosen", true);
+  });
+
+  it("takes words quoted from a message into its thread, after what was drafted there", async () => {
+    const { to } = await start();
+    const { replyQuoting } = await import("./composer");
+    write("for the channel");
+    await to("a");
+    write("Before");
+    await to(null);
+    replyQuoting(p as never, "This one.", "b");
+    app.render();
+    await flush();
+    expect(box().closest(".thread-panel")).not.toBeNull();
+    expect(box().value).toBe("Before\n\n> This one.\n\n");
+    replyQuoting(p as never, "Nice", "a");
+    expect(box().value).toBe("Before\n\n> This one.\n\n> Nice\n\n");
+    await to(null);
+    expect(box().value).toBe("for the channel");
+  });
+
+  it("puts words that didn't go back in the channel's box from an open thread, never over what is drafted there or in the thread", async () => {
+    const { to, openThread } = await start();
+    const { editAgain } = await import("./composer");
+    write("for the channel");
+    await to("a");
+    write("for the logo");
+    expect(editAgain(p as never, "@finch look")).toBe("Send or clear what's in the channel's message box first, then press Edit.");
+    expect(box().value).toBe("for the logo");
+    await to(null);
+    expect(box().value).toBe("for the channel");
+    write("");
+    await to("a");
+    expect(editAgain(p as never, "@finch look")).toBeNull();
+    app.render();
+    await flush();
+    expect(openThread("p")).toBeNull();
+    expect(box().value).toBe("@finch look");
+    await to("a");
+    expect(box().value).toBe("for the logo");
+  });
+
+  it("doesn't put words that didn't go over a thread's while its reply is still going", async () => {
+    const { to } = await start();
+    const { editAgain } = await import("./composer");
+    call.mockImplementation((cmd) => (cmd === "chat_send" ? new Promise(() => {}) : Promise.resolve(null)));
+    await to("a");
+    write("in the thread");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    write("next reply");
+    expect(editAgain(p as never, "@finch look")).toBe("Your reply in the thread is still sending. Press Edit again once it has gone.");
+    expect(box().value).toBe("next reply");
+  });
+
   const channelKeys = () => [...document.querySelectorAll<HTMLElement>(".thread [data-msg]")].map((m) => m.dataset.msg);
   const links = () => [...document.querySelectorAll<HTMLElement>(".thread .replied-to-thread")];
   const also = () => document.querySelector<HTMLInputElement>(".also-channel input")!;
@@ -867,95 +956,6 @@ describe("the thread panel", () => {
     } finally {
       call.mockImplementation(usual);
     }
-  });
-
-  it("holds its own words, apart from the channel's and another thread's", async () => {
-    const { to } = await start();
-    write("for the channel");
-    await to("a");
-    expect(document.querySelectorAll(".vc-text")).toHaveLength(1);
-    expect(box().closest(".thread-panel")).not.toBeNull();
-    expect(box().value).toBe("");
-    write("for the logo");
-    await to("z");
-    expect(box().value).toBe("");
-    await to(null);
-    expect(box().value).toBe("for the channel");
-    expect(box().closest(".thread-panel")).toBeNull();
-    await to("a");
-    expect(box().value).toBe("for the logo");
-  });
-
-  it("sends to whoever answered last, and leaves the channel's words alone", async () => {
-    const { to } = await start();
-    write("for the channel");
-    await to("a");
-    write("Make it blue");
-    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
-    await flush();
-    expect(sends().map((s) => s.text)).toEqual(["Make it blue"]);
-    expect(decodeReply(sends()[0].context)).toMatchObject({ id: "b", source: "reply|b|b.md" });
-    expect(box().value).toBe("");
-    await to(null);
-    expect(box().value).toBe("for the channel");
-    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
-    await flush();
-    expect(sends()[1].text).toBe("for the channel");
-    expect(sends()[1].context ?? null).toBeNull();
-    // The thread picked what the first one answers: nobody chose to answer AD.
-    expect(decodeReply(sends()[0].context)).toHaveProperty("unchosen", true);
-  });
-
-  it("takes words quoted from a message into its thread, after what was drafted there", async () => {
-    const { to } = await start();
-    const { replyQuoting } = await import("./composer");
-    write("for the channel");
-    await to("a");
-    write("Before");
-    await to(null);
-    replyQuoting(p as never, "This one.", "b");
-    app.render();
-    await flush();
-    expect(box().closest(".thread-panel")).not.toBeNull();
-    expect(box().value).toBe("Before\n\n> This one.\n\n");
-    replyQuoting(p as never, "Nice", "a");
-    expect(box().value).toBe("Before\n\n> This one.\n\n> Nice\n\n");
-    await to(null);
-    expect(box().value).toBe("for the channel");
-  });
-
-  it("puts words that didn't go back in the channel's box from an open thread, never over what is drafted there or in the thread", async () => {
-    const { to, openThread } = await start();
-    const { editAgain } = await import("./composer");
-    write("for the channel");
-    await to("a");
-    write("for the logo");
-    expect(editAgain(p as never, "@finch look")).toBe("Send or clear what's in the channel's message box first, then press Edit.");
-    expect(box().value).toBe("for the logo");
-    await to(null);
-    expect(box().value).toBe("for the channel");
-    write("");
-    await to("a");
-    expect(editAgain(p as never, "@finch look")).toBeNull();
-    app.render();
-    await flush();
-    expect(openThread("p")).toBeNull();
-    expect(box().value).toBe("@finch look");
-    await to("a");
-    expect(box().value).toBe("for the logo");
-  });
-
-  it("doesn't put words that didn't go over a thread's while its reply is still going", async () => {
-    const { to } = await start();
-    const { editAgain } = await import("./composer");
-    call.mockImplementation((cmd) => (cmd === "chat_send" ? new Promise(() => {}) : Promise.resolve(null)));
-    await to("a");
-    write("in the thread");
-    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
-    await flush();
-    write("next reply");
-    expect(editAgain(p as never, "@finch look")).toBe("Your reply in the thread is still sending. Press Edit again once it has gone.");
-    expect(box().value).toBe("next reply");
   });
 
   it("answers the first message where nothing has answered it", async () => {
