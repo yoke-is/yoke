@@ -188,7 +188,7 @@ it("keeps an agent that will restart by itself red while its prompt waits on the
   const { markColor } = await import("./agentColor");
   const { prompts } = await import("../agentPrompts");
   const reason = "eng1's Claude is still in a turn it began before kitchen's update, so it can't take tickets yet. Kitchen restarts it on the delivery mod, with its conversation, when the turn ends.";
-  const agent = { name: "eng1", role: "cook" as const, backend: "claude", state: "busy" as const, active: null, blocked: { kind: "startup", reason } };
+  const agent = { name: "eng1", role: "cook" as const, backend: "claude", state: "blocked" as const, active: null, blocked: { kind: "startup", reason } };
   expect(markColor(project as never, agent).color).toBe("amber");
   prompts.open.set("p", [{ id: "q", project: "p", agent: "eng1", question: "Do you want to proceed?", options: ["Yes", "No"] }]);
   try {

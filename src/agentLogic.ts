@@ -63,10 +63,12 @@ function blockKind(a: Pick<AgentState, "blocked">): BlockKind | undefined {
 
 const WHEN_TURN_ENDS = /Kitchen restarts it .*when the turn ends/is;
 
-/** Whether kitchen holds the agent only until its turn ends, then restarts it: nobody has to act. */
-export function restartsItself(a: Pick<AgentState, "blocked">): boolean {
-  const kind = blockKind(a);
-  return (!kind || kind === "startup") && !!a.blocked && WHEN_TURN_ENDS.test(blockReason(a));
+const heldForTurn = (a: Pick<AgentState, "blocked">) => [undefined, "startup"].includes(blockKind(a)) && !!a.blocked && WHEN_TURN_ENDS.test(blockReason(a));
+
+/** Whether kitchen holds the agent only until its turn ends, then restarts it: nobody has to act.
+ *  Kitchen keeps the hold on one that exited in that turn, but doesn't restart it, nor any while stopped. */
+export function restartsItself(a: Pick<AgentState, "state" | "blocked">): boolean {
+  return a.state !== "exited" && a.state !== "stopped" && heldForTurn(a);
 }
 
 /**
@@ -94,12 +96,13 @@ const HELD_PLAINLY: [BlockKind, RegExp, (m: RegExpExecArray | null) => string][]
 /** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
  *  reason, else kitchen's own. `tip`: its only open prompt is an optional tip of its tool. `lead`: the
  *  project's lead has its prompt. */
-export function heldLine(a: Pick<AgentState, "blocked">, tip = false, lead = false): string {
+export function heldLine(a: Pick<AgentState, "blocked"> & Partial<AgentState>, tip = false, lead = false): string {
   if (!a.blocked) return "";
   const reason = inYokeWords(blockReason(a));
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
   if (tip) return "At an optional tip";
   if (lead) return "Waits on the lead's answer to its permission prompt";
+  if (a.state === "exited" && heldForTurn(a)) return "Needs a restart to take tickets: it stopped running before its turn ended";
   const kind = blockKind(a);
   for (const [means, known, say] of HELD_PLAINLY) {
     if (kind && kind !== means) continue;
@@ -112,7 +115,7 @@ export function heldLine(a: Pick<AgentState, "blocked">, tip = false, lead = fal
 
 /** The runtime's own words behind a plain `heldLine`, for whoever wants them; empty when the
  *  line already shows them. */
-export function heldDetails(a: Pick<AgentState, "blocked">, tip = false): string {
+export function heldDetails(a: Pick<AgentState, "blocked"> & Partial<AgentState>, tip = false): string {
   const reason = inYokeWords(blockReason(a));
   const line = heldLine(a, tip);
   return reason && line && !line.includes(reason) ? reason : "";
@@ -420,9 +423,8 @@ export function heldTone(a: Pick<AgentState, "state" | "blocked">, aside: boolea
   return aside && tone === "blocked" ? "problem" : tone;
 }
 
-const restarting = (a: Pick<AgentState, "state" | "blocked">) => a.state !== "stopped" && restartsItself(a);
 /** Held by kitchen in a way a prompt on its screen explains: blocked, or in the turn it restarts after. */
-const heldInTurn = (a: Pick<AgentState, "state" | "blocked">) => agentTone(a) === "blocked" || restarting(a);
+const heldInTurn = (a: Pick<AgentState, "state" | "blocked">) => agentTone(a) === "blocked" || restartsItself(a);
 const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && heldInTurn(a);
 const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip || !!task.lead));
 
@@ -539,7 +541,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
   const leadSet = new Set(facts.leadAgents ?? []);
   const withLead = stuck.filter((a) => leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
-  const restarts = stuck.filter((a) => restarting(a) && !leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
+  const restarts = stuck.filter((a) => restartsItself(a) && !leadSet.has(a.name ?? "") && !tipSet.has(a.name ?? "")).length;
   const blocked = stuck.length - tips - withLead - restarts;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
   const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;

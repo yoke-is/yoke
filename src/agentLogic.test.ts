@@ -267,7 +267,7 @@ describe("a held agent's row, in plain words", () => {
   });
 
   it.each([undefined, "startup"])("shows one that restarts by itself as waiting, and one that needs a person as blocked (kind %s)", (kind) => {
-    const held = (reason: string) => ({ name: "eng1", state: "busy", active: null, blocked: { id: "startup", kind, reason } }) as AgentState;
+    const held = (reason: string) => ({ name: "eng1", state: "blocked", active: null, blocked: { id: "startup", kind, reason } }) as AgentState;
     const own = held(IN_TURN);
     expect([stateWord(own), agentTone(own), agentColor(own), colorWhy(own)]).toEqual(["waiting to restart", "problem", "amber", "waiting to restart"]);
     expect(statusLight([own], null, { inProgress: 1 })).toEqual({ color: "amber", why: "1 task is in progress; no agent is working; 1 agent restarts by itself when its turn ends" });
@@ -289,11 +289,32 @@ describe("a held agent's row, in plain words", () => {
     expect([stateWord(stopped), agentColor(stopped), statusLight([stopped], null)]).toEqual(["stopped", "gray", { color: "gray", why: "No agent is working" }]);
   });
 
+  // Each state kitchen can report with this hold, by whose its open prompt is: the mark, its words and the project's light.
+  it.each([
+    ["blocked", {}, "amber", "waiting to restart", "amber"],
+    ["blocked", { tip: true }, "amber", "at an optional tip", "amber"],
+    ["blocked", { lead: true }, "amber", "waiting on the lead's answer", "amber"],
+    ["blocked", { asked: true }, "red", "waiting to restart, waiting on your answer", "red"],
+    ["exited", {}, "red", "blocked", "red"],
+    ["stopped", {}, "gray", "stopped", "gray"],
+  ] as const)("one held until its turn ends, %s, prompt %j: %s", (state, task: { tip?: boolean; lead?: boolean; asked?: boolean }, mark, why, light) => {
+    const a = { name: "eng1", state, active: null, blocked: { kind: "startup", reason: IN_TURN } } as AgentState;
+    const at = (on?: boolean) => (on ? ["eng1"] : []);
+    expect([agentColor(a, task), colorWhy(a, task)]).toEqual([mark, why]);
+    expect(statusLight([a], null, { tipAgents: at(task.tip), leadAgents: at(task.lead), waitingAgents: at(task.asked), waiting: at(task.asked) })?.color).toBe(light);
+  });
+
+  it("says one that exited in the turn it was to restart after needs a restart", () => {
+    const a = { state: "exited", blocked: { kind: "startup", reason: IN_TURN } };
+    expect(heldLine(a)).toBe("Needs a restart to take tickets: it stopped running before its turn ended");
+    expect(heldDetails(a)).toBe(IN_TURN);
+  });
+
   it("goes by what kitchen says it holds the agent for, not by words a permission prompt quotes", () => {
     const blocked = { kind: "approval", reason: "Claude blocked, needs approval: say so when the turn ends" };
-    expect(agentTone({ state: "busy", blocked })).toBe("blocked");
-    expect(agentTone({ state: "busy", blocked: { reason: blocked.reason } })).toBe("blocked");
-    expect(agentTone({ state: "busy", blocked: { kind: "approval", reason: IN_TURN } })).toBe("blocked");
+    expect(agentTone({ state: "blocked", blocked })).toBe("blocked");
+    expect(agentTone({ state: "blocked", blocked: { reason: blocked.reason } })).toBe("blocked");
+    expect(agentTone({ state: "blocked", blocked: { kind: "approval", reason: IN_TURN } })).toBe("blocked");
   });
 
   it("keeps kitchen's own words as details, only when the line doesn't already show them", () => {
