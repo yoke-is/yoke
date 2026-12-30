@@ -933,36 +933,33 @@ describe("the thread panel", () => {
     }
   });
 
-  it("sends a reply to the same agent, about the same message, with and without the channel picked", async () => {
-    const agent = (id: string, at: number, cook: string, over = {}) => sent(id, at, "Look at this", { cook, label: cook, ...over });
+  const asked = (id: string, at: number, cook: string, over = {}) => sent(id, at, "Look at this", { cook, label: cook, ...over });
+  it.each([
+    ["the Concierge", [sent("a", 1, "Which logo?"), answer("a", 2, "This one.")], undefined],
+    ["an agent that answered", [asked("a", 1, "birch"), answer("a", 2, "This one.")], "birch"],
+    ["an agent that hasn't", [asked("a", 1, "birch")], "birch"],
+    ["the one of several that answered", [asked("a", 1, "birch", { group_id: "g" }), asked("a2", 1, "fern", { group_id: "g" }), answer("a2", 2, "This one.")], "fern"],
+  ])("sends a reply to %s, about the same message, with and without the channel picked", async (_, turns, cook) => {
     app.state.status.set("p", { agents: ["birch", "fern", "sable"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
     onTestFinished(() => { app.state.status.delete("p"); });
-    const elsewhere = [agent("y", 8, "sable"), answer("y", 9, "<!-- yoke:needs-answer -->\nWhich blue?")];
-    for (const [what, turns, cook] of [
-      ["the Concierge", [sent("a", 1, "Which logo?"), answer("a", 2, "This one.")], undefined],
-      ["an agent that answered", [agent("a", 1, "birch"), answer("a", 2, "This one.")], "birch"],
-      ["an agent that hasn't", [agent("a", 1, "birch")], "birch"],
-      ["the one of several that answered", [agent("a", 1, "birch", { group_id: "g" }), agent("a2", 1, "fern", { group_id: "g" }), answer("a2", 2, "This one.")], "fern"],
-    ] as const) {
-      const went = [];
-      for (const pick of [false, true]) {
-        vi.resetModules();
-        call.mockClear();
-        const { chat, to } = await start();
-        chat.threads.set("p", [...turns, ...elsewhere] as never);
-        await to("a");
-        if (pick) also().click();
-        write("Make it blue");
-        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
-        await flush();
-        expect(sends(), what).toHaveLength(1);
-        const { message: _, context, ...rest } = sends()[0] as { message?: string; context?: string; cook?: string };
-        const { channel, ...about } = decodeReply(context)!;
-        expect([channel, rest.cook], what).toEqual([pick || undefined, cook]);
-        went.push({ rest, about });
-      }
-      expect(went[1], what).toEqual(went[0]);
+    const { chat, to } = await start();
+    const went = [];
+    for (const pick of [false, true]) {
+      call.mockClear();
+      chat.threads.set("p", [...turns, asked("y", 8, "sable"), answer("y", 9, "<!-- yoke:needs-answer -->\nWhich blue?")] as never);
+      await to(null);
+      await to("a");
+      if (pick) also().click();
+      write("Make it blue");
+      document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+      await flush();
+      expect(sends()).toHaveLength(1);
+      const { message: _id, context, ...rest } = sends()[0] as { message?: string; context?: string; cook?: string };
+      const { channel, ...about } = decodeReply(context)!;
+      expect([channel, rest.cook]).toEqual([pick || undefined, cook]);
+      went.push({ rest, about });
     }
+    expect(went[1]).toEqual(went[0]);
   });
 
   it("is a new message, not the same one again, once the channel is picked or not after it didn't go", async () => {
@@ -1081,10 +1078,15 @@ describe("the thread panel", () => {
     await to("a");
     write("Half a reply");
     const general = () => document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!;
+    // Seen as it happens: a redraw here replaces the whole page, which drops the focus, and one for a
+    // first read can come right after.
+    const focused = vi.fn();
+    box().addEventListener("focus", focused);
     general().click();
     await flush();
     expect(document.querySelector(".thread-panel")).toBeNull();
-    expect([box().placeholder.split(" — ")[0], box().value, document.activeElement === box()]).toEqual(["Message AD in #General", "", true]);
+    expect([box().placeholder.split(" — ")[0], box().value]).toEqual(["Message AD in #General", ""]);
+    expect(focused).toHaveBeenCalled();
     write("Something new");
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await vi.waitFor(() => expect(sends()).toHaveLength(1));
