@@ -49,6 +49,8 @@ export interface Member {
   name: string;
   /** Where their photo is, when they have one. */
   photo?: string | null;
+  /** The colour they chose, when they have. */
+  ring?: string | null;
   admitted: boolean;
   role?: RoomRole;
   /** Let in before and asking for the room key again, as the host's app recorded it. */
@@ -108,7 +110,7 @@ export interface RoomView {
   owner_agents?: SharedOwnerAgent[];
   requests?: JoinRequest[];
   /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
-  left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
+  left_domain?: { id: string; name: string; photo?: string | null; ring?: string | null; domain: string }[];
 }
 
 /** How long the window says that a new agent was added. */

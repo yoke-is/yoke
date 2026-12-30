@@ -1248,9 +1248,10 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     // Who the host is, on their messages to a guest; their photo loads after those are first drawn.
     joinedIn(p.id)?.host,
     joinedIn(p.id)?.host_id,
+    joinedIn(p.id)?.rings,
     // Whether they may add a message to the Library.
     joinedIn(p.id)?.access,
-    // The other people's names and photos, on their messages to the host or an invited Owner;
+    // The other people's names, photos and colours, on their messages to the host or an invited Owner;
     // each photo loads after those are first drawn.
     isGuestIn(p.id) ? rosterKey(p.id) : photoKey(roomMembers(p) ?? []),
     !!photoAt(joinedIn(p.id)?.host?.photo),

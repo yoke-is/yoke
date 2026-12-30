@@ -31,7 +31,7 @@ import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { ownRing } from "../ownRing";
-import { ringFor } from "../ringLogic";
+import { ringIn } from "../people";
 import { sessionGroup } from "./sessionMembers";
 import { plowChatsGroup } from "./plowChats";
 import { replyTimes } from "./replyTimes";
@@ -331,7 +331,7 @@ function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
   // This Mac's account often has the viewer's own name, also when they said its agents aren't theirs.
   const mac = taken && !guest && g.owner?.this_mac ? " · this Mac" : "";
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: callOwner(ownerTitle(g.owner, guest)) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null, g.you ? ownRing() : ringFor({ id, name })) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null, g.you ? ownRing() : ringIn(p, { id, name })) : null, foldCaret(p, `person:${g.key}`, g.you ? "your agents" : `${name}'s agents${mac}`), h("span", { class: "owner-name" }, `${name}${mac}`));
 }
 
 /** Folds a group of the panel's rows, or shows it again; the choice is kept. Inside a folded `parent`

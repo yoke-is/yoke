@@ -77,8 +77,10 @@ export interface GuestView {
   /** How many of those were open; an older Yoke doesn't say. */
   omitted_open_beads?: number;
   outbox: Pending[];
-  /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
-  host?: { name: string; photo?: string | null } | null;
+  /** The host's own name, and where their photo is when they have one, and the colour they chose; none from an older Yoke. */
+  host?: { name: string; photo?: string | null; ring?: string | null } | null;
+  /** The colour each member chose, by their id; none from an older Yoke. */
+  rings?: Record<string, string>;
   /** Who else is in the project by name, as the host sent them with the tasks: the host too while
    *  `host` is missing. Only the web app gives it. */
   people?: string[];

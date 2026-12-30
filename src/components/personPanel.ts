@@ -44,7 +44,9 @@ const ITEMS_SHOWN = 12;
 export function factsIn(p: Project, who: Author): PersonFacts {
   const guest = isGuestIn(p.id);
   const room = guest ? joinedIn(p.id) : undefined;
-  const facts = personFacts(who, guest ? null : roomMembers(p), room?.host ? { ...room.host, id: room.host_id } : null);
+  const known = personFacts(who, guest ? null : roomMembers(p), room?.host ? { ...room.host, id: room.host_id } : null);
+  // An invited person's window has the others' colours, though not the rest of their profile.
+  const facts = guest && known.id ? { ...known, ring: known.ring ?? room?.rings?.[known.id] } : known;
   // An invited Owner's list is from one moment, so it gives a photo, but not a role or whether
   // someone is still in the project: those may have changed since.
   if (!guest || who.role !== "guest" || !who.id) return facts;

@@ -829,6 +829,7 @@ pub(crate) mod tests {
             email: email.into(),
             email_verified: true,
             photo: None,
+            ring: None,
             org: None,
             org_name: None,
             username: None,

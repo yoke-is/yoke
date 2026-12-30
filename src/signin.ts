@@ -28,6 +28,8 @@ export interface Person {
   org: string | null;
   /** That organization's name, when Clerk gave one. */
   org_name: string | null;
+  /** The colour they chose for their ring; absent until their profile has been read. */
+  ring?: string | null;
   /** Their username, which others see when the account has no name. */
   username?: string;
 }

@@ -621,6 +621,7 @@ const GUEST_SAFE: &[&str] = &[
     "auth_save_export",
     "auth_set_name",
     "auth_set_photo",
+    "auth_set_ring",
     "auth_sign_in",
     "auth_sign_out",
     "relay_up",
@@ -1546,6 +1547,20 @@ async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -
             yoke_account::set_name(server, token, &name)
         })?;
         // The room they joined hears of it now, not when it next asks Clerk.
+        g.profile_changed();
+        Ok(person)
+    })
+    .await
+}
+
+/// Change `expected_user`'s own colour; who they are now.
+#[tauri::command]
+async fn auth_set_ring(g: GuestState<'_>, expected_user: String, ring: String) -> R<auth::Person> {
+    let g = g.inner().clone();
+    on_auth(move || {
+        let person = auth::edit_profile(&expected_user, &relay::base(), |server, token| {
+            yoke_account::set_ring(server, token, &ring)
+        })?;
         g.profile_changed();
         Ok(person)
     })
@@ -11371,6 +11386,7 @@ pub fn run() {
             auth_photo,
             auth_set_name,
             auth_set_photo,
+            auth_set_ring,
             auth_remove_photo,
             person_photo,
             auth_cancel_sign_in,

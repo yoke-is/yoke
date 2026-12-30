@@ -1,7 +1,6 @@
 import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
-import { ringFor } from "../ringLogic";
 import type { DmPerson } from "../sketchDm";
 
 /** Who a sketch goes to as a DM: each person a checkbox, several at once. */
@@ -45,7 +44,7 @@ export class SketchDmPicker {
         else this.picked.delete(x.id);
         this.block(this.blocked);
       });
-      return h("label", { class: "sketch-dm-person" }, box, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, ringFor(x)), h("span", {}, x.name));
+      return h("label", { class: "sketch-dm-person" }, box, memberAvatar(initials(x.name), x.name, photoAt(x.photo), null, x.ring), h("span", {}, x.name));
     }) : [h("p", { class: "muted" }, "There's no one to send it to yet. Invite people to this project from Share.")]));
     this.block(this.blocked);
   }

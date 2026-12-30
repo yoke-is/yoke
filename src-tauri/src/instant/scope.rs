@@ -338,6 +338,7 @@ mod tests {
             id: "m7".into(),
             name: "Sam".into(),
             photo: None,
+            ring: None,
             admitted,
             role,
             returning: false,

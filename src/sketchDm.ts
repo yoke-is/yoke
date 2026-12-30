@@ -4,7 +4,7 @@ import { chat } from "./chat";
 import { dmLists, dmName, openDm, sendPictureDm } from "./dm";
 import { mayWrite } from "./dmLogic";
 import type { Project } from "./logic";
-import { projectPeople } from "./people";
+import { projectPeople, ringIn } from "./people";
 import { isGuestIn, joinedIn } from "./role";
 import { fitRoomImage } from "./roomImage";
 import { connectionsRunning } from "./stopSignal";
@@ -15,6 +15,8 @@ export interface DmPerson {
   id: string;
   name: string;
   photo?: string | null;
+  /** What their colour is drawn with. */
+  ring?: string;
 }
 
 /** Everyone in `p` this window can write to, by member id: the people it knows, the owner of a
@@ -23,7 +25,7 @@ export function dmPeople(p: Project): DmPerson[] {
   const room = isGuestIn(p.id) ? joinedIn(p.id) : undefined;
   const found = new Map<string, DmPerson>();
   const add = (id: string | null | undefined, name: string, photo?: string | null) => {
-    if (id && id !== room?.member && !found.has(id)) found.set(id, { id, name, photo });
+    if (id && id !== room?.member && !found.has(id)) found.set(id, { id, name, photo, ring: ringIn(p, { id, name }) });
   };
   if (room) add(room.host_id, dmName(p.id, room.host_id ?? ""), room.host?.photo);
   for (const x of projectPeople(p)) if (!x.self) add(x.id, x.name, x.photo);

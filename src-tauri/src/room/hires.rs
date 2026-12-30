@@ -587,7 +587,7 @@ exec "$d/ssh-rig" "$@" < "$in"
         // Whoever asked was removed, or is no longer an Owner.
         let started = stalled(|h, _, _| h.revoke("m1", &FakeMembers(vec![])).unwrap());
         assert_eq!(started, [""; 0]);
-        let started = stalled(|h, _, _| h.joined("m1", "Nadia", None, RoomRole::Viewer));
+        let started = stalled(|h, _, _| h.joined("m1", "Nadia", (None, None), RoomRole::Viewer));
         assert_eq!(started, [""; 0]);
         // Nothing changed: it is added.
         assert_eq!(stalled(|_, _, _| {}), ["finch"]);

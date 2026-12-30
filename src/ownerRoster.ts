@@ -57,8 +57,8 @@ export function rosterKey(room: string): unknown {
   return r && [reachable(room, r), r.people && photoKey(r.people)];
 }
 
-/** Each person's name, and their photo and whether it has loaded. */
-export const photoKey = (people: readonly Member[]) => people.map((m) => [m.id, m.name, m.photo ?? null, !!photoAt(m.photo)]);
+/** Each person's name and colour, and their photo and whether it has loaded. */
+export const photoKey = (people: readonly Member[]) => people.map((m) => [m.id, m.name, m.ring ?? null, m.photo ?? null, !!photoAt(m.photo)]);
 
 /** The photo address of member `id`, asking the host's app for the list when it doesn't have them yet. */
 export function rosterPhoto(room: string, id: string): string | null {

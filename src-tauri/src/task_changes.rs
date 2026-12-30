@@ -454,6 +454,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             photo: None,
+            ring: None,
             admitted,
             role,
             returning: false,

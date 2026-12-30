@@ -368,6 +368,8 @@ pub struct Person {
     pub email_verified: bool,
     /// Where their photo is: `None` without one, or until `read_profile` has asked.
     pub photo: Option<String>,
+    /// The colour of their ring, as `photo`.
+    pub ring: Option<String>,
     /// The `org_…` id of the org picked at consent: what rooms are created under.
     pub org: Option<String>,
     /// That org's name, for display. Clerk puts names in the token only when two or more
@@ -650,6 +652,7 @@ impl Auth {
                 email: info.email.unwrap_or_default(),
                 email_verified: info.email_verified == Some(true),
                 photo: None,
+                ring: None,
                 org,
                 org_name,
                 username: info.preferred_username.filter(|u| !u.trim().is_empty()),
@@ -760,6 +763,7 @@ impl Auth {
             person.name = kept.name;
         }
         person.photo = kept.photo;
+        person.ring = kept.ring;
         self.person = Some(person.clone());
         Ok(person)
     }
@@ -1481,7 +1485,7 @@ pub fn token_of(expected: &str, server: &str) -> Result<String, AuthError> {
     with(|a| a.token_of(expected, server))
 }
 
-/// Change `expected`'s own name or photo: `change` asks the relay with a current token and gives
+/// Change `expected`'s own name, photo or colour: `change` asks the relay with a current token and gives
 /// back what Clerk then holds. The lock isn't held while it asks, so a slow upload holds up
 /// nothing else that needs the sign-in.
 pub fn edit_profile(
@@ -1494,7 +1498,7 @@ pub fn edit_profile(
     with(|a| a.edited(expected, kept))
 }
 
-/// Find out `expected`'s own name and photo: `ask` gets them from the relay with a current token.
+/// Find out `expected`'s own name, photo and colour: `ask` gets them from the relay with a current token.
 /// Returns who they are now. As in `edit_profile`, the lock isn't held while it asks.
 pub fn read_profile(
     expected: &str,
@@ -1537,6 +1541,7 @@ pub(crate) mod tests {
             email: String::new(),
             email_verified: false,
             photo: None,
+            ring: None,
             org: org_claim(token),
             org_name: None,
             username: None,
@@ -2197,6 +2202,7 @@ pub(crate) mod tests {
                 email: "jane@example.com".into(),
                 email_verified: true,
                 photo: None,
+                ring: None,
                 org: Some("org_9".into()),
                 org_name: None,
                 username: None,
@@ -3100,6 +3106,7 @@ pub(crate) mod tests {
         let kept = |name: &str| Profile {
             name: name.into(),
             photo: None,
+            ring: None,
         };
         // Someone else signed in while the relay was saving it.
         assert_eq!(
@@ -3129,11 +3136,13 @@ pub(crate) mod tests {
         let held = |name: &str, photo: Option<&str>| Profile {
             name: name.into(),
             photo: photo.map(String::from),
+            ring: photo.map(|_| "#7c3aed".into()),
         };
         let asked = auth.person().unwrap().unwrap();
         assert_eq!(asked.photo, None, "not asked yet");
         let found = auth.found(&asked, held("Jane Doe", Some("old"))).unwrap();
         assert_eq!(found.photo.as_deref(), Some("old"));
+        assert_eq!(found.ring.as_deref(), Some("#7c3aed"));
         assert_eq!(auth.person().unwrap(), Some(found.clone()));
         // Asked again, and the photo is removed before the answer comes.
         let edited = auth.edited("user_1", held("JANE", None)).unwrap();

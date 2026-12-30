@@ -67,6 +67,8 @@ async function run(engine, name) {
       }
       if (url.origin === issuer && url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: person });
       if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects: [], invites: [] } });
+      // Their own profile, read for the colour they chose.
+      if (url.origin === relay && url.pathname === '/api/account' && request.method() === 'GET') return route.fulfill({ headers: cors, json: { name: person.name, photo: null, ring: null } });
       if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
       if (url.origin === relay && url.pathname === `/api/rooms/${room}/redeem`) return route.fulfill({ headers: cors, json: { member, name: person.name, role: 'viewer', admitted: true } });
       unexpected.push(`${url.origin}${url.pathname}`);

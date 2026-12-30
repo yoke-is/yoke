@@ -2164,6 +2164,7 @@ mod tests {
             email: "ada@example.com".into(),
             email_verified: false,
             photo: None,
+            ring: None,
             org: org.map(String::from),
             org_name: None,
             username: None,
