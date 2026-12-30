@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { starve } from './starve.mjs';
 
 /** Build the host. `script` runs in each page before the app loads; `query` goes on the mock's address. */
 export function host(script, query) {
@@ -15,8 +16,13 @@ export function host(script, query) {
   execFileSync('swiftc', ['-swift-version', '5', '-o', join(dir, 'host'), fileURLToPath(new URL('./webkitHost.swift', import.meta.url))], { stdio: ['ignore', 'inherit', 'inherit'] });
   writeFileSync(join(dir, 'page.js'), script);
 
-  /** A page: `js` and `glide` (a trackpad scroll, the px of each step, > 0 up) answer when done,
-   *  `said` when the page next posts to webkit.messageHandlers.check. */
+  /** A page: `js`, `glide` (a trackpad scroll, the px of each step, > 0 up, or left when `across`)
+   *  and `drag` (the mouse pressed and moved for that many ms) answer when done, `pid` with its web
+   *  process, `said` when the page next posts to webkit.messageHandlers.check. `front` tells the page
+   *  whether its window is the one in front, `keys` types, `compose` and `commit` are an input
+   *  method's, and `shot` saves a picture. `starve` pauses the page's
+   *  own web process at random (starve.mjs) until the function it answers with is called, which
+   *  shows what a Mac swamped by other work does to the page, without loading this one. */
   return function open() {
     const child = spawn(join(dir, 'host'), [`${process.env.YOKE_MOCK_URL}?${query}`, join(dir, 'page.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
     const asked = new Map();
@@ -30,9 +36,10 @@ export function host(script, query) {
     });
     child.on('exit', (code) => { for (const { fail } of [...asked.values(), ...(heard ? [heard] : [])]) fail(new Error(`The WebKit host ended (${code})`)); });
     const ask = (order) => new Promise((done, fail) => { asked.set(++last, { done, fail }); child.stdin.write(`${JSON.stringify({ id: last, ...order })}\n`); });
-    return { js: (js) => ask({ js }), glide: (steps) => ask({ glide: steps }), said: () => new Promise((done, fail) => {
+    let calm = null;
+    return { js: (js) => ask({ js }), starve: async (spells) => (calm = starve(await ask({ pid: true }), spells)), glide: (steps, across = false) => ask({ glide: steps, across }), drag: (ms) => ask({ drag: ms }), pid: () => ask({ pid: true }), front: (front) => ask({ front }), keys: (keys) => ask({ keys }), compose: (words) => ask({ compose: words }), commit: () => ask({ commit: true }), shot: (path) => ask({ shot: path }), said: () => new Promise((done, fail) => {
       const late = setTimeout(() => fail(new Error('The page said nothing for 20 s')), 20_000);
       heard = { done: () => { clearTimeout(late); done(); }, fail: (e) => { clearTimeout(late); fail(e); } };
-    }), close: () => child.stdin.end() };
+    }), close: () => { void calm?.().catch(() => {}); child.stdin.end(); } };
   };
 }

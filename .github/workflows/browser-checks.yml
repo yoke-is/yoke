@@ -1,0 +1,107 @@
+name: Browser checks
+
+# Nightly: every headless browser check that CI runs neither on a PR nor in the merge queue
+# (scripts/ci/browser-checks.mjs lists them), against main. A change can break one without anyone
+# seeing it until someone next runs it by hand. A check that fails runs once more, and only a second
+# failure counts. One that fails on a single night is usually a race a slow runner loses; one that
+# fails two nights running is broken. A red run opens one issue here (or adds to the open one), and
+# the next green run closes it. The run's `browser-checks` artifact names the failures in failed.json.
+on:
+  schedule:
+    - cron: "47 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-checks-${{ github.ref }}
+
+jobs:
+  run:
+    name: share ${{ matrix.share }}
+    # GitHub runs 5 macOS jobs at once on this plan and the merge queue needs them, so the Mac takes
+    # only the few checks that can't pass on Linux.
+    runs-on: ${{ matrix.share == 'mac' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6, mac]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - run: npm ci
+        working-directory: relay
+      - name: Install the browsers
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then bash scripts/screenshots/install-chromium.sh webkit
+          else npx playwright-core install chromium webkit; fi
+      # dev/naturalLevels.check.mjs makes its recordings with it.
+      - run: sudo apt-get install -y --no-install-recommends ffmpeg
+        if: runner.os == 'Linux'
+      # The web app's checks read the built app.
+      - run: npm run build:web
+      - name: Run this share of the checks
+        run: node scripts/ci/browser-checks.mjs run "$RUNNER_TEMP/browser-checks" "${{ matrix.share }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-checks-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/browser-checks/results-*.json
+            ${{ runner.temp }}/browser-checks/*.log
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      TITLE: "Browser checks: some fail on main"
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: browser-checks-*
+          path: results
+          merge-multiple: true
+      - name: Every check passed
+        run: node scripts/ci/browser-checks.mjs report results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-checks
+          path: results
+          retention-days: 14
+      # Only main's own result is news: a run started by hand on a branch says it in its summary.
+      - name: Tell someone it is red
+        if: failure() && github.ref == 'refs/heads/main'
+        run: |
+          export TODAY="$(cat results/report.md 2>/dev/null || echo 'The run ended before it had results.')"
+          BODY="Headless browser checks that CI doesn't run on a PR or in the merge queue fail on main. Run one with its usage line, at the top of its file.
+
+          $TODAY" bash scripts/ci/health-notice.sh red
+      - name: Close the issue once it passes
+        if: success() && github.ref == 'refs/heads/main'
+        run: bash scripts/ci/health-notice.sh green
