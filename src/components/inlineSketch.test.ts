@@ -3,6 +3,7 @@ import { stopped } from "../stopSignal";
 import { afterEach, expect, it, vi } from "vitest";
 import { openInlineSketch, inlineSketch, dropSketches, hasSketchDrafts, type SketchDraft, type SketchHistory, type SketchHistoryItem, type SketchIO } from "./inlineSketch";
 import type { CanvasScene } from "../canvas/adapter";
+import type { DmGroup } from "../sketchDm";
 const scene=(id:string)=>JSON.stringify({type:"excalidraw",elements:[{id}],files:{}});
 const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
 function rig(saved:SketchDraft|null=null){
@@ -589,7 +590,7 @@ const ada={id:"m1",name:"Ada"},bo={id:"m2",name:"Bo"};
 async function dmRig(){
  const r=rig();let answer:(error?:string)=>void=()=>{};
  const send=vi.fn((_draft:SketchDraft,_png:Blob,_to:{id:string}[])=>new Promise<void>((yes,no)=>{answer=error=>error?no(new Error(error)):yes();}));
- const dm={people:vi.fn(()=>[ada,bo]),send,sent:vi.fn()};r.io.dm=dm;r.io.attached=vi.fn();
+ const dm={people:vi.fn(()=>[ada,bo]),groups:vi.fn(():DmGroup[]=>[]),send,sent:vi.fn()};r.io.dm=dm;r.io.attached=vi.fn();
  const root=await r.openFull();r.edit("first");press(root,"or Send as a DM");
  return{...r,dm,root,answer:async(error?:string)=>{answer(error);await flush();},tick:(id:string)=>root.querySelector<HTMLInputElement>(`[data-person="${id}"]`)!.click(),
   sendDm:async()=>{press(root,"Send DM");await flush();},status:()=>root.querySelector('[role="status"]')!.textContent};
@@ -603,6 +604,20 @@ it("sends a sketch as a DM to several people at once, then clears it and closes"
  await r.answer();
  expect(r.dm.sent).toHaveBeenCalledWith([ada,bo]);expect(r.io.attach).not.toHaveBeenCalled();expect(r.io.attached).not.toHaveBeenCalled();
  expect(r.io.save).toHaveBeenLastCalledWith(null);expect(inlineSketch("p1")).toBeNull();
+});
+it("a group ticks its people, each written to once, also when ticked by name; one of them unticked is left out",async()=>{
+ const r=await dmRig();const cy={id:"m3",name:"Cy"};r.dm.people.mockReturnValue([ada,bo,cy]);
+ r.dm.groups.mockReturnValue([{id:"g1",name:"Engineering",people:["m1","m2"],size:3},{id:"g2",name:"Design",people:["m2","m3"],size:2}]);r.tick("m1");inlineSketch("p1");
+ const group=(id:string)=>r.root.querySelector<HTMLInputElement>(`[data-group="${id}"]`)!;
+ const state=()=>["g1","g2"].map(id=>group(id).indeterminate?"some":group(id).checked?"all":"none");
+ const ticked=()=>[...r.root.querySelectorAll<HTMLInputElement>("[data-person]:checked")].map(b=>b.dataset.person);
+ expect([...r.root.querySelectorAll(".sketch-dm-group")].map(l=>l.textContent)).toEqual(["Engineering2 of 3 people","Design2 people"]);
+ expect(state()).toEqual(["some","none"]);
+ group("g1").click();expect(ticked()).toEqual(["m1","m2"]);expect(state()).toEqual(["all","some"]);
+ group("g2").click();expect(ticked()).toEqual(["m1","m2","m3"]);
+ group("g2").click();expect(ticked()).toEqual(["m1"]);expect(state()).toEqual(["some","none"]);
+ group("g1").click();group("g2").click();r.tick("m3");expect(state()).toEqual(["all","some"]);
+ await r.sendDm();expect(r.dm.send.mock.calls[0][2]).toEqual([ada,bo]);
 });
 it("keeps strokes drawn while a DM is on its way, whether it went or not",async()=>{
  for(const error of [undefined,"Couldn't send to Ada: offline"]){
