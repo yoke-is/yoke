@@ -381,6 +381,39 @@ describe("who Send DM can write to", () => {
     expect(offered(draw())[0]).toEqual(["Yoke team", ["Ada Park"]]);
   });
 
+  it.each([DRODIO, ADA])("removes only the former member when $name leaves while To is open", async (former) => {
+    answers.support_dm_list = { ok: true, member: former.handle, conversations: [], last: 0, next: null };
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    const panel = draw();
+    const list = panel.querySelector("select");
+    const picked = chosen(panel);
+    const box = panel.querySelector("textarea")!;
+    box.value = "Keep these words";
+    expect(offered(panel)[0]).toEqual(["Yoke team", [former === DRODIO ? ADA.name : DRODIO.name]]);
+
+    answers.support_dm_list = { ok: true, member: null, conversations: [], last: 0, next: null };
+    await s.refreshSupport();
+    expect(s.supportMember()).toBeNull();
+    expect(draw()).toBe(panel);
+    expect(panel.querySelector("select")).toBe(list);
+    expect(chosen(panel)).toBe(picked);
+    expect(offered(panel)).toEqual([
+      ["Yoke team", [former === DRODIO ? ADA.name : DRODIO.name]],
+      ["People in your projects", ["Sam Ortiz · Demo"]],
+      ["Only on this Mac", ["Yourself"]],
+    ]);
+    expect(box.value).toBe("Keep these words");
+  });
+
+  it("keeps the available team after a read for someone who was never a member", async () => {
+    answers.support_dm_list = { ok: true, member: null, conversations: [], last: 0, next: null };
+    const { s, draw } = await load();
+    await s.writeToFounder(HEY);
+    await s.refreshSupport();
+    expect(offered(draw())[0]).toEqual(["Yoke team", [DRODIO.name, ADA.name]]);
+  });
+
   it("a send to a person that fails after another was picked is back in their box with why", async () => {
     const { s, draw, pick } = await load();
     await s.writeToFounder(HEY);

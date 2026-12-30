@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { chromium, webkit } from 'playwright-core';
 import worker, { WEB_ORIGINS } from '../web/worker.mjs';
-import { webBuild } from './webBuild.mjs';
+import { noNetwork, webBuild } from './webBuild.mjs';
 
 const dist = webBuild();
 const { relay, issuer } = WEB_ORIGINS.production;
@@ -26,7 +26,7 @@ const env = {
 };
 
 async function run(engine, name, listed, notice) {
-  const browser = await engine.launch({ headless: true });
+  const browser = await engine.launch({ headless: true, proxy: await noNetwork() });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };

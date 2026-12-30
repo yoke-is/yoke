@@ -1545,7 +1545,17 @@ impl World for Live<'_> {
                 },
                 ..Default::default()
             };
-            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, None, &profile)
+            let account = hire_login(&c.backend, p.is_local(), || {
+                let stop = crate::stop::Stop::load(self.b.store().dir());
+                let mover = crate::limit_move::Live {
+                    b: self.b,
+                    stop: &stop,
+                    threads: None,
+                };
+                crate::limit_move::login_for_new_agent(&mover, crate::limit_move::now_secs())
+            });
+            let on = account.as_deref();
+            match crate::agents::hire(self.b, &p, &c.name, &p.folder, &c.backend, on, &profile)
                 .map_err(action_error)?
             {
                 crate::agents::Hire::Hired => {}
@@ -1561,7 +1571,7 @@ impl World for Live<'_> {
                 crate::owners::current(self.b),
             )
             .is_err();
-            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, None).is_err();
+            follow_up |= crate::hired_on::hired(self.b.store(), &p.id, &c.name, on).is_err();
             let since = crate::owners::load(self.b.store()).ok().and_then(|owners| {
                 owners
                     .projects
@@ -1687,8 +1697,27 @@ impl Live<'_> {
     }
 }
 
+/// The saved login a new agent starts on: for a Claude agent on this Mac, the one `pick` names
+/// ([`crate::limit_move::login_for_new_agent`]); `None`, this Mac's own login, for any other.
+/// Saved logins are for agents on this Mac, and Codex agents all use this Mac's Codex login.
+fn hire_login(backend: &str, local: bool, pick: impl FnOnce() -> Option<String>) -> Option<String> {
+    (backend == "claude" && local).then(pick).flatten()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_claude_agent_on_this_mac_starts_on_a_saved_login() {
+        let pick = || Some("spare".to_string());
+        assert_eq!(
+            super::hire_login("claude", true, pick).as_deref(),
+            Some("spare")
+        );
+        assert_eq!(super::hire_login("codex", true, pick), None);
+        assert_eq!(super::hire_login("claude", false, pick), None);
+        assert_eq!(super::hire_login("claude", true, || None), None);
+    }
+
     use super::*;
 
     #[test]
@@ -3853,6 +3882,10 @@ mod tests {
         very_high.labels.push("risk:very-high".into());
         let mut access = bead("access");
         access.labels.push("needs-access".into());
+        let mut human = bead("human");
+        human.labels.push("human-only".into());
+        let mut ticket = bead("ticket");
+        ticket.labels.push("ticket".into());
         let mut idea = bead("idea");
         idea.labels.push("yoke:idea".into());
         let mut epic = bead("epic");
@@ -3864,7 +3897,9 @@ mod tests {
             serde_json::from_value(serde_json::json!([{"depends_on_id":"needs","type":"blocks"}]))
                 .unwrap();
         assert_eq!(
-            ready(&[good, needs, retro, very_high, access, idea, epic, assigned, blocked]),
+            ready(&[
+                good, needs, retro, very_high, access, human, ticket, idea, epic, assigned, blocked
+            ]),
             1
         );
         // A task under an epic held for one reading waits with it.
