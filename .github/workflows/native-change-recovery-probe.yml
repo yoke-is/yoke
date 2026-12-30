@@ -53,7 +53,7 @@ jobs:
               p.write_text(current[:a]+old_part+current[b:])
           PYRED
           set +e
-          cargo test --locked --lib --features dev-tools,update-e2e -- --exact concierge_model::tests::an_engine_without_change_recovery_refuses_before_model_mutation limit_move::lead_tests::an_engine_without_change_recovery_refuses_before_registering_or_moving --nocapture > red.log 2>&1
+          cargo test --locked --lib --features dev-tools,update-e2e -- --exact concierge_model::tests::an_engine_without_change_recovery_refuses_before_model_mutation limit_move::lead::tests::an_engine_without_change_recovery_refuses_before_registering_or_moving --nocapture > red.log 2>&1
           result=$?
           set -e
           cat red.log
@@ -65,7 +65,7 @@ jobs:
         working-directory: src-tauri
         run: >-
           cargo test --locked --lib --features dev-tools,update-e2e --
-          --test-threads=4 --nocapture agents_start:: concierge_model:: limit_move::lead_tests:: worker::tests::
+          --test-threads=4 --nocapture agents_start:: concierge_model:: limit_move::lead::tests:: worker::tests::
       - name: Native clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
