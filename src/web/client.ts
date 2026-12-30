@@ -3,6 +3,7 @@ import { BrowserStore } from './store';
 import { createGuestBridge, installBridge } from './tauri';
 import { parseLink, takeFragment, type GuestEnv } from './guest';
 import { forgetTold } from '../toldKey';
+import { spelled } from '../spelledName';
 
 const JOIN_AFTER_SIGN_IN = 'yoke.web.pendingInvite';
 const LINK_AFTER_SIGN_IN = 'yoke.web.pendingLink';
@@ -38,9 +39,9 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
         await bridge.recoverPending();
         return person;
       }
-      if (!await confirm(`This browser has ${outcome.old!.name}'s projects. Signing in as ${person.name} removes them from this browser. ${outcome.unsent} unsent messages will be lost. Single-use links can't be reopened.`)) {
+      if (!await confirm(`This browser has ${spelled(outcome.old!.name)}'s projects. Signing in as ${spelled(person.name)} removes them from this browser. ${outcome.unsent} unsent messages will be lost. Single-use links can't be reopened.`)) {
         stale = true; await auth.answer('auth_sign_out');
-        throw { kind: 'auth', declined: true, message: `Choose Use a different account on the sign-in page to log in as ${outcome.old!.name}, or use another browser profile.` };
+        throw { kind: 'auth', declined: true, message: `Choose Use a different account on the sign-in page to log in as ${spelled(outcome.old!.name)}, or use another browser profile.` };
       }
       expected = outcome.confirm;
     }

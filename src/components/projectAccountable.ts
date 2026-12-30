@@ -15,6 +15,7 @@ import {
   type ProjectAccountable,
   type ProjectAccountableView,
 } from "../projectAccountableLogic";
+import { spelled } from "../spelledName";
 
 /** How long a read is shown before the next draw reads again: people join, leave and change roles. */
 export const READ_MS = 30_000;
@@ -98,7 +99,7 @@ export function projectAccountableHost(p: Project): HTMLElement {
   const select = h(
     "select",
     { "aria-label": `Accountable for ${p.name}` },
-    ...view.choices.map((c) => h("option", { value: choiceKey(c) }, arciName(c))),
+    ...view.choices.map((c) => h("option", { value: choiceKey(c) }, spelled(arciName(c)))),
   );
   select.value = currentKey(view.now);
   // A pick the choices no longer list reads as the host's, as the core shows it.

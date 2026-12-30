@@ -40,7 +40,9 @@ async function guest(access = 'viewer', admitted = true) {
     return Array.from({ length: cut }, (_, part) => () => presence(`lib-${req}-${part}`, { req, recipient, part, parts: cut, data: data.slice(part * size, (part + 1) * size) }));
   };
   const nextAsk = async (n = 1) => { await vi.waitFor(() => expect(asked).toHaveLength(n)); return asked[n - 1]; };
-  return { bridge, store, socket, presence, answer, asked, nextAsk, done: () => { bridge.dispose(); store.db.close(); } };
+  const shareChannels = (channels: object[]) => frame({ type: 'dm', from: host, seq: 1, body: seal(key, 'host', 'dm', room, 'dk-1',
+    bytes({ kind: 'channels', from: host, to: 'me', keys: {}, shared: { channels, names: {}, placed: {} } })) });
+  return { bridge, store, socket, presence, shareChannels, answer, asked, nextAsk, done: () => { bridge.dispose(); store.db.close(); } };
 }
 let g: Awaited<ReturnType<typeof guest>>;
 const online = () => g.presence('host', { host: 'online', libraryUnicast: true });
@@ -70,6 +72,41 @@ it('puts content back together from parts in any order, and passes over parts no
   g.answer('someone-elses', { op: 'content', mime: 'text/plain' }, 'x')[0]();
   parts[2](); parts[0](); parts[0](); parts[1]();
   await expect(read).resolves.toEqual({ mime: 'text/plain', data: btoa('hello \u00ff\n\nbytes') });
+});
+
+it('joins and leaves a channel for a Viewer, whose messages the relay refuses', async () => {
+  g = await guest(); online();
+  g.shareChannels([{ id: 'c-eng', name: 'engineering', at: 1, joined: [] }]);
+  const joined = async () => (await g.bridge.invoke<any>('guest_view')).channels?.channels[1]?.joined;
+  await vi.waitFor(async () => expect(await joined()).toEqual([]));
+  const change = (join: boolean) => g.bridge.invoke('guest_channel_join', { id: room, channel: 'c-eng', join });
+  for (const [n, join, mine] of [[1, true, ['me']], [2, false, []]] as const) {
+    const done = change(join);
+    const { ask, req } = await g.nextAsk(n);
+    expect(ask).toEqual({ op: 'channel', channel: 'c-eng', join });
+    g.answer(req, { op: 'channel', channel: 'c-eng', joined: join })[0]();
+    await done;
+    expect(await joined()).toEqual(mine);
+  }
+  // Another channel's answer changes nothing, and an older host's own words are never shown.
+  for (const [n, header, said] of [
+    [3, { op: 'channel', channel: 'c-other', joined: true }, 'answered with something else'],
+    [4, { op: 'items', items: [] }, 'answered with something else'],
+    [5, { op: 'refused', error: 'not a Library ask: unknown variant `channel`' }, "The owner's Yoke needs an update before you can join or leave a channel."],
+    [6, { op: 'refused', error: 'That channel is gone' }, 'That channel is gone.'],
+  ] as const) {
+    const done = expect(change(true)).rejects.toThrow(said);
+    g.answer((await g.nextAsk(n)).req, header)[0]();
+    await done;
+  }
+  g.presence('host', { host: 'online' });
+  await expect(change(true)).rejects.toThrow('needs an update before you can join or leave a channel');
+  online();
+  const dropped = expect(change(true)).rejects.toThrow("The owner's Yoke didn't answer. It has to be open and online for this; try again.");
+  await g.nextAsk(7);
+  g.socket.onclose!({ code: 1006, reason: '' } as CloseEvent);
+  await dropped;
+  expect(await joined()).toEqual([]);
 });
 
 it('gives the host\'s refusal as a sentence', async () => {

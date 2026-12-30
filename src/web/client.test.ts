@@ -56,6 +56,15 @@ it('forgets which task news this browser was told, and only on Forget', async ()
   } finally { vi.unstubAllGlobals(); }
 });
 
+it.each([['drodio', 'Bea', 'DROdio', 'Bea'], ['Alice', 'drodio', 'Alice', 'DROdio']])('spells the names of %s and %s as they do when another account signs in', async (had, comes, hadShown, comesShown) => {
+  const prompts: string[] = []; const s = await setup(comes, async text => { prompts.push(text); return false; });
+  await s.store.signIn({ sub: 'A', name: had, signedIn: true });
+  await s.store.write('A', { room: 'r', relay: cfg.relay, key: 'key', name: 'Room', secret: 'pending', outbox: [{ id: 'p', text: 'queued', at: 0 }] });
+  await expect(s.signIn()).rejects.toMatchObject({ message: `Choose Use a different account on the sign-in page to log in as ${hadShown}, or use another browser profile.` });
+  expect(prompts).toEqual([expect.stringContaining(`This browser has ${hadShown}'s projects. Signing in as ${comesShown} removes them`)]);
+  s.client.dispose();
+});
+
 it.each(['auth_sign_out', 'web_forget'])('%s asks again if another tab queues a message during confirmation', async command => {
   const prompts: string[] = [];
   let enqueue!: () => Promise<void>;

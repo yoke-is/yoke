@@ -8,6 +8,7 @@ import type { UiError } from "../logic";
 import { joinedIn } from "../role";
 import { ROLES, type RoomRole } from "../room";
 import type { ServerPerson } from "../serverProjectLogic";
+import { spelled } from "../spelledName";
 import { confirmDialog } from "./confirmDialog";
 
 interface Waiting { id: string; email: string; role: RoomRole }
@@ -65,13 +66,13 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
   const off = (b: HTMLButtonElement) => ((b.disabled = s.busy), b);
   const row = (p: ServerPerson) => h("li", {},
     memberAvatar(initials(p.name), p.name, photoAt(p.photo), null),
-    h("span", {}, `${p.name}${p.id === me ? " (you)" : ""} · ${roleName(p.role)}${p.admitted ? "" : " · waiting to be let in"}`),
-    mine && p.id !== me && !p.admitted ? off(button(`Let ${p.name} in`, () => void act(room, async () => (await call("server_admit", { id: room, member: p.id }), `${p.name} is in.`)), "link server-admit")) : null,
+    h("span", {}, `${spelled(p.name)}${p.id === me ? " (you)" : ""} · ${roleName(p.role)}${p.admitted ? "" : " · waiting to be let in"}`),
+    mine && p.id !== me && !p.admitted ? off(button(`Let ${spelled(p.name)} in`, () => void act(room, async () => (await call("server_admit", { id: room, member: p.id }), `${spelled(p.name)} is in.`)), "link server-admit")) : null,
     mine && p.id !== me ? remove(p) : null);
   function remove(p: ServerPerson) {
-    const b = off(button(`Remove ${p.name}`, () => confirmDialog({
-      title: `Remove ${p.name}?`, detail: "They're out at once, and any invite waiting for them ends. To bring them back, invite them again and let them in.",
-      yes: "Remove", from: b, act: () => void act(room, async () => (await call("server_remove", { id: room, member: p.id }), `Removed ${p.name}.`)),
+    const b = off(button(`Remove ${spelled(p.name)}`, () => confirmDialog({
+      title: `Remove ${spelled(p.name)}?`, detail: "They're out at once, and any invite waiting for them ends. To bring them back, invite them again and let them in.",
+      yes: "Remove", from: b, act: () => void act(room, async () => (await call("server_remove", { id: room, member: p.id }), `Removed ${spelled(p.name)}.`)),
     }), "link server-remove"));
     return b;
   }

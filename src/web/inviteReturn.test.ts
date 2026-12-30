@@ -104,7 +104,10 @@ it("puts an invite that fails in the Join form with its reason when no project i
   expect(joins).toEqual([{ link: invite, name: "Sam" }]);
 });
 
-it("keeps the invite in the Join form when the person closes the question for their name", async () => {
+it.each([
+  { asked: "before joining", name: "", tried: 0 },
+  { asked: "after the relay found no name", name: "Sam", tried: 1 },
+])("keeps the invite in the Join form when the person closes the question for their name, asked $asked", async ({ name, tried }) => {
   vi.resetModules();
   document.body.innerHTML = '<div id="app"></div>';
   const invite = `https://yoke.is/join/${"d".repeat(32)}#k=fixture&i=synthetic`;
@@ -116,8 +119,8 @@ it("keeps the invite in the Join form when the person closes the question for th
       case "web_invites": return { invites: [], failed: false };
       case "web_resume_join": return invite;
       case "auth_available": return true;
-      case "auth_person": return { user_id: "test-member", name: "", email: "sam@example.test", org: null, org_name: null };
-      case "guest_join": joins.push(args); return null;
+      case "auth_person": return { user_id: "test-member", name, email: "sam@example.test", org: null, org_name: null };
+      case "guest_join": joins.push(args); throw { kind: "name_needed", message: "Add your name to your account before you join." };
       case "dm_conversations": return notInBrowser();
       default: return null;
     }
@@ -131,7 +134,7 @@ it("keeps the invite in the Join form when the person closes the question for th
   await vi.waitFor(() => expect(document.querySelector(".web-start-join .error")?.textContent).toBe("Add your name to join this project."));
   expect(document.querySelector<HTMLTextAreaElement>(".web-start-join textarea[name=link]")?.value).toBe(invite);
   expect(document.querySelector(".web-join-return")).toBeNull();
-  expect(joins).toEqual([]);
+  expect(joins).toHaveLength(tried);
 });
 
 it("waits on the join still finishing, but leaves someone on another project they pick meanwhile", async () => {

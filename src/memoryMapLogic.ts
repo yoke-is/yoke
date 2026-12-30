@@ -4,6 +4,7 @@ import { beadLabel, type Bead } from "./boardLogic";
 import { creditLine, type Item } from "./memoryLogic";
 import { memoryLinks } from "./memoryLinksLogic";
 import { authorName, type ChatEvent, type Turn } from "./thread";
+import { spelled } from "./spelledName";
 
 export interface Thought {
   id: string;
@@ -65,9 +66,10 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
       : item ? memoryGroup(item) : null;
     if (group) { node.group = group; edges.push({ from: `group:${group}`, to: node.id, kind: "group" }); }
     if (item?.human) {
-      const id = `person:${item.human}`;
+      const name = spelled(item.human);
+      const id = `person:${name}`;
       if (!nodes.has(id)) {
-        nodes.set(id, { id, kind: "person", group: "people", label: item.human, title: item.human, credit: "Named in memory attribution" });
+        nodes.set(id, { id, kind: "person", group: "people", label: name, title: name, credit: "Named in memory attribution" });
         edges.push({ from: "group:people", to: id, kind: "group" });
       }
       edges.push({ from: id, to: node.id, kind: "attribution" });
