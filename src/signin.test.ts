@@ -30,6 +30,9 @@ const ANA: { user_id: string; name: string; email: string; org: string | null; o
   org: "org_9",
   org_name: "Hooli hackathon",
 };
+const SIGN_UP_THERE = "Sign up on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.";
+const LOG_IN_THERE = "Log in on the page Yoke opened in your browser. Yoke comes back here by itself when you're done.";
+const DID_NOT_FINISH = "Sign-in didn't finish. Try again.";
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
 const click = (root: ParentNode, text: string) => [...root.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
@@ -68,8 +71,8 @@ beforeEach(async () => {
 });
 
 describe("sign-in", () => {
-  it("never asks while hosting: Set up this Mac and the sidebar work signed out", async () => {
-    click(welcome(() => {}), "Set up this Mac");
+  it("never asks while hosting: Start a project and the sidebar work signed out", async () => {
+    click(welcome(() => {}), "Start a project");
     await settle();
     expect(calls()).toContain("choose_host");
     expect(signInOverlay()).toBeNull();
@@ -108,7 +111,7 @@ describe("sign-in", () => {
     expect(document.activeElement).toBe(opener);
     expect(then).not.toHaveBeenCalled();
 
-    // Waiting for the browser, the button keeps focus and another press does nothing.
+    // Waiting for the browser, the line that says what to do there has focus, and another press does nothing.
     signedIn("make a thing", then);
     await settle();
     let fail = (_: unknown) => {};
@@ -117,7 +120,7 @@ describe("sign-in", () => {
     document.activeElement!.dispatchEvent(held);
     expect(held.defaultPrevented).toBe(true);
     (document.activeElement as HTMLElement).click();
-    expect(document.activeElement?.textContent).toBe("Waiting for your browser…");
+    expect(document.activeElement?.textContent).toBe(SIGN_UP_THERE);
     (document.activeElement as HTMLElement).click();
     expect(calls().filter((c) => c === "auth_sign_in")).toHaveLength(1);
     fail({ kind: "auth", message: "It didn't work." });
@@ -152,12 +155,12 @@ describe("sign-in", () => {
       const b = [...document.querySelectorAll<HTMLButtonElement>(".signin button")].find((x) => x.textContent === pressed)!;
       b.focus();
       b.click();
-      expect(focused().textContent).toBe("Waiting for your browser…");
+      expect(focused().textContent).toBe(pressed === "Log in" ? LOG_IN_THERE : SIGN_UP_THERE);
       expect(alerts()).toEqual([]);
       fail({ kind: "auth", message: "It didn't work." });
       await settle();
       expect(focused().textContent).toBe(pressed);
-      expect(alerts().map((a) => a.textContent)).toEqual(["It didn't work."]);
+      expect(alerts().map((a) => a.textContent)).toEqual([DID_NOT_FINISH]);
       // Put in again, it would be read out again on every redraw.
       const said = alerts()[0];
       const moved = new MutationObserver(() => {});
@@ -495,7 +498,7 @@ describe("sign-in", () => {
     app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (finish = no)) : Promise.resolve(null)));
     click(roomFacts({ ...project, id: "p3" }), "Invite someone to this project");
     click(signInOverlay()!, "Sign up");
-    expect(signInOverlay()!.textContent).toContain("Waiting for your browser");
+    expect(signInOverlay()!.textContent).toContain(SIGN_UP_THERE);
     signInOverlay()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(calls()).toContain("auth_cancel_sign_in");
     finish({ kind: "cancelled", message: "Sign-in was cancelled" });
@@ -665,7 +668,7 @@ it("offers only the project-specific sign-in action and welcomes the automatical
   click(roomFacts({ ...project, id: "first-person" }), "Invite someone to this project");
   const step = signInOverlay()!;
   expect(step.querySelector("h2")!.textContent).toBe("Share the Site project");
-  expect(step.querySelector(".help")).toBeNull();
+  expect(step.querySelector(".help")!.textContent).toBe("Sharing needs a free Yoke account: it's your own, and your agents don't need one.");
   expect(step.textContent).not.toMatch(/team|owner/i);
   // Sign up leads, Log in sits beside it, and only the X closes: there is no Cancel.
   const labels = [...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
@@ -677,6 +680,119 @@ it("offers only the project-specific sign-in action and welcomes the automatical
   expect(identity.textContent).toContain("Welcome, DROdio");
   expect(identity.querySelector(".account-row")!.textContent).toContain("DROdio");
   expect(identity.textContent).not.toMatch(/team|owner/i);
+});
+
+describe("waiting for the browser", () => {
+  type Page = { logIn: boolean; finish: (p: typeof ANA) => void; fail: (e: unknown) => void };
+  /** Each browser page opened, answered by the test. */
+  let pages: Page[];
+  const then = vi.fn();
+  const step = () => signInOverlay()!;
+  const labels = () => [...step().querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  const cancels = () => calls().filter((c) => c === "auth_cancel_sign_in").length;
+  beforeEach(() => {
+    pages = [];
+    then.mockReset();
+    app.call.mockImplementation((cmd: string, args: { logIn: boolean }) =>
+      cmd === "auth_sign_in" ? new Promise((finish, fail) => pages.push({ logIn: args.logIn, finish, fail })) : Promise.resolve(null));
+    signedIn("share the Site project", then);
+  });
+
+  it("says what each sign-in is for, before the browser opens", () => {
+    const said = (what: string) => {
+      dropSignIn("share the Site project");
+      signedIn(what, then);
+      const text = step().querySelector(".help")!.textContent;
+      dropSignIn(what);
+      return text;
+    };
+    expect(said("share this item")).toBe("Sharing needs a free Yoke account: it's your own, and your agents don't need one.");
+    expect(said("join this project")).toBe("This needs a free Yoke account: it's your own, and your agents don't need one.");
+    expect(said("sign up or log in")).toBe("A Yoke account is free: it's your own, and your agents don't need one.");
+    expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("says what to do there, and Open it again opens the same page while the step stays", async () => {
+    click(step(), "Log in");
+    expect(step().querySelector("h2")!.textContent).toBe("Share the Site project");
+    expect(step().querySelector('[role="status"]')!.textContent).toBe(LOG_IN_THERE);
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+    click(step(), "Open it again");
+    expect(pages.map((p) => p.logIn)).toEqual([true, true]);
+    // The page it replaced ends as cancelled: the step still waits, with nothing to say.
+    pages[0].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+    expect(step().querySelector('[role="alert"]')).toBeNull();
+    pages[1].finish(ANA);
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    expect(then).toHaveBeenCalledTimes(1);
+  });
+
+  it("the first page finishing after Open it again signs in once and ends the other wait", async () => {
+    click(step(), "Sign up");
+    click(step(), "Open it again");
+    pages[0].finish(ANA);
+    await settle();
+    expect(signedInPerson()).toEqual(ANA);
+    expect(signInOverlay()).toBeNull();
+    expect(cancels()).toBe(1);
+    pages[1].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(then).toHaveBeenCalledTimes(1);
+    expect(signInOverlay()).toBeNull();
+  });
+
+  it("a page left until the wait runs out, or refused, says so in plain words and offers both buttons", async () => {
+    for (const message of ["sign-in failed: timed out waiting for the browser", "sign-in refused: access_denied"]) {
+      click(step(), "Sign up");
+      pages.at(-1)!.fail({ kind: "auth", message });
+      await settle();
+      expect(step().querySelector('[role="alert"]')!.textContent).toBe(DID_NOT_FINISH);
+      expect(labels()).toEqual(["Close", "Log in", "Sign up"]);
+    }
+    // Words the backend wrote for people are shown as they are.
+    click(step(), "Sign up");
+    pages.at(-1)!.fail({ kind: "account", message: "This Mac's sign-in isn't for that server." });
+    await settle();
+    expect(step().querySelector('[role="alert"]')!.textContent).toBe("This Mac's sign-in isn't for that server.");
+    expect(then).not.toHaveBeenCalled();
+  });
+
+  it("Cancel closes the step at once, and asking again doesn't wait for the old page", async () => {
+    click(step(), "Sign up");
+    click(step(), "Cancel");
+    expect(signInOverlay()).toBeNull();
+    expect(cancels()).toBe(1);
+    signedIn("share the Site project", then);
+    expect(labels()).toEqual(["Close", "Log in", "Sign up"]);
+    click(step(), "Sign up");
+    expect(pages).toHaveLength(2);
+    // The old page's end leaves the new wait alone.
+    pages[0].fail({ kind: "cancelled", message: "sign-in cancelled" });
+    await settle();
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+    expect(then).not.toHaveBeenCalled();
+  });
+
+  it("a cancelled page that ends later says nothing on the next step", async () => {
+    click(step(), "Sign up");
+    click(step(), "Cancel");
+    signedIn("share the Site project", then);
+    pages[0].fail({ kind: "auth", message: "sign-in failed: timed out waiting for the browser" });
+    await settle();
+    expect(step().querySelector('[role="alert"]')).toBeNull();
+    expect(labels()).toEqual(["Close", "Log in", "Sign up"]);
+  });
+
+  it("the second click of a double click on Sign up neither cancels nor opens a second page", () => {
+    click(step(), "Sign up");
+    for (const label of ["Cancel", "Open it again"])
+      [...step().querySelectorAll("button")].find((b) => b.textContent === label)!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 }));
+    expect(pages).toHaveLength(1);
+    expect(labels()).toEqual(["Close", "Cancel", "Open it again"]);
+  });
 });
 
 it("a signed-in person on no team goes straight to sharing, with no second sign-in", async () => {

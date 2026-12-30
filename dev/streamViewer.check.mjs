@@ -152,7 +152,7 @@ const fits = async page => assert.equal(await page.evaluate(() => document.docum
 async function readOnly(page) {
   assert.deepEqual(await page.locator('textarea, [contenteditable="true"], input:not([type=checkbox]):not([type=radio]):not([type=search])').evaluateAll(els => els.filter(e => e.checkVisibility()).map(e => e.outerHTML)), [], 'something to type in');
   assert.equal(await page.locator('[draggable="true"]').count(), 0, 'something to drag');
-  for (const name of [/^Reply/, /^Leave/, /^Add project/, /^Help$/, /^Sign up/, /^Invite/, /^Write about/, /^Secret link/, /^Add (task|epic)/, /^Close task/, /^Delete/, /^React/])
+  for (const name of [/^Reply/, /^Leave/, /^Join/, /^Catch up/, /^Add project/, /^Help$/, /^Sign up/, /^Invite/, /^Write about/, /^Secret link/, /^Add (task|epic)/, /^Close task/, /^Delete/, /^React/])
     assert.equal(await page.getByRole('button', { name }).count(), 0, `a button named ${name}`);
 }
 const kept = page => page.evaluate(async () => {

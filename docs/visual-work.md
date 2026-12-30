@@ -54,7 +54,7 @@ Generated attachment pairs are retained so earlier messages can still open their
 
 ## Share a screenshot
 
-Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. Type a caption before opening the X or LinkedIn composer. For Facebook, choose **Copy caption**, then **Open Facebook** and start a post from the feed. **Copy image** puts the picture on your clipboard for you to paste into your post. Use **Copy caption** if your browser opens an empty post.
+Open the screenshot in the image viewer and choose **Share**. **Share via macOS** hands the displayed picture to a service you pick. Type a caption before opening the X or LinkedIn composer. X's link takes only words, so **Open X composer** also puts the picture on your clipboard: paste it into your post (⌘V). If X asked you to sign in first, press **Open X composer** again afterwards. For Facebook, choose **Copy caption**, then **Open Facebook** and start a post from the feed. **Copy image** puts the picture on your clipboard for you to paste into your post. Use **Copy caption** if your browser opens an empty post.
 
 ## Repeat the browser check
 

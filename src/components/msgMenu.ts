@@ -18,6 +18,8 @@ export const openIn = (app: DesktopApp, text: string | Promise<string> | null) =
 
 export interface MessageMenuReference {
   key: string;
+  /** False where the menu offers no draft in an app of this Mac's. */
+  drafts?: false;
   show: (key: string) => void;
 }
 
@@ -25,11 +27,13 @@ export interface MessageMenuReference {
 export interface MessageMenuDelete {
   allowed: () => boolean;
   run: () => void;
+  /** Set when no agent has the message to answer. */
+  noAgent?: boolean;
   /** What it says when it takes the message back rather than deleting it, and what that does. */
   cancels?: { label: string; title: string };
 }
 
-export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null, drafts = true): HTMLElement {
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference, addToLibrary?: (() => void) | null, remove?: MessageMenuDelete | null): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(MENU_NAME[app], () => (close(), void openIn(app, text())), "item");
     b.dataset.app = app;
@@ -47,7 +51,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, ...(drafts ? [item("grok"), item("codex")] : []));
+  const items = h("div", { class: "items", role: "menu", "aria-label": "More" }, ...(reference?.drafts !== false ? [item("grok"), item("codex")] : []));
   let built = false;
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
   // A long thread has one menu per message; the rest of its markup is built on opening.
@@ -55,12 +59,12 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (!menu.open) return;
     if (!built) {
       built = true;
-      if (drafts) items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
+      if (reference?.drafts !== false) items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft in…"));
       for (const b of items.querySelectorAll<HTMLButtonElement>("button[data-app]")) b.prepend(agentTypeIcon(b.dataset.app as DesktopApp));
       if (remove) {
         const del = button([icon(Trash2, 14), remove.cancels?.label ?? "Delete"], () => { close(); if (remove.allowed()) remove.run(); }, "item delete-message");
         del.setAttribute("role", "menuitem");
-        del.title = remove.cancels?.title ?? "Deletes this message for everyone in the project, and stops the agent answering it.";
+        del.title = remove.cancels?.title ?? `Deletes this message for everyone in the project${remove.noAgent ? "" : ", and stops the agent answering it"}.`;
         items.prepend(del);
       }
       if (addToLibrary) {

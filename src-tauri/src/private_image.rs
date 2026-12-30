@@ -2,7 +2,7 @@
 //! account they belong to is signed in. A moved project has one per account; an account's direct
 //! messages have one of their own, whose key belongs to the account and not to a project, so losing a
 //! project doesn't lose them. [`move_in`] copies files into them; nothing deletes one outside.
-//! [`second`] makes each copy twice.
+//! [`second`] makes each copy twice, and keeps the second for a while.
 //!
 //! Each image has a random key, kept in the Keychain. What is in an image may be the only copy, so a
 //! key is deleted only when it is known to be from a making that never finished: an image that can't
@@ -51,6 +51,10 @@ const LOOK_GAP: Duration = Duration::from_millis(100);
 /// seconds. macOS's own `storagekitd` has been seen to keep a disk open for 10.
 const FORCED_TRIES: u32 = 100;
 
+/// The same for what isn't forced: at least 15 seconds. One still busy then is taken to be a
+/// program's, since macOS shows who holds a system disk only to an administrator.
+const UNFORCED_TRIES: u32 = 50;
+
 /// Where an image's keys are kept: the Keychain in the app, a stand-in in tests.
 pub trait Keys {
     fn get(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
@@ -91,7 +95,11 @@ pub trait Disk {
     /// to the Mac, where it opens without its key. Not being able to tell is an error. Without `force`, one a
     /// program is using somewhere else stays.
     fn eject(&self, bundle: &Path, force: bool) -> Result<(), Closing>;
-    /// How long a forced close waits before it asks again.
+    /// Whether `key` unlocks `bundle` with what is on the disk now. An open image stays open and in
+    /// use: that it is open says nothing of whether this key would open it again. Not being able to
+    /// tell is an error.
+    fn unlocks(&self, bundle: &Path, key: &[u8]) -> Result<bool, String>;
+    /// How long to wait before a busy disk is asked again.
     fn busy_gap(&self) -> Duration {
         Duration::from_millis(300)
     }
@@ -219,6 +227,21 @@ fn device_of(list: &str, bundle: &Path) -> Result<Option<String>, String> {
         .ok_or_else(|| cant("no device"))
 }
 
+/// Whether `ask`, which says if a key was taken, takes `key` for being the right one. A made-up key
+/// is asked too: were that taken, taking `key` would prove nothing.
+fn accepts(ask: &dyn Fn(&[u8]) -> Result<(), String>, key: &[u8]) -> Result<bool, String> {
+    let refused = |said: &str| said.contains("Authentication error");
+    match ask(key) {
+        Err(said) if refused(&said) => return Ok(false),
+        asked => asked?,
+    }
+    match ask(&new_key()?) {
+        Err(said) if refused(&said) => Ok(true),
+        Err(said) => Err(said),
+        Ok(()) => Err("macOS took a wrong key too".into()),
+    }
+}
+
 impl Disk for Hdiutil {
     fn create(&self, bundle: &Path, key: &[u8]) -> Result<(), String> {
         let args = [
@@ -272,6 +295,25 @@ impl Disk for Hdiutil {
             (Some(_), Err(e)) => Err(e),
             (Some(_), Ok(())) => Err(Closing::Failed("the image is still unlocked".into())),
         }
+    }
+
+    /// Asked of a copy without the image's data: macOS won't look into one that is open, and nothing
+    /// is unlocked, so a kill here leaves nothing readable.
+    fn unlocks(&self, bundle: &Path, key: &[u8]) -> Result<bool, String> {
+        let failed = |e: std::io::Error| format!("couldn't copy how the image is locked: {e}");
+        let folder = tempfile::tempdir().map_err(failed)?;
+        let copy = folder.path().join("lock.sparsebundle");
+        std::fs::create_dir_all(copy.join("bands")).map_err(failed)?;
+        for e in std::fs::read_dir(bundle).map_err(failed)? {
+            let e = e.map_err(failed)?;
+            if e.file_type().map_err(failed)?.is_file() {
+                std::fs::copy(e.path(), copy.join(e.file_name())).map_err(failed)?;
+            }
+        }
+        let ask = |key: &[u8]| {
+            Self::run(&["imageinfo", "-stdinpass"], &[&copy], &[], Some(key)).map_err(|(_, e)| e)
+        };
+        accepts(&ask, key)
     }
 
     fn mounted(&self, at: &Path) -> bool {
@@ -625,16 +667,21 @@ fn settled(place: &Place, keys: &dyn Keys, disk: &dyn Disk) -> Result<State, Str
     })
 }
 
-/// Ejects `bundle` unless a program is using it. macOS itself can be using a disk for a moment after
-/// it was attached or taken out of its folder, so a busy one is tried again for about 3 seconds.
+/// Ejects `bundle` unless a program is using it.
 fn eject_idle(disk: &dyn Disk, bundle: &Path) -> Result<(), Closing> {
-    for _ in 0..10 {
-        match disk.eject(bundle, false) {
-            Err(Closing::Busy) => std::thread::sleep(Duration::from_millis(300)),
+    outlast_macos(disk, || disk.eject(bundle, false))
+}
+
+/// `ask`, a close or an eject that isn't forced, again while the disk is busy: macOS itself can hold
+/// one after it was attached, written to or taken out of its folder ([`UNFORCED_TRIES`]).
+fn outlast_macos(disk: &dyn Disk, ask: impl Fn() -> Result<(), Closing>) -> Result<(), Closing> {
+    for _ in 0..UNFORCED_TRIES {
+        match ask() {
+            Err(Closing::Busy) => std::thread::sleep(disk.busy_gap()),
             done => return done,
         }
     }
-    disk.eject(bundle, false)
+    ask()
 }
 
 /// Whether something is at `path`. Not being able to tell is an error, never "no".

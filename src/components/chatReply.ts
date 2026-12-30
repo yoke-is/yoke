@@ -29,6 +29,8 @@ export function replyActions(
   key: string, text: () => string | Promise<string>, thread: ReplyThread,
   { share, addToLibrary, remove }: { share?: HTMLButtonElement | null; addToLibrary?: (() => void) | null; remove?: MessageMenuDelete | null } = {},
 ): HTMLElement[] {
+  if (thread.readOnly) return [msgMenu(text, { key, show: thread.show, drafts: false })];
+
   // The icon is a CSS mask (--reply-icon): one element per message, not an SVG.
   const reply = button([], () => {
     const ref = sourceAt(thread.events(), key);
@@ -37,7 +39,7 @@ export function replyActions(
   const words = thread.thread === false ? "Reply" : "Reply in thread";
   reply.setAttribute("aria-label", words);
   reply.dataset.tip = words;
-  return [...(thread.readOnly ? [] : [reply]), ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove, !thread.readOnly)];
+  return [reply, ...(share ? [share] : []), msgMenu(text, { key, show: thread.show }, addToLibrary, remove)];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */
