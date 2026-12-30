@@ -206,10 +206,12 @@ describe("recoverable billing holds", () => {
     const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.newUniqueId());
     expect((await meter.beforeDeploy(user, "held-site", "ydp-heldsite")).ok).toBe(true);
     await p.holdPurchase(hold());
+    expect((await meter.beforeDeploy(user, "held-site", "ydp-heldsite")).ok).toBe(true);
     await runInDurableObject(meter, async (_, state) => {
       const kept = await state.storage.get<object>("meter");
       await state.storage.put("meter", { ...kept, paid_until: Date.now() - 1 });
     });
+    expect(await meter.beforeDeploy(user, "held-site", "ydp-heldsite")).toEqual({ ok: false, error: "billing_hold" });
     vi.spyOn(console, "error").mockImplementation(() => {});
     await runDurableObjectAlarm(meter);
     expect((await meter.status()).state).toBe("live");

@@ -1043,6 +1043,21 @@ describe("DELETE /api/deploys/<project>", () => {
 });
 
 describe("the Deploy pack: 5 credits per live preview per month", () => {
+  it("returns billing_hold for a new preview charge without uploading a paused page", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    await account.open(true);
+    const order = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    expect((await account.createPurchaseOrder({ order, buyer: subject, issuer: env.CLERK_ISSUER,
+      merchant: "acct_testmerchant", mode: "test", catalog: "packs_v1", pack: "credits_1000", price: "price_test",
+      tax_behavior: "exclusive", amount_minor: 1000, currency: "usd", credit_units: 1_000_000_000 })).ok).toBe(true);
+    expect((await account.holdPurchase({ order, hold: "01ARZ3NDEKTSV4RRFFQ69G5FAW", reason: "dispute" })).ok).toBe(true);
+    const response = await call("POST", "p", site());
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "billing_hold" });
+    expect(calls.some(c => c.method === "PUT")).toBe(false);
+    expect(await account.isDeployLive("p")).toBe(false);
+  });
+
   const ledger = () => env.CREDITS.get(env.CREDITS.idFromName(subject));
   const meter = async (project: string) => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(subject, project)));
   const charges = async () => (await ledger().account()).entries.filter((e) => e.feature === "deploy_pack");

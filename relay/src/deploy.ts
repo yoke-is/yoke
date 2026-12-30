@@ -691,7 +691,7 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
     }
     if (!paid.ok) {
       if (!quota.was_live) await account.setDeployLive(project, false);
-      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : 402);
+      return json({ error: paid.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, paid.error === "not_project_owner" ? 403 : paid.error === "billing_hold" ? 409 : 402);
     }
     let url: string;
     const made: { worker: boolean; script?: string; tenant?: string; uncertain?: boolean } = { worker: false };
