@@ -90,6 +90,8 @@ try {
   await page.waitForTimeout(1500);
   assert.equal(await none.count(), 1, 'nobody asked for agents yet');
   await none.getByRole('button', { name: 'Bring your own agents' }).click();
+  await setup.getByText("Starting a project's agents tells Claude to trust its folder").waitFor();
+  await shot('9b-start-agents');
   await setup.getByRole('button', { name: 'Start agents in Garden', exact: true }).click();
   await page.locator('aside.panel ul.agents li').first().waitFor();
   assert.equal(await none.count(), 0, 'the project has its agents');
