@@ -33,10 +33,13 @@ const REFUSALS: Record<string, { says: (mac: string) => string; fix?: Fix }> = {
   conversation_unreadable: { says: () => "The Concierge's saved conversation can't be read. Check that its disk is connected and that you can open its files, then try again." },
   not_signed_in: { says: (mac) => `The Claude account these agents use is signed out on ${mac}. Sign in, then try again.`, fix: "sign_in" },
   binding_mismatch: { says: (mac) => `Claude is signed in to a different account on ${mac} than the one these agents used. Sign in to that one, then try again.`, fix: "sign_in" },
-  binding_unknown: { says: () => "Yoke can't tell which Claude account these agents used, so it didn't guess." },
+  binding_unknown: { says: () => "Yoke cannot confirm the account or finish a change for this saved conversation, so it did not guess. File a ticket from Help to finish recovery safely." },
   version_unsupported: { says: () => "These agents were saved by a newer version of the software that runs them than this Yoke can use. Update Yoke, then try again.", fix: "update" },
   survivor_unknown: { says: () => "One of these agents is still running, and Yoke can't tell which. Starting them now could run it twice." },
   start_timed_out: { says: () => "The Concierge didn't come back within a minute, so Yoke undid the start. Try again." },
+  lead_not_ready: { says: () => "The Concierge has not confirmed it can take work. Its saved conversation is kept. Try again when it is ready." },
+  lead_blocked: { says: () => "The Concierge is back and waiting for attention. Answer its prompt in Agents, then try again to hand out waiting work." },
+  lead_paused: { says: () => "The Concierge is back but paused. Resolve its pause in Agents, then try again to hand out waiting work." },
   still_exiting: { says: () => "These agents are still closing. Wait a minute, then try again." },
 };
 

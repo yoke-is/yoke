@@ -98,10 +98,7 @@ pub(crate) fn give_own_swarm(b: &KitchenBridge, id: &str) -> Result<ProjectActio
             p.name, o.name
         )));
     }
-    let after = KitchenRef {
-        host: p.kitchen.host.clone(),
-        name: k.name.clone(),
-    };
+    let after = crate::setup::attached_route(b, &p.kitchen.host, &k)?;
     let after_ref = after.clone();
     let moved = b
         .store()
