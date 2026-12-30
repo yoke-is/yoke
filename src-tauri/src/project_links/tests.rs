@@ -679,7 +679,7 @@ fn asks(
     let frame = Frame {
         kind: "send".into(),
         from: Some(by.into()),
-        seq: Some(crate::chat::now_ms()),
+        seq: Some(room.room.last_seq + 1),
         body: Some(room::guest_body(&key, "r1", &id, &json!(body))),
         v: 1,
         ..Default::default()

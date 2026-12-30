@@ -225,6 +225,26 @@ it("shows no old links while the Owner's Yoke is asked again or doesn't answer",
   expect(el.hidden).toBe(true);
 });
 
+it.each(["Remove", "read"].flatMap((ask) => ["role lost", "asked again"].flatMap((since) => ["answered", "refused"].map((end) => [ask, since, end]))))("draws nothing of a %s overtaken by something newer: %s, then %s", async (ask, since, end) => {
+  admin();
+  const el = await settings(async () => view({ links: [link()] }));
+  let answer = () => {};
+  call.mockImplementation(() => new Promise((yes, no) => (answer = () => (end === "answered" ? yes(view({ links: [link()] })) : no({ kind: "failed", message: "Late." })))));
+  if (ask === "Remove") el.querySelector<HTMLButtonElement>("li button")!.click();
+  else { admin(false); sharingDrawn(); }
+  call.mockRejectedValue(SLOW);
+  if (since === "role lost") guest.room = null;
+  else admin(ask === "read");
+  sharingDrawn();
+  await flush();
+  answer();
+  await flush();
+  const lost = since === "role lost";
+  expect([el.hidden, el.querySelector("li"), el.querySelector("button")?.textContent, status(el)!.split(".")[0]]).toEqual([lost, null, lost ? undefined : "Check again", lost ? "" : "Marlow's Yoke didn't answer"]);
+  // The person pressed Remove, so they hear that it failed.
+  expect($(".toast")?.textContent).toBe(ask === "Remove" && end === "refused" ? "Sharing settings for Site: Late." : undefined);
+});
+
 it("says once that the Owner's Yoke is too old", async () => {
   admin();
   const old = async () => { throw OLD; };

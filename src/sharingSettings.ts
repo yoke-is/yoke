@@ -43,24 +43,30 @@ export function sharingSection(call: Call): HTMLElement | null {
     settingsHelp("Agents in a project linked to another can read its Library, tasks and Memory. A link goes one way, and stops when it is removed or paused. What agents already read can't be taken back.",
       "On one Mac this is a rule and a log, not a wall: agents there can often open each other's project files already."));
 
-  let on = false, turn = 0; // Counts reads and changes: a read something newer overtook isn't drawn.
+  let on = false, turn = 0; // Counts reads and changes: an answer something newer overtook isn't drawn.
   const refocus = () => {
     if (el.isConnected && document.activeElement === document.body) (body.querySelector<HTMLElement>("select, button") ?? el.querySelector("h2")!).focus({ preventScroll: true });
   };
   const run = async (cmd: string, args: Record<string, unknown>, doing: string, done: string) => {
     for (const c of body.querySelectorAll<HTMLButtonElement | HTMLSelectElement>("button, select")) c.disabled = true;
     note.textContent = doing;
-    turn++;
+    const mine = ++turn;
     try {
-      draw(await call<LinksView>(cmd, { project: p.id, ...args }));
-      note.textContent = done;
+      const v = await call<LinksView>(cmd, { project: p.id, ...args });
+      if (mine === turn) {
+        draw(v);
+        note.textContent = done;
+      }
     } catch (e) {
       const why = callOwner(plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." }), p.id);
+      const overtaken = mine !== turn;
       // What is in force now, whatever the change did. An Owner's Yoke may be as slow again.
-      if (joined) body.replaceChildren(again());
-      else if (el.isConnected) await load();
-      note.textContent = why;
-      if (!el.isConnected) toast(`Sharing settings for ${p.name}: ${why}`);
+      if (!overtaken) {
+        if (joined) body.replaceChildren(again());
+        else if (el.isConnected) await load();
+        note.textContent = why;
+      }
+      if (overtaken || !el.isConnected) toast(`Sharing settings for ${p.name}: ${why}`);
     }
     // The control that was pressed is drawn anew, or gone.
     refocus();
