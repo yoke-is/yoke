@@ -1163,7 +1163,7 @@ impl Threads {
             Ok(_) => crate::store::write_json(&receipt, &true)?,
             Err(error) if nothing_queued(&error) => {
                 fs::remove_file(&receipt)?;
-                if swarm_closed(&error) {
+                if answer_found_no_swarm(&error) {
                     self.pause_answers(&source.id);
                     return Ok(false);
                 }
@@ -1555,12 +1555,12 @@ fn nothing_queued(error: &BridgeError) -> bool {
     match error {
         BridgeError::MissingTool(_) => true,
         BridgeError::NotDelivered(detail) => detail.contains("ERR_KITCHEN unknown kitchen"),
-        _ => swarm_closed(error),
+        _ => answer_found_no_swarm(error),
     }
 }
 
 /// Whether `ticket_from_yoke` failed because the swarm isn't open.
-fn swarm_closed(error: &BridgeError) -> bool {
+fn answer_found_no_swarm(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Unconfirmed(detail)
         if crate::kitchen_revive::not_open(&BridgeError::Failed(detail.clone())).is_some())
 }
