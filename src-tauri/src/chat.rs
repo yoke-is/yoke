@@ -498,7 +498,8 @@ pub enum Event {
     /// ticket had failed or couldn't be found, so its words went again under the same id and
     /// `ticket` is the new one; otherwise its agent still had it, and `ticket` is a reminder
     /// naming it. The message waits afresh from `at`. `retry`: Yoke asked on its own, and this
-    /// is its retry number, from 1; without one, the person pressed Ask again.
+    /// is its retry number, from 1; without one, the person pressed Ask again. At `FROM_LIST` its
+    /// words went again from the waiting list, which is no retry and isn't shown.
     AskedAgain {
         id: String,
         at: u64,
@@ -570,6 +571,9 @@ pub fn ticket_of<'a>(events: &'a [Event], id: &str) -> Option<&'a str> {
         })
     })
 }
+
+/// The `retry` of an `AskedAgain` the waiting list made (`FROM_LIST` in src/thread.ts).
+const FROM_LIST: u8 = 0;
 
 impl Event {
     /// When it was recorded, epoch ms.
@@ -1747,6 +1751,8 @@ impl Threads {
         // An iMessage that names an earlier one has its own mark and swarm already.
         let from_imessage = text.starts_with(IMESSAGE_MARK) && !text.starts_with(IMESSAGE_QUOTED);
         if !from_imessage && quotes_private(&self.load(thread)?, text, context) {
+            // With no agents it stays in the chat, as any message there.
+            let kept = intake && to.without_agents();
             return self.send_ticket(
                 bridge,
                 thread,
@@ -1757,7 +1763,7 @@ impl Threads {
                 &author,
                 group_id,
                 &[],
-                false,
+                kept,
                 false,
                 id,
             );
@@ -2137,17 +2143,27 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, sender, to_cook, private)) = events.iter().find_map(|e| match e {
-            Event::Sent {
-                id,
-                to,
-                text,
-                author,
-                cook,
-                ..
-            } if id == message => Some((to, text, author, cook.as_deref(), private_to_host(e))),
-            _ => None,
-        }) else {
+        let Some((to, text, sender, to_cook, private, asked)) =
+            events.iter().find_map(|e| match e {
+                Event::Sent {
+                    id,
+                    to,
+                    text,
+                    author,
+                    cook,
+                    label,
+                    ..
+                } if id == message => Some((
+                    to,
+                    text,
+                    author,
+                    cook.as_deref(),
+                    private_to_host(e),
+                    !label.is_empty(),
+                )),
+                _ => None,
+            })
+        else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
@@ -2215,9 +2231,11 @@ impl Threads {
             true => IMESSAGE_CANCELLED,
             false => text,
         };
-        // No agent has one that never went out, so there is nobody to tell.
-        let went = deliver::handoff_of(&events, message)
-            .is_none_or(|h| !matches!(h.state, Delivered::Saved | Delivered::Refused));
+        // No agent has one that never went out, or was kept for people (`keep_for_people`), so there
+        // is nobody to tell.
+        let went = asked
+            && deliver::handoff_of(&events, message)
+                .is_none_or(|h| !matches!(h.state, Delivered::Saved | Delivered::Refused));
         let told = match went {
             true => bridge.cancel_to_sous(
                 &bridge.store().get_project(to)?,
@@ -2500,6 +2518,9 @@ impl Threads {
         let _done = Done(self, key, thread);
         let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
+            if project.without_agents() {
+                return errors;
+            }
             let read = self.poll_outbox(bridge, thread, &project, held, deliver);
             // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
             let left = match read {
@@ -2554,9 +2575,7 @@ impl Threads {
         // Read once: an unreadable project list holds back only Plow handoffs, which stay in
         // the outbox for the next poll, never the ordinary posts beside them.
         let concierge = bridge.store().load_projects().map(|ps| {
-            ps.unwrap_or_default()
-                .first()
-                .is_some_and(|p| p.id == project.id)
+            crate::store::concierge_of(&ps.unwrap_or_default()).is_some_and(|p| p.id == project.id)
         });
         let mut held_back = false;
         for post in bridge.poll_outbox(project)? {
@@ -2973,6 +2992,9 @@ impl Threads {
 
     fn read_replies(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
+        if project.without_agents() {
+            return Ok(());
+        }
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }
@@ -3452,6 +3474,20 @@ impl OpenIndex {
                 reply_to: Some(id), ..
             } => {
                 self.settled.insert(id.clone());
+            }
+            // Sent again from the waiting list: only its ticket changed. An interrupt before that
+            // still leaves Yoke's own retries to the person.
+            Event::AskedAgain {
+                id,
+                at,
+                ticket: Some(ticket),
+                retry: Some(FROM_LIST),
+                ..
+            } => {
+                if let Some(m) = self.asked.iter_mut().find(|m| m.id == *id) {
+                    m.asked = m.asked.max(*at);
+                    m.ticket = Some(ticket.clone());
+                }
             }
             // Asked again, the message waits afresh: polled for its reply and looked up for
             // pickup from then, under the ticket its words went again with. Yoke's own retries
@@ -4512,7 +4548,15 @@ mod tests {
         assert!(kept.sketch, "it gets the Sketch label");
         assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
+        let attached = || {
+            let items = library.list().unwrap().into_iter();
+            let mut items: Vec<_> = items.map(|i| i.shown(true)).collect();
+            crate::library::mark_attached(&mut items, &threads.load(&p.id).unwrap());
+            items.iter().map(|i| i.attached).collect::<Vec<_>>()
+        };
+        assert_eq!(attached(), [false], "no message carries it yet");
         send(&first);
+        assert_eq!(attached(), [true]);
         assert_eq!(library.list().unwrap().len(), 1);
 
         // Removed before the message goes: sending doesn't bring it back.
@@ -6112,6 +6156,19 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Posted { text, by_concierge: true, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
+        // With the first project made without agents, the next one's lead is the Concierge.
+        let mut projects = rig.bridge.store().load_projects().unwrap().unwrap();
+        projects[0].kitchen = crate::store::KitchenRef::no_swarm(&projects[0].id);
+        rig.bridge.store().save_projects(&projects).unwrap();
+        fs::write(outbox.join("later.md"), "<!-- yoke:plow cedar -->\nmore").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let events = t.load(&p.id).unwrap();
+        let refused = |e: &&Event| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"));
+        assert_eq!(events.iter().filter(refused).count(), 1);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Bot { text, .. } if text == "@cedar more")));
     }
 
     /// A project with channels Product (open) and Plans (private), its thread and its outbox.
