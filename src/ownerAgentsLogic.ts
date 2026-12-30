@@ -1,4 +1,5 @@
 // Owners' own agents, which run on their Macs, as the agents panel lists them under each person.
+import { spelled } from "./spelledName";
 import { mentionKey, type Mentionable } from "./thread";
 
 /** One Owner's agent, as the host's app shares it (`SharedOwnerAgent` in src-tauri/src/room.rs). */
@@ -42,7 +43,7 @@ export function ownerAgentGroups(list: readonly SharedOwnerAgent[]): OwnerAgentG
  *  line never claims it is working or idle. */
 export function ownerAgentLine(a: SharedOwnerAgent): string {
   if (a.waiting) return "Waiting for your Approve in Share";
-  return `On ${a.owner.trim() || NO_NAME}'s Mac. Yoke can't see what it's doing yet.`;
+  return `On ${spelled(a.owner) || NO_NAME}'s Mac. Yoke can't see what it's doing yet.`;
 }
 
 /** An Owner's agent as an @name. A message to it goes to it alone, through its person's Mac. */
@@ -52,7 +53,7 @@ export interface OwnerAgentMention extends Mentionable {
 export const isOwnerAgentMention = (m: Mentionable): m is OwnerAgentMention => "owned" in m;
 
 /** Who an Owner's agent is, beside its name. */
-export const whoseAgent = (a: SharedOwnerAgent): string => `${a.owner.trim() || NO_NAME}'s agent`;
+export const whoseAgent = (a: SharedOwnerAgent): string => `${spelled(a.owner) || NO_NAME}'s agent`;
 
 /** The @name of each agent in `list` that takes messages. Its person picked its name, so one that
  *  is `taken` (the project's own agents, its people and its groups) or that another Owner's agent
@@ -137,7 +138,7 @@ export function offerActions(o: OwnerOffer): { add: boolean; withdraw: boolean; 
 /** What the host is asked before removing an Owner's agent. The host can't add it back: it runs
  *  on its person's Mac, and only they can offer it again. */
 export function removeOwnerAgentQuestion(a: SharedOwnerAgent, project: string): { title: string; detail: string; yes: string } {
-  const who = a.owner.trim();
+  const who = spelled(a.owner);
   const where = who ? `${a.name} runs on ${who}'s Mac. Only ${who} can` : `${a.name} runs on the Mac of the person who offered it. Only they can`;
   return { title: `Remove ${a.name} from ${project}?`, detail: `${where} bring it back to this project. You can't add it again yourself.`, yes: "Remove" };
 }
