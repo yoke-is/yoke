@@ -4,8 +4,11 @@
 use super::*;
 use crate::session_inbox::{NOT_SENT, PARTLY_SENT};
 use crate::store::read_json;
+use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
+use unicode_normalization::char::is_combining_mark;
 
 pub(super) const MARKER: &str = "<!-- yoke:agent-chat -->";
 const MAX_IN_FLIGHT: usize = 8;
@@ -274,27 +277,44 @@ fn name_key(name: &str) -> String {
     crate::mention::mention_key(&words.join(" "))
 }
 
+/// Whether a name can end between `before` and `after`: at a closing "_", as Markdown writes, and
+/// where the letters change script, as a handle does in src/thread.ts (`SCRIPTS`): "Fernさん".
+fn ends_name(before: &str, after: &str) -> bool {
+    static ONE_SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
+        let scripts = "Latin Cyrillic Greek Armenian Georgian Hebrew Arabic Thaana Devanagari \
+            Bengali Gurmukhi Gujarati Oriya Tamil Telugu Kannada Malayalam Sinhala Thai Lao \
+            Tibetan Myanmar Khmer Ethiopic Hangul Hiragana Katakana Han";
+        let runs = scripts.replace(' ', r"}+|\p{scx=");
+        Regex::new(&format!(r"^(?:\p{{scx={runs}}}+)$")).unwrap()
+    });
+    let rest = after.trim_start_matches('_');
+    let next = rest.strip_prefix(['.', '-']).unwrap_or(rest).chars().next();
+    let Some(next) = next.filter(|&c| c.is_alphanumeric() || c == '_' || is_combining_mark(c))
+    else {
+        return true;
+    };
+    let last = before.chars().rfind(|&c| !is_combining_mark(c));
+    let one_script = |letters: String| ONE_SCRIPT.is_match(&letters);
+    rest.len() == after.len()
+        && next.is_alphabetic()
+        && one_script(next.into())
+        && last.is_some_and(|c| c.is_alphabetic() && !one_script(format!("{c}{next}")))
+}
+
 /// Where the name with key `key` ends in `rest`, when `rest` starts with all of it on one line.
 fn name_end(rest: &str, key: &str) -> Option<usize> {
     let line = rest.lines().next()?;
     if line.starts_with(char::is_whitespace) {
         return None;
     }
-    let word = |c: char| {
-        c.is_alphanumeric() || c == '_' || unicode_normalization::char::is_combining_mark(c)
-    };
     // A given name is at most 40 characters; the rest is room for accents and extra spaces.
     line.char_indices()
         .take(160)
         .map(|(at, c)| (at + c.len_utf8(), c))
         .find(|&(end, last)| {
-            let mut next = line[end..].chars();
-            let goes_on = match next.next() {
-                Some('.' | '-') => next.next().is_some_and(word),
-                Some(c) => word(c),
-                None => false,
-            };
-            !last.is_whitespace() && !goes_on && name_key(&line[..end]) == key
+            !last.is_whitespace()
+                && ends_name(&line[..end], &line[end..])
+                && name_key(&line[..end]) == key
         })
         .map(|(end, _)| end)
 }
@@ -350,7 +370,7 @@ fn given_route<'a>(
             ));
         }
         let route = local_route(source, from.clone(), cook, false);
-        return Ok(Some((route, &rest[end..])));
+        return Ok(Some((route, rest[end..].trim_start_matches('_'))));
     }
     Ok(None)
 }
@@ -2660,6 +2680,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_ends_where_its_script_does() {
+        let ends = |at: &&str| at.split_once('|').is_some_and(|(a, b)| ends_name(a, b));
+        let within = ["Лис|ы", "李|雷", "Kea|ʻau", "Ana|3", "Ana|_さん"];
+        assert_eq!(within.iter().find(|at| ends(at)), None);
+        let across = ["Лис|s", "Zoe\u{301}|さん", "李|さん", "Ana|에게"];
+        assert_eq!(across.iter().find(|at| !ends(at)), None);
+    }
+
+    #[test]
     fn a_given_name_reaches_its_agent_and_a_shared_one_reaches_neither() {
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"agents":[{"name":"sous","role":"sous"},{"name":"Fern","role":"eng"},{"name":"wren","role":"eng"},{"name":"cx-1","role":"eng"},{"name":"cx-2","role":"eng"},{"name":"cx-3","role":"eng"},{"name":"cx-4","role":"eng"},{"name":"cx-5","role":"eng"},{"name":"cx-6","role":"eng"},{"name":"cx-8","role":"eng"},{"name":"cx-9","role":"eng"}]}"#,
@@ -2697,6 +2726,12 @@ mod tests {
             ("@Fern can you look?", "Fern"),
             ("@Fern Helpers wanted", "Fern"),
             ("@Fern Helper-3 look", "Fern"),
+            ("@Fern Helper_ look", "cx-9"),
+            ("@Fern Helper_x look", "Fern"),
+            ("@Fern Helperさん look", "cx-9"),
+            ("@Fern Helper-さん look", "cx-9"),
+            // An accented Latin letter goes on with the word.
+            ("@Fern Helperé look", "Fern"),
             ("@Fern\nHelper is what I need", "Fern"),
             ("@Zoë can you look?", "cx-8"),
             ("@zoe can you look?", "cx-8"),
@@ -2717,6 +2752,7 @@ mod tests {
                 "two agents here were given that name",
             ),
             ("@Fern Helper", "say something after @agent"),
+            ("@Fern Helper_", "say something after @agent"),
             ("@Hazel can you look?", "unknown @agent"),
         ] {
             let error = to(text).unwrap_err().to_string();
@@ -2729,6 +2765,10 @@ mod tests {
         assert_eq!(
             all("@Fern Helper @zoe, @Fern @cx-9 what first?").unwrap(),
             ["cx-9", "cx-8", "Fern"]
+        );
+        assert_eq!(
+            all("@Fern Helper_ @zoe what first?").unwrap(),
+            ["cx-9", "cx-8"]
         );
         assert!(all("@Fern @Night Owl what first?").is_err());
         assert!(all("@Fern @Fern Helper").is_err());

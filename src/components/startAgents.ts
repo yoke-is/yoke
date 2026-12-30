@@ -4,7 +4,7 @@ import { button, focusKeyed, h } from "../dom";
 import { restartOf } from "../kitchenRestartLogic";
 import { isRemote, type Project, type UiError } from "../logic";
 import { browserGuest } from "../platform";
-import { withSettingsLinks, openSettingsSection } from "../settingsLink";
+import { withSettingsLinks } from "../settingsLink";
 import { connectionsRunning } from "../stopSignal";
 import { FIX_LABELS, startProblem, type Fix, type Pressed, type StartProblem } from "../startAgentsLogic";
 
@@ -74,7 +74,6 @@ async function start(p: Project) {
 async function fix(p: Project, what: Fix) {
   const press = presses.get(p.id);
   if (!press || press.doing) return;
-  if (what === "update") return openSettingsSection("Updates");
   presses.set(p.id, { ...press, doing: what, fixFailed: null });
   render();
   try {

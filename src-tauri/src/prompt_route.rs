@@ -599,6 +599,57 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_counts_down_is_one_ticket_and_can_be_answered_at_any_second() {
+        let (rig, p) = rig(BOTH);
+        let at = |command: &str, left: &str| {
+            let warned = format!(" ⚠ Claude Code will automatically block this request in {left}, to avoid holding up an unattended session");
+            let rule = "─".repeat(20);
+            let lines = [
+                rule.as_str(),
+                " Bash command",
+                command,
+                &warned,
+                " Do you want to proceed?",
+                " ❯ 1. Yes",
+                "   2. No",
+            ];
+            show(&rig, &lines);
+        };
+        let mut id = String::new();
+        for left in ["1:58", "1:52", "1:08", "0:10"] {
+            at("   rm notes.txt", left);
+            let ask = look(&rig, &p).remove(0);
+            assert_eq!(ask.route, Some(Route::Lead));
+            id = ask.id;
+        }
+        assert_eq!(calls(&rig, "ticket").len(), 1);
+        at("   rm notes.txt", "0:09");
+        assert_eq!(say(&rig, &p, "sous", &id, r#""answer":2"#), None);
+        let press = calls(&rig, "press").remove(0);
+        assert!(
+            press.contains(&"--expect=rm notes.txt".to_string()),
+            "{press:?}"
+        );
+
+        // One that ran out before the answer came: nothing is pressed or asked again.
+        at("   rm other.txt", "0:02");
+        let id = look(&rig, &p).remove(0).id;
+        assert_eq!(calls(&rig, "ticket").len(), 2);
+        show(&rig, &["working"]);
+        let gone = say(&rig, &p, "sous", &id, r#""answer":2"#).unwrap();
+        assert!(gone.contains("no longer on its agent's screen"), "{gone}");
+        look(&rig, &p);
+        missing_for(&rig, GONE_MS);
+        assert!(look(&rig, &p).is_empty());
+        assert_eq!(calls(&rig, "press").len(), 1);
+        assert_eq!(calls(&rig, "ticket").len(), 2);
+        // The next prompt is a new one, the same command's included.
+        at("   rm other.txt", "1:59");
+        look(&rig, &p);
+        assert_eq!(calls(&rig, "ticket").len(), 3);
+    }
+
+    #[test]
     fn an_escalated_prompt_carries_the_leads_words_and_ends_with_the_prompt() {
         let (rig, p) = rig(BOTH);
         let id = look(&rig, &p)[0].id.clone();
