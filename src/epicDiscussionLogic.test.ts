@@ -64,6 +64,11 @@ describe("discussionOf", () => {
     expect(discussionOf(posts, "yoke-7k2").map((l) => l.text)).toEqual(["is this done?", "@otter check it"]);
   });
 
+  it("shows an agent's reply without the STATUS: DONE line it ends with", () => {
+    const thread = turns([sent("01A", 1, "re: yoke-ep1 fix the total"), reply("01A", 2, "The total shows.\n\nSTATUS: DONE")]);
+    expect(discussionOf(thread, "yoke-ep1").map((l) => l.text)).toEqual(["fix the total", "The total shows."]);
+  });
+
   it("changes its signature when a line is added or reworded", () => {
     const one = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a")]), "yoke-ep1");
     const two = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a"), reply("01A", 2, "b")]), "yoke-ep1");

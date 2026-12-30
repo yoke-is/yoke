@@ -22,6 +22,8 @@ export interface RailAnswer {
   open: () => void;
   /** A message that @-mentions the viewer, drawn blue; otherwise one waiting on their answer, red. */
   mention?: boolean;
+  /** The viewer's own message that got no answer despite Yoke's retries; red too. */
+  unanswered?: boolean;
 }
 
 /** Where the reader was before a jump: a dot at `el`'s place, shown from `at` for `stay` ms, then
@@ -355,7 +357,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Only a question with an id keeps its button: one known by its place could be another question.
     const kept = new Map(answerEls.filter((tick) => tick.dataset.key).map((tick) => [tick.dataset.key, tick]));
     answerEls = answers.map((a) => {
-      const key = typeof a.el === "string" ? `past-${a.el}` : a.el.dataset.msg;
+      const key = typeof a.el === "string" ? `past-${a.el}${a.unanswered ? "-unanswered" : ""}` : a.el.dataset.msg;
       const reused = key ? kept.get(key) : undefined;
       const tick = reused ?? answerTick(key);
       if (key) {
@@ -364,6 +366,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       }
       opens.set(tick, a.open);
       tick.classList.toggle("mention", !!a.mention);
+      tick.classList.toggle("unanswered", !!a.unanswered);
       tick.setAttribute("aria-label", a.label);
       tick.title = a.label;
       return tick;
