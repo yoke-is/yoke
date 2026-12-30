@@ -46,7 +46,7 @@ const receive = async ({ here, id }) => {
 const engines = [['chromium', chromium], ['webkit', webkit]];
 
 // Both browsers' times are printed before either is judged.
-const slow = [];
+const tooSlow = [];
 for (const [engine, type] of engines) {
   const browser = await type.launch({ headless: true });
   try {
@@ -60,12 +60,12 @@ for (const [engine, type] of engines) {
     }
     took.sort((a, b) => a - b);
     console.log(`${engine}: Received after ${Math.round(took[0])} ms at least, ${Math.round(took[19])} ms at the middle, ${Math.round(took[37])} ms at 95%, ${Math.round(took[39])} ms at most; ${took.filter((ms) => ms >= 100).length} of ${took.length} took 100 ms or more`);
-    if (took[37] >= LIMIT_MS) slow.push(engine);
+    if (took[37] >= LIMIT_MS) tooSlow.push(engine);
   } finally {
     await browser.close();
   }
 }
-assert.deepEqual(slow, [], `95% are marked Received within ${LIMIT_MS} ms of being saved`);
+assert.deepEqual(tooSlow, [], `95% are marked Received within ${LIMIT_MS} ms of being saved`);
 
 for (const [engine, type] of engines) {
   const browser = await type.launch({ headless: true });
