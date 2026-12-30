@@ -280,6 +280,23 @@ impl Speech {
         chosen.unwrap_or_else(|| user.is_some_and(|u| self.natural_default.known(u)))
     }
 
+    /// `natural_on`, asking the relay with `read` when the person never chose. While `quiet` (AI is
+    /// off, or everything is stopped) it asks no one, not even who is signed in.
+    #[cfg(target_os = "macos")]
+    fn natural_preference(
+        &self,
+        chosen: Option<bool>,
+        quiet: bool,
+        known: Option<&str>,
+        signed_in: impl FnOnce() -> Option<String>,
+        read: impl FnOnce() -> Option<bool>,
+    ) -> bool {
+        if chosen.is_some() || quiet {
+            return self.natural_on(chosen, known);
+        }
+        signed_in().is_some_and(|user| self.natural_default.ask(&user, read))
+    }
+
     #[cfg(target_os = "macos")]
     fn natural_generation(&self) -> u64 {
         self.lock().natural_generation
@@ -637,18 +654,22 @@ mod commands {
             }
             None => {
                 let config = bridge.config();
+                let stopped = stop.is_stopped();
                 let speech = Arc::clone(&speech);
-                if config.natural_speech.is_some() || config.no_ai_enabled || stop.is_stopped() {
-                    let user = crate::auth::last_known_person().map(|p| p.user_id);
-                    return Ok(speech.natural_on(config.natural_speech, user.as_deref()));
-                }
                 crate::blocking(&bridge, move |_| {
-                    let Ok(Some(person)) = crate::auth::person() else {
-                        return Ok(false);
-                    };
-                    Ok(speech.natural_default.ask(&person.user_id, || {
-                        natural_default::read(&crate::relay::base(), &crate::relay::clerk_token())
-                    }))
+                    let known = crate::auth::last_known_person().map(|p| p.user_id);
+                    Ok(speech.natural_preference(
+                        config.natural_speech,
+                        config.no_ai_enabled || stopped,
+                        known.as_deref(),
+                        || Some(crate::auth::person().ok()??.user_id),
+                        || {
+                            natural_default::read(
+                                &crate::relay::base(),
+                                &crate::relay::clerk_token(),
+                            )
+                        },
+                    ))
                 })
                 .await
             }
@@ -821,6 +842,21 @@ mod tests {
         assert!(!speech.natural_on(None, Some("two")));
         assert!(!speech.natural_on(None, None));
         assert!(speech.natural_on(Some(true), None));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_relay_is_asked_only_when_no_one_chose_and_nothing_is_stopped() {
+        let (speech, ..) = setup();
+        let no_one = || -> Option<String> { panic!("read the sign-in") };
+        let no_ask = || -> Option<bool> { panic!("asked the relay") };
+        assert!(speech.natural_preference(Some(true), false, None, no_one, no_ask));
+        assert!(!speech.natural_preference(Some(false), false, None, no_one, no_ask));
+        assert!(!speech.natural_preference(None, true, Some("one"), no_one, no_ask));
+        assert!(!speech.natural_preference(None, false, None, || None, no_ask));
+        let one = || Some("one".to_string());
+        assert!(speech.natural_preference(None, false, None, one, || Some(true)));
+        assert!(speech.natural_preference(None, true, Some("one"), no_one, no_ask));
     }
 
     #[cfg(target_os = "macos")]
