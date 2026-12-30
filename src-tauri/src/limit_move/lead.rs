@@ -279,7 +279,7 @@ impl Lead<'_> {
             .look()
             .filter(|l| l.works_on(&m.from) && l.session.is_some())
             .ok_or_else(|| failed("the lead isn't running on that account"))?;
-        let mut args = vec!["move", "--cutover"];
+        let mut args = vec!["move", "--cutover", "--recoverable"];
         if let Some(to) = crate::accounts::saved_id(Some(&m.to)) {
             (self.known.register)(to)?;
             args.extend(["--account", to]);

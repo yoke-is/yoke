@@ -302,7 +302,7 @@ fn restart(
         return Err(BridgeError::Refused("This version can't safely recover a Concierge model change. Nothing was changed. File a ticket from Help.".into()));
     }
     let mut already = false;
-    let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", model]) {
+    let lost = match b.kitchen_call(&k.host, &k.name, &["lead-model", "--recoverable", model]) {
         Ok(_) => None,
         Err(BridgeError::Failed(said)) if said.contains("already runs on that model") => {
             // Kitchen says so of one that is down too: the status says whether it is up.
@@ -605,6 +605,9 @@ mod tests {
         assert_eq!(chosen(s, &p).unwrap(), None);
         let asked = ran(&rig, "lead-model");
         assert_eq!(asked.len(), 2);
+        assert!(asked
+            .iter()
+            .all(|args| args.iter().any(|a| a == "--recoverable")));
         assert_eq!(asked[0].last().unwrap(), "opus");
         assert_eq!(asked[1].last().unwrap(), "default");
         assert_eq!(

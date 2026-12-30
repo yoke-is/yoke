@@ -282,6 +282,11 @@ fn the_exact_dialog_is_answered_once_and_the_lead_works_on_its_new_login() {
     let s = Stand::new();
     s.run(s.known()).unwrap();
     assert_eq!(s.did(), ["move", "press"]);
+    assert!(s
+        .rig
+        .calls()
+        .iter()
+        .any(|c| c.first().is_some_and(|a| a == "move") && c.iter().any(|a| a == "--recoverable")));
     assert_eq!(s.get("pressed"), "3");
     assert_eq!(
         (s.get("execution"), s.get("account")),
