@@ -1757,6 +1757,18 @@ mod tests {
     }
 
     #[test]
+    fn a_key_after_an_encoded_sign_is_hidden() {
+        let key = "AKIAABCDEFGHIJKLMNOP";
+        for level in [Level::Floor, Level::Full] {
+            for sign in ["%3D", "%3B", "%2F", "%20", "%3d", "%253D"] {
+                let text = |key: &str| format!("next=%3Fa{sign}{key}%26b ok");
+                let hidden = text(&placeholder(Kind::Secret, key.len()));
+                assert_eq!(redact(&text(key), level, &People::default()), hidden);
+            }
+        }
+    }
+
+    #[test]
     fn a_written_out_break_in_ordinary_text_hides_nothing() {
         for said in [
             r"C:\new\tools\readme.txt and \\nas\team\reports",

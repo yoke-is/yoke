@@ -90,6 +90,24 @@ fn public_link(rest: &str) -> Option<(&str, &str)> {
     Some((&rest[..base.len() + end], &id[..len]))
 }
 
+/// The bytes of `word`, a range of `text`, that belong to a sign written as `%3D`, or encoded again as
+/// `%253D`: 0 when no `%` is before it. They join the word after the sign, so a word not hidden with
+/// them is read again without. That reading exempts no public link, as the one with them doesn't.
+fn encoded_sign(text: &str, word: Range<usize>) -> usize {
+    let digits = &text.as_bytes()[word.clone()];
+    let hex =
+        |at: usize| (digits.get(at..at + 2)).is_some_and(|b| b.iter().all(u8::is_ascii_hexdigit));
+    let mut at = 0;
+    while digits[at..].starts_with(b"25") && hex(at + 2) {
+        at += 2;
+    }
+    if text[..word.start].ends_with('%') && hex(at) {
+        at + 2
+    } else {
+        0
+    }
+}
+
 /// Prefixes only the strict screen knows: keys whose shape is common enough in
 /// ordinary words that the outbound screen to agents leaves them alone. Each
 /// counts only at the start of a word or after punctuation, not inside a
@@ -149,6 +167,7 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
     };
     let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
     let mut at = 0;
+    let mut after_sign = None;
     while let Some(c) = text[at..].chars().next() {
         if let Some(block) = pem.iter().find(|r| r.start == at) {
             out.push(block.clone());
@@ -161,7 +180,8 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
             .find(|r| r.start > at)
             .map_or(text.len(), |r| r.start)
             - at;
-        let (len, hide) = match public_link(rest).filter(|_| !strict) {
+        let link = public_link(rest).filter(|_| !strict && after_sign != Some(at));
+        let (mut len, hide) = match link {
             Some((link, id)) => (link.len(), prefixed(id)),
             None if is_word(c) => {
                 let mut len = rest.find(|c| !is_word(c)).unwrap_or(rest.len()).min(stop);
@@ -183,6 +203,9 @@ pub fn spans(text: &str, strict: bool) -> Vec<Range<usize>> {
         };
         if hide {
             out.push(at..at + len);
+        } else if let sign @ 1.. = encoded_sign(text, at..at + len) {
+            len = sign;
+            after_sign = Some(at + len);
         }
         at += len;
     }
@@ -384,6 +407,7 @@ pub fn redact_for_memory(text: &str) -> String {
     }
     let is_word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
     let mut at = 0;
+    let mut after_sign = None;
     while let Some(c) = text[at..].chars().next() {
         let rest = &text[at..];
         if !is_word(c) {
@@ -391,7 +415,7 @@ pub fn redact_for_memory(text: &str) -> String {
             continue;
         }
         // A link anyone may open by design; only a known prefix in its id is hidden.
-        if let Some((link, id)) = public_link(rest) {
+        if let Some((link, id)) = public_link(rest).filter(|_| after_sign != Some(at)) {
             if prefixed(id) {
                 hide.push(at..at + link.len());
             }
@@ -400,7 +424,7 @@ pub fn redact_for_memory(text: &str) -> String {
         }
         let end = |ok: &dyn Fn(char) -> bool| rest.find(|c| !ok(c)).unwrap_or(rest.len());
         let jwt = rest.starts_with("eyJ");
-        let len = if jwt {
+        let mut len = if jwt {
             rest[..end(&|c| is_word(c) || c == '.')]
                 .trim_end_matches('.')
                 .len()
@@ -410,6 +434,12 @@ pub fn redact_for_memory(text: &str) -> String {
         let word = &rest[..len];
         if (jwt && len >= 11) || prefixed(word) || strict_prefixed(word) || random_key(word) {
             hide.push(at..at + len);
+        } else if let sign @ 1.. = encoded_sign(text, at..at + len) {
+            len = sign;
+            after_sign = Some(at + len);
+        } else if after_sign == Some(at) {
+            // Not a web token after all: go on from the end of the word as written.
+            len = end(&is_word);
         }
         at += len;
     }
@@ -726,6 +756,43 @@ mod tests {
             ["x [REDACTED SECRET] y", "plain words here"]
         );
         assert!(redact_lines(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_key_after_an_encoded_sign_is_hidden_and_the_sign_stays() {
+        for sign in ["%3D", "%3B", "%2F", "%20", "%3d", "%25", "%253D", "%25252F"] {
+            for key in ["AKIAABCDEFGHIJKLMNOP", "ghp_ABCDEFGHIJKL"] {
+                let text = |key: &str| format!("/?next=%3Fa{sign}{key}%26b{sign}{key} ok");
+                assert_eq!(redact(&text(key)), text(MARKER));
+                assert_eq!(redact_for_memory(&text(key)), text(MARKER));
+            }
+            // Of a web token, no part shows, dots or not.
+            for head in ["eyJhbGciOiJub25lIn0", "eyJhIjox"] {
+                let out = redact_for_memory(&format!("next{sign}{head}.eyJhIjoxfQ.c2ln ok"));
+                assert!(!out.contains("eyJ") && !out.contains("c2ln"), "{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_percent_that_starts_no_sign_and_an_encoded_link_stay() {
+        for said in [
+            "50% ghp and 100%sure, %zz, %3 D, 5%",
+            "https://a.example/?q=caf%C3%A9%20au%20lait&next=%2Fdocs%2Fstart%3Fa%3D1",
+            "a%3",
+        ] {
+            assert_eq!(redact(said), said);
+            assert_eq!(redact_for_memory(said), said);
+        }
+        // Encoding hides more of a link anyone may open, never less.
+        let id = "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL";
+        let link = format!("next%20https://chief.bot/shared/chat/{id}");
+        assert!(!redact(&link).contains(id) && !redact_for_memory(&link).contains(id));
+        let link = "%2FAKIAABCDEFGHIJKLMNOP%3DeyJ-.https://chief.bot/shared/chat/ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
+        assert_eq!(
+            redact_for_memory(link),
+            format!("%2F{MARKER}%3DeyJ-.{MARKER}")
+        );
     }
 
     #[test]
