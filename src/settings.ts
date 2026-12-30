@@ -1,12 +1,14 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the Agents panel's Add agents.
 import { sendKeySection } from "./sendKey";
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { MOVED_SECTIONS } from "./settingsLink";
 import { settingsSearch } from "./settingsSearch";
 import { usageSection } from "./usage";
 import { scrollToShow } from "./settingsNavLogic";
 import { keepSettingsDraft, keptBox, keptEntry, settingsDraft, unsavedNote } from "./settingsDrafts";
 import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
+import { buildCleanupSection } from "./buildCleanup";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import { themeChoices } from "./theme";
@@ -75,6 +77,8 @@ interface SettingsData {
   lead_audit?: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  commit_sessions?: boolean;
+  commit_sessions_old_kitchen?: boolean;
   /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
   builder_index?: boolean;
   /** The Builder Index username; the API key itself never comes to the page. */
@@ -154,7 +158,8 @@ export function focusSettingsSearch(): boolean {
   return focusSearch?.() ?? false;
 }
 
-/** Select a Settings section, including one whose integration is still loading. */
+/** Select a Settings section, or one part of a section by its heading, including one whose
+ *  integration is still loading. */
 export function focusSettingsSection(label: string) {
   requestedSection = label;
   revealSection?.();
@@ -232,14 +237,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   grown?.observe(content);
   revealSection = () => {
     if (!settingsLoaded) return;
-    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    const label = requestedSection;
+    if (label === null) return;
+    const named = (el: HTMLElement, heading: string) => el.querySelector(heading)?.textContent;
+    const heading = MOVED_SECTIONS[label] ?? label;
+    const target = sections.find((section) => named(section, "h2") === heading)
+      ?? sections.flatMap((section) => [...section.querySelectorAll<HTMLElement>(":scope > section")]).find((part) => named(part, ":scope > h3") === heading);
     if (!target) return;
-    const label = requestedSection!;
+    const section = named(sections.find((s) => s.contains(target))!, "h2")!;
     queueMicrotask(() => {
       if (!target.isConnected || requestedSection !== label) return;
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
-      highlight(label);
+      highlight(section);
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
@@ -283,6 +293,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let pendingLeadAudit: boolean | null = null;
   const leadAuditSlot = h("div", { class: "lead-audit" });
   let pendingSessions: boolean | null = null;
+  let pendingCommits: boolean | null = null;
   let opened = false;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
@@ -753,6 +764,19 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const commitsBox = h("input", { type: "checkbox", name: "commit_sessions" });
+    commitsBox.checked = pendingCommits ?? d?.commit_sessions ?? false;
+    commitsBox.disabled = d === null || pendingCommits !== null;
+    commitsBox.addEventListener("change", () => {
+      if (!d || pendingCommits !== null) return;
+      const on = commitsBox.checked;
+      pendingCommits = on;
+      commitsBox.disabled = true;
+      void save(() => call("set_commit_sessions", { on }),
+        on ? "Yoke matches your pull requests' commits to agent sessions, starting now." : "Yoke no longer matches commits to agent sessions, and deleted what it kept.",
+        () => { pendingCommits = null; });
+    });
+
     const builderBox = h("input", { type: "checkbox", name: "builder_index" });
     builderBox.checked = d?.builder_index ?? false;
     builderBox.disabled = typeof d?.builder_index !== "boolean";
@@ -853,8 +877,9 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementsNote.el,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      fleetSection(call),
+      h("section", { class: "settings-macs" }, h("h2", {}, "Macs"), fleetSection(call), yourMacs.element, macs.element),
       autoscaleSection(call),
+      buildCleanupSection(call),
       yourVoice,
       pushToTalk,
       h(
@@ -948,6 +973,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h(
         "section",
         {},
+        h("h2", {}, "Pull requests"),
+        h("label", { class: "check" }, commitsBox, "Match commits to agent sessions on this Mac"),
+        settingsHelp("Once an hour, Yoke reads your pull requests from GitHub and looks through the Claude Code and Codex conversations on this Mac, yours and your agents', for their commits. It keeps which session and agent made each one, never the words, and only on this Mac. Turning this off deletes what it kept."),
+        d?.commit_sessions && d.commit_sessions_old_kitchen
+          ? h("p", { class: "help", role: "status" }, "The software that runs your swarm needs an update before Yoke can match commits. Yoke tries again every hour.")
+          : null,
+      ),
+      h(
+        "section",
+        {},
         h("h2", {}, "Help"),
         settingsHelp("Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
         btn("Report a problem", openReport),
@@ -970,8 +1005,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
-      yourMacs.element,
-      macs.element,
       h(
         "section",
         {},

@@ -73,6 +73,48 @@ describe("whoami", () => {
     }
   });
 
+  const github = (over: object = {}, verification: object | null = {}) =>
+    ({ object: "external_account", provider: "oauth_github", provider_user_id: "4242", username: "ada", verification: verification && { status: "verified", strategy: "oauth_github", ...verification }, ...over });
+  const linked = async (...external_accounts: object[]) => {
+    clerk = { ...(clerk as object), external_accounts };
+    const answer = await whoami(settings, await appToken(), { profile: true });
+    if (!answer.ok) throw new Error(answer.error);
+    return answer.signed.github;
+  };
+
+  it("gives GitHub's own id for a verified link, and never its login", async () => {
+    expect(await linked(github())).toBe("4242");
+    expect(JSON.stringify(await whoami(settings, await appToken(), { profile: true }))).not.toContain('"ada"');
+    expect(await whoami(settings, await appToken())).toEqual({ ok: true, signed: { issuer: "https://clerk.yoke.test", user: "user_me" } });
+    expect(await linked(github({ provider: "oauth_google" }, { strategy: "oauth_google" }), github())).toBe("4242");
+  });
+
+  it("gives none for a link that isn't verified by a sign-in at GitHub", async () => {
+    for (const status of ["unverified", "failed", "expired", "transferable"]) expect(await linked(github({}, { status })), status).toBeUndefined();
+    for (const strategy of ["oauth_token_github", "oauth_google", "admin", undefined]) expect(await linked(github({}, { strategy })), strategy).toBeUndefined();
+    for (const provider of ["oauth_google", "oauth_custom_github", "github", undefined]) expect(await linked(github({ provider })), provider).toBeUndefined();
+    for (const provider_user_id of ["", "0", "ada", "42 ", "-1", 4242, null, undefined]) expect(await linked(github({ provider_user_id })), String(provider_user_id)).toBeUndefined();
+    expect(await linked(github({}, null))).toBeUndefined();
+    expect(await linked()).toBeUndefined();
+  });
+
+  it("gives none when two GitHub accounts are linked, and ignores one that isn't verified", async () => {
+    expect(await linked(github(), github({ provider_user_id: "7" }))).toBeUndefined();
+    expect(await linked(github(), github({ provider_user_id: "7" }, { status: "unverified" }))).toBe("4242");
+  });
+
+  it("gives none from an instance that doesn't count, nor for a banned or locked account", async () => {
+    for (const issuers of [undefined, "", "https://clerk.other.test"]) {
+      settings = { ...env, CLERK_DOMAIN_ISSUERS: issuers } as Env;
+      expect(await linked(github())).toBeUndefined();
+    }
+    settings = { ...env } as Env;
+    for (const state of [{ banned: true }, { locked: true }]) {
+      clerk = { ...(clerk as object), external_accounts: [github()], banned: false, locked: false, ...state };
+      expect(await whoami(settings, await appToken(), { profile: true })).toEqual({ ok: false, error: "signed_out" });
+    }
+  });
+
   it("refuses a token that isn't a valid sign-in", async () => {
     for (const bad of [undefined, "", 42, "not.a.jwt", await sign({ client_id: "someone-elses-app" }, "at+jwt"), await sign({ client_id: env.CLERK_AUDIENCE }, "at+jwt", "user_me", "https://clerk.evil.test")]) {
       expect(await whoami(settings, bad, { origin: SITE })).toEqual({ ok: false, error: "signed_out" });

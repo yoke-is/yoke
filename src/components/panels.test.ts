@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
@@ -709,6 +709,18 @@ describe("agents panel", () => {
     expect([...(await panel()).querySelectorAll(".owner-head .owner-name")].map((n) => n.textContent)).toEqual(["DROdio", "drodio@example.org", "Someone unknown"]);
   });
 
+  it("tells this Mac's account apart from the viewer of the same name once its agents aren't theirs", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents = st.agents.slice(0, 2);
+    st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
+    st.agents[1].owner = { name: "DROdio", this_mac: true, not_mine: "viewer" };
+    const signin = await import("../signin");
+    vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "viewer", name: "DROdio", email: "drodio@example.com", org: null, org_name: null });
+    const heads = [...(await panel()).querySelectorAll(".owner-head")];
+    expect(heads.map((x) => x.querySelector(".owner-name")!.textContent)).toEqual(["DROdio", "DROdio · this Mac"]);
+    expect(heads[1].querySelector(".fold-caret")!.getAttribute("aria-label")).toBe("Fold DROdio's agents · this Mac");
+  });
+
   it("keeps the viewer's local ownership in the live header, while preserving other owners and remote machines on rows", async () => {
     const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
     st.agents[0].owner = { name: "DROdio", this_mac: false, user_id: "viewer" };
@@ -848,6 +860,53 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
     el = await panel();
     expect(row(el, "rev").querySelector(".ask-del")).toBeNull();
+  });
+
+  describe("an agent held for a turn that was never seen to end", () => {
+    const held = { id: "startup", kind: "startup", reason: "Claude has a turn that was released or interrupted, and kitchen hasn't seen it end, so it doesn't restart by itself." };
+    const labels = async (name: string) => (await menuOf(name)).map((b) => b.querySelector(".menu-label")?.textContent ?? b.textContent);
+    const hold = (name: string) => {
+      const a = app.state.status.get("p").agents.find((x: { name: string }) => x.name === name);
+      Object.assign(a, { state: "blocked", blocked: held });
+    };
+    beforeEach(() => vi.mocked(app.showNotice).mockClear());
+    afterEach(() => {
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    });
+
+    it("has Restart in its menu, which restarts it alone and says how that failed", async () => {
+      expect(await labels("rev")).not.toContain("Restart");
+      hold("rev");
+      expect(await labels("app")).not.toContain("Restart");
+      let answer!: (end: unknown) => void;
+      call.mockImplementation((cmd: unknown) => (cmd === "agent_restart" ? new Promise((r) => (answer = r)) : Promise.resolve(null)));
+      const press = async () => click((await menuOf("rev")).find((b) => b.querySelector(".menu-label")?.textContent === "Restart")!);
+      await press();
+      expect(call.mock.calls.filter((c) => c[0] === "agent_restart")).toEqual([["agent_restart", { id: "p", cook: "rev" }]]);
+      // Under way, it can't be asked for again.
+      expect(await labels("rev")).not.toContain("Restart");
+      expect(row(await panel(), "rev").querySelector(".agent-menu")!.textContent).toContain("Restarting…");
+      let read!: () => void;
+      app.refreshProject.mockImplementationOnce(() => new Promise<void>((r) => (read = r)));
+      answer({ state: "down" });
+      await vi.waitFor(() => expect(read).toBeTruthy());
+      // Nor until its status is read again: the last one still says it is held.
+      expect(await labels("rev")).not.toContain("Restart");
+      read();
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("rev stopped, but it hasn't started again. Its conversation is kept."));
+      expect(await labels("rev")).toContain("Restart");
+      call.mockImplementation(async (cmd: unknown) => { if (cmd === "agent_restart") throw { kind: "refused", message: "It has started working again." }; return null; });
+      await press();
+      await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalledWith("Couldn't restart rev: It has started working again."));
+    });
+
+    it("gives a held Concierge a menu with Restart too, and a guest neither", async () => {
+      hold("sous");
+      expect(await labels("Concierge")).toEqual(["Open live view", "Restart"]);
+      app.state.role = "guest";
+      expect(row(await panel(), "Concierge").querySelector(".more-btn")).toBeNull();
+    });
   });
 
   it("warns before retiring a working agent what it loses", async () => {

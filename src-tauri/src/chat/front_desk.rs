@@ -70,11 +70,14 @@ enum Outcome {
 }
 
 fn record_path(b: &KitchenBridge, id: &str, extension: &str) -> Result<PathBuf> {
+    record_in(b.store().dir(), id, extension)
+}
+
+fn record_in(app_dir: &std::path::Path, id: &str, extension: &str) -> Result<PathBuf> {
     let id = id
         .parse::<ulid::Ulid>()
         .map_err(|_| BridgeError::Invalid("Invalid front desk message id.".into()))?;
-    Ok(b.store()
-        .dir()
+    Ok(app_dir
         .join("front-desk")
         .join(format!("{id}.{extension}.json")))
 }
@@ -395,7 +398,9 @@ fn confirmed_dispatch(b: &KitchenBridge, id: &str) -> Result<Option<Dispatch>> {
 pub(super) const FIND_FOR_LEAD: &str = "The project lead handed you the person's original request below. Look into it and write your findings in Yoke. They show in the chat, and Yoke then asks the lead to answer from them. Leave any work it asks for, staffing, reviews and merges to the lead.";
 
 /// Message `id`'s words `original` as an agent it was handed on to reads them, answering in the
-/// reply file `reply_id`; `handed` says who handed it on and what for.
+/// reply file `reply_id`; `handed` says who handed it on and what for. `card_discussion` as in
+/// [`Scope`]: only for an agent that answers the person, since whoever finds things out for the
+/// lead leaves the discussion to it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handed_on(
     b: &KitchenBridge,
@@ -409,6 +414,7 @@ pub(super) fn handed_on(
     context: Option<&str>,
     handed: &str,
     original: &str,
+    card_discussion: bool,
 ) -> Result<String> {
     // Whether a post by `to` can go where the message is: `events` are its thread's.
     let reaches = thread == project.id
@@ -420,6 +426,7 @@ pub(super) fn handed_on(
         folder: project.folder.clone(),
         helper_reply: Some(reply_id.into()),
         storage: crate::storage::brief(b.store(), project)?,
+        card_discussion,
         owner: b.asked_by_owner(project, author),
         next_task_script: b.next_task_script(&project.kitchen.host),
         follow_up: preamble::follow_up(id, to, reaches, context, original),
@@ -454,12 +461,24 @@ pub(super) fn never_read(b: &KitchenBridge, id: &str, reply: &Reply) -> bool {
 }
 
 pub(super) fn queued_helper(b: &KitchenBridge, id: &str) -> Result<Option<String>> {
-    let Ok(path) = record_path(b, id, "handoff") else {
+    Ok(given_on(b.store().dir(), id)?.map(|(helper, _, _)| helper))
+}
+
+/// The agent message `id` was handed on to, by name, with its ticket and when, once its swarm
+/// took it.
+pub(super) fn given_on(
+    app_dir: &std::path::Path,
+    id: &str,
+) -> Result<Option<(String, String, u64)>> {
+    let Ok(path) = record_in(app_dir, id, "handoff") else {
         return Ok(None);
     };
-    Ok(read_json::<Dispatch>(&path)?.and_then(|dispatch| {
-        matches!(dispatch.outcome, Outcome::Queued { .. }).then_some(dispatch.helper)
-    }))
+    Ok(
+        read_json::<Dispatch>(&path)?.and_then(|dispatch| match dispatch.outcome {
+            Outcome::Queued { ticket } => Some((dispatch.helper, ticket, dispatch.at)),
+            _ => None,
+        }),
+    )
 }
 
 pub(super) fn desk_prompt(
@@ -692,6 +711,7 @@ impl Threads {
             context.as_deref(),
             handed,
             &original,
+            !lead && preamble::in_card_discussion(text),
         )?;
 
         let mut dispatch = Dispatch {
@@ -2619,5 +2639,94 @@ mod tests {
             2,
             "a desk that came back and left again is reported again"
         );
+    }
+
+    const CARD_BRIEF: &str = "posted in a card's Discussion";
+
+    #[test]
+    fn a_discussion_post_the_busy_lead_gets_carries_the_card_brief_and_an_ordinary_one_does_not() {
+        for (text, briefed) in [
+            ("re: epic-x1 grill this plan", true),
+            ("When did the last release ship?", false),
+        ] {
+            let r = researcher_rig(
+                r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":40}"#,
+            );
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            t.send(&r.bridge, &p.id, &p, text).unwrap();
+            let sent = tickets_to(&r, "sous");
+            assert_eq!(sent.len(), 1, "{text}");
+            assert_eq!(sent[0].contains(CARD_BRIEF), briefed, "{}", sent[0]);
+            assert!(tickets_to(&r, "researcher-1").is_empty(), "{text}");
+        }
+    }
+
+    /// The lead takes `text` and hands it to a researcher; what that one is sent.
+    fn handed_by_the_lead(text: &str) -> String {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"busy","active":"ops","queued":40},
+            {"name":"researcher-1","role":"researcher","state":"busy","active":"q1","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
+            panic!("expected a recorded human ask");
+        };
+        assert!(!tickets_to(&r, "sous")[0].is_empty());
+        lead_hand_off(&r, &id);
+        t.poll(&r.bridge, &p.id).unwrap();
+        let handed = tickets_to(&r, "researcher-1");
+        assert_eq!(handed.len(), 1);
+        handed[0].clone()
+    }
+
+    #[test]
+    fn a_discussion_post_the_lead_hands_off_leaves_the_discussion_to_the_lead() {
+        // The lead, whose own ticket has the brief, holds the discussion with the person.
+        let handed = handed_by_the_lead("re: task-x1.2 brainstorm this");
+        assert!(handed.contains("re: task-x1.2 brainstorm this"), "{handed}");
+        assert!(!handed.contains(CARD_BRIEF), "{handed}");
+    }
+
+    #[test]
+    fn a_discussion_post_a_front_desk_hands_off_carries_the_card_brief() {
+        for (text, briefed) in [
+            ("re: task-x1.2 brainstorm this", true),
+            ("Check the release status.", false),
+        ] {
+            let r = rig();
+            let p = r.project("box", "chef", "/work/chef");
+            let t = Threads::new(r.bridge.store().dir());
+            r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+            let Event::Sent { id, .. } = t.send(&r.bridge, &p.id, &p, text).unwrap() else {
+                panic!("expected a recorded human ask");
+            };
+            let handoff = progress(&id);
+            let request = handoff.text.strip_prefix(HANDOFF).unwrap();
+            t.desk_handoff(&r.bridge, &p, &p.id, &id, request, &handoff)
+                .unwrap();
+            let handed = tickets_to(&r, "fern");
+            assert_eq!(handed.len(), 1, "{text}");
+            assert_eq!(handed[0].contains(CARD_BRIEF), briefed, "{}", handed[0]);
+        }
+    }
+
+    #[test]
+    fn a_discussion_post_the_idle_lead_takes_itself_carries_the_card_brief() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"idle","queued":0}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        t.send(&r.bridge, &p.id, &p, "re: epic-x1 grill this plan")
+            .unwrap();
+        let sent = tickets_to(&r, "sous");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(CARD_BRIEF), "{}", sent[0]);
     }
 }
