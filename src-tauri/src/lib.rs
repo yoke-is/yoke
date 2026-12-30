@@ -13601,8 +13601,12 @@ mod tests {
                 "speaker": {"key": "person:AD", "name": "AD"}, "at": 1, "turn_ids": turns})
         };
         // Every message was read before anything was deleted, so nothing is new to send.
-        let turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"];
-        let kept = serde_json::json!({"turn_ids": turns, "moments": [
+        let (edits, edit_turns, edit_deletes) = crate::chat::edits_for_test("m2");
+        let mut turns = ["sent-m1", "sent-m2", "sent-g1", "sent-h1"]
+            .map(String::from)
+            .to_vec();
+        turns.extend(edit_turns.clone());
+        let mut kept = serde_json::json!({"turn_ids": turns, "moments": [
             find("deleted", &["sent-m1"]),
             find("standing", &["sent-m2"]),
             find("both", &["sent-m2", "sent-m1"]),
@@ -13614,6 +13618,8 @@ mod tests {
             {"action": 1, "moment": "deleted-and-dismissed", "dismissed": true, "actor": "AD", "at": 2},
             {"action": 2, "moment": "dismissed", "dismissed": true, "actor": "AD", "at": 2},
         ]}});
+        let finds = kept["moments"].as_array_mut().unwrap();
+        finds.extend(edit_turns.iter().map(|t| find(t, &[t])));
         let ana = crate::memory_store::root(store.dir(), Some("user_ana")).unwrap();
         std::fs::create_dir_all(ana.join("memory")).unwrap();
         std::fs::write(ana.join(format!("memory/{}.json", p.id)), kept.to_string()).unwrap();
@@ -13636,6 +13642,7 @@ mod tests {
             sent("h1", Some("h")),
             sent("h2", Some("h")),
         ]);
+        threads.add_from_server(&p.id, &edits).unwrap();
         let shown = |ai_off: bool| {
             let mut config = crate::store::Config::default();
             config.set_sparkle(&p.id, true);
@@ -13665,7 +13672,7 @@ mod tests {
             let feedback: Vec<String> = feedback.into_iter().map(|f| f.moment).collect();
             (moments, feedback)
         };
-        assert_eq!(shown(false).0.len(), 7, "nothing is deleted yet");
+        assert_eq!(shown(false).0.len(), 17, "nothing is deleted yet");
         let gone =
             |id: &str| serde_json::json!({"type": "cancelled", "id": id, "at": 6, "deleted": true});
         // Cancelled only, a message still shows in the chat.
@@ -13676,9 +13683,12 @@ mod tests {
             gone("h2"),
             serde_json::json!({"type": "cancelled", "id": "m2", "at": 6}),
         ]);
+        threads.add_from_server(&p.id, &edit_deletes).unwrap();
         for ai_off in [false, true] {
             let (moments, feedback) = shown(ai_off);
-            assert_eq!(moments, ["standing", "one-send-left", "dismissed"]);
+            let left = ["standing", "one-send-left", "dismissed"];
+            let edits_left = ["reply-m2-b.md", "posted-b", "reply-m2-b2.md", "posted-b2"];
+            assert_eq!(moments, [&left[..], &edits_left].concat());
             assert_eq!(feedback, ["dismissed"]);
         }
     }
