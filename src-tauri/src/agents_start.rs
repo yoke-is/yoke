@@ -1333,7 +1333,11 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     vec![]
                 } else {
                     fs::write(f.dir.path().join("says"), &code).unwrap();
-                    vec!["ls".into(), "resume-only --kitchen-id i1".into()]
+                    let mut calls = vec!["ls".into(), "resume-only --kitchen-id i1".into()];
+                    if code == "binding_unknown" {
+                        calls.push("recover-change --kitchen-id i1".into());
+                    }
+                    calls
                 };
                 let Started::Refused { code: said, .. } = press(&f.b, &f.stop, &f.id) else {
                     panic!("{code} on {host}");
@@ -1346,7 +1350,7 @@ echo "Connection to box closed by remote host." >&2; exit 255
                     .map(|(p, _)| p)
                     .collect();
                 assert!(ours(&f, &now), "{code} on {host}: {now:?}");
-                // Kitchen was asked for nothing else, so nothing could suspend, close or replace.
+                // An unfinished binding permits only the advertised recovery, which also refused.
                 assert_eq!(f.calls()[calls..], wanted[..], "{code} on {host}");
                 free(&f, 41_943_040);
             }
