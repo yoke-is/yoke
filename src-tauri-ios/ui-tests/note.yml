@@ -1,0 +1,43 @@
+# NoteUITests drives the voice note recorder on a simulator (.github/workflows/ios.yml) in NoteHost,
+# a small app of its own, since the real one shows it only once it is paired with a Mac.
+# A project of its own too: Xcode tells local packages apart by their folder's name, and both this
+# one and project.yml's is "ios", so in one project it finds only one of them.
+name: YokeNoteUITests
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  Voice:
+    path: ../plugins/voice/ios
+targets:
+  NoteHost:
+    type: application
+    platform: iOS
+    sources: [NoteHost]
+    dependencies:
+      - package: Voice
+        product: VoiceNote
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.notehost
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Records a voice note.
+  NoteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [NoteRecorderTests.swift]
+    dependencies:
+      - target: NoteHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: is.yoke.notehost.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  NoteUITests:
+    build:
+      targets:
+        NoteHost: [test]
+        NoteUITests: [test]
+    test:
+      targets: [NoteUITests]

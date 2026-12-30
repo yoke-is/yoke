@@ -47,9 +47,9 @@ public struct ClipStore {
     /// Nothing outlives the app: a video that wasn't sent is added again.
     public func empty() { try? FileManager.default.removeItem(at: dir) }
 
-    /// `file` as `add` named it; anything else is left alone.
+    /// `file` as `add` named it, or a voice note's (`NoteFile`); anything else is left alone.
     public func drop(_ file: String) {
-        guard file == (file as NSString).lastPathComponent, file.hasSuffix(".mp4") else { return }
+        guard file == (file as NSString).lastPathComponent, file.hasSuffix(".mp4") || file.hasSuffix(".m4a") else { return }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(file))
     }
 

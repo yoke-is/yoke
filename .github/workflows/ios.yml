@@ -166,6 +166,24 @@ jobs:
           test -z "${failed:-}"
           cp "$(xcrun simctl get_app_container "$SIMULATOR_UDID" is.yoke.cliphost data)"/Documents/clips/*.mp4 "$GITHUB_WORKSPACE/evidence/ios/clip-from-simulator.mp4"
           ls -l "$RUNNER_TEMP/screen.mov" "$GITHUB_WORKSPACE/evidence/ios/clip-from-simulator.mp4"
+      # The simulator records with the runner's own sound input, which may hear nothing: the file, its
+      # length and what is kept when the microphone goes are what this shows.
+      - name: Record a voice note on the simulator
+        run: |
+          cd src-tauri-ios/ui-tests
+          xcodegen --quiet --spec note.yml
+          args=(-project YokeNoteUITests.xcodeproj -scheme NoteUITests -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" -derivedDataPath "$RUNNER_TEMP/note-build")
+          xcodebuild "${args[@]}" build-for-testing CODE_SIGNING_ALLOWED=NO
+          xcrun simctl install "$SIMULATOR_UDID" "$RUNNER_TEMP/note-build/Build/Products/Debug-iphonesimulator/NoteHost.app"
+          xcrun simctl privacy "$SIMULATOR_UDID" grant microphone is.yoke.notehost
+          results="$RUNNER_TEMP/note.xcresult"
+          xcodebuild "${args[@]}" -resultBundlePath "$results" test-without-building || failed=1
+          xcrun xcresulttool export attachments --path "$results" --output-path "$RUNNER_TEMP/note-shots"
+          node -e 'const fs=require("fs"); const [dir,out]=process.argv.slice(1); for (const t of JSON.parse(fs.readFileSync(dir+"/manifest.json","utf8"))) for (const a of t.attachments) if (/^note-/.test(a.suggestedHumanReadableName)) fs.copyFileSync(dir+"/"+a.exportedFileName, out+"/"+a.suggestedHumanReadableName.replace(/_\d+_[0-9A-F-]+(?=\.)/, ""))' "$RUNNER_TEMP/note-shots" "$GITHUB_WORKSPACE/evidence/ios"
+          test -z "${failed:-}"
+          note=$(ls -t "$(xcrun simctl get_app_container "$SIMULATOR_UDID" is.yoke.notehost data)"/Documents/notes/*.m4a | head -1)
+          cp "$note" "$GITHUB_WORKSPACE/evidence/ios/note-from-simulator.m4a"
+          afinfo "$GITHUB_WORKSPACE/evidence/ios/note-from-simulator.m4a"
       # The build a TestFlight upload starts from, without signing: production APNs, and a build
       # number that rises with every run.
       - name: Build for a device in Release, unsigned

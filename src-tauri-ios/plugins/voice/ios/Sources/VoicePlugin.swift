@@ -1,11 +1,12 @@
 // The phone's ears and voice for the chat. Speech becomes words on the phone itself
-// (requiresOnDeviceRecognition): audio is never sent to Apple or anyone else, and never kept.
-// Replies are read by iOS's own voice.
+// (requiresOnDeviceRecognition): audio is never sent to Apple, and is kept only for a voice note,
+// which the person records to send to their own Mac. Replies are read by iOS's own voice.
 import AVFoundation
 import Speech
 import Tauri
 import UIKit
 import VoiceCore
+import VoiceNote
 
 class StartArgs: Decodable {
     let onHeard: Channel
@@ -34,6 +35,11 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     /// Goes up with each start, stop and cancel, so a permission answered late opens nothing.
     private var turn = 0
     private var recording: Recording?
+    private let notes: NoteRecorder = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        // The folder `clips` in src-tauri-ios/src/lib.rs names.
+        return NoteRecorder(dir: caches.appendingPathComponent(Bundle.main.bundleIdentifier!).appendingPathComponent("clips"))
+    }()
     private let synthesizer = AVSpeechSynthesizer()
     private var reading: (utterance: AVSpeechUtterance, invoke: Invoke)?
     private var observers: [NSObjectProtocol] = []
@@ -41,6 +47,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     override init() {
         super.init()
         synthesizer.delegate = self
+        notes.closed = { [weak self] in self?.release() }
         let center = NotificationCenter.default
         // A phone call, or the app leaving the screen: the mic closes at once.
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -52,8 +59,9 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
         })
         // Headphones in or out: the engine stopped, and the mic's format may be another.
         observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
-            guard let self = self, let r = self.recording, note.object as? AVAudioEngine === r.engine else { return }
-            self.ended(r)
+            guard let self = self, let engine = note.object as? AVAudioEngine else { return }
+            if let r = self.recording, engine === r.engine { self.ended(r) }
+            self.notes.stopped(engine)
         })
     }
     deinit { observers.forEach(NotificationCenter.default.removeObserver) }
@@ -63,6 +71,8 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     @objc public func start(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(StartArgs.self)
         DispatchQueue.main.async {
+            // The page asks for one thing at a time: a note still here is from a page that is gone.
+            self.notes.discard()
             self.drop()
             self.hushNow()
             self.turn += 1
@@ -195,6 +205,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     private func interrupted() {
         turn += 1
         if let r = recording { ended(r, interrupted: true) }
+        notes.cutShort()
         if let r = reading {
             reading = nil
             synthesizer.stopSpeaking(at: .immediate)
@@ -205,8 +216,54 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
 
     /// Give the sound back to whatever was playing.
     private func release() {
-        guard recording?.over ?? true, reading == nil else { return }
+        guard recording?.over ?? true, !notes.isOpen, reading == nil else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    // MARK: Voice notes
+
+    @objc public func note(_ invoke: Invoke) throws {
+        let args = try invoke.parseArgs(StartArgs.self)
+        DispatchQueue.main.async {
+            self.notes.discard()
+            self.drop()
+            self.hushNow()
+            self.turn += 1
+            let mine = self.turn
+            self.permitted { code in
+                guard mine == self.turn else { return invoke.reject("the note was given up", code: "cancelled") }
+                if code == "mic_denied" { return invoke.reject("recording isn't allowed", code: code) }
+                do {
+                    try self.notes.start(words: code == nil, heard: { args.onHeard.send(["kind": "words", "text": $0] as JsonObject) }, ended: {
+                        args.onHeard.send(["kind": "ended", "interrupted": true])
+                    })
+                    invoke.resolve()
+                } catch {
+                    self.release()
+                    invoke.reject(error.localizedDescription, code: "failed")
+                }
+            }
+        }
+    }
+
+    /// Closes the mic and answers with the note: its file, for `send_clip`, and its words.
+    @objc public func keep(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            self.notes.keep { note in
+                guard let note = note else { return invoke.reject("nothing was recorded", code: "empty") }
+                invoke.resolve(["file": note.file, "size": note.size, "seconds": note.seconds, "text": note.text, "interrupted": note.interrupted, "full": note.full])
+            }
+        }
+    }
+
+    /// Closes the mic and deletes what it recorded, including a start still asking for permission.
+    @objc public func discard(_ invoke: Invoke) {
+        DispatchQueue.main.async {
+            self.turn += 1
+            self.notes.discard()
+            self.release()
+            invoke.resolve()
+        }
     }
 
     // MARK: Reading aloud
@@ -214,6 +271,7 @@ class VoicePlugin: Plugin, AVSpeechSynthesizerDelegate {
     @objc public func speak(_ invoke: Invoke) throws {
         let args = try invoke.parseArgs(SpeakArgs.self)
         DispatchQueue.main.async {
+            self.notes.discard()
             self.drop()
             self.hushNow()
             do {

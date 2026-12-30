@@ -1,5 +1,5 @@
-//! Talking in the phone's chat: what the person says as words, and replies read aloud, both by
-//! iOS on the phone itself (`ios/Sources/VoicePlugin.swift`). The page calls the Swift side
+//! Talking in the phone's chat: what the person says as words, voice notes, and replies read aloud,
+//! all by iOS on the phone itself (`ios/Sources/VoicePlugin.swift`). The page calls the Swift side
 //! directly; anywhere but on an iPhone its commands don't exist.
 
 use tauri::{
