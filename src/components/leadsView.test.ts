@@ -110,19 +110,21 @@ describe("leads view", () => {
     }
   });
 
-  it("shows on the closed row a task that needs you, assigned under the name the person gave the agent", async () => {
+  // An epic is still one after a failed read of the tasks, which clears the marks alone.
+  it.each([["task-9", []], ["epic-9", ["yoke-9"]]])("shows on the closed row %s, which needs you, assigned under the name the person gave the agent", async (shown, epics) => {
     answers.jobs_list = jobs;
     answers.jobs_status = status;
     const { agents } = await import("../agents");
     agents.aliases.p = { app: "Vale" };
     const { chat } = await import("../chat");
     chat.beadNeedsYou.set("p", new Set(["yoke-9"]));
+    chat.beadEpics.set("p", new Set(epics));
     chat.beadOwners.set("p", new Map([["yoke-9", "Vale"]]));
     // ops is held, which would come first: here only app's task needs anyone.
     const st = app.state.status.get("p") as { agents: { name: string; blocked?: unknown }[] };
     for (const a of st.agents) delete a.blocked;
     const el = await panel();
-    expect(el.querySelector(".job .job-line.urgent")?.textContent).toBe("task-9 needs you");
+    expect(el.querySelector(".job .job-line.urgent")?.textContent).toBe(`${shown} needs you`);
   });
 
   it("doesn't list an agent held only at an optional tip as needing you", async () => {
