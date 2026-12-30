@@ -3898,8 +3898,8 @@ mod tests {
 
     #[test]
     fn what_let_a_message_through_before_never_sends_the_words_when_its_ticket_ends_mid_ask() {
-        // The swarm is read more than once: the ticket has failed by each of those reads in turn.
-        for (read, goes) in [(1, false), (2, true), (3, true)] {
+        // Its ticket has failed by the only read of the swarm, or by a second one, were there any.
+        for (read, goes) in [(1, false), (2, true)] {
             let s = with_app("m1");
             let dir = s.rig.dir.path();
             let ended = dir.join("ended.json");
@@ -3912,6 +3912,8 @@ mod tests {
             );
             fs::write(dir.join("on-status"), hook).unwrap();
             assert_eq!(relies(&s).is_ok(), goes, "read {read}");
+            let reads = fs::read_to_string(dir.join("reads")).unwrap();
+            assert_eq!(reads.lines().count(), 1, "read {read}");
             let sent = tickets(&s);
             assert_eq!(sent.len(), usize::from(goes), "read {read}: {sent:?}");
             assert!(
