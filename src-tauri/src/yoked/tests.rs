@@ -5673,7 +5673,7 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>) -> (super::agents::Outcome,
     let mut leader = cmd.spawn().unwrap();
     let guard = Kill(-(leader.id() as i32));
     let untagged = pid_in(&home.path().join("untagged.pid"));
-    pid_in(&home.path().join("tagged.pid"));
+    let tagged = pid_in(&home.path().join("tagged.pid"));
     // One it started, tagged too, leads a session of its own: newer, so it is listed first.
     let apart = pid_in(&home.path().join("apart.pid"));
     let _apart = Kill(apart);
@@ -5697,6 +5697,7 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>) -> (super::agents::Outcome,
     }
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let stopped = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let left = [leader.id() as i32, tagged, apart].map(super::tree::running);
     let survived = super::tree::running(untagged);
     let _ = leader.wait();
     drop(guard);
@@ -5707,6 +5708,7 @@ fn ends_a_tagged_session(id: &str, pid: Option<i32>) -> (super::agents::Outcome,
         !survived,
         "Stop left an untagged process in the agent's session and answered {stopped:?}"
     );
+    assert_eq!(left, [false; 3], "leader, tagged, apart: {stopped:?}");
     stopped
 }
 
