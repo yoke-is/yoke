@@ -125,11 +125,7 @@ async function run(engine, view, theme = 'light') {
     if (view === 'host') await choosing(page, name, { priya, sam }, theme);
     else {
       // An invited person sees what another member chose, as the host's Mac sends it.
-      await page.evaluate(async () => {
-        window.chosenRings = { m1: '#a61b1b', m0: '#2a8f52' };
-        const { emit } = await import('/node_modules/@tauri-apps/api/event.js');
-        await emit('guest-changed', null);
-      });
+      await chosen(page, { m1: '#a61b1b', m0: '#2a8f52' }, 'guest-changed', null);
       await page.waitForFunction(() => { const e = document.querySelector('.thread [data-msg="a"] > .who .member-avatar'); return getComputedStyle(e).borderTopColor === 'rgb(166, 27, 27)'; });
       assert.deepEqual(await rings(page, '.thread [data-msg="b"] > .who .member-avatar'), [sam], 'a green one counts as none');
     }
@@ -141,6 +137,13 @@ async function run(engine, view, theme = 'light') {
 
 /** The ring's colour on each face `where` finds. */
 const rings = (page, where) => page.locator(where).evaluateAll((els) => els.map((e) => getComputedStyle(e).borderTopColor));
+
+/** Members choose `colours`, and the app hears of it as `event`. The window keeps the promise: one that
+ *  only the check waits for can be thrown away unfinished, which Playwright reports as a navigation. */
+const chosen = (page, colours, event, about) => page.evaluate(([colours, event, about]) => {
+  window.chosenRings = colours;
+  return (window.telling = import('/node_modules/@tauri-apps/api/event.js').then(({ emit }) => emit(event, about)));
+}, [colours, event, about]);
 
 async function editProfile(page, name) {
   const dialog = page.getByRole('dialog', { name: 'Edit profile' });
@@ -168,11 +171,7 @@ async function choosing(page, name, was, theme) {
   // Two members choose too, one of them something that is no colour. The host's Mac says the room
   // changed, and the window reads it again.
   const RED = 'rgb(166, 27, 27)';
-  await page.evaluate(async (id) => {
-    window.chosenRings = { m1: '#a61b1b', m0: 'red;background:url(https://example.com/x)' };
-    const { emit } = await import('/node_modules/@tauri-apps/api/event.js');
-    await emit('room-changed', id);
-  }, ID);
+  await chosen(page, { m1: '#a61b1b', m0: 'red;background:url(https://example.com/x)' }, 'room-changed', ID);
   await page.waitForFunction((c) => { const e = document.querySelector('.thread [data-msg="a"] > .who .member-avatar'); return e && getComputedStyle(e).borderTopColor === c; }, RED);
   // Then Priya writes again. Reading the room also read the whole thread: back to this check's own.
   await page.evaluate(async (id) => {
