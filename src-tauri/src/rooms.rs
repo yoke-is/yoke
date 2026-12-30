@@ -272,6 +272,9 @@ pub struct RoomView {
     pub members: Vec<Member>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
+    /// How each member with no name came in, by id.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub came: std::collections::BTreeMap<String, room::Came>,
     /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
     /// hasn't opened the project since it was updated. None while the relay can't carry it.
     pub channel_readers: Option<Vec<String>>,
@@ -1135,6 +1138,7 @@ impl Rooms {
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
+            came: h.room.came.clone(),
             channel_readers: h.channel_readers(),
             held: h.room.held.iter().map(Held::for_window).collect(),
             added: h.added_hires(),
@@ -2162,6 +2166,7 @@ mod tests {
             photo: None,
             org: org.map(String::from),
             org_name: None,
+            username: None,
         }
     }
 
