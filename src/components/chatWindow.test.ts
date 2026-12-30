@@ -1466,6 +1466,14 @@ describe("unopened messages that @-mention the viewer, far from what's drawn", (
     expect(blue(view)).toEqual(["Mentions you: @all look at 200 (and 1 more above)", "Mentions you: @all look at 990"]);
   });
 
+  it("counts a reply also sent to the channel where it shows, not where its thread begins", async () => {
+    const { chat } = await import("../chat");
+    const { encodeReply } = await import("../replyLogic");
+    const context = encodeReply({ id: "t5", source: "message|t5", from: "You", text: "Hi", channel: true });
+    chat.threads.set("w", mentioning([100, 200]).map((e) => (e.type === "sent" && e.id === "t200" ? { ...e, context } : e)));
+    expect(blue(chatView(p as never))).toEqual(["Mentions you: @all look at 200 (and 1 more above)"]);
+  });
+
   it("goes to the nearest one when its mark is pressed, and then marks those on either side", async () => {
     let view = await press(chatView(p as never), 0);
     expect(view.querySelector('[data-msg="t200"].shown')).not.toBeNull();
@@ -1504,6 +1512,13 @@ describe("messages Yoke stopped asking about unanswered, far from what's drawn",
     view.dropScrollers(new Set());
     threads = chat.threads;
     threads.clear();
+  });
+
+  it("counts a reply also sent to the channel where it shows, not where its thread begins", async () => {
+    const { encodeReply } = await import("../replyLogic");
+    const context = encodeReply({ id: "t5", source: "message|t5", from: "You", text: "Hi", channel: true });
+    threads.set("w", unanswered([100, 200]).map((e) => (e.type === "sent" && e.id === "t200" ? { ...e, context } : e)));
+    expect(marks(chatView(p as never))).toEqual([["red", `${NONE}Ship 200 (and 1 more above)`]]);
   });
 
   it("keeps a red mark for them without drawing the chat back to them, and goes to the nearest when it is pressed", async () => {

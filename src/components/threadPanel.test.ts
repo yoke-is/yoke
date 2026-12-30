@@ -912,6 +912,84 @@ describe("the thread panel", () => {
     expect(under()).toEqual([["b", "Cancelled"], ["f#0", "Settled in"]]);
   });
 
+  it("says in the channel too that a reply also sent there hasn't gone or got no answer, and offers to ask again, whatever came after it", async () => {
+    const { chat, draw } = await start();
+    const now = Date.now();
+    const mine = { id: "a", source: "reply|a|a.md", from: "AD", text: "This one.", channel: true as const };
+    const later = { type: "posted", id: "f", at: now - 1000, file: "f.md", text: "It is live.", answers: "a" };
+    const gone = (at: number, state: string) => [sent("b", at, "Ship it", { context: encodeReply(mine) }), { type: "delivery", id: "b", at: at + 1000, state }];
+    const long = now - 86_400_000;
+    for (const [what, reply, says, again] of [
+      ["refused", gone(now - 70_000, "refused"), "Not sent to AD.", true],
+      ["sending", gone(now - 70_000, "saved"), "Sending to AD", false],
+      ["never answered", [sent("b", long, "Ship it", { context: encodeReply(mine) }), { type: "asked_again", id: "b", at: long + 60_000, resent: false, retry: 13, author: { role: "notice", name: "Yoke" } }], "When Yoke stopped asking", true],
+    ] as const) for (const after of [[], [later]]) {
+      chat.threads.set("p", [sent("a", long - 2000, "Which logo?"), answer("a", long - 1000, "This one."), ...reply, ...after] as never);
+      draw();
+      const channel = document.querySelector<HTMLElement>(".thread")!;
+      const under = [...channel.querySelectorAll('[data-msg="b"] ~ .working')].map((n) => n.textContent).join(" ");
+      expect(under, what).toContain(says);
+      expect(!!channel.querySelector(".ask-again"), what).toBe(again);
+    }
+  });
+
+  it("sends a reply to the same agent, about the same message, with and without the channel picked", async () => {
+    const agent = (id: string, at: number, cook: string, over = {}) => sent(id, at, "Look at this", { cook, label: cook, ...over });
+    app.state.status.set("p", { agents: ["birch", "fern", "sable"].map((name) => ({ name, role: "eng", state: "idle", backend: "claude" })) });
+    onTestFinished(() => { app.state.status.delete("p"); });
+    const elsewhere = [agent("y", 8, "sable"), answer("y", 9, "<!-- yoke:needs-answer -->\nWhich blue?")];
+    for (const [what, turns, cook] of [
+      ["the Concierge", [sent("a", 1, "Which logo?"), answer("a", 2, "This one.")], undefined],
+      ["an agent that answered", [agent("a", 1, "birch"), answer("a", 2, "This one.")], "birch"],
+      ["an agent that hasn't", [agent("a", 1, "birch")], "birch"],
+      ["the one of several that answered", [agent("a", 1, "birch", { group_id: "g" }), agent("a2", 1, "fern", { group_id: "g" }), answer("a2", 2, "This one.")], "fern"],
+    ] as const) {
+      const went = [];
+      for (const pick of [false, true]) {
+        vi.resetModules();
+        call.mockClear();
+        const { chat, to } = await start();
+        chat.threads.set("p", [...turns, ...elsewhere] as never);
+        await to("a");
+        if (pick) also().click();
+        write("Make it blue");
+        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+        await flush();
+        expect(sends(), what).toHaveLength(1);
+        const { message: _, context, ...rest } = sends()[0] as { message?: string; context?: string; cook?: string };
+        const { channel, ...about } = decodeReply(context)!;
+        expect([channel, rest.cook], what).toEqual([pick || undefined, cook]);
+        went.push({ rest, about });
+      }
+      expect(went[1], what).toEqual(went[0]);
+    }
+  });
+
+  it("is a new message, not the same one again, once the channel is picked or not after it didn't go", async () => {
+    const { to } = await start();
+    await to("a");
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => {
+      if (cmd === "chat_send") throw new Error("no");
+      return usual(cmd, a);
+    });
+    try {
+      const press = async () => {
+        document.querySelector<HTMLButtonElement>(".thread-panel .vc-send")!.click();
+        await flush();
+        return (sends().at(-1) as { message?: string }).message;
+      };
+      write("Just here.");
+      const first = await press();
+      expect(first).toBeTruthy();
+      expect(await press(), "pressed again").toBe(first);
+      also().click();
+      expect(await press(), "for the channel too").not.toBe(first);
+    } finally {
+      call.mockImplementation(usual);
+    }
+  });
+
   it("comes back unticked with an unticked reply that didn't go, whatever was picked since", async () => {
     const { to } = await start();
     await to("a");

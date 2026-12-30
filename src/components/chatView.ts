@@ -893,9 +893,10 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       const said = top.flatMap((t) => {
         const k = drawOnce(t, top);
         for (const replay of k.after) replay(prompts);
-        // Whether it is waited on and what answers it are in its thread; that it no longer holds is
-        // said wherever it shows.
-        const holds = k.nodes.filter((n) => n instanceof HTMLElement && !inThread.has(n) && (n.dataset.msg || n.matches(".working.cancelled, .working.settled")));
+        // What answers it, and the wait for that, are in its thread. That it no longer holds, hasn't
+        // gone or got no answer is said wherever it shows, with what the person can do about it.
+        const said = `.working.cancelled, .working.settled, .working.slow, .interrupted-wait${t.sending ? ", .working" : ""}`;
+        const holds = k.nodes.filter((n) => n instanceof HTMLElement && !inThread.has(n) && (n.dataset.msg || n.matches(said)));
         return holds.map((node) => ({ at: t.at, node }));
       });
       if (said.length) rows.push({ at: said[0].at, node: repliedTo(p, top[0], root) }, ...said);
