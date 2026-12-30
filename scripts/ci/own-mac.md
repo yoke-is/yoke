@@ -1,6 +1,6 @@
 # Our own CI Mac
 
-GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. One leg, `build-and-test (voice)` (Rust build, tests and clippy), can run on a self-hosted Mac instead. Everything else stays on GitHub's.
+GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. One leg, `build-and-test (voice)` (Rust build, the tests only that build has, and clippy), can run on a self-hosted Mac instead. Everything else stays on GitHub's.
 
 ## When a job goes there
 
@@ -10,7 +10,7 @@ GitHub runs five macOS jobs at once for us, so the merge queue waits for Macs. O
 - the repository variable `YOKE_OWN_MAC` is `on`;
 - the entry is first in the queue, so there is one job at a time and it holds one pull request;
 - that pull request comes from a branch of this repository, not a fork;
-- it changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
+- it changes nothing that could alter what the `speech_render` test finds, which only this leg runs and our Mac can't: the speech code or that test, `voice-tests.sh`, a Cargo file, `build.rs`, `.cargo/`, a `rust-toolchain` file or `.github/`.
 
 The leg with the script tests never goes there: it mounts disk images, which must not happen on a person's Mac.
 
@@ -29,7 +29,7 @@ A merge queue job runs the queued pull request's code on that Mac, so what is qu
 - **A sandbox lets it write nowhere else** but macOS's two shared temporary folders, which some tools use whatever `TMPDIR` says. What it adds there is deleted with the rest, and what was there it can't change. It also can't have macOS start something later or outside it, change settings, use the keychain or signal the runner, and it can't read the runner's sign-in. The runner's own worker program does reach the macOS security service behind the keychain, because its connection to GitHub needs it. A job that sets out to could put its own program in that one's place and make macOS ask for a password on that Mac's screen, but it still can't read that user's keychain files or the Mac's own, which hold its Wi-Fi passwords.
 - **Every process it started is ended,** including ones that cut themselves loose.
 
-A few Rust tests can't run in a sandbox: they start a sandbox of their own, `top`, or an app. `own-mac-skip.txt` lists them, and the "default features" leg runs them on GitHub's Macs. A new test like that fails only on our Mac: add it to the list. `speech_render` is on it too, because macOS's speech engine doesn't work in a sandbox. Entries that could change its result stay on GitHub's Macs (above).
+A few Rust tests can't run in a sandbox: they start a sandbox of their own, `top`, or an app. `own-mac-skip.txt` lists them. All but `speech_render` are in both builds, so the "default features" leg runs them on GitHub's Macs and the voice leg doesn't (`voice-tests.sh`). `speech_render` is on the list because macOS's speech engine doesn't work in a sandbox, so `voice-tests.sh` leaves it out on our Mac and `ci-gate`'s log says so. It never leaves out a library test: one that only the voice build has would run nowhere. Entries that could change its result stay on GitHub's Macs (above).
 
 A job doesn't start when its environment can't be made or the last one can't be cleared. What stays shared is the Mac itself: its network, what a job can read outside its own folder, which must hold no secrets, and macOS's own services for that user, of which the sandbox closes the ones known to start or keep things.
 

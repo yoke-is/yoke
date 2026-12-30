@@ -98,8 +98,9 @@ Personal details are never placed in a public Board task by this code.
 
 Priority changes also request a fresh review. Whole notes of at most 4,000 characters
 among the three latest audit-log notes accompany the ask as evidence, without changing
-its review identity. Longer notes are omitted rather than clipped; read the full task
-when needed. A reviewed P0 human action also shows a warning if its verdict omitted urgency.
+its review identity. A longer note is omitted rather than clipped, and so is every note
+older than it, which it may have reversed; read the full task when needed. A reviewed P0
+human action also shows a warning if its verdict omitted urgency.
 
 The reviewer can propose a corrected Unblock with `replacement_basis`, quoting the exact
 latest Unblock comment or an attached evidence note. The reviewer must explain how that

@@ -22,7 +22,7 @@ from=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '.head.repo.full_name //
 [ "$from" = "$GITHUB_REPOSITORY" ] || stay "#$pr is from $from"
 files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)') || stay "couldn't read the files of #$pr"
 [ -n "$files" ] && [ "$(wc -l <<<"$files")" -lt 3000 ] || stay "can't list every file of #$pr" # GitHub lists 3,000 at most.
-if hit=$(grep -m1 -E '^(src-tauri/src/speech|src-tauri/tests/speech_render\.rs$|src-tauri/(Cargo\.|build\.rs$)|Cargo\.|\.cargo/|(src-tauri/)?rust-toolchain|\.github/)' <<<"$files"); then
+if hit=$(grep -m1 -E '^(src-tauri/src/speech|src-tauri/tests/speech_render\.rs$|scripts/ci/voice-tests\.sh$|src-tauri/(Cargo\.|build\.rs$)|Cargo\.|\.cargo/|(src-tauri/)?rust-toolchain|\.github/)' <<<"$files"); then
   stay "#$pr changes $hit"
 fi
 echo "Our own Mac: #$pr is first in the queue" >&2
