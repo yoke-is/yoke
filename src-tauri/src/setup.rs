@@ -393,13 +393,14 @@ fn open_in(
         if let Some(dir) = made {
             let _ = std::fs::remove_dir(dir);
         }
-        let detail = e.to_string();
-        let message = if detail.contains("logged-in desktop session") || detail.contains("Bootstrap failed") {
-            "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
+        let next = if e.to_string().contains(LOG_IN_THERE) {
+            LOG_IN_THERE
         } else {
-            "Could not prepare this project's swarm. Check its folder and setup, then retry."
+            "Check its folder and setup, then retry."
         };
-        crate::bridge::BridgeError::Failed(message.into())
+        crate::bridge::BridgeError::Failed(format!(
+            "Could not prepare this project's swarm. {next}"
+        ))
     })?;
     let folder = if host == LOCAL {
         folder
@@ -660,13 +661,17 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
         b.run(host, Some(canonical), &argv, Duration::from_secs(120))
     })?;
     if !out.success() {
-        let why = out.stderr.trim();
-        let why = why.strip_prefix("ERR_KITCHEN ").unwrap_or(why);
-        return Err(crate::bridge::BridgeError::Failed(if why.is_empty() {
-            "Could not start this project's swarm on its Mac.".into()
-        } else {
-            format!("Could not start this project's swarm on its Mac: {why}")
-        }));
+        let could_not = "Could not start this project's swarm on its Mac";
+        let no_desktop = ["logged-in desktop session", "Bootstrap failed"];
+        return Err(crate::bridge::BridgeError::Failed(
+            if let Some(why) = open_refusal(&out.stderr) {
+                format!("{could_not}: {why}")
+            } else if no_desktop.iter().any(|said| out.stderr.contains(said)) {
+                format!("{could_not}. {LOG_IN_THERE}")
+            } else {
+                format!("{could_not}.")
+            },
+        ));
     }
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(same_folder(b.list_kitchens(host)?))
@@ -676,6 +681,15 @@ pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult
             "The project's swarm started but is not available yet.".into(),
         )
     })
+}
+
+/// What to do when a Mac takes no job for its desktop session.
+const LOG_IN_THERE: &str = "Log in to the selected Mac's desktop as its SSH account, then retry.";
+
+/// Kitchen's own reason in what a failed `kitchen open` printed. The project's `on-open.sh` prints
+/// there too, and that can hold anything, so none of the rest is shown or logged.
+fn open_refusal(stderr: &str) -> Option<&str> {
+    (stderr.lines().rev()).find_map(|line| line.strip_prefix("ERR_KITCHEN "))
 }
 
 /// Whether kitchen refused a plain `kitchen open`, changing nothing, because the sous it saved
@@ -749,7 +763,8 @@ fn open_here(kitchen: &Path, folder: &str, tools: &[String]) -> BResult<()> {
     let out =
         open_swarm(|args| run(kitchen, args, Path::new(folder), tools, wait).map_err(failed))?;
     if !out.success() {
-        return Err(failed(format!("kitchen open: {}", out.stderr.trim())));
+        let why = open_refusal(&out.stderr).unwrap_or("it failed");
+        return Err(failed(format!("kitchen open: {why}")));
     }
     Ok(())
 }
@@ -1686,10 +1701,14 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let folder = rig.dir.path().canonicalize().unwrap().display().to_string();
         let kitchen = rig.dir.path().join("kitchen");
-        let lost = "echo 'ERR_KITCHEN its transcript file is missing' >&2; exit 1";
+        // The project's own script prints first.
+        let lost = "printf 'TOKEN=x\\nERR_KITCHEN its transcript file is missing\\n' >&2; exit 1";
         refusing(&rig, REFUSALS[0], lost, &folder);
         let e = open_here(&kitchen, &folder, &[]).unwrap_err().to_string();
-        assert!(e.contains("its transcript file is missing"), "{e}");
+        assert!(
+            e.ends_with("kitchen open: its transcript file is missing"),
+            "{e}"
+        );
         assert_eq!(opens(&rig).len(), 2);
         // On another Mac too, in kitchen's words without its code.
         let e = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
@@ -1700,8 +1719,8 @@ mod tests {
             "{e}"
         );
         assert_eq!(opens(&rig).len(), 4);
-        // One with nothing to say leaves a whole sentence.
-        refusing(&rig, REFUSALS[0], "exit 1", &folder);
+        // One that gives no reason leaves a whole sentence, and shows nothing of the script's.
+        refusing(&rig, REFUSALS[0], "echo TOKEN=x >&2; exit 1", &folder);
         let e = ensure_kitchen_on(&rig.bridge, "box", &folder).unwrap_err();
         assert!(e.to_string().ends_with("swarm on its Mac."), "{e}");
         assert_eq!(opens(&rig).len(), 6);
@@ -1714,7 +1733,7 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_project_on_a_mac_nobody_is_logged_in_to_says_to_log_in_there() {
+    fn a_swarm_on_a_mac_nobody_is_logged_in_to_says_to_log_in_there() {
         use std::os::unix::fs::PermissionsExt;
         // With no desktop session, and with one that takes no job.
         let refused = "[ \"$1\" != bootstrap ] || { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }";
@@ -1726,9 +1745,17 @@ mod tests {
                 std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
                 std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let e = open_named_on(&rig.bridge, "box", &folder, "Far").unwrap_err();
-            let e = e.to_string();
-            assert!(e.contains("Log in to the selected Mac's desktop"), "{e}");
+            let add = open_named_on(&rig.bridge, "box", &folder, "Far").map(|_| ());
+            // As for a project given its own swarm.
+            let start = ensure_kitchen_on(&rig.bridge, "box", &folder).map(|_| ());
+            for e in [add.unwrap_err(), start.unwrap_err()] {
+                let e = e.to_string();
+                assert!(
+                    e.ends_with(&format!("swarm. {LOG_IN_THERE}"))
+                        || e.ends_with(&format!("on its Mac. {LOG_IN_THERE}")),
+                    "{e}"
+                );
+            }
         }
     }
 
