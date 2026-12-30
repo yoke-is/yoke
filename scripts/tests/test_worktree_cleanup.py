@@ -645,8 +645,8 @@ class ProjectTest(unittest.TestCase):
             return json.dumps(self.prs)
         raise AssertionError(args)
 
-    def worktree(self, name, message, merged=True, base="main"):
-        path = self.repo / "wt" / name
+    def worktree(self, name, message, merged=True, base="main", parent="wt"):
+        path = self.repo / parent / name
         self.git("worktree", "add", "-q", "-b", name, str(path), "main")
         self.git("commit", "-q", "--allow-empty", "-m", message, at=path)
         target = path / "src-tauri" / "target"
@@ -1743,6 +1743,16 @@ class ProjectTest(unittest.TestCase):
         # Two folders on a disk that tells case apart.
         leads = {"leads": [("/v/fix", "/v/Fix/src-tauri/target")]}
         self.assertTrue(cleanup.used_elsewhere(leads, "/v/Fix/src-tauri/target"))
+
+    @unittest.skipUnless(hasattr(cleanup.fcntl, "F_GETPATH"), "only a Mac gives a folder its on-disk name")
+    def test_a_worktree_listed_in_another_case_does_not_count_as_using_itself(self):
+        (self.repo / "wt").mkdir()
+        if not (self.repo / "WT").is_dir():
+            self.skipTest("needs a disk that treats letter case as the same name")
+        path = self.worktree("done", "app-a1b", parent="WT")
+        self.assertIn(str(path), self.git("worktree", "list", "--porcelain"))
+        self.assertNotEqual(str(path), cleanup.one_name(path))
+        self.assertEqual(self.reasons()["done"], "would-remove")
 
     def test_a_worktrees_own_links_dont_keep_it_wherever_it_is(self):
         bare = self.home / "b.git"
