@@ -26,6 +26,9 @@ describe("readingMarker", () => {
   it("reads the bead and both asks", () => {
     expect(readingMarker(ok)).toEqual({ bead: "task-7k2.6", a: A, b: B });
     expect(readingMarker(marker(`b=msg-${B} a=msg-${A} bead=yoke-7k2.6`))).toEqual({ bead: "yoke-7k2.6", a: A, b: B });
+    // Asks read from the project's server, sent from a Mac and from the web app.
+    const web = "s-3f2b9c1a-7d4e-4b8a-9c2f-1a2b3c4d5e6f";
+    expect(readingMarker(marker(`bead=task-7k2.6 a=msg-s-${A} b=msg-${web}`))).toEqual({ bead: "task-7k2.6", a: `s-${A}`, b: web });
   });
   it("is undefined for words with no marker, and for one in code", () => {
     expect(readingMarker("Plain reply")).toBeUndefined();

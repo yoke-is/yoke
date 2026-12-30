@@ -5,7 +5,7 @@ import { button, focusKeyed } from "../dom";
 import { openViewer } from "./attachmentViewer";
 import { closeDialog, dialogOverlay, openDialog } from "./dialogs";
 
-vi.mock("../room", () => ({ prepareInvite: vi.fn(), roomFacts: () => document.createElement("div") }));
+vi.mock("../room", () => ({ shareAs: vi.fn(), prepareInvite: vi.fn(), roomFacts: () => document.createElement("div") }));
 
 /** Like the window's render: every redraw builds a new toolbar button, keyed so focus can find it again. */
 function draw() {
