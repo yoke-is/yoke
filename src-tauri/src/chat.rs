@@ -2827,7 +2827,7 @@ impl Threads {
                 let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
-                        if self.only_telling_left(project, &post) {
+                        if self.nothing_left_to_send(project, &post) {
                             continue;
                         }
                         if let Err(error) = self.held_agent_note(thread, &post) {
