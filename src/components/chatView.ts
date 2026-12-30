@@ -12,7 +12,7 @@ import { openAgentChatLog } from "./agentChatLogPanel";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
-import { agents, autoRetire } from "../agents";
+import { agents } from "../agents";
 import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
@@ -41,7 +41,6 @@ import { beadsLabel, kitchenLabel, peopleOnly, type KitchenStatus, type Project,
 import { environments } from "../registryLogic";
 import { agentName, conciergeName, displayName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, withoutStatusLine, waitState, waitingSince, retriesRanOut, isMine, authorName, authorPlace, queuedBehind, busyLeadLine, canDelete, sourceOfPart, SLOW_MS, AUTO_RETRIES, type ChatEvent, type Mentionable, type ReplyPart, type Turn, mentionSource, namesBead } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { sendingTurns } from "./sendingTurns";
@@ -2673,10 +2672,7 @@ export function tickClocks() {
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
     const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());
-    el.textContent = retireText(left, el.dataset.show === "ring");
-    // The ring beside the count drains with it, without a whole-window redraw.
-    const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
-    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / Number(el.dataset.wait ?? autoRetire.delayMs)));
+    el.textContent = retireText(left);
   }
 }
 
