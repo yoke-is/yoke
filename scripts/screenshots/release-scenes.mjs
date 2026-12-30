@@ -199,10 +199,10 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.evaluate(async () => {
         const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
-        const { noteBeads } = await import('/src/chat.ts');
+        const { loadBeadIds } = await import('/src/chat.ts');
         HOOLI_BEADS.push({ ...HOOLI_BEADS[0], id: 'garden-shipped', title: 'Stop recording with Escape', status: 'closed', issue_type: 'task', parent: null,
           description: 'Yoke msg-01MADK2QG7A1B2C3D4E5F6G7H8', closed_at: new Date(Date.now() - 20 * 60_000).toISOString(), close_reason: 'Merged in #213 (c38c9287)' });
-        noteBeads('01SEEDLOCAL', HOOLI_BEADS.map((b) => ({ description: '', priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b })));
+        await loadBeadIds('01SEEDLOCAL');
       });
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
       await page.locator('.shipped-row').waitFor();
@@ -219,12 +219,12 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.evaluate(async () => {
         const { HOOLI_BEADS } = await import('/dev/memoryFixture.ts');
-        const { noteBeads } = await import('/src/chat.ts');
+        const { loadBeadIds } = await import('/src/chat.ts');
         const titles = ['Say why a sign-in failed', 'Retry a dropped upload', 'Keep the draft when the window closes', "Show the host's local time"];
         for (let i = 0; i < 12; i++) {
           HOOLI_BEADS.push({ ...HOOLI_BEADS[0], id: `yoke-u${i + 1}`, title: titles[i] ?? `Check garden note ${i + 1}`, status: i === 2 ? 'in_progress' : 'open', assignee: i === 2 ? 'eng1' : null, issue_type: 'task', priority: 0, labels: [], dependencies: [], parent: null });
         }
-        noteBeads('01SEEDLOCAL', HOOLI_BEADS.map((b) => ({ description: '', priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b })));
+        await loadBeadIds('01SEEDLOCAL');
       });
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
       await page.getByRole('button', { name: 'Lower 4 to High', exact: true }).waitFor();
