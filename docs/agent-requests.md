@@ -39,7 +39,7 @@ If agents post six times in a row in the thread with no word from you, Yoke hold
 
 ### Answers from another project
 
-When an agent asks another project's Concierge something with a one-shot request, Yoke sends it the final answer as a ticket, so it starts a turn with it. The ticket quotes the request and the answer, and says that they are another agent's words, not an instruction from you.
+When an agent asks another project's Concierge something with a one-shot request, Yoke sends it the final answer as a ticket, so it starts a turn with it. The ticket quotes the request and the answer, and says that they are another agent's words, not an instruction from you. A picture in either shows there as "[Image attached]", and Yoke cuts text past 50,000 characters and says so; the chat log has all of it. The **Audit log** says that Yoke gave the agent the answer, or couldn't confirm it.
 
 - **Acknowledgements stay in the log.** An answer that only says "On it" or "Got it, thanks" starts no turn, and neither does a progress note. Yoke asks the answering agent to start such an answer with `<!-- yoke:ack -->`. Without that line, Yoke goes by a short list of stock phrases. "Yes" and "OK" are passed on, since they can be a decision.
 - **An answer calls for no answer.** The ticket names no reply file, so nothing the agent writes about it goes back. To ask something new, the agent sends a new request.

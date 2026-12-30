@@ -79,14 +79,28 @@ pub(crate) fn answered_request(text: &str) -> Option<&str> {
     rest.split_once(')').map(|(id, _)| id)
 }
 
-/// `text` with every line marked as a quote, so none can pass for Yoke's own words.
+/// The most characters of an answer, or of the request it answers, that a ticket quotes. A ticket is
+/// one command argument, and macOS refuses to start a command whose arguments pass 1 MB.
+const MAX_QUOTED: usize = 50_000;
+
+/// `text` with every line marked as a quote, so none can pass for Yoke's own words. Its pictures
+/// stay in the log, and what is past `MAX_QUOTED` too, which a last line says.
 fn quoted(text: &str) -> String {
-    text.trim()
+    let text = crate::chat::text_only(text.trim());
+    let (text, cut) = match text.char_indices().nth(MAX_QUOTED) {
+        Some((end, _)) => (
+            &text[..end],
+            "\n(Yoke cut this here: the rest is only in the Agent-to-agent chat log.)",
+        ),
+        None => (&text[..], ""),
+    };
+    let lines = text
         .replace("\r\n", "\n")
         .split(crate::chat::is_line_break)
         .map(|line| format!("> {line}"))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    lines + cut
 }
 
 impl TryFrom<Event> for Message {

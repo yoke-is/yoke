@@ -1159,8 +1159,25 @@ impl Threads {
         } else {
             &answer.to.name
         };
+        let audit = |action: String| {
+            let yoke = crate::audit::Actor {
+                name: "Yoke".into(),
+                kind: "yoke".into(),
+                id: None,
+            };
+            let mut fact = crate::audit::Fact::now("answer", action, yoke);
+            fact.agent = Some(answer.to.name.clone());
+            fact.link = Some(format!("agent:{}", answer.id));
+            if let Err(e) = crate::audit::record(bridge.store().dir(), &source.id, &[fact]) {
+                crate::applog::write(&format!("An answer's audit entry wasn't kept: {e}"));
+            }
+        };
+        let (from, to) = (&answer.from.name, &answer.to.name);
         match bridge.ticket_from_yoke(source, cook, &answer.answer_ticket(request)) {
-            Ok(_) => crate::store::write_json(&receipt, &true)?,
+            Ok(_) => {
+                crate::store::write_json(&receipt, &true)?;
+                audit(format!("Yoke gave {to} the answer from {from}"));
+            }
             Err(error) if nothing_queued(&error) => {
                 fs::remove_file(&receipt)?;
                 if answer_found_no_swarm(&error) {
@@ -1172,6 +1189,9 @@ impl Threads {
             Err(error) => {
                 crate::report::record(&format!(
                     "an answer may not have reached the agent that asked: {error}"
+                ));
+                audit(format!(
+                    "Yoke couldn't confirm that {to} got the answer from {from}"
                 ));
                 // A refusal is about this agent. A swarm that didn't confirm could lose the other
                 // answers their only try.
@@ -3690,7 +3710,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_calls_for_no_answer_so_two_agents_cant_loop() {
+    fn an_answer_calls_for_no_answer_and_one_given_goes_nowhere() {
         let rig = crate::bridge::tests::Rig::new();
         let source = pair(&rig);
         let t = Threads::new(rig.bridge.store().dir());
@@ -3778,6 +3798,76 @@ mod tests {
         rig.kitchen_cases("  ticket) echo 'ERR_KITCHEN unknown cook sous' >&2; exit 1 ;;");
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert_eq!(tickets_to(&rig, "ad").len(), 2);
+    }
+
+    #[test]
+    fn an_answer_with_a_picture_or_very_long_arrives_and_holds_back_no_other() {
+        let picture = format!(
+            "Done.\n![Board (actual)](data:image/png;base64,{})",
+            "A".repeat(1_500_000)
+        );
+        // Each line, and each quotation mark on the way to another Mac, makes the ticket longer.
+        let long = "it's\n".repeat(400_000);
+        for host in [crate::store::LOCAL, "box"] {
+            for (said, kept, cut) in [
+                (&picture, "> Done.\n> [Image attached]", false),
+                (&long, "> it's\n> it's\n", true),
+            ] {
+                let rig = crate::bridge::tests::Rig::new();
+                let source = rig.project(host, "ad", "/");
+                let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+                let target = rig.project(host, "ap", "/");
+                rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+                let t = Threads::new(rig.bridge.store().dir());
+                for (file, said) in [("one.md", said.as_str()), ("two.md", "Green.")] {
+                    request(&rig, &source, file, "AD", "@AP how is it?");
+                    t.outbox(&rig.bridge, &source.id).unwrap();
+                    let asked = last_message(&t, &source.id);
+                    answer(&rig, &format!("{asked}.md"), said);
+                    t.poll(&rig.bridge, &source.id).unwrap();
+                }
+                let polled = t.outbox(&rig.bridge, &source.id).unwrap();
+                assert!(polled.errors.is_empty(), "{:?}", polled.errors);
+                let sent = tickets_to(&rig, "ad");
+                let [(_, first), (_, second)] = &sent[..] else {
+                    panic!("expected two tickets on {host}, got {}", sent.len())
+                };
+                assert!(first.contains(kept) && !first.contains("base64"));
+                assert_eq!(first.contains("\n(Yoke cut this here:"), cut);
+                assert!(second.contains("> Green."), "{second}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_audit_log_says_whether_an_answer_was_handed_over() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        let got = two_answers_waiting(&rig, &source, &t);
+        rig.kitchen_cases("  ticket) echo boom >&2; exit 1 ;;");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        rig.kitchen_cases("");
+        t.answers_paused.lock().unwrap().clear();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let log = crate::audit::read(rig.bridge.store().dir(), &source.id).unwrap();
+        let said: Vec<_> = (log.entries.into_iter())
+            .filter(|e| e.kind == "answer")
+            .map(|e| (e.action, e.link.unwrap()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "Yoke couldn't confirm that AD got the answer from AP".to_string(),
+                    format!("agent:{}", got[0])
+                ),
+                (
+                    "Yoke gave AD the answer from AP".to_string(),
+                    format!("agent:{}", got[1])
+                ),
+            ]
+        );
     }
 
     #[test]
