@@ -2611,8 +2611,15 @@ pub(crate) mod tests {
             s.threads.open_index(&s.project.id, due).unwrap()
         };
         assert_eq!(due(&s), 0);
-        // Confirmed or not.
-        for ticket in [None, Some("t2".into())] {
+        let ticket_now = |s: &Swarm| {
+            let of = |i: &mut OpenIndex| {
+                let m = i.asked.iter().find(|m| m.id == "m2").unwrap();
+                m.ticket.clone()
+            };
+            s.threads.open_index(&s.project.id, of).unwrap()
+        };
+        // Confirmed or not. The ticket it joined counts until there is a new one.
+        for (ticket, now) in [(None, "t1"), (Some("t2".into()), "t2")] {
             s.add(Event::AskedAgain {
                 id: "m2".into(),
                 at: s.sent + 2000,
@@ -2622,6 +2629,7 @@ pub(crate) mod tests {
                 author: Author::default(),
             });
             assert_eq!(due(&s), 0);
+            assert_eq!(ticket_now(&s).as_deref(), Some(now));
         }
     }
 
