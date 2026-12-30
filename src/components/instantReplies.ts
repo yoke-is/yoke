@@ -29,7 +29,7 @@ export function instantReplies(p: Project, call: Call): HTMLElement | null {
   const show = (now: InstantStanding) => {
     box.checked = on = now.on;
     unsaved = false;
-    const said = now.trouble ? `${now.trouble} Until that changes, messages go straight to your agents.` : "";
+    const said = now.trouble ? `${now.trouble} Until that changes, messages go without an instant reply.` : "";
     // Written again, a screen reader would read it again.
     if (note.textContent !== said) note.textContent = said;
     withContext(label, controlContext(`Turn Instant replies ${on ? "off" : "on"} for ${p.name}`, p));

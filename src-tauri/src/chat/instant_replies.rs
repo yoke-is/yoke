@@ -23,7 +23,7 @@ const LISTED_MS: u64 = 60_000;
 
 const ON_SERVER: &str = "Instant replies don't work yet in a project on Yoke's server.";
 
-const NOT_LISTED: &str = "Yoke can't reach this project's agents.";
+const NOT_LISTED: &str = "Yoke hasn't heard from this project's agents for over a minute.";
 
 /// The host's message, as the window sent it.
 pub struct HostMessage<'a> {

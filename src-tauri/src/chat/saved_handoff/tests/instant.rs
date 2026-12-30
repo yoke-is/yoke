@@ -292,8 +292,11 @@ fn the_switch_says_once_the_agents_haven_t_been_listed_for_a_minute() {
         }
         let said = |after: u64| d.all.standing_at(p, now_ms() + after).trouble;
         assert_eq!(said(MINUTE / 2), None);
-        let not_listed = "Yoke can't reach this project's agents.";
+        let not_listed = "Yoke hasn't heard from this project's agents for over a minute.";
         assert_eq!(said(MINUTE).as_deref(), Some(not_listed));
+        // Nobody asks them while everything is stopped.
+        fs::write(d.bridge.store().dir().join(crate::stop::FILE), "{}").unwrap();
+        assert_eq!(said(MINUTE), None);
     }
 }
 

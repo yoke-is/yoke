@@ -8,7 +8,7 @@ import { chromium } from "playwright-core";
 const out = process.argv[2] ?? ".";
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch();
-const TROUBLE = "No Claude account has room for an instant reply. Until that changes, messages go straight to your agents.";
+const TROUBLE = "No Claude account has room for an instant reply. Until that changes, messages go without an instant reply.";
 try {
   for (const colorScheme of ["light", "dark"]) {
     const page = await (await browser.newContext({ colorScheme, viewport: { width: 1200, height: 900 } })).newPage();

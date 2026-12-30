@@ -46,7 +46,7 @@ it("says why it doesn't work while it is on", async () => {
   call.mockResolvedValue({ on: true, trouble: "No Claude account has room for an instant reply." });
   const { box, status } = await shown();
   await vi.waitFor(() => expect(box.checked).toBe(true));
-  expect(status.textContent).toBe("No Claude account has room for an instant reply. Until that changes, messages go straight to your agents.");
+  expect(status.textContent).toBe("No Claude account has room for an instant reply. Until that changes, messages go without an instant reply.");
 });
 
 it("goes back when a change isn't saved, and can't be changed when it can't be read", async () => {
