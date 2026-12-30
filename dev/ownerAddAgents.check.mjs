@@ -29,12 +29,12 @@ try {
   await dialog.locator(".agent-there summary").click();
   await dialog.locator("button.type-tile", { hasText: "Codex" }).click();
   await dialog.locator('input[name="cook"]').fill("helper");
-  await dialog.locator('button[type="submit"]').click();
-  const said = dialog.locator(".hire-status .notice");
+  await dialog.locator('form[aria-label="New agent"] button[type="submit"]').click();
+  const said = dialog.locator('form[aria-label="New agent"] .hire-status .notice');
   await said.waitFor({ timeout: 10000 });
   const text = await said.innerText();
   console.log("owner add:", text);
-  if (!text.startsWith("Added helper on DROdio's Mac")) throw new Error(`not added: ${text}`);
+  if (!text.startsWith("Added helper on Marlow's Mac")) throw new Error(`not added: ${text}`);
   await owner.screenshot({ path: `${out}/${tag}-2-owner-added.png` });
   await owner.close();
 

@@ -18,7 +18,7 @@ try{
  const cancelledPoll=/^Fetch API cannot load \S+\/dev\/beads\.local\.json(\?t=\d+)? due to access control checks\.\n/;
  page.on('pageerror',error=>{if(!(engine==='webkit'&&cancelledPoll.test(error.stack)))errors.push(error.message);});
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
- await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
+ await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch({ maxRetries: 2 });await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  // The fixture uses the built-in board, independently of any developer's optional local dump.
  await page.route('**/dev/beads.local.json*',route=>route.fulfill({status:404,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:'{}'}));
  // Each wrapper address replays, in order, the responses Rust's protocol gave one token (dev/previewWrapper.check.mjs).
@@ -72,19 +72,20 @@ try{
  await sketch.getByLabel('Sketch note',{exact:true}).fill('Give the title more room');
  await sketch.locator('label:has([data-testid="toolbar-freedraw"])').click();
  const canvas=sketch.locator('canvas').last();const box=await canvas.boundingBox();assert.ok(box);
- await page.mouse.move(box.x+100,box.y+130);await page.mouse.down();await page.mouse.move(box.x+220,box.y+170,{steps:12});await page.mouse.up();
- await sketch.getByRole('button',{name:'Attach sketch',exact:true}).waitFor();
+ await page.mouse.move(box.x+300,box.y+130);await page.mouse.down();await page.mouse.move(box.x+420,box.y+170,{steps:12});await page.mouse.up();
+ await sketch.getByRole('button',{name:'Send to chat',exact:true}).waitFor();
  await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-sketch-')&&JSON.parse(JSON.parse(localStorage.getItem(k)).scene).elements.some(e=>!e.isDeleted)));
  await sketch.getByRole('button',{name:'Keep draft',exact:true}).click();
  await page.reload();await page.locator('html[data-mock-ready]').waitFor({state:'attached'});await page.getByRole('button',{name:'Draw on a canvas',exact:true}).click();
  await sketch.getByLabel('Sketch note',{exact:true}).waitFor();
- await page.waitForFunction(()=>document.querySelector('.inline-sketch input')?.value==='Give the title more room');
+ await page.waitForFunction(()=>document.querySelector('.inline-sketch input[aria-label="Sketch note"]')?.value==='Give the title more room');
  await page.waitForTimeout(300);
  await page.screenshot({path:out+'/'+engine+'-sketch.png'});
- await sketch.getByRole('button',{name:'Attach sketch',exact:true}).click();
+ // Beside a message being written, the sketch waits for its Send.
+ await page.locator('.composer-wrap .vc-text').evaluate(el=>{el.value='re: yoke-7k2.6 Please use this sketch.';el.dispatchEvent(new Event('input'));});
+ await sketch.getByRole('button',{name:'Send to chat',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
- await page.locator('.composer-wrap .vc-text').fill('re: yoke-7k2.6 Please use this sketch.');
  await page.locator('.composer-wrap .vc-send').click();
  const sent=page.locator('.msg.me').filter({hasText:'Please use this sketch.'});
  await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));
