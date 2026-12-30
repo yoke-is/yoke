@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
+mod lead;
 mod remote;
 pub(crate) use remote::folder_account;
 pub use remote::{remote_accounts, remote_hosts, Remote};
@@ -34,6 +35,8 @@ const HANDOFF_PROBLEM: &str = "Yoke couldn't move the agent: The ticket handover
 /// [`held_agents`] reads it back from the log.
 const OLD_RETIRED: &str = "The old agent was retired.";
 const HANDOFF_PENDING: &str = "handoff_pending";
+/// Opens the error of a lead's move that began and didn't end on its new login ([`lead`]).
+const LEAD_PROBLEM: &str = "Yoke couldn't move the lead: ";
 const LEAD_PENDING: &str = "lead_pending";
 const LEAD_BUTTON_PENDING: &str = "lead_button_pending";
 const LEAD_UNDO_PENDING: &str = "lead_undo_pending";
@@ -1607,6 +1610,11 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
+    // The roster has a lead only as one that stays, so its move back is checked where it is made
+    // ([`Live::apply`]): whose it is, and which login it is on.
+    if last.cook == "sous" {
+        return attempt(m, back_from(last, None), "undo", now_secs());
+    }
     let (cooks, _, me) = m.read()?;
     let cook = cooks
         .iter()
@@ -1626,21 +1634,26 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     if !mine {
         return Err(failed("the agent isn't yours"));
     }
-    let back = Move {
+    let back = back_from(last, cook.active.clone());
+    if m.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    attempt(m, back, "undo", now_secs())
+}
+
+/// The move that undoes `last`.
+fn back_from(last: &Move, active: Option<String>) -> Move {
+    Move {
         project: last.project.clone(),
         cook: last.name_after().to_string(),
         from: last.to.clone(),
         from_label: last.to_label.clone(),
         to: last.from.clone(),
         to_label: last.from_label.clone(),
-        active: cook.active.clone(),
+        active,
         renamed: None,
         at_percent: None,
-    };
-    if m.stopped() {
-        return Ok(Outcome::Stopped);
     }
-    attempt(m, back, "undo", now_secs())
 }
 
 /// [`move_back`] of the log's latest move, if it is still `cook`'s in `project`, through the mover
@@ -1648,6 +1661,7 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
 pub fn undo_last(
     b: &KitchenBridge,
     stop: &crate::stop::Stop,
+    threads: Option<&crate::chat::Threads>,
     project: &str,
     cook: &str,
 ) -> Result<Outcome> {
@@ -1656,11 +1670,7 @@ pub fn undo_last(
         .ok_or_else(|| failed("that move isn't the latest one any more"))?;
     let p = b.store().get_project(project)?;
     if p.is_local() {
-        let live = Live {
-            b,
-            stop,
-            threads: None,
-        };
+        let live = Live { b, stop, threads };
         return move_back(&live, &last.moved);
     }
     let there = Remote::new(b, stop, &p.kitchen.host, crate::owners::current(b));
@@ -2610,7 +2620,7 @@ impl Mover for Live<'_> {
         Ok((cooks, accts, me))
     }
 
-    fn apply(&self, m: &Move, _how: &str) -> Result<Applied> {
+    fn apply(&self, m: &Move, how: &str) -> Result<Applied> {
         // The watcher and buttons can request a move together. Keep the local cutover
         // serialized from the fresh roster check through the ticket handover.
         if m.cook != "sous" && self.stopped() {
@@ -2670,8 +2680,7 @@ impl Mover for Live<'_> {
             return Err(failed("the agent's state changed"));
         }
         if lead {
-            // Resumed on another account, its conversation stops at a prompt Yoke never answers.
-            return Err(failed("the lead keeps its account"));
+            return self.move_lead(&self.lead(&p, &k)?, &p, m, how);
         }
         // Every other agent is replaced. A Claude conversation can't follow its agent to another
         // account: resumed there, Claude Code stops at "This session belongs to another account",
@@ -2842,6 +2851,53 @@ fn replace(
     })
 }
 
+impl Live<'_> {
+    fn lead<'a>(
+        &'a self,
+        p: &'a crate::store::Project,
+        k: &'a crate::store::KitchenRef,
+    ) -> Result<lead::Lead<'a>> {
+        let kitchens = self.b.list_kitchens(&k.host)?;
+        let mut found = (kitchens.into_iter()).filter(|x| x.name == k.name || x.id == k.name);
+        let (Some(kitchen), None) = (found.next(), found.next()) else {
+            return Err(failed("its swarm couldn't be told apart"));
+        };
+        Ok(lead::Lead {
+            b: self.b,
+            kitchen: k,
+            kitchen_id: kitchen.id,
+            known: lead::Known::on_this_mac(self.b, p, self.stop),
+            waits: lead::WAITS,
+        })
+    }
+
+    /// Run `lead`'s move, logged as under way once it begins, so a Yoke that quits meanwhile
+    /// settles it from Kitchen's status ([`finish_lead`]). A move that began and ended badly is
+    /// also said in the project's thread: it can leave the project without a working lead.
+    fn move_lead(
+        &self,
+        lead: &lead::Lead,
+        p: &crate::store::Project,
+        m: &Move,
+        how: &str,
+    ) -> Result<Applied> {
+        let pending = match how {
+            "button" => LEAD_BUTTON_PENDING,
+            "undo" => LEAD_UNDO_PENDING,
+            _ => LEAD_PENDING,
+        };
+        let moved = lead.run(m, || log_move(self.b.store(), m, pending, now_secs()));
+        if let (Err(BridgeError::Failed(e)), Some(threads)) = (&moved, self.threads) {
+            if e.starts_with(LEAD_PROBLEM) {
+                if let Err(e) = threads.record_notice(p, None, None, e) {
+                    eprintln!("yoke: couldn't say in the thread how the lead's move ended: {e}");
+                }
+            }
+        }
+        moved.map(|()| Applied::Moved(None))
+    }
+}
+
 /// Log a move that `error` ended, with the name of the new agent it tried to hire, if any. A failed
 /// handover holds the agent for the person; anything else is marked to be tried again
 /// ([`held_agents`]). A retry is safe: an agent moved in place, or a lead whose change went
@@ -2854,7 +2910,13 @@ fn log_failed(
     tried: Option<&str>,
     at: i64,
 ) -> Result<()> {
-    let detail = if m.cook == "sous" {
+    let began = match error {
+        BridgeError::Failed(message) => message.strip_prefix(LEAD_PROBLEM),
+        _ => None,
+    };
+    let detail = if m.cook == "sous" && began.is_some() {
+        began
+    } else if m.cook == "sous" {
         Some("The lead account change couldn't start. Check the lead's live screen and the destination account.")
     } else {
         match error {
@@ -2862,7 +2924,8 @@ fn log_failed(
             _ => None,
         }
     };
-    let retry = m.cook == "sous" || detail.is_none();
+    // A lead's move that began isn't tried again until the person asks.
+    let retry = (m.cook == "sous" && began.is_none()) || detail.is_none();
     log_move_line(store, m, "failed", at, detail, retry.then_some(tried))
 }
 

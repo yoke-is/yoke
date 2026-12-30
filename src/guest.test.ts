@@ -457,6 +457,28 @@ describe("the web app's start page", () => {
 
 describe("the sidebar's Leave", () => {
   const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the owner's Mac", name: "k" }, chief: "" };
+  it("says that leaving stops the agents this person started for the project here", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    for (const folder of [null, "/Users/me/Projects/Rocket"]) {
+      // One they started agents for in another shared project says nothing of this one.
+      app.state.joined = [view({ room: "other", admitted: true, folder: "/Users/me/Projects/Other" }), view({ admitted: true, host_online: true, folder })];
+      const b = guestLeaveButton(rocket as never)!;
+      document.body.replaceChildren(b);
+      b.click();
+      expect(document.querySelector("dialog")!.textContent!.includes("Any agents you started for it on this Mac stop; your folder stays.")).toBe(!!folder);
+    }
+  });
+
+  it("names the owner after saying the agents stop", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "r", admitted: true, host_online: true, host: { name: "Lena Ortiz" }, folder: "/Users/me/Projects/Rocket" })];
+    const b = guestLeaveButton(rocket as never)!;
+    document.body.replaceChildren(b);
+    b.click();
+    expect(document.querySelector("dialog")!.textContent).toContain("Any agents you started for it on this Mac stop; your folder stays. To come back, you'd need a secret link Lena Ortiz hasn't revoked, or a new invite.");
+  });
+
   it("asks before a guest still in the project leaves", async () => {
     const { guestLeaveButton } = await import("./guest");
     app.state.joined = [view({ admitted: true, host_online: true })];
@@ -478,6 +500,23 @@ describe("the sidebar's Leave", () => {
     guestLeaveButton(rocket as never)!.click();
     expect(document.querySelector("dialog")).toBeNull();
     await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
+  });
+  it("takes the project's unsent words with it once left, and not when leaving fails", async () => {
+    const { guestLeaveButton } = await import("./guest");
+    const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+    keepSettingsDraft("library-paste:r", "Notes");
+    keepSettingsDraft("library-paste:other", "Theirs");
+    app.state.joined = [view({ removed: true })];
+    app.call.mockRejectedValue({ kind: "failed", message: "No answer." });
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("guest_leave", { id: "r" }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(settingsDraft("library-paste:r")).toBe("Notes");
+    app.call.mockResolvedValue(null);
+    guestLeaveButton(rocket as never)!.click();
+    await vi.waitFor(() => expect(settingsDraft("library-paste:r")).toBeUndefined());
+    expect(settingsDraft("library-paste:other")).toBe("Theirs");
+    keepSettingsDraft("library-paste:other", null);
   });
   it("isn't there for a project the guest didn't join", async () => {
     const { guestLeaveButton } = await import("./guest");
@@ -719,6 +758,8 @@ describe("joining with no name on the account", () => {
     await submitJoin(nameless);
     const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
     expect(dialog.textContent).toContain("Add your name to join");
+    // They pressed Join, so the keyboard is ready for the name.
+    expect(document.activeElement).toBe(dialog.querySelector("input[name=name]"));
     expect(joins()).toEqual([]);
     const name = dialog.querySelector<HTMLInputElement>("input[name=name]")!;
     const form = dialog.querySelector("form")!;
@@ -747,6 +788,15 @@ describe("joining with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).not.toBeNull();
   });
 
+  it("leaves Join ready to press after the person closes it", async () => {
+    await submitJoin(nameless);
+    let drawn: HTMLButtonElement | undefined;
+    app.render.mockImplementation(() => void (drawn = welcome(() => {}).querySelector<HTMLButtonElement>("form button[type=submit]")!));
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    expect([drawn!.textContent, drawn!.disabled]).toEqual(["Join", false]);
+  });
+
   it("says why when the name can't be saved, and stays open to try again", async () => {
     await submitJoin(nameless);
     app.call.mockImplementation(async (cmd: string) => {
@@ -767,6 +817,246 @@ describe("joining with no name on the account", () => {
     expect(document.querySelector("dialog.join-name")).toBeNull();
     expect(app.call.mock.calls.some(([cmd]) => cmd === "auth_set_name")).toBe(false);
   });
+  /** Join with `link` as `person`, the relay answering each guest_join with the next of `answers`. */
+  async function joinAnswered(person: object, answers: (() => unknown)[]) {
+    let account = person;
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "auth_person") return account;
+      if (cmd === "auth_set_name") return (account = { ...account, name: args.name! });
+      if (cmd === "guest_join") return answers.shift()!();
+      return undefined;
+    });
+    const { loadPerson } = await import("./signin");
+    await loadPerson();
+    Object.assign(app.state, { role: "fresh" });
+    const form = welcome(() => {}).querySelector<HTMLFormElement>("form")!;
+    form.querySelector<HTMLTextAreaElement>("textarea[name=link]")!.value = link;
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r));
+  }
+  const refused = () => {
+    throw { kind: "name_needed", message: "Add your name to your account before you join: people in the project see it." };
+  };
+  const joined = () => view({ room: "0123456789abcdef0123456789abcdef" });
+
+  it("asks when the relay finds no name it can show, then uses the same link", async () => {
+    // A name this Mac read earlier, gone from the account since.
+    await joinAnswered({ ...nameless, name: "Sam" }, [refused, joined]);
+    const dialog = await vi.waitFor(() => document.querySelector<HTMLDialogElement>("dialog.join-name")!);
+    expect(joins()).toHaveLength(1);
+    dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam Rivera";
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(joins()).toHaveLength(2));
+    const order = app.call.mock.calls.map(([cmd]) => cmd).filter((cmd) => cmd === "auth_set_name" || cmd === "guest_join");
+    expect(order).toEqual(["guest_join", "auth_set_name", "guest_join"]);
+    expect(joins()[1][1]).toEqual({ link, name: "Sam Rivera" });
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).toBeNull());
+  });
+
+  it("joins nothing more when the person closes it after the relay asked", async () => {
+    await joinAnswered({ ...nameless, name: "Sam" }, [refused, joined]);
+    const dialog = await vi.waitFor(() => document.querySelector<HTMLDialogElement>("dialog.join-name")!);
+    dialog.querySelector<HTMLButtonElement>(".join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    expect(joins()).toHaveLength(1);
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("asks for a name that is only invisible characters, as the relay counts it", async () => {
+    await submitJoin({ ...nameless, name: "\u200b\u2800" });
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+    expect(joins()).toEqual([]);
+  });
+});
+
+describe("opening a shared project with no name on the account", () => {
+  const nameless = { user_id: "u1", name: "", email: "sam@example.com", org: null, org_name: null };
+  async function signIn(person: object) {
+    app.call.mockImplementation(async (cmd: string, args: { name?: string }) => {
+      if (cmd === "auth_person") return person;
+      if (cmd === "auth_set_name") return { ...person, name: args.name! };
+      return undefined;
+    });
+    const { loadPerson } = await import("./signin");
+    await loadPerson();
+    Object.assign(app.state, { role: "guest", joined: [view({ room: "r" })], selected: "r" });
+    return (await import("./guest")).askNameOnOpen;
+  }
+  /** Another project, then "r" again, each drawn. */
+  const openedAgain = (ask: () => Promise<void>) => {
+    app.state.selected = "other";
+    void ask();
+    app.state.selected = "r";
+    void ask();
+  };
+
+  it("asks each time, and Not now leaves them in the project", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    app.render.mockClear();
+    void askNameOnOpen();
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(dialog.querySelector("h2")!.textContent).toBe("Add your name");
+    expect(dialog.textContent).toContain("can't tell who you are");
+    dialog.querySelector<HTMLButtonElement>(".join-name-cancel")!.click();
+    expect(dialog.querySelector(".join-name-cancel")!.textContent).toBe("Not now");
+    await new Promise((r) => setTimeout(r));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    expect(app.call.mock.calls.some(([cmd]) => cmd === "guest_leave")).toBe(false);
+    // What waited for the ask, such as What's new, shows at this draw.
+    expect(app.render).toHaveBeenCalled();
+    openedAgain(askNameOnOpen);
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
+  });
+
+  it("asks about the project open at launch once what it waits on arrives, and once only until it is opened again", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    // Drawn before the joined project has been read, and again once it has.
+    app.state.joined = [];
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    app.state.joined = [view({ room: "r" })];
+    void askNameOnOpen();
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    void askNameOnOpen();
+    await new Promise((r) => setTimeout(r));
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    openedAgain(askNameOnOpen);
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
+  });
+
+  it("keeps the name they type on their account", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const saved = askNameOnOpen();
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(dialog.querySelector(".join-name-save")!.textContent).toBe("Save");
+    dialog.querySelector<HTMLInputElement>("input[name=name]")!.value = "Sam Rivera";
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await saved;
+    expect(app.call.mock.calls.find(([cmd]) => cmd === "auth_set_name")![1]).toEqual({ expectedUser: "u1", name: "Sam Rivera" });
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("asks nobody with a name, and nothing about a project shared with no one", async () => {
+    let askNameOnOpen = await signIn({ ...nameless, name: "Sam" });
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    askNameOnOpen = await signIn(nameless);
+    Object.assign(app.state, { role: "host", joined: [] });
+    app.state.selected = "mine";
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+  });
+
+  it("asks on the server only when someone else is there, and never someone shut out", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const person = (id: string) => ({ id, name: "", photo: null, role: "owner", admitted: true, online: true });
+    app.state.joined = [view({ room: "r", server: { requests: {}, mine: true, people: [person("u1")] } })];
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    app.state.joined = [view({ room: "r", removed: true })];
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    app.state.joined = [view({ room: "r", server: { requests: {}, mine: true, people: [person("u1"), person("u2")] } })];
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
+  it("asks in each of several projects they joined, by that project's own people", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const me = { id: "u1", name: "", photo: null, role: "owner", admitted: true, online: true };
+    app.state.joined = [view({ room: "alone", server: { requests: {}, mine: true, people: [me] } }), view({ room: "out", removed: true }), view({ room: "r" }), view({ room: "r2" })];
+    for (const [room, asks] of [["alone", false], ["r", true], ["out", false], ["r2", true]] as const) {
+      app.state.selected = room;
+      void askNameOnOpen();
+      expect(!!document.querySelector("dialog.join-name"), room).toBe(asks);
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")?.click();
+      await new Promise((r) => setTimeout(r));
+    }
+  });
+
+  it("doesn't ask again when the host moves the open project to a new room", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    void askNameOnOpen();
+    document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+    await new Promise((r) => setTimeout(r));
+    app.call.mockImplementation(async (cmd: string) => cmd === "app_mode" ? { rooms: [view({ room: "moved" })] } : null);
+    (await import("./guest")).watchGuest();
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(app.state.selected).toBe("moved"));
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).toBeNull();
+    // Opened again there, it asks as any project does.
+    app.state.selected = "other";
+    void askNameOnOpen();
+    app.state.selected = "moved";
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
+
+  it("waits for another dialog to close, though nothing is drawn then", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const other = document.body.appendChild(document.createElement("dialog"));
+    other.showModal();
+    void askNameOnOpen();
+    expect(document.querySelectorAll("dialog").length).toBe(1);
+    other.remove();
+    await vi.waitFor(() => expect(document.querySelector("dialog.join-name")).not.toBeNull());
+  });
+
+  it("waits while someone is typing, and still comes when they leave a draft in the box", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    vi.useFakeTimers();
+    const box = document.body.appendChild(document.createElement("textarea"));
+    const asked = () => document.querySelector("dialog.join-name") !== null;
+    const key = () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true }));
+    box.focus();
+    // The first key, before its letter is in the box.
+    key();
+    void askNameOnOpen();
+    expect(asked()).toBe(false);
+    box.value = "hold on";
+    // Each key starts the wait again.
+    for (let i = 0; i < 5; i++) {
+      vi.advanceTimersByTime(4_000);
+      expect(asked()).toBe(false);
+      key();
+    }
+    vi.advanceTimersByTime(5_500);
+    expect(asked()).toBe(true);
+    expect(box.value).toBe("hold on");
+  });
+
+  it("doesn't wait for a box that only has the focus, empty or with an old draft", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const box = document.body.appendChild(document.createElement("textarea"));
+    for (const draft of ["", "from yesterday"]) {
+      box.value = draft;
+      box.focus();
+      openedAgain(askNameOnOpen);
+      expect(document.querySelector("dialog.join-name")).not.toBeNull();
+      document.querySelector<HTMLButtonElement>("dialog.join-name .join-name-cancel")!.click();
+      await new Promise((r) => setTimeout(r));
+    }
+  });
+
+  it("leaves the keyboard out of the name field, so a letter typed as it opens is no name", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    document.body.appendChild(document.createElement("textarea")).focus();
+    void askNameOnOpen();
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.join-name")!;
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it("asks over a dialog that leaves the window usable, such as a live page", async () => {
+    const askNameOnOpen = await signIn(nameless);
+    const page = document.body.appendChild(document.createElement("dialog"));
+    page.setAttribute("aria-modal", "false");
+    page.show();
+    void askNameOnOpen();
+    expect(document.querySelector("dialog.join-name")).not.toBeNull();
+  });
 });
 
 describe("welcome without the relay", () => {
@@ -775,11 +1065,11 @@ describe("welcome without the relay", () => {
     const down = welcome(() => {});
     expect(down.textContent).not.toMatch(/Join|invite|room/i);
     expect(down.querySelector("form")).toBeNull();
-    expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Set up this Mac"]);
+    expect([...down.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Start a project"]);
     app.state.relayUp = true;
     const up = welcome(() => {});
     expect(up.textContent).toContain("Join with a link");
-    expect(up.textContent).toContain("invite others");
+    expect(up.textContent).toContain("invite people");
   });
 });
 
@@ -854,7 +1144,7 @@ describe("choosing to host", () => {
     // Quitting now still resumes setup at the next launch.
     expect(stored.get("yoke.setupPending")).toBe("1");
     expect(addForms(start).textContent).not.toContain("disk full");
-    expect(hostButton().textContent).toBe("Setting up…");
+    expect(hostButton().textContent).toBe("Starting…");
     expect(hostButton().disabled).toBe(true);
     done();
     await vi.waitFor(() => expect(start).toHaveBeenCalled());
@@ -1100,7 +1390,12 @@ describe("a room forgotten in another browser tab", () => {
 
       await watchJoinLinks();
       expect(forgotten).toBeDefined();
+      const { keepSettingsDraft, settingsDraft } = await import("./settingsDrafts");
+      keepSettingsDraft("library-paste:r", "Notes");
+      keepSettingsDraft("library-paste:next", "Theirs");
       forgotten({ payload: { room: "r" } });
+      expect([settingsDraft("library-paste:r"), settingsDraft("library-paste:next")]).toEqual([undefined, "Theirs"]);
+      keepSettingsDraft("library-paste:next", null);
 
       expect(app.state.projects).toEqual([keptProject]);
       expect(app.state.role).toBe(roleAfter);
@@ -1292,6 +1587,21 @@ describe("pending turns", () => {
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const bubble = pendingTurns(project as never)[0].querySelector(".bubble")!;
     expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
+  });
+
+  it("opens your side panel from your picture or name on a message that waits", async () => {
+    const { personPanelOpen } = await import("./components/personPanel");
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Yes, Friday works" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const you = { id: (app.state.joined[0] as { member: string }).member, name: "", role: "guest" } as const;
+    for (const open of [".person-face", ".person-pill"]) {
+      expect(personPanelOpen("p", you)).toBe(false);
+      for (const now of [true, false]) {
+        pendingTurns(project as never)[0].querySelector<HTMLElement>(`.who > ${open}`)!.click();
+        expect(personPanelOpen("p", you)).toBe(now);
+      }
+    }
   });
 
   it("names the channel a message was written for once that channel is gone", () => {
@@ -1542,6 +1852,13 @@ describe("a guest the host shut out leaves on their own", () => {
   afterEach(() => void vi.stubGlobal("location", realLocation));
   const flush = () => new Promise((r) => setTimeout(r, 0));
 
+  it("says that the agents they started for it here were stopped", async () => {
+    const { shutOutNote } = await import("./guest");
+    const gone = { removed: true, revoked: true, host: { name: "DROdio" } };
+    expect(shutOutNote(view(gone) as never, "Hooli")).toBe("DROdio removed you from Hooli.");
+    expect(shutOutNote(view({ ...gone, folder: "/Users/me/Projects/Hooli" }) as never, "Hooli")).toBe("DROdio removed you from Hooli. Any agents you started for it on this Mac have stopped.");
+  });
+
   it("leaves a project the host removed them from, and says who removed them from what", async () => {
     // A Mac that also hosts stays open, so the project leaves its sidebar in place.
     app.state.role = "host";
@@ -1672,6 +1989,27 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("keeps both notes for as long as they show when the second removal arrives partway through the first", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    const [first, second] = outOfTwo();
+    app.state.joined = [first, view({ room: "s", admitted: true })];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? second : null));
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    await vi.advanceTimersByTimeAsync(2200);
+    changed();
+    await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    // The first note's own 4 s end here; the two together have about 2 s left.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(toasts()).toEqual(BOTH);
+    document.querySelector(".toast")!.remove();
+    tellShutOut();
+    expect(toasts(), "after a reload").toEqual(BOTH);
     await toastOver();
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });

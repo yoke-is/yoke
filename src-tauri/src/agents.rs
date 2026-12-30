@@ -1265,7 +1265,7 @@ fn tail(s: &str, n: usize) -> String {
         .to_string()
 }
 
-fn parse_screen(stdout: &str) -> Result<Screen> {
+pub(crate) fn parse_screen(stdout: &str) -> Result<Screen> {
     serde_json::from_str(stdout).map_err(|e| BridgeError::Parse(format!("kitchen peek: {e}")))
 }
 

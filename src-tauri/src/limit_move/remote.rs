@@ -77,6 +77,10 @@ pub fn remote_accounts(
         }
         // The entry only picks the login: Kitchen has it run Claude's whole command line.
         launcher.push("claude".into());
+        // Kitchen hands the launcher this folder, so one the launcher sets itself wins.
+        if let Some(dir) = entry["config_dir"].as_str() {
+            launcher.splice(0..0, ["env".into(), format!("CLAUDE_CONFIG_DIR={dir}")]);
+        }
         listed.push(view(name, &format!("{host}: {name}"), name, &readings, now));
         launchers.insert(name.clone(), launcher);
     }
@@ -664,6 +668,38 @@ mod tests {
         );
     }
 
+    /// Kitchen gives an account's launcher its `config_dir`, and a folder the launcher sets wins.
+    #[test]
+    fn an_account_with_a_config_dir_there_is_asked_about_the_login_in_that_folder() {
+        let (rig, _) = remote_rig(true);
+        register(&rig, &[]);
+        let config = serde_json::json!({"accounts": {
+            "in": {"launcher": ["/usr/bin/env"], "config_dir": "/logins/in"},
+            "launcher-wins": {"launcher": ["env", "CLAUDE_CONFIG_DIR=/logins/in"], "config_dir": "/logins/out"},
+            "out": {"launcher": ["/usr/bin/env"], "config_dir": "/pat's logins/out"}}});
+        fs::write(
+            rig.dir.path().join(".kitchen/kitchen.json"),
+            config.to_string(),
+        )
+        .unwrap();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let (_, accts, _) = remote.read().unwrap();
+        let asked: Vec<_> = accts
+            .iter()
+            .map(|a| (a.view.account.id.as_str(), remote.signed_in(&a.view)))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ("claude-default", Some(SignIn::In)),
+                ("in", Some(SignIn::In)),
+                ("launcher-wins", Some(SignIn::In)),
+                ("out", Some(SignIn::Out)),
+            ]
+        );
+    }
+
     /// It keeps its account and its conversation, so once the limit resets it can just go on.
     #[test]
     fn an_agent_there_on_a_login_yoke_registered_is_resumed_once_its_limit_resets() {
@@ -918,7 +954,7 @@ mod tests {
             r#"  hire) case "$*" in *--help*) exit 99 ;; *) : > {dir}/back ;; esac ;;
   status) if [ -e {dir}/back ]; then printf '%s\n' {both}; else printf '%s\n' {before}; fi ;;"#
         ));
-        let out = super::super::undo_last(&rig.bridge, &stop(&rig), &p.id, "eng1").unwrap();
+        let out = super::super::undo_last(&rig.bridge, &stop(&rig), None, &p.id, "eng1").unwrap();
         let back = moved(out);
         assert_eq!(
             (back.cook.as_str(), back.from.as_str(), back.to.as_str()),
@@ -1136,7 +1172,7 @@ mod tests {
         crate::owners::tests::sign_in_again(rig.bridge.store(), &p.id, "eng1-moved", "other");
         rig.kitchen_cases("  status) exit 1 ;;");
         let stop = stop(&rig);
-        let e = super::super::undo_last(&rig.bridge, &stop, &p.id, "eng1").unwrap_err();
+        let e = super::super::undo_last(&rig.bridge, &stop, None, &p.id, "eng1").unwrap_err();
         assert!(
             e.to_string().contains("couldn't check the swarm on box"),
             "{e}"
@@ -1173,7 +1209,7 @@ mod tests {
             at_percent: None,
         };
         super::super::log_move(rig.bridge.store(), &m, "auto", NOW).unwrap();
-        let e = super::super::undo_last(&rig.bridge, &stop(&rig), &p.id, "eng1").unwrap_err();
+        let e = super::super::undo_last(&rig.bridge, &stop(&rig), None, &p.id, "eng1").unwrap_err();
         assert_eq!(
             e.to_string(),
             "command failed: Yoke couldn't move the agent: it couldn't check the swarm on down."
