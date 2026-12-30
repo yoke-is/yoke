@@ -527,6 +527,10 @@ it("keeps what Hide sensitive data hides behind its ?, and Escape or a press els
   why.click();
   why.click();
   expect(shown(), "the ? closes it too").toEqual([true, "false"]);
+  // WebKit leaves the focus on the page when a button is clicked.
+  why.click();
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect([...shown(), dialog.isConnected]).toEqual([true, "false", true]);
   // Open when its dialog went: the next Escape is someone else's.
   why.click();
   dialog.remove();

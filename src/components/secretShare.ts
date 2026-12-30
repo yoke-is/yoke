@@ -536,7 +536,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     }, true);
   });
   dismissible(confirmation, { close: closeConfirmation });
-  dismissible(dialog, { close: () => finish() });
+  dismissible(dialog, { close: () => finish(), inner: hiding.closeNote });
   dialog.addEventListener("close", cleanup, { once: true });
   refresh();
   document.body.append(dialog);
