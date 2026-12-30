@@ -572,7 +572,7 @@ impl Threads {
     /// or cancelled, and sends it again as a ticket of its own once the ticket it joined is over
     /// without an answer to it, so a turn cut short or a restart never loses it. Nothing goes
     /// while everything is stopped: kept messages stay kept until Resume.
-    pub(super) fn settle_waiting(
+    pub(crate) fn settle_waiting(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
