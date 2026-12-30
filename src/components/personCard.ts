@@ -10,7 +10,7 @@ import { initials } from "../memberAvatarsLogic";
 import { overlaps, placeCard, type Box } from "../personCardLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
-import { factsIn, isViewer, messageButton } from "./personPanel";
+import { factsIn, isViewer, messageButton, named } from "./personPanel";
 import { messageTarget, personOf } from "./personPill";
 
 /** How long the pointer rests on a name before its card opens, and how long it may be on the way
@@ -133,14 +133,15 @@ function fill(s: Shown): boolean {
   if (!of) return false;
   // The project as it is now: a kept message holds the one it was drawn with.
   const p = state.projects.find((x) => x.id === of.p.id) ?? of.p;
-  const facts = factsIn(p, of.who);
-  const photo = isViewer(p, of.who) ? ownPhoto() : photoAt(facts.photo);
-  const says = JSON.stringify([facts.name, photo, facts.note, messageTarget(p, of.who, facts.note)]);
+  const who = named(p, of.who);
+  const facts = factsIn(p, who);
+  const photo = isViewer(p, who) ? ownPhoto() : photoAt(facts.photo);
+  const says = JSON.stringify([facts.name, photo, facts.note, messageTarget(p, who, facts.note)]);
   if (says === s.says) return true;
   const focused = s.el.contains(document.activeElement);
   s.says = says;
   s.el.setAttribute("aria-label", `About ${facts.name}`);
-  const message = messageButton(p, of.who, facts);
+  const message = messageButton(p, who, facts);
   // After its own press has opened the conversation.
   message?.addEventListener("click", () => close());
   s.el.replaceChildren(...[

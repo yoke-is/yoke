@@ -1338,6 +1338,21 @@ describe("pending turns", () => {
     expect([bubble.querySelector("h4")?.textContent, bubble.querySelector("strong")?.textContent, bubble.textContent]).toEqual(["Testing", "now", "Testingnow"]);
   });
 
+  it("opens your side panel from your picture or name on a message that waits", async () => {
+    const { personPanelOpen } = await import("./components/personPanel");
+    app.state.role = "guest";
+    app.state.joined = [view({ room: "p", admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Yes, Friday works" }] })];
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const you = { id: (app.state.joined[0] as { member: string }).member, name: "", role: "guest" } as const;
+    for (const open of [".person-face", ".person-pill"]) {
+      expect(personPanelOpen("p", you)).toBe(false);
+      for (const now of [true, false]) {
+        pendingTurns(project as never)[0].querySelector<HTMLElement>(`.who > ${open}`)!.click();
+        expect(personPanelOpen("p", you)).toBe(now);
+      }
+    }
+  });
+
   it("names the channel a message was written for once that channel is gone", () => {
     app.state.role = "guest";
     const channels = (list: object[]) => ({ channels: [{ id: "general", name: "General", at: 0 }, ...list], placed: {}, names: {} });
@@ -1723,6 +1738,27 @@ describe("a guest the host shut out leaves on their own", () => {
     app.state.joined = [];
     tellShutOut();
     expect(toasts()).toEqual(BOTH);
+    await toastOver();
+    expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
+  });
+
+  it("keeps both notes for as long as they show when the second removal arrives partway through the first", async () => {
+    app.state.role = "host";
+    app.state.projects = [hooli, arcanist, { id: "own", name: "Mine" }];
+    const [first, second] = outOfTwo();
+    app.state.joined = [first, view({ room: "s", admitted: true })];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "guest_view" ? second : null));
+    watchGuest();
+    await vi.waitFor(() => expect(toasts()).toEqual(["DROdio removed you from Hooli."]));
+    await vi.advanceTimersByTimeAsync(2200);
+    changed();
+    await vi.waitFor(() => expect(toasts()).toEqual(BOTH));
+    // The first note's own 4 s end here; the two together have about 2 s left.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(toasts()).toEqual(BOTH);
+    document.querySelector(".toast")!.remove();
+    tellShutOut();
+    expect(toasts(), "after a reload").toEqual(BOTH);
     await toastOver();
     expect(stored.get("yoke.guest.shutOutNote")).toBeUndefined();
   });

@@ -1499,8 +1499,9 @@ pub enum OwnerAsk {
     WithdrawAgent {
         name: String,
     },
-    /// Put the asker in public channel `channel`. Anyone's who is let in but a Viewer, whose
-    /// asks the relay doesn't carry; everyone can read a public one either way.
+    /// Put the asker in public channel `channel`. Anyone's who is let in; the relay carries no
+    /// ask of a Viewer's, whose window sends `library_room::Ask::Channel` instead. Everyone can
+    /// read a public one either way.
     JoinChannel {
         channel: String,
     },
@@ -1786,9 +1787,10 @@ pub const WRITTEN_PRIVATE: &str =
     "This may have been written while its channel was private for other people than now, so it didn't go. Send it again if everyone in the channel may read it.";
 const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
-/// Why the host turns down joining or leaving a channel from a Viewer or anyone it hasn't let in.
-pub const CHANNEL_JOIN_ROLE: &str =
-    "Only someone who has been let in, and isn't a Viewer, can join or leave a channel";
+/// Why the host turns down joining or leaving a channel from anyone it hasn't let in.
+pub const CHANNEL_JOIN_ROLE: &str = "Only someone who has been let in can join or leave a channel";
+/// The longest channel id a join or a leave may name: twice what one is.
+const CHANNEL_ID_MAX: usize = 64;
 /// Why joining or leaving a channel changed nothing.
 const CHANNEL_JOIN_FAILED: &str =
     "The owner's Yoke couldn't change who is in that channel. Try again";
@@ -1877,6 +1879,8 @@ pub struct HostRoom {
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
+    /// What each may still spend on joining and leaving channels.
+    channel_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// The host's own member id, as the relay's hello named it: who its direct messages are from.
     me: Option<String>,
     /// The connected relay said it carries direct messages.
@@ -2120,6 +2124,7 @@ impl HostRoom {
             registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             library_budget: std::collections::HashMap::new(),
+            channel_budget: std::collections::HashMap::new(),
             pictures: Vec::new(),
             me: None,
             dm_relay: false,
@@ -3370,15 +3375,14 @@ impl HostRoom {
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
         // cancelling their own message; inviting, admitting and removing people is a Team
         // lead's too, within the checks below; joining or leaving a channel is anyone's who is
-        // let in but a Viewer; every other ask is an Owner's.
+        // let in; every other ask is an Owner's.
         let seat = matches!(
             a.ask,
             OwnerAsk::JoinChannel { .. } | OwnerAsk::LeaveChannel { .. }
         );
         let allowed = |h: &HostRoom| {
             if seat {
-                return h.let_in(member)
-                    && h.member(member).is_some_and(|m| m.role != RoomRole::Viewer);
+                return h.let_in(member);
             }
             h.member(member).is_some_and(|m| {
                 m.admitted
@@ -3911,7 +3915,7 @@ impl HostRoom {
     fn join_unasked(&mut self, member: &str, name: &str, runtime: &str) -> Result<Answer, String> {
         let who = self.name_of(member);
         let mut f = crate::audit::Fact::new(
-            crate::yoked::log::now_secs(),
+            crate::chat::now_ms(),
             "join",
             format!("{who} brought their own agent {name}, which runs on their Mac"),
             crate::audit::Actor::person(&Author::guest(member, &who)),
@@ -4262,8 +4266,9 @@ impl HostRoom {
     }
 
     /// A part of a guest's Library ask. The asker is the relay's authenticated member, checked
-    /// against the host's own record: any admitted guest may list and open items; only an Owner
-    /// or Collaborator may add, confirmed with the relay as Owner asks are.
+    /// against the host's own record: any admitted guest may list and open items, and join or
+    /// leave a public channel; only an Owner or Collaborator may add, confirmed with the relay as
+    /// Owner asks are.
     fn on_library(
         &mut self,
         member: &str,
@@ -4282,6 +4287,7 @@ impl HostRoom {
         if !let_in {
             self.library_in.forget(member);
             self.library_budget.remove(member);
+            self.channel_budget.remove(member);
             return Vec::new();
         }
         let p = match lr::open(&self.key, Sender::Guest, &self.room.room, body) {
@@ -4483,6 +4489,10 @@ impl HostRoom {
     ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
+        // From a budget of its own, and whether or not the Library can be read.
+        if let Ask::Channel { channel, join } = ask {
+            return self.channel_answer(member, channel, join, members);
+        }
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(guest_library_error)?;
         // Charged before the work: what answering costs the host, not what the ask weighs.
         let cost = match &ask {
@@ -4494,7 +4504,7 @@ impl HostRoom {
                 .find(|i| &i.id == item)
                 .map_or(0, |i| i.size),
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
-            Ask::Remove { .. } | Ask::Restore { .. } => 0,
+            Ask::Remove { .. } | Ask::Restore { .. } | Ask::Channel { .. } => 0,
             Ask::Memory {} | Ask::Pictures { .. } => crate::library_room::LIST_COST,
         };
         self.spend_library(member, cost)?;
@@ -4658,6 +4668,48 @@ impl HostRoom {
                 .map_err(guest_library_error)?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
+            Ask::Channel { .. } => unreachable!("answered before the Library is opened"),
+        }
+    }
+
+    /// `member` joins or leaves public channel `channel`, once the relay says they are still let
+    /// in. Logged as the same ask in a message is.
+    fn channel_answer(
+        &mut self,
+        member: &str,
+        channel: String,
+        join: bool,
+        members: &dyn Members,
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        // Charged first, so a refused ask still costs what checking it does.
+        if !self
+            .channel_budget
+            .entry(member.to_string())
+            .or_default()
+            .spend(std::time::Instant::now(), crate::library_room::CHANNEL_COST)
+        {
+            return Err(crate::library_room::TOO_MANY_JOINS.into());
+        }
+        // An ask in parts can be far longer than a message, and its log line is kept.
+        if channel.len() > CHANNEL_ID_MAX {
+            return Err(CHANNEL_GONE.into());
+        }
+        let done = self
+            .confirm_role(member, members, |_| true, CHANNEL_JOIN_ROLE)
+            .and_then(|()| self.set_joined(member, &channel, join));
+        let ask = if join {
+            OwnerAsk::JoinChannel { channel }
+        } else {
+            OwnerAsk::LeaveChannel { channel }
+        };
+        self.log_ask(member, &ask, &done);
+        self.persist();
+        match done? {
+            Answer::Channel { channel, joined } => Ok((
+                crate::library_room::Reply::Channel { channel, joined },
+                Vec::new(),
+            )),
+            _ => Err(CHANNEL_JOIN_FAILED.into()),
         }
     }
 
@@ -4806,6 +4858,11 @@ impl HostRoom {
             cursors: std::mem::take(&mut self.cursors),
             asks,
         }
+    }
+
+    /// Whether a guest's Send to agents waits for the host's window to take its snapshot.
+    pub(crate) fn waits_for_window(&self) -> bool {
+        !self.room.asking.is_empty()
     }
 
     /// A guest's Send to agents still waiting for the window: who asked, and for which canvas.
