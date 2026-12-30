@@ -1168,6 +1168,8 @@ impl Threads {
             let mut fact = crate::audit::Fact::now("answer", action, yoke);
             fact.agent = Some(answer.to.name.clone());
             fact.link = Some(format!("agent:{}", answer.id));
+            // How the log finds the answer's words (`audit::words`).
+            fact.output = Some(crate::audit::hash(&answer.text));
             if let Err(e) = crate::audit::record(bridge.store().dir(), &source.id, &[fact]) {
                 crate::applog::write(&format!("An answer's audit entry wasn't kept: {e}"));
             }
@@ -3850,9 +3852,18 @@ mod tests {
         rig.kitchen_cases("");
         t.answers_paused.lock().unwrap().clear();
         t.outbox(&rig.bridge, &source.id).unwrap();
-        let log = crate::audit::read(rig.bridge.store().dir(), &source.id).unwrap();
+        let dir = rig.bridge.store().dir();
+        let log = crate::audit::read(dir, &source.id).unwrap();
         let said: Vec<_> = (log.entries.into_iter())
             .filter(|e| e.kind == "answer")
+            .inspect(|e| {
+                let shown = crate::audit::words(dir, &t, &source.id, &e.id).unwrap();
+                assert!(
+                    matches!(&shown, crate::audit::Words::Text { words, .. } if words == "Green."),
+                    "{}: {shown:?}",
+                    e.action
+                );
+            })
             .map(|e| (e.action, e.link.unwrap()))
             .collect();
         assert_eq!(
