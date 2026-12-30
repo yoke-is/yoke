@@ -105,6 +105,11 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   return out;
 }
 
+/** Whether an agent's message is more than a routine answer: it needs the person, asks a question
+ *  its agent didn't mark, or @-mentions them (`mentionsThem`, asked only when it could). */
+export const speaksToPerson = (text: string, mentionsThem: () => boolean) =>
+  needsPerson(text) || (!isQuiet(text) && (asksUnmarked(text) || (text.includes("@") && mentionsThem())));
+
 /** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
 export const REF_LINE = /^(?:@\S+ )?re: [^\s-]+-\S+(?: re: [^\s-]+-\S+)*\n(?=.*\S)/;
 

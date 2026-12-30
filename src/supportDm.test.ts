@@ -253,6 +253,14 @@ describe("messages with the Yoke team", () => {
       expect(toast.mock.calls).toEqual([["You're no longer on the Yoke team, so your conversation with Bob closed.", { plain: true }]]);
     });
 
+    it("spells the name of whose conversation closed as they do", async () => {
+      const s = await reading({ ...page([from(3, 4, "drodio")], 3), member: ME });
+      s.openSupportConversation(4);
+      app.call.mockResolvedValueOnce(page([], 3));
+      await s.refreshSupport();
+      expect(toast.mock.calls).toEqual([["You're no longer on the Yoke team, so your conversation with DROdio closed.", { plain: true }]]);
+    });
+
     it("leaves their own conversation with the team open, and says nothing", async () => {
       const s = await reading(onTeam);
       s.openSupportConversation(7);
@@ -351,13 +359,16 @@ describe("messages with the Yoke team", () => {
     expect(s.supportReadError()).toBeNull();
   });
 
-  it("Send DM doesn't write to the founder from the founder's own account", async () => {
+  it("Send DM opens the founder's own notes to themselves from the founder's account", async () => {
     const s = await load();
     app.call.mockResolvedValueOnce({ ...page([], 0), member: DRODIO.handle });
     await s.refreshSupport();
     app.call.mockResolvedValueOnce({ ok: true, members: [DRODIO] });
     await s.writeToFounder("Hey");
-    expect(s.supportOpen()).toMatchObject({ to: null, error: "You're the one on the Yoke team that Send DM writes to." });
+    expect(s.supportOpen()).toBeNull();
+    expect((await import("./selfDm")).selfOpen()).toBe("user_ada");
+    // Not offered as someone to write to: the site refuses a message to oneself.
+    expect(s.supportTeammates()).toEqual([]);
   });
 
   it("a Send DM pressed before anyone is signed in asks nothing, and finds the team once someone is", async () => {
