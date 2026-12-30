@@ -94,12 +94,14 @@ const others = {
   "agent-chat-log": () => log.openAgentChatLog("p"),
 };
 
-it("closes a channel's settings when another project is chosen, whatever panel shows there", () => {
+it("closes a channel's settings when another project is chosen, though a panel in front of them shows there", () => {
+  support.openSupportConversation(1);
   settings();
   expect(draw()).toBe("channel-settings");
-  // The other project's log is open, so draw() never asks for the settings there.
+  // What draw() does there: the conversation, which belongs to no project, is asked first.
   channels.keepChannelSettingsFor("q");
-  expect(draw()).toBeNull();
+  expect(supportPanel.supportDmPanel()).not.toBeNull();
+  expect(draw()).toBe("support-dm");
 });
 
 describe.each(Object.entries(others))("a channel's settings and the %s panel", (name, open) => {
