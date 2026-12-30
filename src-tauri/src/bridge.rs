@@ -29,6 +29,8 @@ pub const SWARM_LOOKUP: Duration = Duration::from_secs(5);
 /// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
 /// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
 pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
+const CANNOT_RESUME: &str = "This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.";
 /// How long a message waits for the look at whether its agent has the standing instructions
 /// ([`KitchenBridge::dress`]), SSH and its fallbacks included. Past it they go in full.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -3693,11 +3695,15 @@ impl crate::stop::Kitchens for KitchenBridge {
     }
 
     fn reopen(&self, _k: &KitchenRef, _id: Option<&str>) -> Result<()> {
-        Err(BridgeError::Refused("This Mac cannot safely resume saved agents yet. Update Yoke on that Mac, then retry bringing them back.".into()))
+        Err(BridgeError::Refused(CANNOT_RESUME.into()))
     }
 
     fn brings_back(&self, host: &str) -> Result<bool> {
-        crate::agents_start::can_bring_back(self, host)
+        if crate::agents_start::can_bring_back(self, host)? {
+            Ok(true)
+        } else {
+            Err(BridgeError::Refused(CANNOT_RESUME.into()))
+        }
     }
 
     fn bring_back(
@@ -7417,7 +7423,7 @@ esac
         let original = fs::read_to_string(&kitchen).unwrap();
         let resumed = home.join("resumed");
         let check = format!(
-            "if [ \"$1\" = open ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            "if [ \"$1\" = resume-only ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
             sh_quote(resumed.to_str().unwrap())
         );
         fs::write(
@@ -8400,9 +8406,11 @@ esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 case "$1" in
   ls) running=true; [ ! -e "$root/suspended" ] || running=false
-      printf '{"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":%s}]}\n' "$running" ;;
+      printf '{"operations":["resume-only","start-delivery"],"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":%s}]}\n' "$running" ;;
   suspend) : > "$root/suspended" ;;
-  open) sleep 0.5; rm -f "$root/suspended" ;;
+  resume-only) sleep 0.5; rm -f "$root/suspended"; echo '{"code":"resumed","attempt":"a1"}' ;;
+  status) echo '{"kitchen_id":"i1","agents":[{"alive":true,"agent":{"name":"sous","ready":true}}]}' ;;
+  start-delivery) echo '{"code":"released"}' ;;
   ticket) if [ -e "$root/suspended" ]; then echo "kitchen suspended" >&2; exit 1; fi
           case "$*" in *--notice*) echo told >> "$root/notices" ;; esac ;;
   *) exit 2 ;;

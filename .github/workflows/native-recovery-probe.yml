@@ -24,7 +24,7 @@ jobs:
         with:
           workspaces: src-tauri
           key: default features
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/cache/restore@v4
         id: tmux
         with:
@@ -36,11 +36,15 @@ jobs:
         working-directory: src-tauri
         run: >-
           cargo test --locked --lib --features dev-tools,update-e2e --
-          --test-threads=4 agents_start:: kitchen_revive:: stop:: concierge_model::
+          --test-threads=4 --nocapture agents_start:: kitchen_revive:: stop:: concierge_model::
           limit_move::lead_tests:: setup::tests:: worker::tests::
           bridge::tests::remote_resume bridge::tests::mdns_reopens
           bridge::tests::the_stop_suspends bridge::tests::local_resume
           bridge::tests::remote_stop_resume bridge::tests::remote_path
+          bridge::tests::resume_tells_of_the_old_shares
+      - name: Isolated CLI round-trip
+        working-directory: src-tauri
+        run: cargo run --locked --features dev-tools,update-e2e --bin yoke-roundtrip -- --isolated
       - name: Native clippy
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings

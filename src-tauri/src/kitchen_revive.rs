@@ -249,7 +249,9 @@ pub fn seen_running(b: &KitchenBridge, k: &KitchenRef, id: &str) {
     }
     let dir = b.store().dir();
     if !id.is_empty() {
-        keep_id(dir, k, id);
+        if let Err(e) = keep_id(dir, k, id) {
+            eprintln!("yoke: could not save the kitchen identity: {e}");
+        }
     }
     // Read fresh when it starts being remembered, or comes back: a boot time kept from before a
     // restart would make the next suspend look like one.
@@ -315,17 +317,24 @@ fn with_ids<T>(dir: &Path, f: impl FnOnce(&mut Ids) -> T) -> T {
     f(ids)
 }
 
-fn keep_id(dir: &Path, k: &KitchenRef, id: &str) {
+/// Save a listed kitchen's identity without recording it as running.
+pub(crate) fn keep_id(dir: &Path, k: &KitchenRef, id: &str) -> std::io::Result<()> {
     with_ids(dir, |ids| {
-        let names = ids.entry(k.host.clone()).or_default();
-        if names.get(&k.name).is_some_and(|kept| kept == id) {
-            return;
+        if ids
+            .get(&k.host)
+            .and_then(|names| names.get(&k.name))
+            .is_some_and(|kept| kept == id)
+        {
+            return Ok(());
         }
-        names.insert(k.name.clone(), id.into());
-        if let Err(e) = crate::store::write_json(&dir.join(IDS_FILE), ids) {
-            eprintln!("yoke: couldn't save which kitchen {} is: {e}", k.name);
-        }
-    });
+        let mut next = ids.clone();
+        next.entry(k.host.clone())
+            .or_default()
+            .insert(k.name.clone(), id.into());
+        crate::store::write_json(&dir.join(IDS_FILE), &next)?;
+        *ids = next;
+        Ok(())
+    })
 }
 
 /// The id `k` had when Yoke last saw it running, whether or not it runs now. One seen before
@@ -534,7 +543,11 @@ fn reopen_later(
         );
         // A Mac that has just booted can be slow to answer, and asking starts nothing.
         let until = Instant::now() + ASK_FOR;
+        let stopped_before = stop.unless_stopped_in_turn(&k, || ()).is_none();
         let can = loop {
+            if stopped_before {
+                break Err(BridgeError::Refused("Everything is stopped.".into()));
+            }
             match crate::agents_start::can_bring_back(&b, &k.host) {
                 Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_))
                     if Instant::now() < until && !stop.is_stopped() =>
@@ -1168,8 +1181,8 @@ exit $rc
         until("the start is under way", || f.path("starting").exists());
         f.stop.stop_and_wait("key", Duration::from_secs(20));
         f.stop.resume(&[]).unwrap();
-        f.stop.wait_for_reopens();
         fs::remove_file(f.path("block")).unwrap();
+        f.stop.wait_for_reopens();
         until("they are up", || f.path("up").exists());
     }
 

@@ -185,7 +185,6 @@ pub enum Switch {
 const WAIT: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_secs(1);
 /// How many times a Concierge that didn't start is asked back: its last process may still be exiting.
-const REOPENS: usize = 5;
 /// How many more looks find it unchanged before a change whose answer was lost counts as not taken.
 const SETTLED: u32 = 3;
 
@@ -393,41 +392,37 @@ fn put_back(
     wait: Duration,
     look: Duration,
 ) -> End {
-    let mut asked = false;
-    for _ in 0..REOPENS {
-        use crate::agents_start::Started;
-        match crate::agents_start::bring_back(b, stop, k, Some(id)) {
-            Started::Stopped => return End::Stopped,
-            Started::Up { .. } => {
-                asked = true;
-                break;
-            }
-            Started::Busy { .. } | Started::Unknown { .. } => {
-                asked = true;
-                break;
-            }
-            Started::Refused { code, .. }
-                if matches!(
-                    code.as_str(),
-                    "lead_blocked" | "lead_paused" | "lead_not_ready"
-                ) =>
-            {
-                asked = true;
-                break;
-            }
-            other => eprintln!("yoke: starting the Concierge of {id} again: {other:?}"),
-        }
-        std::thread::sleep(look);
-    }
+    let unstopped = stop.unstopped_while_borrowed();
+    use crate::agents_start::Started;
+    let asked = match crate::agents_start::bring_back_within(b, stop, k, Some(id), wait, &|| false)
+    {
+        Started::Stopped => return End::Stopped,
+        Started::Up { .. }
+        | Started::Busy { .. }
+        | Started::Unknown { .. }
+        | Started::Failed { .. }
+        | Started::Unreachable { .. } => true,
+        Started::Refused { code, .. } => matches!(
+            code.as_str(),
+            "lead_blocked" | "lead_paused" | "lead_not_ready"
+        ),
+        Started::Mismatch { .. } | Started::Unsupported => false,
+    };
     if !asked {
         return End::Down;
     }
     let until = Instant::now() + wait;
     loop {
+        if !unstopped() {
+            return End::Stopped;
+        }
         if let Ok(status) = b.status(project) {
             if let Some(a) = status.sous().filter(|a| {
                 is_up(a) && a.ready && !is_moving(a) && a.model.as_deref() != Some(failed)
             }) {
+                if !unstopped() {
+                    return End::Stopped;
+                }
                 return if a.blocked.is_some() || a.paused.is_some() {
                     End::Waiting
                 } else {
@@ -696,7 +691,7 @@ mod tests {
         let p = rig.project("local", "chef", "/work/chef");
         says(&rig, "null", false, r#"{"reason":"it did not check in"}"#);
         // Its last process is still exiting the first time.
-        let open = r#"d="$(dirname "$0")"; [ -e "$d/tried" ] || { : > "$d/tried"; exit 1; }; sed -e 's/"ready":false,"blocked":{[^}]*}/"ready":true,"blocked":null/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#;
+        let open = r#"d="$(dirname "$0")"; [ -e "$d/tried" ] || { : > "$d/tried"; echo '{"code":"still_exiting"}'; exit 0; }; sed -e 's/"ready":false,"blocked":{[^}]*}/"ready":true,"blocked":null/' "$d/lead.json" > "$d/next.json"; mv "$d/next.json" "$d/lead.json""#;
         answers(&rig, "echo '{}'", open);
         let e = try_switch(&rig, &p, "opus").unwrap_err();
         assert!(e.to_string().contains("still on the one it had"), "{e}");

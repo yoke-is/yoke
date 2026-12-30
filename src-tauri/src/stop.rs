@@ -434,14 +434,23 @@ impl Stop {
         // Asking what its Kitchen can do starts nothing, so one that was only slow is asked again.
         let slow = |err: &BridgeError| matches!(err, BridgeError::Timeout(_));
         let mut asking = false;
+        let this = |i: &KitchenInfo| match e.id.as_deref() {
+            Some(id) => i.id == id,
+            None => i.name == e.name,
+        };
         let mut retrying = false;
         loop {
             let listed = retrying.then(|| k.list(&e.host));
+            let running =
+                matches!(&listed, Some(Ok(list)) if list.iter().any(|i| i.running && this(i)));
             let answer = match listed {
                 Some(Err(err)) if retryable(&err) => Err(err),
                 // One that runs may still have its Concierge to start or its work to hand out,
                 // which `bring_back` sees to.
                 _ => match k.brings_back(&e.host) {
+                    // Synchronous providers can confirm their completed start this way. The
+                    // app's provider rejects an unsupported engine rather than returning false.
+                    Ok(false) if running => Ok(false),
                     Ok(false) => k.reopen(&e.kitchen(), e.id.as_deref()).map(|()| false),
                     safely => {
                         asking = true;
@@ -2631,6 +2640,7 @@ mod tests {
         until("the stub kitchen reopened", || {
             !root.join("suspended").exists() && stopped.kitchen_turn_free()
         });
+        stopped.wait_for_reopens();
         assert_eq!(tick(360), 2, "one overdue firing after resume");
         assert_eq!(tick(360), 2, "no burst of missed firings");
         assert_eq!(tick(420), 3, "normal cadence resumes");
