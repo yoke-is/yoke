@@ -567,8 +567,16 @@ impl Joined {
             .collect()
     }
 
-    fn keep_agent_rooms(&mut self, from: &Joined) {
-        for room in from.own_agent_projects() {
+    fn own_agent_history(&self) -> Vec<String> {
+        if self.folder.is_some() || !self.agent_rooms.is_empty() {
+            self.own_agent_projects()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn keep_agent_rooms(&mut self, rooms: Vec<String>) {
+        for room in rooms {
             if room != self.room && !self.agent_rooms.contains(&room) {
                 self.agent_rooms.push(room);
             }
@@ -1127,10 +1135,7 @@ impl GuestRoom {
             asks_ended: Vec::new(),
             own_asks: Vec::new(),
         };
-        let g = GuestRoom::open(dir, path, j).map_err(|e| e.to_string())?;
-        g.save()
-            .map_err(|e| format!("couldn't save the joined project: {e}"))?;
-        Ok(g)
+        GuestRoom::open(dir, path, j).map_err(|e| e.to_string())
     }
 
     fn open(dir: &Path, path: PathBuf, j: Joined) -> io::Result<GuestRoom> {
@@ -2679,7 +2684,7 @@ impl GuestRoom {
         self.j.offers = offers;
         self.j.registry = None;
         self.j.room = m.room.clone();
-        self.j.keep_agent_rooms(&was);
+        self.j.keep_agent_rooms(was.own_agent_history());
         self.j.relay = m.relay.clone();
         self.j.member = member;
         self.j.last_seq = 0;
@@ -3714,7 +3719,7 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
                 (o.j.folder, o.j.folder_unused) = (r.j.folder.clone(), r.j.folder_unused);
             }
             let agent_rooms = o.j.agent_rooms.clone();
-            o.j.keep_agent_rooms(&r.j);
+            o.j.keep_agent_rooms(r.j.own_agent_history());
             if let Err(e) = o.save() {
                 o.j.agent_rooms = agent_rooms;
                 eprintln!("yoke: bringing unsent messages along with a move: {e}");
@@ -3734,7 +3739,7 @@ fn fold(rooms: &Rooms, this: &Arc<Mutex<GuestRoom>>, to: &str) -> Beside {
             // The same project's local agents stay stoppable even when this Mac joined the
             // destination as another account. Their offers and messages aren't transferred.
             let agent_rooms = o.j.agent_rooms.clone();
-            o.j.keep_agent_rooms(&r.j);
+            o.j.keep_agent_rooms(r.j.own_agent_history());
             if let Err(e) = o.save() {
                 o.j.agent_rooms = agent_rooms;
                 eprintln!("yoke: bringing local agents along with a move: {e}");
@@ -4068,6 +4073,7 @@ impl Guest {
         };
         let mut folder = (None, false);
         let mut first_joined_at = None;
+        let mut agent_rooms = Vec::new();
         if let Some((_, room)) = &here {
             let mut old = lock_room(room);
             if !old.give_way() {
@@ -4077,6 +4083,7 @@ impl Guest {
             // Their own agents here may still work in it. Read now: the join doesn't wait for the
             // old room again once the invite is used.
             folder = (old.j.folder.clone(), old.j.folder_unused);
+            agent_rooms = old.j.own_agent_history();
         }
         let path = match &here {
             Some((path, _)) => path.clone(),
@@ -4091,7 +4098,13 @@ impl Guest {
         if first_joined_at.is_some() {
             r.j.first_joined_at = first_joined_at;
             (r.j.folder, r.j.folder_unused) = folder;
-            r.persist();
+            r.j.keep_agent_rooms(agent_rooms);
+        }
+        if let Err(e) = r.save() {
+            if let Some((_, room)) = &here {
+                lock_room(room).keep();
+            }
+            return Err(format!("couldn't save the joined project: {e}"));
         }
         self.connect(r);
         set_copies_aside(&self.dir, &id, &self.rooms.lock().unwrap());
@@ -8441,7 +8454,10 @@ pub(crate) mod tests {
         relay: &dyn Redeem,
         token: &crate::relay::Token,
     ) -> Result<GuestRoom, String> {
-        GuestRoom::join(dir, dir.join(FILE), link, name, base, relay, token)
+        let room = GuestRoom::join(dir, dir.join(FILE), link, name, base, relay, token)?;
+        room.save()
+            .map_err(|e| format!("couldn't save the joined project: {e}"))?;
+        Ok(room)
     }
 
     impl Guest {
@@ -13895,6 +13911,12 @@ pub(crate) mod tests {
                 g.put(moving);
                 g
             };
+            g.with(ROOM, |r| {
+                r.j.folder = Some(d.path().join("owner-work").to_string_lossy().into_owned());
+                r.j.access = crate::room::RoomRole::Owner;
+                r.save().unwrap();
+            })
+            .unwrap();
             let before = tempfile::tempdir().unwrap();
             let mut agents = serde_json::json!([
                 {"id": "old-agent", "was": ["original-id"], "name": "builder", "life": "running", "project": ROOM},
@@ -13911,6 +13933,26 @@ pub(crate) mod tests {
             follow_first(&g, &MoveRelay::default());
             assert_eq!(rooms_of(&g), [NEW_ROOM], "the move actually completed");
             // The saved project must remember its agents after Yoke restarts too.
+            let again = opened(&g.dir);
+            again.connect_saved();
+            again.with(NEW_ROOM, |r| r.revoked()).unwrap();
+            let link = format!(
+                "https://yoke.is/join/{NEW_ROOM}#k={}&i=s",
+                RoomKey::random().encode()
+            );
+            let tmp = again
+                .with(NEW_ROOM, |r| r.path.with_extension("tmp"))
+                .unwrap();
+            let before_join = again.own_agent_projects(NEW_ROOM).unwrap();
+            std::fs::create_dir(&tmp).unwrap();
+            assert!(again
+                .join_with(&link, "Sam", &Invites(true), &tokens())
+                .is_err());
+            assert_eq!(again.own_agent_projects(NEW_ROOM).unwrap(), before_join);
+            std::fs::remove_dir(&tmp).unwrap();
+            again
+                .join_with(&link, "Sam", &Invites(true), &tokens())
+                .unwrap();
             let again = opened(&g.dir);
             again.connect_saved();
             agents.as_array_mut().unwrap().push(serde_json::json!({
@@ -13964,6 +14006,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let g = moving_beside(d.path(), None);
         g.with(ROOM, |r| {
+            r.j.folder = Some(d.path().join("owner-work").to_string_lossy().into_owned());
             r.j.outbox.clear();
             r.save().unwrap();
         })
@@ -13995,6 +14038,27 @@ pub(crate) mod tests {
             .end_own_agents(NEW_ROOM, down.path(), &|_| panic!("node gave no list"))
             .is_err());
         assert!(again.view(NEW_ROOM).is_some());
+    }
+
+    #[test]
+    fn own_agents_never_started_do_not_hold_leave_after_a_move() {
+        let d = tempfile::tempdir().unwrap();
+        let g = moving_beside(d.path(), None);
+        assert!(g.with(ROOM, |r| r.j.folder.is_none()).unwrap());
+        follow_first(&g, &MoveRelay::default());
+        assert_eq!(rooms_of(&g), [NEW_ROOM]);
+        let again = opened(&g.dir);
+        again.connect_saved();
+        assert_eq!(again.own_agent_projects(NEW_ROOM).unwrap(), [NEW_ROOM]);
+        let down = tempfile::tempdir().unwrap();
+        crate::node_local::stand_in_refusing(down.path());
+        again
+            .end_own_agents(NEW_ROOM, down.path(), &|_| panic!("no agents were listed"))
+            .unwrap();
+        again
+            .leave_with(NEW_ROOM, Arc::new(|_| Err("signed out".into())))
+            .unwrap();
+        assert!(again.view(NEW_ROOM).is_none());
     }
 
     #[test]
@@ -14095,6 +14159,11 @@ pub(crate) mod tests {
     fn a_moved_project_stays_as_it_was_until_the_joined_room_has_saved_what_was_unsent() {
         let d = tempfile::tempdir().unwrap();
         let g = moving_beside(d.path(), None);
+        g.with(ROOM, |r| {
+            r.j.folder = Some(d.path().join("owner-work").to_string_lossy().into_owned());
+            r.save().unwrap();
+        })
+        .unwrap();
         let (old, _) = g.dms(ROOM).unwrap();
         let path = g.with(NEW_ROOM, |r| r.path.clone()).unwrap();
         // A folder in the way of the file it saves through.
