@@ -140,6 +140,7 @@ fn undelivered_why(to: &str, error: &BridgeError) -> String {
         NEEDS_REVIEW => "it is at a question only a person can answer",
         PROMPT_CHANGED | PROMPT_STAYED => "it is at a permission prompt that Yoke couldn't clear",
         s if s.starts_with("can't reach ") => "Yoke couldn't reach its Mac",
+        s if swarm_closed(s) => "its swarm isn't running on its Mac",
         _ => "Yoke couldn't check on it or hand it the message",
     };
     format!("Agent message was not delivered to {to}: {reason}. It was not resent automatically; check before submitting it again.")
@@ -3556,6 +3557,7 @@ mod tests {
             ("The remote prompt changed. Nothing was pressed or delivered.", "it is at a permission prompt that Yoke couldn't clear"),
             ("The remote prompt did not clear. Message not delivered.", "it is at a permission prompt that Yoke couldn't clear"),
             ("can't reach den-imac.local: Permission denied for sam", "Yoke couldn't reach its Mac"),
+            ("command failed: kitchen peek on den-imac.local: ERR_KITCHEN supervisor unavailable: kitchen den is not open; run kitchen open --resume in /Users/sam/plans", "its swarm isn't running on its Mac"),
             ("command failed: kitchen peek on den-imac.local: /Users/sam/plans: no such agent", "Yoke couldn't check on it or hand it the message"),
             ("writing to Dragon's inbox: mkdir: /Users/sam/.yoke: No space left", "Yoke couldn't check on it or hand it the message"),
             // One of Yoke's own sentences with something after it isn't its own any more.
