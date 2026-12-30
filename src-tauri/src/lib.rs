@@ -11895,6 +11895,9 @@ pub fn run() {
             stop.govern(Arc::clone(&build_cleanup_watch) as Arc<dyn stop::Halt>);
             // One a quit or a crash left going hears of no Stop, so it is ended even while stopped.
             let cleaned = Arc::clone(app.state::<Bridge>().inner());
+            if let Err(e) = build_cleanup::log_quit(cleaned.store().dir()) {
+                applog::write(&format!("Clearing finished build output: {e}"));
+            }
             match build_cleanup::unfinished(cleaned.store().dir(), limit_move::now_secs()) {
                 Ok(left) if !left.is_empty() => {
                     // one-shot: ends once each is told, or an hour on
