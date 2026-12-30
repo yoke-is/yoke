@@ -125,8 +125,9 @@ it("stays open while a message is on its way, so a failure is seen", async () =>
   await send();
   $<HTMLButtonElement>("button").click();
   document.querySelector(".new-chat-dialog")!.dispatchEvent(new Event("cancel", { cancelable: true }));
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  expect(shown()).toBe(true);
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  document.body.dispatchEvent(escape);
+  expect([shown(), escape.defaultPrevented]).toEqual([true, true]);
   m.sendError.set("p", "That channel is gone.");
   answer(false);
   await new Promise((r) => setTimeout(r, 0));

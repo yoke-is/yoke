@@ -89,6 +89,16 @@ it("doesn't ask when the words are the ones it opened with, were taken away, or 
   expect(leaves((f) => type(keptField(f), "typed")), "kept").toEqual([1, null]);
 });
 
+it("a native dialog takes an Escape pressed outside it, unless something else is open over it", () => {
+  const { shade, close } = layer("native");
+  const over = document.createElement("dialog");
+  over.setAttribute("open", "");
+  shade.append(over);
+  expect([escape(), close.mock.calls.length]).toEqual([false, 0]);
+  over.remove();
+  expect([escape(), close.mock.calls.length]).toEqual([true, 1]);
+});
+
 it("takes a form's own word for whether it holds unsaved words", () => {
   let unsaved = true;
   const { close, shade, field } = layer("shade");

@@ -129,8 +129,12 @@ function noteAfter(e: Event) {
 
 function onKey(e: KeyboardEvent) {
   if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
-  const layer = topModal()?.closest<HTMLElement>(`[${MARK}]`);
-  if (!layer || layer instanceof HTMLDialogElement || !ways.has(layer) || !escapes(layer, e.target)) return;
+  const top = topModal();
+  const layer = top?.closest<HTMLElement>(`[${MARK}]`);
+  if (!layer || !ways.has(layer) || !escapes(layer, e.target)) return;
+  // A native dialog takes the keys pressed inside it itself. One pressed outside, as when its focused
+  // button was disabled, would close it whatever it says.
+  if (layer instanceof HTMLDialogElement && (layer !== top || (e.target instanceof Node && layer.contains(e.target)))) return;
   e.preventDefault();
   e.stopImmediatePropagation();
   // A held key leaves one dialog, not each one under it.

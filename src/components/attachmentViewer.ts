@@ -359,6 +359,7 @@ function shareActions(image: HTMLImageElement, note: HTMLElement, keep: (picture
     } catch {
       return `Couldn't copy the picture, so ${site} wasn't opened. Try again.`;
     }
+    keep(picture);
     // Closing the viewer, or starting a sketch, while the picture is copied calls the browser off.
     if (!image.isConnected || image.hidden || image.src !== picture) return "";
     const link = new URL(base);
