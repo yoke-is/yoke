@@ -2204,7 +2204,9 @@ function agentFor(p: Project, t: Turn, from: string | undefined): AgentState | u
   const roster = rosterOf(p);
   const name = from || t.cook;
   const named = name ? roster.find((a) => a.name === name) : undefined;
-  return named ?? (!name || t.replies.some((r) => r.front && r.from === from) ? leadOf(p) : undefined);
+  // The lead's name now, or its name when the front line wrote as it.
+  const lead = !name || from === conciergeName(p) || t.replies.some((r) => r.front && r.from === from);
+  return named ?? (lead ? leadOf(p) : undefined);
 }
 
 /** Who gave an answer, beside their name: the project's Concierge or one of its agents. Nothing when

@@ -139,6 +139,9 @@ it("heads the front line's reply with the lead, who it speaks as, on a message t
     const el = draw(reply("front-m1", false, "Passing it on.", { from: "Dragon" }));
     expect(by(el)).toEqual(["Dragon"]);
     expect(face(el)).toMatch(/Claude/);
+    // So does the lead's own answer under its name, once it has the findings.
+    const answer = draw(reply("m1.2.md", true, "It was the relay.", { from: "Dragon" }));
+    expect(answer.querySelector(".thread-bar .kind")?.getAttribute("aria-label")).toBe("Dragon");
     // The lead's face stays on what it wrote under an earlier name.
     expect(face(draw(reply("front-m1", false, "Passing it on.", { from: "Phoenix" })))).toMatch(/Claude/);
     expect(lines(el)).toEqual(["eng1 isn't in this project's swarm any more"]);
