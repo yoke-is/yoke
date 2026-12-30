@@ -164,6 +164,13 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
         );
     }
     hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
+    if let Some((left, map)) = without_titles(text) {
+        hits.extend(
+            read(&left, level, people)
+                .into_iter()
+                .map(|(r, kind)| (map[r.start].start..map[r.end - 1].end, kind)),
+        );
+    }
     hits.sort_by_key(|(r, kind)| (r.start, *kind));
     let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
     for (r, kind) in hits {
@@ -178,10 +185,14 @@ pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Ki
     merged
 }
 
+/// What [`terminal_codes`] reads a code as. One of `is_other`: a line of many control characters is
+/// hidden whole, and one of many colours is ordinary.
+pub(crate) const CODE_READ_AS: char = '\u{FFF0}';
+
 /// `text` with each whole terminal code in it, a colour's `ESC [31m` say, as one unseen character, and
 /// for each byte the bytes of `text` it stands for. None without a code. Read as it is written, a code
 /// ends in a letter, which joins the word after it.
-fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
+pub(crate) fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
     // `ESC (B`, which names a character set, is half of what `tput sgr0` writes to end a colour. The
     // escape can be written out, as JSON, source code, `cat -v`, `less` and a link's address do, and a
     // copy can lose it: then only what tools write most counts, a colour, an erased line and a move to
@@ -208,15 +219,16 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
                  | \[ (?: [0-2]? K | 1G )"
         ))
     });
-    // One of `is_other`: a line of many control characters is hidden whole, and one of many colours
-    // is ordinary.
-    const CODE_READ_AS: char = '\u{FFF0}';
     let mut coded = String::with_capacity(text.len());
     let mut map = Vec::with_capacity(text.len());
     let mut at = 0;
-    let mut codes: Vec<Range<usize>> = Vec::new();
-    // Whether the last of them, or what it comes right after, follows a part of a word.
-    let mut in_word = false;
+    let mut read_as_one = |code: Range<usize>| {
+        coded.push_str(&text[at..code.start]);
+        map.extend((at..code.start).map(|b| b..b + 1));
+        coded.push(CODE_READ_AS);
+        at = code.end;
+        map.extend(std::iter::repeat_n(code, CODE_READ_AS.len_utf8()));
+    };
     let (mut open, mut from): (Option<Range<usize>>, usize) = (None, 0);
     while let Some(found) = CODE.captures_at(text, from) {
         let mut code = found.get(0).map_or(0..0, |m| m.range());
@@ -245,30 +257,17 @@ fn terminal_codes(text: &str) -> Option<(String, Vec<Range<usize>>)> {
             open = Some(code);
             continue;
         }
-        let begun = title.as_ref().map_or(code.start, |title| title.start);
-        if codes.last().is_none_or(|last| last.end < begun) {
-            in_word =
-                text[..begun].ends_with(|c: char| c.is_alphanumeric() || "-_./+@".contains(c));
-        }
         if found.name("close").is_some() {
+            // Its text stays: it can hold a secret, or be the value of the label before it. `without_titles`
+            // leaves it out.
             match title {
-                // Its text is left out only inside a word, which it may split. Elsewhere it is read, as it
-                // can hold a secret, or be the value of the label before it.
-                Some(title) if in_word => code.start = title.start,
-                Some(title) => codes.push(title),
+                Some(title) => read_as_one(title),
                 // A bell ends a word as it is.
                 None if &text[code.clone()] == "\u{7}" => continue,
                 None => {}
             }
         }
-        codes.push(code);
-    }
-    for code in codes {
-        coded.push_str(&text[at..code.start]);
-        map.extend((at..code.start).map(|b| b..b + 1));
-        coded.push(CODE_READ_AS);
-        at = code.end;
-        map.extend(std::iter::repeat_n(code, CODE_READ_AS.len_utf8()));
+        read_as_one(code);
     }
     if at == 0 {
         return None;
@@ -343,6 +342,29 @@ fn read(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> 
         }
     }
     hits
+}
+
+/// As [`terminal_codes`], with each window's title and link's address in `text` left out along with its
+/// two ends, since one can split a key. None without one.
+fn without_titles(text: &str) -> Option<(String, Vec<Range<usize>>)> {
+    let (coded, map) = terminal_codes(text)?;
+    // No other code ends so.
+    let opens = |code: &str| [";", "%3b", "%3B"].iter().any(|end| code.ends_with(end));
+    let mut left = String::with_capacity(coded.len());
+    let mut went = Vec::with_capacity(coded.len());
+    let (mut in_title, mut found) = (false, false);
+    for (at, c) in coded.char_indices() {
+        // Each byte of a code stands for all of it; `text` can hold the same character itself.
+        let code = c == CODE_READ_AS && map[at] == map[at + 1];
+        if !in_title && code && opens(&text[map[at].clone()]) {
+            (in_title, found) = (true, true);
+        } else if code || !in_title {
+            in_title = false;
+            left.push(c);
+            went.extend_from_slice(&map[at..at + c.len_utf8()]);
+        }
+    }
+    found.then_some((left, went))
 }
 
 /// The most gaps a line may have to be read between every two of them, so what
@@ -1729,7 +1751,7 @@ mod tests {
     ];
 
     /// Rarer codes, and rarer ways a copy writes one's escape.
-    const RARER_CODES: [&str; 57] = [
+    const RARER_CODES: [&str; 58] = [
         // `less` without `-R`, with grep's own colours.
         "ESC[01;31mESC[K",
         "ESC(BESC[m",
@@ -1789,6 +1811,7 @@ mod tests {
         "\u{1b}]0;my window\u{1b}\\\\x9b3G",
         "%1B]0;my%20window%07",
         "%1b%5d8%3b%3bhttp://a.b/c%1b%5c",
+        "%1B%5D0%3Bmy%20window%07",
         "\u{1b}]8;;http://a.b/c\u{1b}\\\u{1b}[31m",
         r"\u001b]8;;http://a.b/c\u001b\\\u001b[3G",
         r"\\u001b]8;;http://a.b/c\\u001b\\\\\\u001b[3G",
@@ -1956,7 +1979,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_split_by_a_title_after_a_sign_is_hidden() {
+    fn a_value_split_by_a_title_is_hidden_whole() {
         for (a, b) in [
             ("ghp_", "ABCDEFGHIJKLMNOPQRSTUVWX"),
             ("sk-proj-", "ABCDEFGHIJKLMNOPQRSTUVWX"),
@@ -1964,6 +1987,8 @@ mod tests {
             ("dana.", "example@example.com"),
             ("dana+", "work@example.com"),
             ("https://yoke.is/j/", "AbCdEfGh12345678#k=AbCdEfGh12345678"),
+            ("https://yoke.is/join/r1#k=", "AbCdEfGh12345678"),
+            ("postgres://app:", "hunter2@db.internal"),
         ] {
             let level = Level::Full;
             assert!(!redact(&format!("so {a}{b}"), level, &People::default()).contains(b));
@@ -1983,6 +2008,8 @@ mod tests {
             r"C:\apps\events]8;;x and x];8;;y\z and \a \7 ^G",
             "\u{1b}]0;~/projects\u{7}$ make",
             r"\\x1b\é",
+            // The character a code is read as.
+            "a;\u{FFF0}b \u{1b}[1mc",
         ] {
             assert_eq!(redact(said, Level::Full, &people()), said, "{said:?}");
         }
@@ -2003,9 +2030,11 @@ mod tests {
                 format!("{line}\u{1b}[31m\u{E000}s28\u{E001}\u{1b}[0m ok"),
                 "{level:?}"
             );
-            let split = format!("{line}so\u{7}AKIAABCD\u{1b}[7mEFGHIJKLMNOP");
-            let out = redact(&split, level, &People::default());
-            assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
+            for before in ["so\u{7}", "\u{1b}]0;my window\u{7}"] {
+                let split = format!("{line}{before}AKIAABCD\u{1b}[7mEFGHIJKLMNOP");
+                let out = redact(&split, level, &People::default());
+                assert!(!out.contains("ABCD") && !out.contains("EFGH"), "{out:?}");
+            }
         }
     }
 
