@@ -617,6 +617,25 @@ it("offers Hide on one audit entry as on any item", () => {
   expect(dialog.textContent).toContain("without the message it's about");
 });
 
+it("says what signed-in members see of an audit entry whose link hides sensitive data, and only then", () => {
+  const members = "Project members who sign in on its page also see the hidden names, emails and other details, but not keys or invite links.";
+  const dialog = open({ title: "DROdio asked dragon", audit: "entry" }, service());
+  expect(dialog.textContent).not.toContain(members);
+  choose(dialog, "anyone");
+  expect(dialog.textContent).toContain(`Viewers see only this item. ${members}`);
+  hideBox(dialog)!.click();
+  expect(dialog.textContent).toContain("Viewers see only this item.");
+  expect(dialog.textContent).not.toContain(members);
+
+  localStorage.clear();
+  for (const other of [{ title: "Audit log for Yoke", audit: "log" as const }, item, { title: "DROdio asked dragon", audit: "entry" as const, membersApart: true }]) {
+    const shown = open(other, service());
+    choose(shown, "anyone");
+    expect(shown.textContent, JSON.stringify(other)).not.toContain(members);
+    shown.close();
+  }
+});
+
 const stream = { title: "Launch plan", stream: true };
 
 it("for a live stream, locks Hide sensitive data on for anyone with the link and shows none for members", async () => {
