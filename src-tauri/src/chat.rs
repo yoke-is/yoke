@@ -1082,6 +1082,9 @@ pub struct Threads {
     /// Messages whose cancel failed after it may have deleted their copy in the waiting folder
     /// ([`crate::waiting`]): the next poll looks at them without waiting its turn.
     uncancelled: Mutex<HashSet<String>>,
+    /// The agent requests whose sender hasn't been told that an agent didn't get one, by outbox
+    /// file and words, and whether telling it is all that is left to do.
+    untold: Mutex<HashMap<String, bool>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
@@ -1139,6 +1142,7 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             uncancelled: Mutex::new(HashSet::new()),
+            untold: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
             outbox_notes: Mutex::new(HashSet::new()),
             sketch_names: Mutex::new(HashMap::new()),
@@ -2787,6 +2791,9 @@ impl Threads {
                 let mut asked = None;
                 if post.text.starts_with(agent::MARKER) {
                     if !deliver() {
+                        if self.only_telling_left(project, &post) {
+                            continue;
+                        }
                         if let Err(error) = self.held_agent_note(thread, &post) {
                             failed.get_or_insert(error);
                         }
@@ -2953,7 +2960,18 @@ impl Threads {
         Ok(None)
     }
 
+    /// Records what the agents of project `to` wrote for message `id`, and takes back its waiting
+    /// reminders when that answered it.
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
+        let before = self.is_over(thread, id);
+        let read = self.read_replies(bridge, thread, id, to);
+        if !before && self.is_over(thread, id) {
+            self.take_back_or_say(bridge, thread, id, to);
+        }
+        read
+    }
+
+    fn read_replies(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
         if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
@@ -4494,7 +4512,15 @@ mod tests {
         assert!(kept.sketch, "it gets the Sketch label");
         assert!(kept.shown(true).opens);
         assert!(attach(&first, "Again").is_none());
+        let attached = || {
+            let items = library.list().unwrap().into_iter();
+            let mut items: Vec<_> = items.map(|i| i.shown(true)).collect();
+            crate::library::mark_attached(&mut items, &threads.load(&p.id).unwrap());
+            items.iter().map(|i| i.attached).collect::<Vec<_>>()
+        };
+        assert_eq!(attached(), [false], "no message carries it yet");
         send(&first);
+        assert_eq!(attached(), [true]);
         assert_eq!(library.list().unwrap().len(), 1);
 
         // Removed before the message goes: sending doesn't bring it back.

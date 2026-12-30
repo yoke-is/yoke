@@ -102,6 +102,7 @@
 //   kwfork=N            pull request N comes from a fork, so Knightwatch refuses it
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
 //   library=demo        the Library starts with demo items
+//   library=draft       the demo items, and a sketch kept as a draft
 //   lifecycle           history from a short-lived agent that is gone
 //   codex=old|new       two saved Codex accounts, on a swarm that can't run agents on them yet, or can (with accounts)
 //   limit=N             the first account's 5-hour use in percent (with accounts; default 62)
@@ -172,12 +173,12 @@
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
+//   taskrefs            a reply that names tasks in backticks, alone and inside commands
 //   people              the People page as a host sees it, with two guests in the first room; the first
 //                       project's agents become ranker, tests and crawler (no sous, app or mock)
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
-//   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
 //   pictures            two agents of the first project have a latest picture; app saves another before
 //                       each later read. With mode=guest, only access=owner is sent them
@@ -219,7 +220,12 @@
 //                       mac-starting|mac-failed: the same for the other Mac's agents
 //   restart=off|exited  the local project's kitchen isn't running, or only its Concierge has exited;
 //                       mac-off|mac-exited: the other Mac's
+//   restart=held        the local project's agents run, but the work that waited for them hasn't been
+//                       handed out; mac-held: the other Mac's
 //   restart=closed|refused  the local project's kitchen was closed, or Kitchen refuses to say how it is
+//   start=up|held|slow|CODE  with restart=off or mac-off: Start agents is offered, and a press brings them
+//                       back, brings them back without their waiting work, takes 3 s, or is refused with
+//                       CODE (src/startAgentsLogic.ts)
 //   sessions-pending    Memory: the local project hasn't allowed agents' terminal sessions yet
 //   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
@@ -478,6 +484,7 @@ const unreachable = params.has("unreachable");
 /** `?restart=`: the local project's kitchen, or with `mac-` the other Mac's, as Yoke starts it again
  *  after it went down on its own. */
 let mockRestart = params.get("restart");
+let mockStart = params.get("start");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
@@ -901,7 +908,7 @@ const jobsView = () => ({ jobs: Object.fromEntries(jobs), changes: Object.fromEn
 const auditedMessage = (project: string) => thread(project).find((e) => e.type === "sent")?.id ?? "01MOCKM1";
 /** Each project's channels, as `src-tauri/src/channels.rs` keeps them: the added ones and where each message was sent. */
 type MockChannel = { id: string; name: string; at: number; agents?: string[]; people?: string[]; joined?: string[] };
-const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string> }>();
+const channelStore = new Map<string, { channels: MockChannel[]; placed: Record<string, string>; threads?: Record<string, string> }>();
 const mockChannels = (project: string) => {
   let saved = channelStore.get(project);
   if (!saved) channelStore.set(project, saved = { channels: [], placed: {} });
@@ -909,13 +916,14 @@ const mockChannels = (project: string) => {
 };
 const channelsView = (project: string) => {
   const saved = mockChannels(project);
-  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}) };
+  return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed }, ...(params.has("movedproject") ? { moved: true } : {}), ...(saved.threads ? { threads: { ...saved.threads } } : {}) };
 };
 /** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
 const channelsForGuest = (project: string) => {
-  const { channels, placed } = channelsView(project);
+  const { channels, placed, threads } = channelsView(project);
   const open = (channels as MockChannel[]).filter((c) => !c.people || c.people.includes("user_sam")).map((c) => (c.joined ? { ...c, joined: c.joined.filter((m) => m === "user_sam") } : c));
-  return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
+  return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" },
+    threads: Object.fromEntries(Object.entries(threads ?? {}).filter(([m]) => !placed[m] || open.some((o) => o.id === placed[m]))) };
 };
 /** Takes the guest Sam out of a channel, or removes it when `people` is null, as the host does while Sam writes. */
 (window as unknown as { __closeChannel: (project: string, channel: string, people: string[] | null) => void }).__closeChannel = (project, channel, people) => {
@@ -1159,7 +1167,7 @@ const macsAgents: KitchenStatus["agents"] = [
 ];
 /** `?ownerask`: agents only a matching name links to the person, or with `=mac` added while nobody was signed in, until `agent_owner_claim` answers. */
 let ownerClaim: boolean | null = null;
-const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : {}) });
+const askedOwner = () => ({ name: "Ana Lee", ...(new URLSearchParams(location.search).get("ownerask") === "mac" ? { this_mac: true, ask_as: "this-mac:1-4" } : { user_id: "user_before", this_mac: false }), ...(ownerClaim === null ? { ask: "user_mock" } : ownerClaim ? { same_as: "user_mock" } : { not_mine: "user_mock" }) });
 const askedAgents = (): KitchenStatus["agents"] => ["hazel", "maple", "otter", "willow"].map((name) => ({ name, role: "eng", state: "idle", active: null, backend: "claude", owner: askedOwner() }));
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: marlow },
@@ -1178,8 +1186,6 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 /** Each project's room, once Invite people opens one. */
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
-/** `?phonestaging`: the phones are paired through the test server, until they pair again. */
-let phoneStaging = params.has("phonestaging");
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
@@ -1589,6 +1595,13 @@ if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) 
   record(seed[0].id, { type: "posted", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
 }
 
+// `?taskrefs`: a reply naming tasks in backticks alone (pills), in commands and ones it doesn't have (code).
+if (params.has("taskrefs") && !thread(seed[0].id).some((e) => e.id === "01TASKREFS")) {
+  const id = "01TASKREFS", at = Date.now() - 60_000, p = seed[0].id;
+  record(p, { type: "sent", id, at, text: "Where are the voice tasks?", to: p, label: "AD" });
+  record(p, { type: "reply", id, at: at + 30_000, file: `${id}.md`, seq: null, is_final: true, text: "I claimed `task-7k2.4` under `yoke-7k2`.\n\n- **`yoke-7k2.6`** is next\n- `task-7k2.5` waits on it\n\nTo read one, run `bd show yoke-7k2.4`. I found no `task-nope`.\n\n```\nbd show yoke-7k2.4\n```" });
+}
+
 // `?reactions`: cheap acks: an agent's ✅ on your message, and 👍 from it and you on its reply.
 if (params.has("reactions") && !thread(seed[0].id).some((e) => e.id === "01REACT")) {
   const id = "01REACT", at = Date.now() - 90_000, p = seed[0].id;
@@ -1920,7 +1933,13 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
+    const carried = (file: string) => {
+      const events = thread(a.id);
+      const gone = new Set(events.flatMap((e) => (e.type === "cancelled" && e.deleted ? [e.id] : [])));
+      return events.some((e) => e.type === "sent" && e.author?.role !== "guest" && !gone.has(e.id) && e.text.split("\n").some((l) => l.startsWith("- /") && l.endsWith(file)));
+    };
+    const library = params.get("library");
+    const opts = { carried, demo: library === "demo" || library === "draft", draft: library === "draft", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -2347,7 +2366,8 @@ mockIPC(async (cmd, args) => {
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
       const theirs = guestIn(a.id) && params.has("guestowneragent") ? { owner_agents: [{ member: "m-ana", owner: "Ana Ruiz", name: "finch", runtime: "codex" }] } : {};
-      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
+      const waits = (p?.kitchen.host === "local" && mockRestart === "held") || (p?.id === "01SEEDREMOTE" && mockRestart === "mac-held") ? { awaiting_release: true } : {};
+      return { ...(remoteSample(a.id) ? remoteStatus : status), ...theirs, ...waits, agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(busyLead).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -2483,6 +2503,17 @@ mockIPC(async (cmd, args) => {
       const before = c.agents ?? null;
       if (agents) c.agents = [...new Set(agents)];
       else delete c.agents;
+      return { view: channelsView(a.id), before };
+    }
+    // As channels.rs's name_thread: blank takes the name off; `before` is for Undo.
+    case "thread_rename": {
+      const { message, name: typed } = args as { message: string; name: string };
+      const name = typed.trim().split(/\s+/).join(" ");
+      if ([...name].length > 60) throw { kind: "invalid", message: "A thread's name can be at most 60 characters." };
+      const names = (mockChannels(a.id).threads ??= {});
+      const before = names[message] ?? null;
+      if (name) names[message] = name;
+      else delete names[message];
       return { view: channelsView(a.id), before };
     }
     case "channel_remove": {
@@ -2699,6 +2730,22 @@ mockIPC(async (cmd, args) => {
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
+    case "open_storage":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Storage");
+      return null;
+    case "agents_can_start":
+      return mockStart !== null;
+    case "start_agents": {
+      await new Promise((r) => setTimeout(r, mockStart === "slow" ? 3000 : 300));
+      if (mockStart && !["up", "held", "slow"].includes(mockStart)) return { state: "refused", code: mockStart, text: "Kitchen's own words about /work/chef." };
+      const held = mockStart === "held";
+      mockRestart = held ? (mockRestart === "mac-off" ? "mac-held" : "held") : null;
+      return { state: "up", attempt: "a1" };
+    }
+    case "hand_out_work":
+      await new Promise((r) => setTimeout(r, 300));
+      mockRestart = null;
+      return true;
     case "open_spoken_content":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
@@ -3371,11 +3418,10 @@ mockIPC(async (cmd, args) => {
         svg: "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 21 21'><rect width='21' height='21' fill='#fff'/><path d='M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z' fill='#15140F'/></svg>",
       };
     case "phone_devices":
-      return { paired: phonePaired, devices: phones, error: null, test_server: phonePaired && phoneStaging };
+      return { paired: phonePaired, devices: phones, error: null };
     case "phone_unpair":
       phones = [];
       phonePaired = false;
-      phoneStaging = false;
       return null;
     case "room_join_request": {
       // Admit marks the request invited (the relay emails it); Dismiss hides it; Undo of either opens it again.
@@ -3788,6 +3834,11 @@ mockIPC(async (cmd, args) => {
         { host: "studio.local", problem: null, agents: { working: 0, idle: 2, blocked: 0, other: 0 }, queued: 0, room: 6, capacity: 8, free_memory_percent: 70, idle_cpu_percent: 91, claimed: [], claims_problem: null },
         { host: "offline.local", problem: "offline.local didn't answer within 60 s", agents: null, queued: null, room: null, capacity: null, free_memory_percent: null, idle_cpu_percent: null, claimed: null, claims_problem: null },
       ];
+    // Settings → Disk space: a run that cleared folders, one that found none, and one that failed.
+    case "build_cleanup_state": {
+      const run = (project: string, host: string, hours: number, outcome: string, n: number) => ({ at: Date.now() / 1000 - hours * 3600 - 60, project, host, outcome, cleared: Array.from({ length: n }, (_, i) => ({ worktree: `/work/${i}`, folder: "node_modules" })), free_before: n ? 15.2e9 : null, free_after: n ? 23.1e9 : null, unconfirmed: null });
+      return { pause: mockStop.stopped ? "stopped" : null, folders: 3, running: false, runs: [run("Yoke", "local", 3, "done", 4), run("Yoke", "studio.local", 5, "done", 0), run("Garden", "offline.local", 1, "failed", 0)] };
+    }
     case "autoscale_kept":
       return null;
     case "autoscale_state":

@@ -1298,6 +1298,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_members", "manage sharing"),
     ("guest_offer_agent", "offer an agent"),
     ("guest_withdraw_agent", "withdraw an agent"),
+    ("hand_out_work", "hand out work"),
     ("item_share_create", "share an item"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
@@ -1329,6 +1330,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("screen_video_reveal", "show a video in Finder"),
     ("screen_video_start", "record a video"),
     ("screenshot_take", "take a screenshot"),
+    ("start_agents", "start a project's agents"),
     // Asks Claude Code and Codex, on the project's Mac, whether they are signed in.
     ("concierge_model", "check what the Concierge can run on"),
     ("set_concierge_model", "change what the Concierge runs on"),
@@ -1394,6 +1396,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "channel_people",
     "channel_remove",
     "channels_list",
+    "thread_rename",
     // How long people's messages waited, read from files on this Mac.
     "message_timing_read",
     // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
@@ -1473,6 +1476,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
+    // Reads its own log and the Autonomy setting; it looks at no worktree.
+    "build_cleanup_state",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "auth_available",
     "auth_cancel_sign_in",
@@ -1596,6 +1601,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_owner_claim",
     "agent_peek",
     "agent_prompts",
+    "agents_can_start",
     "ai_status",
     "allow_memory_agents",
     "app_mode",
@@ -1635,6 +1641,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "op_vaults",
     "open_in_app",
     "open_spoken_content",
+    "open_storage",
     "open_url",
     "remove_bot_alias",
     "rename_bot_alias",

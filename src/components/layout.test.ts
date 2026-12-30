@@ -271,6 +271,25 @@ describe("sidebar", () => {
     expect((await openSidebar()).querySelector(".add-proj")).not.toBeNull();
   });
 
+  it("offers Rename in words in the menu, for a project of this Mac's own", async () => {
+    const offer = async () => (await openSidebar()).querySelector<HTMLButtonElement>(".project-menu .rename-proj");
+    const rename = (await offer())!;
+    expect(rename.textContent).toBe("Rename Yoke…");
+    rename.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "p" });
+    // Its form has taken the row's place already.
+    app.state.mode = { kind: "rename", id: "p" };
+    expect(await offer()).toBeNull();
+    app.state.mode = { kind: "view" };
+    // A joined project's name is its host's.
+    app.state.joined = [{ room: "p" }] as never;
+    try {
+      expect(await offer()).toBeNull();
+    } finally {
+      app.state.joined = [];
+    }
+  });
+
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
     app.state.mode = { kind: "rename", id: "p" };
     const { sidebar } = await import("./sidebar");
@@ -536,8 +555,8 @@ describe("toolbar", () => {
     const [chat, sketch] = seg.querySelectorAll("button");
     expect([chat, sketch].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Chat", "true"], ["Sketch", "false"]]);
     expect([chat, sketch].map((b) => b.querySelector("svg path")!.getAttribute("d")!.slice(0, 13))).toEqual(["M2.25 12.76c0", "M4 15c2 -4.97"]);
-    // ⌘⇧C and ⌘⇧B are marked on the tabs that carry them.
-    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["Meta+Shift+C", "Meta+Shift+B"]);
+    // C or ⌘⇧C, and B or ⌘⇧B, are marked on the tabs that carry them.
+    expect([chat.getAttribute("aria-keyshortcuts"), build.getAttribute("aria-keyshortcuts")]).toEqual(["C Meta+Shift+C", "B Meta+Shift+B"]);
     app.state.view = "board";
     try {
       expect([...toolbar().querySelectorAll(".view-toggle button")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
@@ -1425,13 +1444,18 @@ describe("toolbar", () => {
       // The answer lands while the button is down: the list waits for the click.
       codex().click();
       const summary = others().querySelector("summary")!;
+      // A press holds redraws for PRESS_HOLD_MS of real time, which a slow Mac can outlast: that clock and its timer stand still.
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const tick = () => vi.advanceTimersByTimeAsync(0);
       down(summary);
       const stale = codex();
-      await flush();
-      await flush();
+      await tick();
+      await tick();
       expect([summary.isConnected, d.querySelectorAll(".aliases > li").length]).toEqual([true, 1]);
       up(summary);
       summary.click();
+      await tick();
+      vi.useRealTimers();
       await vi.waitFor(() => expect(d.querySelectorAll(".aliases > li").length).toBe(2));
       expect([summary.isConnected, others().open]).toEqual([false, true]);
 
@@ -1445,6 +1469,7 @@ describe("toolbar", () => {
       await flush();
       expect(call.mock.calls.filter(([c]) => c === "set_bot_alias")).toEqual([["set_bot_alias", { alias: "codex-bot", chat: "cht_c" }]]);
     } finally {
+      vi.useRealTimers();
       document.removeEventListener("toggle", late, true);
       resetPressHold();
       d.remove();

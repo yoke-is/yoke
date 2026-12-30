@@ -43,6 +43,15 @@ it.each([
   expect(dialog()!.querySelector(".help")!.textContent!.endsWith("folder on the Mac those agents are on.")).toBe(o.otherMac);
 });
 
+it.each([
+  [null, "My project's agents aren't running.\n"],
+  ["The disk is full.", "My project's agents aren't running. I pressed Start agents, and Yoke said: \"The disk is full.\"\n"],
+])("where Yoke can start them, says what the last press came to: %s", async (tried, says) => {
+  openTroubleshoot({ failed: false, otherMac: false, tried });
+  await vi.waitFor(() => expect(dialog()!.querySelector("pre")!.textContent).toContain(says));
+  expect(dialog()!.querySelector("pre")!.textContent).not.toContain("can't restart them safely yet");
+});
+
 it("still gives the words when the diagnostics can't be collected", async () => {
   call.mockRejectedValue(new Error("no"));
   openTroubleshoot({ failed: false, otherMac: false });
