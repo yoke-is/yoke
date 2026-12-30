@@ -11,6 +11,7 @@ import { chatPreferencePerson } from "../agentChatPreference";
 import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
 import { mentionedAgent, seenAgents, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
+import { readsSame, setClocks } from "../arrivalRedraw";
 import { openLive } from "./liveView";
 import { openAgentPanel } from "./agentPanel";
 import { messagePill, messageReferences } from "./messageReference";
@@ -64,7 +65,7 @@ import { prText } from "./prPill";
 import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { reviewBadge } from "./reviewBadge";
-import { personPill, pressesPanel, repaintPersonPills } from "./personPill";
+import { personFace, personPill, pressesPanel, repaintPersonPills } from "./personPill";
 import { factsIn, placeBefore, togglePersonPanel } from "./personPanel";
 import { redrawPersonCard } from "./personCard";
 import { waitingRoom } from "./waitingRoom";
@@ -944,19 +945,19 @@ function threadPreviewRows(p: Project, root: string): { rows: PreviewRow[]; coun
   const viewer = viewerIn(p.id);
   const replies = threads.under.get(root) ?? [];
   // Put into words only for those shown: a thread can hold thousands.
-  const rows: { who: string; at: number; words: () => string; progress: boolean }[] = [];
-  const add = (who: string, at: number, words: () => string, progress = false) => rows.push({ who, at, words, progress });
+  const rows: { key: string; who: string; at: number; words: () => string; progress: boolean }[] = [];
+  const add = (key: string, who: string, at: number, words: () => string, progress = false) => rows.push({ key, who, at, words, progress });
   for (const group of [top, ...replies]) {
     const [first] = group;
-    if (group !== top && !first.posted) add(isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
+    if (group !== top && !first.posted) add(first.id, isMine(first, viewer) ? "You" : factsIn(p, first.author).name, first.at, () => quoteText(sentWithFiles(first.text)));
     for (const t of group) {
       const said = underRoot(t, root) ? t.replies.filter((r) => !r.note) : [];
       const answered = said.some((r) => r.isFinal);
-      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
+      for (const r of said) if (r.isFinal || (!answered && r === said.at(-1))) add(r.key, r.from || answerName(p, t, group), r.at, () => quoteText(withoutTicket(r.text)), !r.isFinal);
     }
   }
   rows.sort((a, b) => a.at - b.at);
-  return { rows: rows.slice(-MOST).map(({ who, at, words, progress }) => ({ who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
+  return { rows: rows.slice(-MOST).map(({ key, who, at, words, progress }) => ({ key, who, when: lastReplyAt(at), text: words(), progress })), count: summarize(top, replies, (t) => isMine(t, viewer), p.id)?.count ?? 0 };
 }
 
 export function lastReplyAt(at: number): string {
@@ -1134,9 +1135,11 @@ function keeper(p: Project, place: string, known: Mentionable[]): { draw: (t: Tu
         if (place !== p.id) for (const b of fresh.querySelectorAll<HTMLElement>(".page-preview [data-focus-key]")) b.dataset.focusKey = `${place} ${b.dataset.focusKey}`;
         const nodes = [...fresh.childNodes];
         const was = drawn?.turns.get(t.id);
-        // Drawn the same as last time: the nodes on the page stay, so the message being read is never
-        // replaced, and with them what points at them.
-        k = was && sameNodes(was.nodes, nodes)
+        // Drawn the same as last time, but for its clocks: the nodes on the page stay, so the message
+        // being read is never replaced, and with them what points at them.
+        const stays = was && sameNodes(was.nodes, nodes);
+        if (stays) was.nodes.forEach((n, i) => setClocks(n, nodes[i]));
+        k = stays
           ? { t, sends, made: { ...made, later: was.made.later }, nodes: was.nodes, after: was.after }
           : { t, sends, made, nodes, after };
       }
@@ -1166,9 +1169,9 @@ function sameAsBefore(col: HTMLElement, nodes: Child[]): Child[] {
   });
 }
 
-/** Whether two draws of a turn made the same nodes. */
+/** Whether two draws of a turn made the same nodes, but for how far its clocks have moved. */
 function sameNodes(was: Node[], now: Node[]): boolean {
-  return was.length === now.length && was.every((n, i) => n.isEqualNode(now[i]));
+  return was.length === now.length && was.every((n, i) => readsSame(n, now[i]));
 }
 
 const ids = new WeakMap<object, number>();
@@ -1876,7 +1879,7 @@ function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], g
     const sent = h(
       "div",
       { class: `msg spoken ${mine ? "me" : "them"}${namesYou(p, t.text, mine)}`, "data-msg": t.id, ...only },
-      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null)) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
+      mine ? h("div", { class: "who mine" }, ...ownSpeaker(t.author, p), h("span", { class: "who-at" }, time(t.at)), h("div", { class: "who-tools" }, ...sentTools)) : h("div", { class: "who" }, face ? personFace(p, t.author, asFace(memberAvatar(initials(face.name), face.name, photoAt(face.photo), null))) : null, personPill(p, t.author), h("span", { class: "who-at" }, `${onServer(p.id) ? "" : read(() => placeBefore(p, t.author))}${time(t.at)}`), h("div", { class: "who-tools" }, listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools)),
       t.context && !quotesItsThread(p, t) ? quotedContext(t.context, replies) : null,
       h(
         "div",
