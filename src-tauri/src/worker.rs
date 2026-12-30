@@ -3480,7 +3480,7 @@ IFS= read -r code
         std::fs::create_dir(&folder).unwrap();
         // Like sshd without a terminal: dropping the connection leaves the remote shell running.
         let ssh = format!(
-            "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" | HOME={home} /bin/sh -s &\nwait\n",
+            "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s &\nwait\n",
             home = sh_quote(&home.display().to_string())
         );
         std::fs::write(home.join("ssh"), ssh).unwrap();
@@ -4151,7 +4151,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         let bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
-        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
         std::fs::write(dir.path().join("ssh"), ssh).unwrap();
         std::fs::set_permissions(
             dir.path().join("ssh"),
@@ -4340,7 +4340,7 @@ esac
             std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
             std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
-            let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+            let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
             std::fs::write(dir.path().join("ssh"), ssh).unwrap();
             std::fs::set_permissions(
                 dir.path().join("ssh"),
@@ -4543,8 +4543,11 @@ esac
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(dir.path().join("kitchen"), body).unwrap();
             std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            // Like every fake ssh here, it names sh as the login shell: only sh and bash read the Rig's
+            // .profile, which puts its fake `uname` first. With the real one a start goes through this
+            // Mac's launchctl, with the account's own HOME, and never sees the files below.
             let ssh = format!(
-            "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+            "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",
             facts = sh_quote(&facts(true, true)),
             home = sh_quote(&dir.path().display().to_string())
         );
@@ -4760,7 +4763,7 @@ esac
             // While `drop` exists, the open runs on the worker but its reply never arrives and the
             // Mac stays unreachable until `down` is removed.
             let ssh = format!(
-                "#!/bin/sh\n[ ! -f {down} ] || exit 255\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *'kitchen open'*) if [ -f {drop} ]; then printf '%s' \"$body\" | HOME={home} /bin/sh -s >/dev/null 2>&1; touch {down}; exit 255; fi; printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                "#!/bin/sh\n[ ! -f {down} ] || exit 255\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *'kitchen open'*) if [ -f {drop} ]; then printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s >/dev/null 2>&1; touch {down}; exit 255; fi; printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",
                 down = path("down"),
                 drop = path("drop"),
                 facts = sh_quote(&facts(true, true)),
@@ -4854,7 +4857,7 @@ esac
             std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
                 .unwrap();
             let ssh = format!(
-                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",
                 facts = sh_quote(&facts(true, true)),
                 home = sh_quote(&dir.path().display().to_string())
             );
@@ -5003,7 +5006,7 @@ esac
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
         let facts = facts(true, true).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
-        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts),home=sh_quote(&dir.path().display().to_string()));
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;; esac\n",facts=sh_quote(&facts),home=sh_quote(&dir.path().display().to_string()));
         std::fs::write(dir.path().join("ssh"), ssh).unwrap();
         std::fs::set_permissions(
             dir.path().join("ssh"),
@@ -5029,7 +5032,7 @@ esac
         target.folder = folder.display().to_string();
         let home = sh_quote(&dir.path().display().to_string());
         let old = sh_quote(&facts(true, true).replace("latest=1\n", ""));
-        let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in\n*'Only machine facts'*) printf '%s' {old}; [ ! -f {home}/installed ] || echo latest=1 ;;\n*YOKE_ARTIFACT*) echo sent >> {home}/artifacts; exit 1 ;;\n*bd_version=*) touch {home}/installed ;;\n*) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;;\nesac\n");
+        let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in\n*'Only machine facts'*) printf '%s' {old}; [ ! -f {home}/installed ] || echo latest=1 ;;\n*YOKE_ARTIFACT*) echo sent >> {home}/artifacts; exit 1 ;;\n*bd_version=*) touch {home}/installed ;;\n*) printf '%s' \"$body\" | HOME={home} SHELL=/bin/sh /bin/sh -s ;;\nesac\n");
         std::fs::write(dir.path().join("ssh"), ssh).unwrap();
         (dir, bridge, stop, target)
     }
