@@ -149,7 +149,8 @@ export class SharedCanvas {
     this.doc.transact(() => {
       for (const e of elements) {
         const cur = this.elements.get(e.id);
-        if (!cur || wins(e, cur)) this.elements.set(e.id, e);
+        // A copy: the editor goes on changing its own, and would never beat itself.
+        if (!cur || wins(e, cur)) this.elements.set(e.id, structuredClone(e));
       }
       for (const [id, f] of Object.entries(files)) if (!this.files.has(id)) this.files.set(id, f);
     }, origin);

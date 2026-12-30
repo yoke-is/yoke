@@ -342,6 +342,22 @@ describe("live canvas", () => {
     expect(c.elements.get("z")).toMatchObject({ index: "a0", groupIds: [] });
   });
 
+  it("sends what the editor changes in place, as it does a drag, from either side", async () => {
+    const r = room();
+    const [guest, host] = [await r.join("m1").open("yoke-1"), await r.host.open("yoke-1")];
+    await settle();
+    for (const [id, from, to] of [["g", guest, host], ["h", host, guest]] as const) {
+      const shape = el(id, 1);
+      from.edit([shape], {});
+      await settle();
+      expect(to.elements.get(id)).toMatchObject({ x: 0, version: 1 });
+      Object.assign(shape, { x: 50, version: 2 });
+      from.edit([shape], {});
+      await settle();
+      expect(to.elements.get(id)).toMatchObject({ x: 50, version: 2 });
+    }
+  });
+
   it("sends a late joiner a canvas over 1 MB in pieces, each under the cap", async () => {
     const r = room();
     const sizes: number[] = [];
